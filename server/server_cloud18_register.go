@@ -124,6 +124,9 @@ func (repman *ReplicationManager) cloud18Register(domain, subdomain, zone, plan,
 	if err := repman.keepCloud18Account(conf, password); err != nil {
 		notes = append(notes, "the Cloud18 password was not kept ("+err.Error()+"): this instance cannot register again by itself")
 	}
+	// saved at once, before the login below (its retries take up to a minute and a half): a
+	// restart in between kept no password on a standby (#2528)
+	repman.saveCloud18Registration(conf)
 	// the Cloud18 login, with the password just given: the S3 SSO storages and the Cloud18 vault
 	// use it from now on. A realm out of reach is asked again a few times, and a login not made is
 	// said in the registration's result, not only in the log
@@ -134,10 +137,6 @@ func (repman *ReplicationManager) cloud18Register(domain, subdomain, zone, plan,
 		_, msg, _ := repman.RegStatus.snapshot()
 		repman.setRegStatus(RegStateOK, msg+"; "+strings.Join(notes, "; "), res)
 	}
-	// the account's password just kept, saved at once like the registration (#2528): the standby
-	// never runs the config save gate, and without it after a restart it asked to be registered
-	// again (GWARN022, "registered without its Cloud18 login")
-	repman.saveCloud18Registration(conf)
 	return RegStateOK, nil
 }
 
