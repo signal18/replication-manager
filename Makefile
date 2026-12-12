@@ -129,8 +129,7 @@ PLUGIN_SIGNER_BIN := build/tools/plugin-signer
 #   ├── plugins/
 #   │   ├── linux-amd64/
 #   │   │   └── wire-v1/
-#   │   │       ├── plugin-connection-storm
-#   │   │       ├── plugin-connection-storm.sig
+#   │   │       ├── plugin-connection-storm        (signature embedded in the binary)
 #   │   │       └── plugin-slow-query-regression ...
 #   │   ├── linux-arm64/
 #   │   │   └── wire-v1/ ...
@@ -172,8 +171,8 @@ PLUGIN_SIGNER_CLONE := $(PLUGIN_KEY_DIR)/signer-repo
 #                    a nightly image exactly like a release, but instead of resolving
 #                    the exact version it picks the nightly set (the newest
 #                    nightly/wire-v<N>/). The :nightly image is a moving tag, so a
-#                    nightly container is expected to run the latest image; its
-#                    embedded .sig matches this latest set. Never clobbers release wire-v<N>/.
+#                    nightly container is expected to run the latest image. Never
+#                    clobbers release wire-v<N>/.
 PLUGIN_CHANNEL       ?= release
 ifeq ($(PLUGIN_CHANNEL),nightly)
   PLUGIN_PUBLISH_SUBDIR  := nightly/wire-v$(WIRE_VERSION)
@@ -238,7 +237,7 @@ plugin-licence: $(PLUGIN_SIGNER_BIN) plugin-keys
 	    --ldflags "-extldflags '-static' -w -s -X main.licenceURI=$(LICENCE_URI) -X main.licenceExpiry=$(LICENCE_EXPIRY)" \
 	    -o $(PLUGIN_BINDIR)/plugin-licence \
 	    ./cluster/logplugin/plugins/plugin-licence/...
-	$(PLUGIN_SIGNER_BIN) sign --private-key "$(PLUGIN_SIGNING_KEY)" --sig-dir "$(PLUGIN_SIG_DIR)" $(PLUGIN_BINDIR)/plugin-licence
+	$(PLUGIN_SIGNER_BIN) sign --private-key "$(PLUGIN_SIGNING_KEY)" $(PLUGIN_BINDIR)/plugin-licence
 
 $(PLUGIN_SIGNER_BIN):
 	@mkdir -p $(dir $(PLUGIN_SIGNER_BIN))
@@ -318,19 +317,18 @@ plugin-keys: $(PLUGIN_SIGNER_BIN)
 			--public-key  "$(PLUGIN_SIGNING_PUB)"; \
 	fi
 
-# Sign all built plugin binaries using the key resolved by plugin-keys.
+# Sign all built plugin binaries using the key resolved by plugin-keys: the signature, the
+# plugin's name and its family's wire version are embedded in each binary (cluster/pluginsig,
+# doc/implementation/cluster/PLUGIN_EMBEDDED_SIGNATURE.md); no .sig file is written.
 # The public key is copied into share/plugins/ so it is included in every
 # package/Docker image and can be used for runtime signature verification.
 plugin-sigs: plugin-keys
 	@mkdir -p $(PLUGIN_SIG_DIR)
-	@echo "Signing plugins → $(PLUGIN_SIG_DIR)  [wire-v$(WIRE_VERSION)]"
+	@echo "Signing plugins (embedded signature) [log wire-v$(WIRE_VERSION)]"
 	@for name in $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES); do \
 		bin=$(PLUGIN_BINDIR)/$$name; \
 		if [ -f $$bin ]; then \
-			$(PLUGIN_SIGNER_BIN) sign \
-				--private-key "$(PLUGIN_SIGNING_KEY)" \
-				--sig-dir     "$(PLUGIN_SIG_DIR)" \
-				$$bin && echo "  signed $$name"; \
+			$(PLUGIN_SIGNER_BIN) sign --private-key "$(PLUGIN_SIGNING_KEY)" $$bin || exit 1; \
 		fi; \
 	done
 	@cp "$(PLUGIN_SIGNING_PUB)" "$(PLUGIN_SIG_DIR)/plugin-signing.pub"
@@ -339,9 +337,8 @@ plugin-sigs: plugin-keys
 # Push built plugins back to the signer repo under (channel-dependent):
 #   release: plugins/$(PLUGIN_PLATFORM)/wire-v$(WIRE_VERSION)/          + symlink replication-manager-$(VERSION)
 #   nightly: plugins/$(PLUGIN_PLATFORM)/nightly/wire-v$(WIRE_VERSION)/  (overwritten, no symlink — one latest set per wire)
-# The .sig are NOT pushed here — they ship with the package/image (ShareDir); the BO
-# delivers binaries only and the instance verifies against the package .sig. Binary and
-# .sig come from this same build, so they match.
+# Signed binaries only: each one carries its signature (plugin-sigs), the only proof Signal18
+# built it, and runs on every release of the same wire; no .sig is published.
 #
 # Only runs when PLUGIN_SIGNER_USER + TOKEN are set (i.e. CI builds).
 # Skipped silently for dev/source builds.

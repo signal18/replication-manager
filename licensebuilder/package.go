@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/cluster/pluginsig"
 )
 
 const packageFormat = "cloud18-license-package/v1"
@@ -32,7 +33,8 @@ type Plugin struct {
 }
 
 // WritePackage builds the package of one seat: each plugin under plugins/ (kind plugin, placed in
-// the pull dir) and its signature under sigs/ (kind plugin-sig, placed where the verify looks),
+// the pull dir), its signature embedded in it; a plugin built before the embedded signature has
+// its detached one under sigs/ (kind plugin-sig, placed where the verify looks),
 // with the manifest naming the seat's URI, the log plugin wire and the platform.
 func WritePackage(company, uri string, wire int, platform string, built time.Time, plugins []Plugin) ([]byte, error) {
 	if len(plugins) == 0 {
@@ -54,17 +56,20 @@ func WritePackage(company, uri string, wire int, platform string, built time.Tim
 
 	sort.Slice(plugins, func(i, j int) bool { return plugins[i].Name < plugins[j].Name })
 	for _, p := range plugins {
-		if len(p.Sig) == 0 {
+		if len(p.Sig) == 0 && !pluginsig.HasSignature(p.Data) {
 			return nil, fmt.Errorf("plugin %s has no signature", p.Name)
 		}
 		if err := add("plugins/"+p.Name, p.Data); err != nil {
 			return nil, err
 		}
+		man.Entries = append(man.Entries, logplugin.ManifestEntry{Path: "plugins/" + p.Name, Dest: p.Name, Kind: "plugin"})
+		if len(p.Sig) == 0 { // the signature is in the binary
+			continue
+		}
 		if err := add("sigs/"+p.Name+".sig", p.Sig); err != nil {
 			return nil, err
 		}
 		man.Entries = append(man.Entries,
-			logplugin.ManifestEntry{Path: "plugins/" + p.Name, Dest: p.Name, Kind: "plugin"},
 			logplugin.ManifestEntry{Path: "sigs/" + p.Name + ".sig", Dest: p.Name + ".sig", Kind: "plugin-sig"})
 	}
 

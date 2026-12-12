@@ -1048,7 +1048,8 @@ func (cluster *Cluster) ReloadLogPlugins() {
 }
 
 // CheckPluginRejectionStates asserts one state per rejected external plugin on
-// every monitoring tick. Signature problems appear once in the state machine
+// every monitoring tick: the log plugins of this cluster's last reload, and the
+// plugins of any family the pull or a loader refused (plugin_refusals.go). Signature problems appear once in the state machine
 // (OPENED WARN0206@<plugin-type>) and resolve when the plugin loads cleanly.
 // These are HA warnings: monitoring is degraded but failover is not blocked.
 func (cluster *Cluster) CheckPluginRejectionStates() {
@@ -1057,7 +1058,11 @@ func (cluster *Cluster) CheckPluginRejectionStates() {
 	if cluster.pluginPubKeyMissing != "" {
 		cluster.SetState("WARN0207", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0207"], cluster.pluginPubKeyMissing), ErrFrom: "PLUGIN"})
 	}
+	rejections := pluginRefusalsCopy()
 	for name, reason := range cluster.pluginRejections {
+		rejections[name] = reason
+	}
+	for name, reason := range rejections {
 		pluginType := strings.TrimPrefix(name, "plugin-")
 		cluster.SetState("WARN0206@"+pluginType, state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0206"], name, reason), ErrFrom: "PLUGIN"})
 	}

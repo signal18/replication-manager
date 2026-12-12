@@ -312,7 +312,9 @@ func (cluster *Cluster) verifiedReplPlugin(plugin string) (string, error) {
 	}
 	if key := cluster.Conf.PluginSigningPublicKey; key != "" {
 		if _, serr := os.Stat(key); serr == nil {
-			if err := logplugin.VerifyPluginSignature(bin, filepath.Join(cluster.Conf.ShareDir, "plugins"), key); err != nil {
+			err := logplugin.VerifyPluginSignature(bin, filepath.Join(cluster.Conf.ShareDir, "plugins"), key)
+			notePluginVerification(bin, err)
+			if err != nil {
 				return "", fmt.Errorf("signature: %w", err)
 			}
 		}

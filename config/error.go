@@ -315,7 +315,7 @@ var ClusterError = map[string]string{
 	"VSPLIT0005": "Split-brain simulator: slave still reaches master (db replication live) — false-positive failover guard (ERR00028 'slave can still communicate with the master') disabled",
 	"VSPLIT0006": "Split-brain simulator: this side blocked from server %s (data-plane cut across the partition)",
 	"VSPLIT0007": "Split-brain simulator: io_thread REALLY stopped on slave %s (op 5/6) — this SlaveErr is simulation-induced, not a genuine replication failure; auto-restored when the cut expires or the sim is cleared",
-	"WARN0206":   "Log plugin %s rejected: %s",
+	"WARN0206":   "Plugin %s rejected: %s",
 	"WARN0207":   "Plugin signature verification skipped: %s",
 	"WARN0208":   "Self-healed runaway collected DB log %s (%s): moved aside and reclaimed; compressed sample kept at %s",
 	"WARN0209":   "HAProxy read backend %s: %d server(s) not added (DNS-based config) and %d not removed (HAProxy Runtime API refuses); reload HAProxy to apply",

@@ -69,10 +69,11 @@ The modes differ in identity, expiry and delivery:
 - **Online** (`airGapped:false`): URI is the instance's full `<domain>.<subdomain>.<zone>`, expiry
   passed separately (`LICENCE_EXPIRY`, the contract end). Only the `plugin-licence` is built (no
   release plugins, no `license-pull` self-test — that exercises the air-gapped install path); the
-  signed binary **and its `.sig`** are pushed into the instance's `-pull` repo
+  signed binary (its signature embedded in it, #2526; a `.sig` only for a binary built before) is
+  pushed into the instance's `-pull` repo
   `<domain>/<subdomain>-<zone>-pull` under `plugins/`, the same directory the enterprise plugins
   live in. repman's next pull loads and verifies it against the embedded public key like any other
-  plugin (`VerifyPluginSignature` reads `<name>.sig`), so a version upgrade that changes the wire
+  plugin (`VerifyPluginSignature`, see `cluster/PLUGIN_EMBEDDED_SIGNATURE.md`), so a version upgrade that changes the wire
   gets a freshly-built, matching licence — the registered client never loses the licence on upgrade.
   The git token rides an `Authorization` header, never the remote URL or any error (F10); unchanged
   content (same wire/expiry already there) is a no-op.

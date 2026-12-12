@@ -5,6 +5,22 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.55] - Unreleased
+
+### Changed
+- A plugin carries its own signature (#2526). Every plugin binary is signed at build with the official key,
+  and the signature, with the plugin's name and wire version, is embedded in the binary: it is the only proof
+  the plugin was built by Signal18. replication-manager runs a plugin of any official build as long as it is
+  delivered and speaks the wire version of its family; a plugin unsigned, tampered with, signed for another
+  plugin or built for another wire is refused with WARN0206 naming the reason, for every plugin family (log,
+  replication, archive) and for a plugin of the pull not installed. No `.sig` file is written or published any
+  more. The licence file (`license.json` + `license.sig`) keeps its own signature.
+
+### Upgrade notes
+- From 3.1.55 on, a plugin built before the embedded signature is still accepted when the `.sig` its release
+  shipped verifies it; nothing else. Releases before 3.1.55 cannot read an embedded signature: they keep
+  verifying against their own `.sig`.
+
 ## [3.1.54] - 2026-12-12
 
 A security and fix release of the 3.1 line.
