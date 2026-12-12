@@ -154,6 +154,9 @@ type ReplicationManager struct {
 	// logged again at the next pull (#2233). Only syncPluginsFromPull uses it,
 	// and the git manager runs one pull at a time.
 	pullPluginRefused map[string]string `json:"-"`
+	// pullPluginRefusedReason is why each of them was refused, shown as WARN0206 on every
+	// cluster (cluster.SetPluginRefusals) while the pull holds the refused binary.
+	pullPluginRefusedReason map[string]string `json:"-"`
 	// licensePullRefused is why the last license-pull was refused, kept as GWARN023 until
 	// the next license-pull, and licensePullChecksum the checksum of the last package loaded
 	// (#2309); licensePullMu guards both and runs one license-pull at a time.

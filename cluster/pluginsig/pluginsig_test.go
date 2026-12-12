@@ -1,0 +1,226 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package pluginsig
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	logwire "github.com/signal18/replication-manager/cluster/logplugin/plugins/wire"
+	replwire "github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/config"
+)
+
+// a test key, never the official one
+func testKey(t *testing.T) (ed25519.PublicKey, ed25519.PrivateKey) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub, priv
+}
+
+func TestSignVerify(t *testing.T) {
+	pub, priv := testKey(t)
+	bin := []byte("\x7fELF fake plugin")
+	signed, err := Sign(priv, bin, "plugin-demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(signed, bin) {
+		t.Fatal("the signed binary must start with the unsigned one")
+	}
+	meta, err := Verify(pub, signed, "plugin-demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Family != FamilyLog || meta.Wire != logwire.WireVersion {
+		t.Fatalf("meta %+v", meta)
+	}
+	// signing again gives the same bytes (reproducible builds stay reproducible)
+	again, err := Sign(priv, signed, "plugin-demo")
+	if err != nil || !bytes.Equal(again, signed) {
+		t.Fatalf("re-sign differs: %v", err)
+	}
+}
+
+func TestTamperedByteRefused(t *testing.T) {
+	pub, priv := testKey(t)
+	signed, _ := Sign(priv, []byte("plugin body 0123456789"), "plugin-demo")
+	for _, i := range []int{0, 5, len("plugin body 0123456789") - 1} {
+		bad := append([]byte(nil), signed...)
+		bad[i] ^= 0x01
+		if _, err := Verify(pub, bad, "plugin-demo"); !errors.Is(err, ErrBadSignature) {
+			t.Fatalf("byte %d tampered: got %v", i, err)
+		}
+	}
+}
+
+func TestOtherKeyRefused(t *testing.T) {
+	_, priv := testKey(t)
+	other, _ := testKey(t)
+	signed, _ := Sign(priv, []byte("body"), "plugin-demo")
+	if _, err := Verify(other, signed, "plugin-demo"); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSignatureMovedToAnotherPluginRefused(t *testing.T) {
+	pub, priv := testKey(t)
+	a, _ := Sign(priv, []byte("plugin A body"), "plugin-a")
+	b, _ := Sign(priv, []byte("plugin B body"), "plugin-b")
+	// a renamed: the signature names plugin-a
+	if _, err := Verify(pub, a, "plugin-b"); !errors.Is(err, ErrWrongName) {
+		t.Fatalf("renamed: got %v", err)
+	}
+	// a's trailer on b's body
+	binA, _, _, _, _, _ := Split(a)
+	binB, _, _, _, _, _ := Split(b)
+	moved := append(append([]byte(nil), binB...), a[len(binA):]...)
+	if _, err := Verify(pub, moved, "plugin-a"); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("moved trailer: got %v", err)
+	}
+	// a's trailer with its meta rewritten to name plugin-b
+	_, _, metaA, sigA, _, _ := Split(a)
+	meta := strings.Replace(string(metaA), "plugin-a", "plugin-b", 1)
+	forged := append(append([]byte(nil), binA...), meta...)
+	forged = append(forged, sigA...)
+	forged = binary.BigEndian.AppendUint32(forged, uint32(len(meta)))
+	forged = binary.BigEndian.AppendUint32(forged, Format)
+	forged = append(forged, Magic...)
+	if _, err := Verify(pub, forged, "plugin-b"); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("rewritten meta: got %v", err)
+	}
+}
+
+// a plugin signed by a build of another wire, with the official key: refused for its wire
+func TestWrongWireRefused(t *testing.T) {
+	pub, priv := testKey(t)
+	bin := []byte("repl plugin body")
+	metaJSON, _ := json.Marshal(Meta{Name: "replplugin-demo", Family: FamilyReplication, Wire: replwire.WireVersion + 1})
+	sig := ed25519.Sign(priv, message(metaJSON, bin))
+	data := append(append([]byte(nil), bin...), metaJSON...)
+	data = append(data, sig...)
+	data = binary.BigEndian.AppendUint32(data, uint32(len(metaJSON)))
+	data = binary.BigEndian.AppendUint32(data, Format)
+	data = append(data, Magic...)
+	if _, err := Verify(pub, data, "replplugin-demo"); !errors.Is(err, ErrWrongWire) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestUnsignedAndMalformed(t *testing.T) {
+	pub, priv := testKey(t)
+	if _, err := Verify(pub, []byte("no trailer"), "plugin-demo"); !errors.Is(err, ErrUnsigned) {
+		t.Fatalf("got %v", err)
+	}
+	signed, _ := Sign(priv, []byte("body"), "plugin-demo")
+	// truncated meta length
+	bad := append([]byte(nil), signed...)
+	end := len(bad) - len(Magic)
+	binary.BigEndian.PutUint32(bad[end-8:end-4], 1<<20)
+	if _, err := Verify(pub, bad, "plugin-demo"); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := Sign(priv, []byte("body"), "notaplugin"); !errors.Is(err, ErrUnknownFamily) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestFamilies(t *testing.T) {
+	if SnapshotBinaryPrefix != config.ConstSnapshotPluginBinaryPrefix {
+		t.Fatal("snapshot prefix differs from config's")
+	}
+	for name, want := range map[string]string{
+		"plugin-slow-query":       FamilyLog,
+		"replplugin-columnstore":  FamilyReplication,
+		"repl-mariadb-valkey-cdc": FamilyReplication,
+		"archiveplugin-plakar":    FamilyArchive,
+		"snapshotplugin-array":    FamilySnapshot,
+		"plugin-licence":          FamilyLog,
+	} {
+		if f, _, err := FamilyOf(name); err != nil || f != want {
+			t.Errorf("%s: %s %v", name, f, err)
+		}
+	}
+}
+
+func TestVerifyFileLegacyFallback(t *testing.T) {
+	pub, priv := testKey(t)
+	dir := t.TempDir()
+	pubPath := filepath.Join(dir, "plugin-signing.pub")
+	os.WriteFile(pubPath, pub, 0o644)
+	sigDir := filepath.Join(dir, "share")
+	os.MkdirAll(sigDir, 0o755)
+
+	// an old binary, unsigned, with the detached .sig of its release: accepted
+	old := []byte("old plugin")
+	oldPath := filepath.Join(dir, "plugin-old")
+	os.WriteFile(oldPath, old, 0o755)
+	if err := VerifyFile(oldPath, pubPath, sigDir); !errors.Is(err, ErrUnsigned) {
+		t.Fatalf("no .sig: got %v", err)
+	}
+	os.WriteFile(filepath.Join(sigDir, "plugin-old.sig"), ed25519.Sign(priv, old), 0o644)
+	if err := VerifyFile(oldPath, pubPath, sigDir); err != nil {
+		t.Fatalf("legacy .sig: %v", err)
+	}
+	// a .sig that does not match: refused
+	os.WriteFile(filepath.Join(sigDir, "plugin-old.sig"), ed25519.Sign(priv, []byte("x")), 0o644)
+	if err := VerifyFile(oldPath, pubPath, sigDir); !errors.Is(err, ErrUnsigned) {
+		t.Fatalf("bad .sig: got %v", err)
+	}
+
+	// a signed binary whose signature is bad is never rescued by a .sig
+	signed, _ := Sign(priv, []byte("new plugin"), "plugin-new")
+	signed[0] ^= 1
+	newPath := filepath.Join(dir, "plugin-new")
+	os.WriteFile(newPath, signed, 0o755)
+	signed[0] ^= 1
+	os.WriteFile(filepath.Join(sigDir, "plugin-new.sig"), ed25519.Sign(priv, signed), 0o644)
+	if err := VerifyFile(newPath, pubPath, sigDir); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// A real Go binary still runs once signed: the trailer is outside its image.
+func TestSignedBinaryRuns(t *testing.T) {
+	if testing.Short() || runtime.GOOS == "windows" {
+		t.Skip("builds a program")
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "main.go")
+	os.WriteFile(src, []byte("package main\nimport \"fmt\"\nfunc main(){fmt.Print(\"alive\")}\n"), 0o644)
+	bin := filepath.Join(dir, "plugin-run")
+	cmd := exec.Command("go", "build", "-o", bin, src)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=-mod=mod")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("go build: %v %s", err, out)
+	}
+	pub, priv := testKey(t)
+	data, _ := os.ReadFile(bin)
+	signed, err := Sign(priv, data, "plugin-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(bin, signed, 0o755)
+	out, err := exec.Command(bin).Output()
+	if err != nil || string(out) != "alive" {
+		t.Fatalf("signed binary: %q %v", out, err)
+	}
+	if _, err := Verify(pub, signed, "plugin-run"); err != nil {
+		t.Fatal(err)
+	}
+}

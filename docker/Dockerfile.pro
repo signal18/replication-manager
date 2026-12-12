@@ -9,7 +9,7 @@ RUN apt-get update && apt-get -y install curl ca-certificates && \
 COPY . .
 ARG PLUGIN_SIGNER_USER=""
 ARG PLUGIN_SIGNER_TOKEN=""
-# ON in the official builds (#2519): the image ships the .sig of the enterprise plugins
+# ON in the official builds (#2519): the enterprise plugins are built, their list checked below
 ARG PLUGIN_ENTERPRISE="OFF"
 ARG PLUGIN_PUSH="OFF"
 ARG PLUGIN_CHANNEL="release"
@@ -60,7 +60,7 @@ RUN apt-get update && apt-get -y install mydumper ca-certificates restic mariadb
 COPY --from=sysbench /sysbench/usr/ /usr/
 COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY --from=builder /go/src/github.com/signal18/replication-manager/etc/local/config.toml.docker /usr/share/replication-manager/config.toml.default
-# A public image: the .sig of the enterprise plugins, never their binaries (#2519); built with
+# A public image: never the enterprise plugin binaries (#2519); built with
 # them (PLUGIN_ENTERPRISE=ON), their list must be there
 ARG PLUGIN_ENTERPRISE="OFF"
 RUN req=; [ "$PLUGIN_ENTERPRISE" = "ON" ] && req=--require; \

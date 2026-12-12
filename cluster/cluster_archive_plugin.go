@@ -59,7 +59,9 @@ func (cluster *Cluster) archivePluginSigned(bin string) error {
 	if _, err := os.Stat(key); err != nil {
 		return nil
 	}
-	if err := logplugin.VerifyPluginSignature(bin, filepath.Join(cluster.Conf.ShareDir, "plugins"), key); err != nil {
+	err := logplugin.VerifyPluginSignature(bin, filepath.Join(cluster.Conf.ShareDir, "plugins"), key)
+	notePluginVerification(bin, err)
+	if err != nil {
 		return fmt.Errorf("signature: %w", err)
 	}
 	return nil

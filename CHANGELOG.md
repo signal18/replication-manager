@@ -25,9 +25,21 @@ A plugin delivery release of the 4.0 line: no change of topology, monitoring or 
   whose plan includes them. A build that would publish a plugin set without every enterprise plugin, or a
   public image or package that would hold an enterprise plugin binary, fails.
 
+### Changed
+- A plugin carries its own signature (#2526). Every plugin binary is signed at build with the official key,
+  and the signature, with the plugin's name and wire version, is embedded in the binary: it is the only proof
+  the plugin was built by Signal18. replication-manager runs a plugin of any official build as long as it is
+  delivered and speaks the wire version of its family; a plugin unsigned, tampered with, signed for another
+  plugin or built for another wire is refused with WARN0206 naming the reason, for every plugin family (log,
+  replication, archive, snapshot) and for a plugin of the pull not installed. No `.sig` file is written or
+  published any more. The licence file (`license.json` + `license.sig`) keeps its own signature.
+
 ### Upgrade notes
 - A plugin is verified only against the signatures its installed release ships: an instance receives the
   enterprise plugins once it runs 4.0.3 or later, the release that ships their signatures.
+- From 4.0.3 on, a plugin built before the embedded signature is still accepted when the `.sig` its release
+  shipped verifies it; nothing else. Releases before 4.0.3 cannot read an embedded signature: they keep
+  verifying against their own `.sig` (a fix on the 3.1 line brings the embedded signature there).
 
 ## [4.0.2] - 2026-12-12
 

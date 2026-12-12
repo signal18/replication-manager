@@ -74,6 +74,12 @@ The modes differ in identity, expiry and delivery:
   `<domain>/<subdomain>-<zone>-pull` under `plugins/`, the same directory the enterprise plugins
   live in.
 
+  **Resolved by the embedded signature (#2526):** the `plugin-licence` binary carries its own
+  signature, so a registered instance accepts it from its `-pull` repo; no `.sig` is pushed next
+  to a signed binary any more (`collectPlugins`, `deliverToPull`, `WritePackage` keep a `.sig` only
+  for a binary built before). The licence file (`license.json` + `license.sig`) is unchanged.
+  What follows is the conflict as it was.
+
   **Known conflict with the signature rule (#2519).** repman verifies a pulled plugin only against
   the `.sig` its installed release ships (`<ShareDir>/plugins/<name>.sig`); a `.sig` in the `-pull`
   repo is never used (`syncPluginsFromPull`, `server/server_git.go`, and the plugin loaders). A

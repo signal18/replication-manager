@@ -28,7 +28,6 @@ package logplugin
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +37,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/signal18/replication-manager/cluster/pluginsig"
 	"github.com/signal18/replication-manager/utils/s18log"
 )
 
@@ -83,11 +83,11 @@ type StdioRequest struct {
 	BinlogEvents []StdioBinlogEvent `json:"binlog_events"`
 
 	// ServerVersion is the pre-parsed database version derived from the live connection.
-	ServerVersion   StdioServerVersion `json:"server_version"`
+	ServerVersion StdioServerVersion `json:"server_version"`
 	// ServerVariables is a snapshot of SHOW GLOBAL VARIABLES (non-sensitive).
-	ServerVariables map[string]string  `json:"server_variables"`
+	ServerVariables map[string]string `json:"server_variables"`
 	// ServerStatus is a snapshot of SHOW GLOBAL STATUS.
-	ServerStatus    map[string]string  `json:"server_status"`
+	ServerStatus map[string]string `json:"server_status"`
 
 	// DatabaseUsers is a snapshot of mysql.user rows (no password hashes).
 	DatabaseUsers []StdioDBUser `json:"database_users"`
@@ -175,8 +175,8 @@ type StdioMDL struct {
 
 // stdioResponse is read from the plugin's stdout.
 type stdioResponse struct {
-	Findings    []stdioFinding    `json:"findings"`
-	ScoreChecks []ScoreCheck      `json:"score_checks"`
+	Findings    []stdioFinding `json:"findings"`
+	ScoreChecks []ScoreCheck   `json:"score_checks"`
 }
 
 type stdioRemediation struct {
@@ -208,11 +208,11 @@ type stdioFinding struct {
 // LogPluginWithPrerequisites so the orchestrator can raise WARN0312 when a
 // required monitoring feed is disabled.
 type ExternalLogPlugin struct {
-	name         string
-	binPath      string
-	timeout      time.Duration
+	name          string
+	binPath       string
+	timeout       time.Duration
 	prerequisites []Prerequisite  // loaded from manifest or legacy sidecar, may be nil
-	manifest     *PluginManifest  // loaded from <binary>.manifest.json, may be nil
+	manifest      *PluginManifest // loaded from <binary>.manifest.json, may be nil
 }
 
 // prerequisitesSidecar is the JSON structure of the sidecar file.
@@ -302,11 +302,12 @@ func manifestToPrerequisites(m *PluginManifest) []Prerequisite {
 // machine before Evaluate has even run.
 //
 // Naming conventions used for inference:
-//   plugin-schema-*                        → SeveritySchema   (schema advisory)
-//   plugin-security-* and plugin-score-*  → SeveritySecurity (security/compliance audit)
-//   plugin-binlog-*                        → SeveritySecurity (binlog audit for cleartext creds / PII)
-//   plugin-*privilege* or plugin-*off-hours* → SeveritySecurity (access-control auditing)
-//   everything else                        → SeverityWorkload  (performance / spike detection)
+//
+//	plugin-schema-*                        → SeveritySchema   (schema advisory)
+//	plugin-security-* and plugin-score-*  → SeveritySecurity (security/compliance audit)
+//	plugin-binlog-*                        → SeveritySecurity (binlog audit for cleartext creds / PII)
+//	plugin-*privilege* or plugin-*off-hours* → SeveritySecurity (access-control auditing)
+//	everything else                        → SeverityWorkload  (performance / spike detection)
 func (p *ExternalLogPlugin) DefaultSeverity() Severity {
 	n := p.name
 	if strings.HasPrefix(n, "plugin-schema-") {
@@ -351,7 +352,7 @@ func (p *ExternalLogPlugin) Evaluate(src LogSource) EvaluateResult {
 	// SECURITY NOTE: req (wire.Request) includes a full SHOW GLOBAL VARIABLES snapshot,
 	// user account data, binlog events, and cluster context.  This payload is passed to
 	// the plugin subprocess on stdin on every monitoring tick.  Only plugin binaries
-	// that have been verified against plugin-signing.pub are executed; when
+	// whose signature has been verified against plugin-signing.pub are executed; when
 	// PluginSigningPublicKey is empty (dev/CI builds without credentials), signature
 	// verification is skipped and any plugin-* executable in the plugin directory will
 	// receive the full server configuration.  On production deployments always ensure
@@ -424,35 +425,14 @@ func (p *ExternalLogPlugin) Evaluate(src LogSource) EvaluateResult {
 
 // ---- signature verification -------------------------------------------------
 
-// VerifyPluginSignature checks the Ed25519 signature of a plugin binary.
-// sigDir is the directory that holds <plugin-name>.sig files (ShareDir/plugins/).
-// pubKeyPath is the path to the raw 32-byte Ed25519 public key file.
-// Returns nil when the signature is valid.
+// VerifyPluginSignature is the signature check of every plugin family (log, replication,
+// archive, snapshot) before a plugin is copied from the pull or run: the signature embedded in
+// the binary (cluster/pluginsig), verified with the public key at pubKeyPath, for the plugin's
+// name and the wire version this replication-manager speaks for its family. sigDir
+// (ShareDir/plugins) is read only for a binary built before the embedded signature: such a
+// binary is accepted when the detached <name>.sig there verifies it.
 func VerifyPluginSignature(binPath, sigDir, pubKeyPath string) error {
-	pubBytes, err := os.ReadFile(pubKeyPath)
-	if err != nil {
-		return fmt.Errorf("cannot read public key %s: %w", pubKeyPath, err)
-	}
-	if len(pubBytes) != ed25519.PublicKeySize {
-		return fmt.Errorf("invalid public key length %d (expected %d)", len(pubBytes), ed25519.PublicKeySize)
-	}
-
-	data, err := os.ReadFile(binPath)
-	if err != nil {
-		return fmt.Errorf("cannot read plugin binary %s: %w", binPath, err)
-	}
-
-	name := filepath.Base(binPath)
-	sigPath := filepath.Join(sigDir, name+".sig")
-	sig, err := os.ReadFile(sigPath)
-	if err != nil {
-		return fmt.Errorf("cannot read signature %s: %w", sigPath, err)
-	}
-
-	if !ed25519.Verify(ed25519.PublicKey(pubBytes), data, sig) {
-		return fmt.Errorf("signature mismatch for plugin %s — binary may have been tampered with", name)
-	}
-	return nil
+	return pluginsig.VerifyFile(binPath, pubKeyPath, sigDir)
 }
 
 // ---- loader -----------------------------------------------------------------
@@ -460,14 +440,15 @@ func VerifyPluginSignature(binPath, sigDir, pubKeyPath string) error {
 // LoadOptions controls optional behaviour of LoadPluginsFromDir.
 type LoadOptions struct {
 	// PubKeyPath is the path to the Ed25519 public key used to verify plugin
-	// signatures. When non-empty, every plugin binary must have a valid .sig
-	// sidecar in SigDir; plugins that fail verification are rejected and logged.
+	// signatures. When non-empty, every plugin binary must carry a valid embedded
+	// signature (or, built before it, have a valid .sig in SigDir); plugins that
+	// fail verification are rejected and logged.
 	// When empty, signature verification is skipped (dev/unsigned builds).
 	PubKeyPath string
 
-	// SigDir is the directory containing <plugin-name>.sig files.
-	// Defaults to pluginDir when empty (sig files next to binaries).
-	// In production this is typically <ShareDir>/plugins/.
+	// SigDir is the directory containing the detached <plugin-name>.sig files of
+	// binaries built before the embedded signature (transition only).
+	// Defaults to pluginDir when empty. In production <ShareDir>/plugins/.
 	SigDir string
 }
 
@@ -480,7 +461,7 @@ type LoadOptions struct {
 //   - Non-executable files and dotfiles are silently skipped.
 //   - A plugin whose name already exists in reg is hot-replaced in place.
 //   - When opts.PubKeyPath is set AND the key file exists, every plugin must
-//     have a valid .sig in SigDir; plugins that fail are rejected.
+//     pass VerifyPluginSignature; plugins that fail are rejected.
 //   - When opts.PubKeyPath is set but the file does not exist yet (e.g. first
 //     boot before the package is fully installed), verification is skipped and
 //     a "pubKeyMissing" message is returned as the first rejection entry so the
