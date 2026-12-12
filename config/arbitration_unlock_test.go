@@ -71,3 +71,56 @@ func TestArbitrationUnlockPerReleaseLine(t *testing.T) {
 		t.Fatal("going back to 3.1 keeps its unlock")
 	}
 }
+
+// A write that fails keeps the unlock in force and is retried until the file holds the line; an
+// unknown dir or line latches nothing (#2529 review).
+func TestArbitrationUnlockWriteRetried(t *testing.T) {
+	defer resetArbitrationUnlock()
+	resetArbitrationUnlock()
+	if LoadArbitrationUnlock("", "4.0") || LoadArbitrationUnlock(t.TempDir(), "") {
+		t.Fatal("nothing to read: not unlocked")
+	}
+	dir := filepath.Join(t.TempDir(), "missing")
+	if err := MarkArbitrationUnlocked(dir, "4.0"); err == nil {
+		t.Fatal("a write into a missing directory must fail")
+	}
+	if !ArbitrationUnlocked() || ArbitrationUnlockRecorded() {
+		t.Fatal("failed write: in force, not recorded")
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if !LoadArbitrationUnlock(dir, "4.0") || ArbitrationUnlockRecorded() {
+		t.Fatal("still in force and still not recorded before the retry")
+	}
+	if err := MarkArbitrationUnlocked(dir, "4.0"); err != nil || !ArbitrationUnlockRecorded() {
+		t.Fatalf("retry: %v, recorded %v", err, ArbitrationUnlockRecorded())
+	}
+	resetArbitrationUnlock()
+	if !LoadArbitrationUnlock(dir, "4.0") {
+		t.Fatal("after the retry a restart reads it")
+	}
+}
+
+func TestArbitrationUnlockConcurrent(t *testing.T) {
+	defer resetArbitrationUnlock()
+	resetArbitrationUnlock()
+	dir := t.TempDir()
+	done := make(chan struct{})
+	for i := 0; i < 8; i++ {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			for j := 0; j < 50; j++ {
+				LoadArbitrationUnlock(dir, "4.0")
+				MarkArbitrationUnlocked(dir, "4.0")
+				_ = (&Config{}).IsEligibleForArbitration()
+			}
+		}()
+	}
+	for i := 0; i < 8; i++ {
+		<-done
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, ArbitrationUnlockFile)); string(b) != "4.0\n" {
+		t.Fatalf("file holds %q", b)
+	}
+}

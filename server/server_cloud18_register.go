@@ -337,10 +337,11 @@ func (repman *ReplicationManager) rotateCloud18PersonalToken(conf *config.Config
 // Synchronous on the running config, on the active and on the standby alike: the config save
 // gate runs on the active only, so a standby whose registration were only marked for save would
 // lose it at its next restart (#2528).
+// The save is also marked (repman.Save): on the active the gate saves again, a retry of a failed
+// or skipped (stopping) synchronous save.
 func (repman *ReplicationManager) saveCloud18Registration(conf *config.Config) {
 	if conf == repman.Conf && repman.ConfigManager != nil {
 		repman.ConfigManager.SaveConfig(repman, true)
-		return
 	}
 	repman.Save()
 }

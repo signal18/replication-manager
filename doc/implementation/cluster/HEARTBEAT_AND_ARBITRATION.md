@@ -371,9 +371,15 @@ A client's HA must never depend on a date. Once arbitration has been switched on
 partner plan on an instance, nothing turns it off on that instance within the same release line
 (3.1.x, 4.0.x):
 
+<<<<<<< ours
 - **The unlock is recorded** by `trackArbitrationUnlock` (`server/server_arbitration_unlock.go`, each
   heartbeat, on both instances of a pair): arbitration on (server or a cluster) and `IsEnterprisePlan()`
   writes the release line (`config.ReleaseLineOf(Version)`, else 3.1 for a source build) to the file
+=======
+- **The unlock is recorded** by `trackArbitrationUnlock` (`server/server_arbitration_unlock.go`, each tick of
+  the server loop whether arbitration is on or not, on both instances of a pair): arbitration on (server or a cluster) and `IsEnterprisePlan()`
+  writes the release line (`server.ReleaseLine`, else `config.ReleaseLineOf(Version)`) to the file
+>>>>>>> theirs
   `arbitration-unlocked` of the working directory, one row per line, once. It is a state of the instance,
   not a setting: never in the config repository, never pushed. It is read once per process
   (`config.LoadArbitrationUnlock`), so a restart and a package upgrade within the line keep it.
