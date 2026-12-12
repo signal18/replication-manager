@@ -132,23 +132,25 @@ PLUGIN_BUILD_FLAGS := -trimpath -buildvcs=false
 PLUGIN_GO_TOOLCHAIN := go$(shell awk '/^go /{print $$2; exit}' go.mod)
 
 # ---- Plugin signing keys & distribution repo --------------------------------
-# PLUGIN_SIGNER_REPO layout (per OS/arch, per wire protocol version):
+# PLUGIN_SIGNER_REPO layout (per OS/arch; a release set per release, the nightly set per
+# release line and wire protocol version; wire-v<N>/ holds the release sets published before #2523):
 #
 #   replication-manager-plugin-signer/
 #   ├── plugin-signing.key                        (private — never leaves CI)
 #   ├── plugin-signing.pub                        (public  — deployed to repman servers)
 #   ├── plugins/
 #   │   ├── linux-amd64/
-#   │   │   └── wire-v1/
-#   │   │       ├── plugin-connection-storm
-#   │   │       ├── plugin-connection-storm.sig
-#   │   │       └── plugin-slow-query-regression ...
-#   │   ├── linux-arm64/
-#   │   │   └── wire-v1/ ...
-#   │   └── darwin-arm64/
-#   │       └── wire-v1/ ...
-#   │   └── linux-amd64/4.0/releases/v4.0.3/ ...  (a release since #2523: its own set,
-#   │                                              enterprise/ inside, never rewritten)
+#   │   │   ├── wire-v1/                          (release sets before #2523, shared)
+#   │   │   │   ├── plugin-connection-storm
+#   │   │   │   └── plugin-slow-query-regression ...
+#   │   │   ├── nightly/wire-v4/                  (3.1 nightly, overwritten)
+#   │   │   └── 4.0/
+#   │   │       ├── nightly/wire-v4/              (4.0 nightly, overwritten)
+#   │   │       └── releases/v4.0.3/              (one release since #2523, never rewritten)
+#   │   │           ├── plugin-connection-storm ...
+#   │   │           └── enterprise/ ...
+#   │   ├── linux-arm64/ ...
+#   │   └── darwin-arm64/ ...
 #   └── linux-amd64/
 #       ├── replication-manager-v3.2.1 -> ../plugins/linux-amd64/wire-v1/
 #       └── replication-manager-v4.0.3 -> ../plugins/linux-amd64/4.0/releases/v4.0.3

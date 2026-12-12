@@ -775,9 +775,9 @@ refreshed with the schema monitor):
 
 Consumers: `plugin-schema-duplicate-index` (SCH0003) and
 `plugin-schema-auto-increment-exhaustion` (SCH0004), see the table above. The
-distribution repository gains a `wire-v4/` directory: the back office resolves
-plugins by the repman wire version, so servers on wire v3 keep receiving v3
-plugins and get these two only once they run a v4 repman.
+distribution repository gains a `wire-v4/` directory (the layout of that time; since
+#2523 each release has its own set, see BUILD_PLUGIN_PUBLISHING.md): servers on wire v3
+keep receiving v3 plugins and get these two only once they run a v4 repman.
 
 ---
 
@@ -789,18 +789,24 @@ Official plugins are signed and distributed via the signer repository:
 https://github.com/signal18/replication-manager-plugin-signer
 ```
 
-The repository layout maps wire protocol versions to platform directories:
+The layout (full description and history in
+[BUILD_PLUGIN_PUBLISHING.md](../BUILD_PLUGIN_PUBLISHING.md), "One set per release"): one set per
+release, `plugins/<os-arch>/[<line>/]releases/<version>/` (enterprise plugins in `enterprise/`),
+pointed at by `<os-arch>/replication-manager-<version>`, which the back office resolves; the
+nightly set per line and wire version, `plugins/<os-arch>/[<line>/]nightly/wire-v<N>/`; the
+release sets published before #2523 in `plugins/<os-arch>/[<line>/]wire-v<N>/`.
 
 ```
 replication-manager-plugin-signer/
 ├── plugin-signing.key          (private — CI only)
 ├── plugin-signing.pub          (public key deployed to repman servers)
-└── plugins/
-    └── linux-amd64/
-        └── wire-v3/
-            ├── plugin-connection-storm
-            ├── plugin-connection-storm.sig
-            └── ...
+├── plugins/
+│   └── linux-amd64/
+│       └── 4.0/
+│           ├── releases/v4.0.3/          (plugin-connection-storm, ..., enterprise/)
+│           └── nightly/wire-v4/
+└── linux-amd64/
+    └── replication-manager-v4.0.3 -> ../plugins/linux-amd64/4.0/releases/v4.0.3
 ```
 
 The wire version is read directly from source:

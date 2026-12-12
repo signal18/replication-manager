@@ -85,14 +85,25 @@ its 30 plugins; the symlinks of 3.1.50 to 3.1.53 resolved to the same directory.
   (`readlink -f`) and copies the directory it points at, whatever its name; a nightly build by
   the line's `nightly` entry of the signer's `release-lines.json`.
 - Directories and symlinks published before #2523 are left as they are: the symlinks of the
-  older releases still point at their line's `wire-v<N>/`, which now holds the last set written
-  there (3.1.54 for 3.1, 4.0.2 for 4.0).
+  older releases still point at their line's `wire-v<N>/`, which holds the last set written
+  there (checked in the store: 3.1.54 for 3.1, 4.0.2 for 4.0). A rebuild of an old tag runs that
+  tag's own Makefile, so it cannot move them either; a rebuild of a tag cut after #2523 rewrites
+  that tag's own `releases/<version>/` with the same bytes (reproducible builds).
+- **Restoring an older release's set.** The store's history still holds the exact set each
+  release's package build published (the package build was the publisher): checked on 3.1.42,
+  3.1.43, 3.1.48 and 3.1.54, every binary of that commit verifies against the `.sig` of the
+  release's official deb. A maintainer can recreate `releases/<version>/` from that commit's
+  `wire-v<N>/` tree and repoint the release symlink, with git plumbing only (no rebuild). This
+  serves package installs only: the images of those releases were separate, non-reproducible
+  builds, no published binary matches their `.sig`, and a rebuild does not reproduce them
+  either (checked on 3.1.43): an image install gets its plugins by upgrading.
 - The store grows by one set per release and platform. Plugin builds are reproducible, so a
   plugin whose source and toolchain did not change between two releases has the same bytes and
   git stores it once.
 - `PLUGIN_SIGNER_PUBLISH_BRANCH` (default `main`) is the signer branch `plugin-push` fetches and
   pushes; a delivery test publishes to a test branch and runs the back office with
-  `SIGNER_BRANCH` set to it. The signing keys always come from `main` (`plugin-keys`).
+  `SIGNER_BRANCH` set to it (create the test branch from `main` first: `plugin-push` fetches it
+  before publishing). The signing keys always come from `main` (`plugin-keys`).
 
 ## Why the package build is the publisher
 

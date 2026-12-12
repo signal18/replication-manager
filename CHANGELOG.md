@@ -20,8 +20,8 @@ A plugin delivery release of the 4.0 line: no change of topology, monitoring or 
 - A release's package build is no longer cancelled by a nightly build queued at the same time.
 - An instance on an older release keeps receiving the plugins it can verify (#2523). The plugin store kept one
   set per release line, overwritten by each release, so an instance still on an earlier release received the
-  latest release's binaries and refused all of them. Each release now publishes its own set, which no later
-  release rewrites.
+  latest release's binaries and refused all of them. Each release from 4.0.3 on publishes its own set, which no
+  later release rewrites; the releases published before keep the shared set (see the upgrade note).
 
 ### Added
 - Enterprise plugins in the official builds, by subscription (#2519). Every official image and package ships
@@ -30,6 +30,9 @@ A plugin delivery release of the 4.0 line: no change of topology, monitoring or 
   public image or package that would hold an enterprise plugin binary, fails.
 
 ### Upgrade notes
+- The one plugin set per release starts with 4.0.3. An instance on an earlier release still receives the shared
+  set of its line, built by another release, and refuses it until it upgrades (or until the maintainers restore
+  that release's own set in the plugin store, possible for package installs only).
 - A plugin is verified only against the signatures its installed release ships: an instance receives the
   enterprise plugins once it runs 4.0.3 or later, the release that ships their signatures.
 
