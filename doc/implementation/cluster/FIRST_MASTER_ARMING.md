@@ -158,10 +158,13 @@ The key is always written now (`"lastMaster": ""` when there is none): its absen
 
 ### The decision, at the discovery of a start or a reload, before any other arming
 
-Taken once no server check of the first pass is still running (a check late on a later pass counts its
-server as not answering), never on the isolated minority (`IsFailedArbitrator`). "Answering" is a new flag
-of the server check (`answeredLastCheck`): the monitor's state cannot say it, a standalone server stays
-Suspect while no master is known.
+Taken once every server's check reached a verdict, read or failed, never on the isolated minority
+(`IsFailedArbitrator`). The server check now records its verdict (`lastCheck`: none yet, read, failed;
+`answeredLastCheck`): the monitor's state cannot say it, a standalone server stays Suspect while no master
+is known. The first check of a new monitor only opens its connection pool and reads nothing: at a start or
+a reload, the servers are read at the second pass (a first version decided on the first pass and lost the
+upgrade decision on dev3, "no server answers"). A check with no verdict after 10 passes (a check past its
+deadline) counts its server as not answering.
 
 | The saved master | Decision |
 |---|---|

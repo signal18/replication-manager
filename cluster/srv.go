@@ -51,7 +51,7 @@ import (
 type ServerMonitor struct {
 	// the binary log the flashback rejoin reset (positionAfterFlashback): WARN0364 until the server's next backup
 	monitorPhase         atomic.Int32 // the phase of the check in flight (serverPhase*), read by CheckLate
-	lastCheckAnswered    atomic.Bool  // the last check connected to the server and read it (answeredLastCheck)
+	lastCheck            atomic.Int32 // the outcome of the last check that reached a verdict (serverCheck*): answeredLastCheck
 	flashbackBinlogReset atomic.Pointer[flashbackBinlogReset]
 	// the last binlog drop the flashback rejoin refused, with the guard that failed: WARN0365 for a day
 	flashbackDropRefused atomic.Pointer[flashbackDropRefusal]
@@ -886,9 +886,14 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 	// by db-servers-connect-timeout) counts a failure, a late collection never does
 	server.monitorPhase.Store(serverPhaseConnect)
 	defer server.monitorPhase.Store(serverPhaseIdle)
-	// stored before the phase goes idle (defers run in reverse): a check that read the server sets it
-	answered := false
-	defer func() { server.lastCheckAnswered.Store(answered) }()
+	// the verdict of this check (serverCheck*), stored before the phase goes idle (defers run in
+	// reverse); none when the check only opened the pool or was skipped: the last verdict stays
+	verdict := serverCheckNone
+	defer func() {
+		if verdict != serverCheckNone {
+			server.lastCheck.Store(verdict)
+		}
+	}()
 
 	if cluster.vmaster != nil {
 		if cluster.vmaster.ServerID == server.ServerID {
@@ -946,6 +951,7 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 	//server.SetCredential(server.URL, server.User, server.Pass)
 	// Handle failure cases here
 	if err != nil {
+		verdict = serverCheckFailed
 		// Copy the last known server states or they will be cleared at next monitoring loop
 		if server.State != stateFailed {
 			cluster.StateMachine.CopyOldStateFromUnknowServer(server.URL)
@@ -1091,9 +1097,10 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 		server.Conn = conn
 		server.poolPort = connPort
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Server refresh failed but ping connect %s", err)
+		verdict = serverCheckFailed
 		return
 	}
-	answered = true
+	verdict = serverCheckRead
 
 	if !movedPool {
 		defer conn.Close()

@@ -32,6 +32,11 @@ import (
 // a restart. A contested saved master (ERR00146) stays open while its decision is owed.
 const savedMasterNoticeHold = 10 * time.Minute
 
+// savedMasterVerdictWaits is how many passes the decision waits for a server whose check has not
+// reached a verdict (a new monitor reads its server at the second pass; a check past its deadline
+// ends at the connect timeout); then that server counts as not answering.
+const savedMasterVerdictWaits = 10
+
 // savedMasterTrack is the master lastMaster saves for the replicated targets and the decision a
 // start or a reload owes it. Its lock is held for a few assignments only, never across a call: the
 // discovery writes it under the cluster lock, the config-sync gate reads it without it, a bootstrap
@@ -51,6 +56,8 @@ type savedMasterTrack struct {
 	legacy bool
 	// waitLogged: the saved master not answering was logged for this decision
 	waitLogged bool
+	// verdictWaits: the passes this decision waited for servers not read yet (savedMasterVerdictWaits)
+	verdictWaits int
 	// upgradeAtReload: the next reload decides as the first start after an upgrade (ForgetSavedMaster)
 	upgradeAtReload bool
 	// frozen: the record is not updated until the next reload (FreezeSavedMaster): a regression test
@@ -72,7 +79,7 @@ func (t *savedMasterTrack) get() (url string, pending, legacy bool) {
 func (t *savedMasterTrack) start(url string, replicated, legacy bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.url, t.replicated, t.pending, t.legacy, t.waitLogged = url, replicated, url != "", legacy, false
+	t.url, t.replicated, t.pending, t.legacy, t.waitLogged, t.verdictWaits = url, replicated, url != "", legacy, false, 0
 }
 
 // reload: a reload forgot the master; the record in memory, never older than the file, is owed its
@@ -84,7 +91,7 @@ func (t *savedMasterTrack) reload(replicated bool) {
 		t.url, t.legacy, t.upgradeAtReload = "", true, false
 	}
 	t.replicated = replicated
-	t.pending, t.waitLogged, t.frozen = t.url != "" && replicated, false, false
+	t.pending, t.waitLogged, t.frozen, t.verdictWaits = t.url != "" && replicated, false, false, 0
 	if !replicated {
 		t.legacy = false
 	}
@@ -127,6 +134,18 @@ func (t *savedMasterTrack) saved() (url string, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.url, t.replicated
+}
+
+// waitVerdicts counts one more pass waited for servers not read yet; false once
+// savedMasterVerdictWaits passes were waited (the decision goes on without them).
+func (t *savedMasterTrack) waitVerdicts() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.verdictWaits >= savedMasterVerdictWaits {
+		return false
+	}
+	t.verdictWaits++
+	return true
 }
 
 // logWait says whether the saved master not answering is to be logged: once per decision.
@@ -228,9 +247,10 @@ func (cluster *Cluster) GetSavedMaster() string {
 }
 
 // restoreSavedMaster settles, at the discovery of a start or a reload and before any other arming,
-// the master the saved state names. It decides once no check of the first pass is still running (a
-// check running past its deadline on a later pass counts its server as not answering), never on the
-// isolated minority (it has no authority to arm), and only for the targets keepsSavedMaster lists.
+// the master the saved state names. It decides once every server's check reached a verdict, read or
+// failed (the first check of a new monitor reads nothing; at most savedMasterVerdictWaits passes, then
+// a server without one counts as not answering), never on the isolated minority (it has no authority
+// to arm), and only for the targets keepsSavedMaster lists.
 // The saved master:
 //   - is no longer a server of the cluster, replicates from a server, or a replica answering does not
 //     replicate from it: dropped (WARN0389), the replicas decide;
@@ -257,8 +277,11 @@ func (cluster *Cluster) restoreSavedMaster() {
 	if cluster.GetMaster() != nil {
 		return // armed meanwhile: trackSavedMaster settles the decision at the end of the pass
 	}
-	if cluster.IsFailedArbitrator || (cluster.runOnceAfterTopology && cluster.serverCheckInFlight()) {
+	if cluster.IsFailedArbitrator {
 		return
+	}
+	if cluster.serverVerdictsPending() && cluster.savedMaster.waitVerdicts() {
+		return // a server not read yet: what it shows is not known, decided at a later pass
 	}
 	if legacy {
 		cluster.armLoneServerAfterUpgrade()
@@ -315,6 +338,16 @@ func (cluster *Cluster) restoreSavedMaster() {
 	cluster.LogModulePrintf(true, config.ConstLogModTopology, config.LvlInfo, "%s", desc)
 	cluster.savedMaster.notice.Store(&savedMasterNotice{key: "CINF0044", state: state.State{ErrType: config.LvlInfo, ErrDesc: desc, ErrFrom: "TOPO"},
 		until: time.Now().Add(savedMasterNoticeHold)})
+}
+
+// serverVerdictsPending: a server's check has no verdict yet (a new monitor), or one is running.
+func (cluster *Cluster) serverVerdictsPending() bool {
+	for _, sv := range cluster.Servers {
+		if sv != nil && sv.checkVerdictPending() {
+			return true
+		}
+	}
+	return false
 }
 
 // armSavedMaster arms s, the saved master, and settles the decision (trackSavedMaster keeps the record

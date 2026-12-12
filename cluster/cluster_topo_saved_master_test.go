@@ -35,7 +35,13 @@ func answering(s *ServerMonitor, v *version.Version, readOnly bool, gtidPos stri
 	} else {
 		s.CurrentGtid = gtid.NewList(gtidPos)
 	}
-	s.lastCheckAnswered.Store(true)
+	s.lastCheck.Store(serverCheckRead)
+	return s
+}
+
+// down marks s as not reached by this pass's check (its connect failed).
+func down(s *ServerMonitor) *ServerMonitor {
+	s.lastCheck.Store(serverCheckFailed)
 	return s
 }
 
@@ -59,7 +65,7 @@ func noticeKey(cl *Cluster) string {
 func TestRestoreSavedMasterReplicasDown(t *testing.T) {
 	stubLookups(t, nil)
 	a := answering(armingServer("a", "10.0.0.1", 1), mariadb118, false, "0-1-100")
-	b, c := armingServer("b", "10.0.0.2", 2), armingServer("c", "10.0.0.3", 3) // down: no check answered
+	b, c := down(armingServer("b", "10.0.0.2", 2)), down(armingServer("c", "10.0.0.3", 3)) // their check fails
 	cl := savedMasterCluster(config.TopoMasterSlave, a.URL, a, b, c)
 	cl.restoreSavedMaster()
 	if cl.master != a || a.State != stateMaster {
@@ -82,7 +88,7 @@ func TestRestoreSavedMasterProvenByReplicas(t *testing.T) {
 	stubLookups(t, nil)
 	a := answering(armingServer("a", "10.0.0.1", 1), mariadb118, false, "0-1-100")
 	b := answering(replicaFrom(armingServer("b", "10.0.0.2", 2), "a", "3306", 1, "Yes"), mariadb118, true, "0-1-100")
-	c := armingServer("c", "10.0.0.3", 3)
+	c := down(armingServer("c", "10.0.0.3", 3))
 	cl := savedMasterCluster(config.TopoMasterSlave, a.URL, a, b, c)
 	cl.restoreSavedMaster()
 	if cl.master != a {
@@ -140,7 +146,7 @@ func TestRestoreSavedMasterChanged(t *testing.T) {
 	}
 	t.Run("no longer a server of the cluster", func(t *testing.T) {
 		b := answering(armingServer("b", "10.0.0.2", 2), mariadb118, false, "")
-		c := armingServer("c", "10.0.0.3", 3)
+		c := down(armingServer("c", "10.0.0.3", 3))
 		cl := savedMasterCluster(config.TopoMasterSlave, "a:3306", b, c)
 		cl.restoreSavedMaster()
 		if cl.master != nil || noticeKey(cl) != "WARN0389" {
@@ -152,8 +158,8 @@ func TestRestoreSavedMasterChanged(t *testing.T) {
 // The saved master not answering: nothing armed, the decision still owed (taken once it answers).
 func TestRestoreSavedMasterNotAnswering(t *testing.T) {
 	stubLookups(t, nil)
-	a := armingServer("a", "10.0.0.1", 1)
-	b := armingServer("b", "10.0.0.2", 2)
+	a := down(armingServer("a", "10.0.0.1", 1))
+	b := down(armingServer("b", "10.0.0.2", 2))
 	cl := savedMasterCluster(config.TopoMasterSlave, a.URL, a, b)
 	cl.restoreSavedMaster()
 	if cl.master != nil {
@@ -266,16 +272,15 @@ func TestRestoreSavedMasterGates(t *testing.T) {
 	stubLookups(t, nil)
 	newCluster := func(target string) (*Cluster, *ServerMonitor) {
 		a := answering(armingServer("a", "10.0.0.1", 1), mariadb118, false, "0-1-100")
-		cl := newArmingTestCluster(target, a, armingServer("b", "10.0.0.2", 2))
+		cl := newArmingTestCluster(target, a, down(armingServer("b", "10.0.0.2", 2)))
 		cl.savedMaster.start(a.URL, true, false) // as if saved under another target
 		return cl, a
 	}
 	cl, a := newCluster(config.TopoMasterSlave)
-	cl.runOnceAfterTopology = true
 	cl.Servers[1].monitorPhase.Store(serverPhaseConnect)
 	cl.restoreSavedMaster()
 	if cl.master != nil {
-		t.Fatal("decided while a check of the first pass runs")
+		t.Fatal("decided while a check runs")
 	}
 	cl.Servers[1].monitorPhase.Store(serverPhaseIdle)
 	cl.restoreSavedMaster()
@@ -320,7 +325,7 @@ func TestArmLoneServerAfterUpgrade(t *testing.T) {
 		return cl
 	}
 	a := answering(armingServer("a", "10.0.0.1", 1), mariadb118, true, "0-1-100")
-	cl := upgrade(a, armingServer("b", "10.0.0.2", 2), armingServer("c", "10.0.0.3", 3))
+	cl := upgrade(a, down(armingServer("b", "10.0.0.2", 2)), down(armingServer("c", "10.0.0.3", 3)))
 	cl.restoreSavedMaster()
 	if cl.master != a || noticeKey(cl) != "CINF0045" {
 		t.Fatalf("master %v notice %q, want a and CINF0045", cl.master, noticeKey(cl))
@@ -349,13 +354,48 @@ func TestArmLoneServerAfterUpgrade(t *testing.T) {
 		t.Fatal("the upgrade decision armed a master a replica can prove: the replicas decide")
 	}
 
-	// owed until a pass can decide
-	late := upgrade(answering(armingServer("a", "10.0.0.1", 1), mariadb118, false, ""), armingServer("b", "10.0.0.2", 2))
-	late.runOnceAfterTopology = true
+	// owed until a pass can decide: a server whose check runs
+	late := upgrade(answering(armingServer("a", "10.0.0.1", 1), mariadb118, false, ""), down(armingServer("b", "10.0.0.2", 2)))
 	late.Servers[1].monitorPhase.Store(serverPhaseConnect)
 	late.restoreSavedMaster()
 	if _, _, legacy := late.savedMaster.get(); late.master != nil || !legacy {
 		t.Fatalf("decided while a check runs (master %v), or the decision is no longer owed", late.master)
+	}
+}
+
+// The first pass after a start reads no server (a new monitor's first check only opens its pool): the
+// decision, the upgrade one above all, waits for the checks' verdicts (dev3 2026-12-12: the upgrade
+// decision taken on that pass found no server answering and was lost). It waits savedMasterVerdictWaits
+// passes at most, then a server without a verdict counts as not answering.
+func TestSavedMasterWaitsForVerdicts(t *testing.T) {
+	stubLookups(t, nil)
+	a, b, c := armingServer("a", "10.0.0.1", 1), armingServer("b", "10.0.0.2", 2), armingServer("c", "10.0.0.3", 3)
+	cl := newArmingTestCluster(config.TopoMasterSlave, a, b, c)
+	cl.savedMaster.start("", true, true)
+	cl.restoreSavedMaster() // first pass: no verdict yet
+	if _, _, legacy := cl.savedMaster.get(); cl.master != nil || !legacy {
+		t.Fatalf("decided on the first pass (master %v, upgrade decision owed %t)", cl.master, legacy)
+	}
+	answering(a, mariadb118, false, "0-1-100") // second pass: a read, b and c fail
+	down(b)
+	down(c)
+	cl.restoreSavedMaster()
+	if cl.master != a || noticeKey(cl) != "CINF0045" {
+		t.Fatalf("master %v notice %q at the second pass, want a and CINF0045", cl.master, noticeKey(cl))
+	}
+
+	// a check that never ends: the decision goes on after savedMasterVerdictWaits passes
+	s, h := answering(armingServer("s", "10.0.0.4", 4), mariadb118, false, "0-4-10"), armingServer("h", "10.0.0.5", 5)
+	hung := savedMasterCluster(config.TopoMasterSlave, s.URL, s, h)
+	for i := 0; i < savedMasterVerdictWaits; i++ {
+		hung.restoreSavedMaster()
+		if hung.master != nil {
+			t.Fatalf("decided after %d passes, before savedMasterVerdictWaits", i+1)
+		}
+	}
+	hung.restoreSavedMaster()
+	if hung.master != s {
+		t.Fatalf("master %v after the wait, want s re-declared (h counted as not answering)", hung.master)
 	}
 }
 
@@ -532,18 +572,24 @@ func TestSavedMasterReload(t *testing.T) {
 	}
 }
 
-// A check that read the server sets the flag; a check running keeps it from counting.
+// The verdict of the last check: read answers, none and a running check are pending, failed does not
+// answer.
 func TestAnsweredLastCheck(t *testing.T) {
 	s := armingServer("a", "", 1)
-	if s.answeredLastCheck() {
-		t.Fatal("a server never checked answered")
+	if s.answeredLastCheck() || !s.checkVerdictPending() {
+		t.Fatal("a server never checked answered, or has a verdict")
 	}
-	s.lastCheckAnswered.Store(true)
-	if !s.answeredLastCheck() {
+	s.lastCheck.Store(serverCheckRead)
+	if !s.answeredLastCheck() || s.checkVerdictPending() {
 		t.Fatal("a server read by its check did not answer")
 	}
 	s.monitorPhase.Store(serverPhaseCollect)
-	if s.answeredLastCheck() {
-		t.Fatal("a check running past its deadline counts as answered")
+	if s.answeredLastCheck() || !s.checkVerdictPending() {
+		t.Fatal("a check running past its deadline counts as answered, or as a verdict")
+	}
+	s.monitorPhase.Store(serverPhaseIdle)
+	s.lastCheck.Store(serverCheckFailed)
+	if s.answeredLastCheck() || s.checkVerdictPending() {
+		t.Fatal("a failed check answered, or is pending")
 	}
 }
