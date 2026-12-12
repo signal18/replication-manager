@@ -519,8 +519,9 @@ compatible, whatever release built it.
   wire version, and the back office delivers the set of the client's wire.
 - **What a client paid for is kept for life:** the back office never removes a delivered plugin or
   licence. The plan the CRM accepts decides what is added next (new plugins, updates).
-- **An ended licence cuts nothing:** a warning 30 days before, a renewal period, then a "renew" state;
-  monitoring, failover and arbitration keep running.
+- **A licence does not cut on its end date:** a warning 30 days before, then a renewal period with full
+  function; only after that period do the paid features stop (paid plugins not used, arbitration off).
+  Monitoring and failover always keep running; nothing is deleted.
 - Reference: the registration workflow in the CRM library (`registration-workflow`).
 
 ## Debugging discipline — investigate FULLY before you unblock
