@@ -524,6 +524,10 @@ compatible, whatever release built it.
   updates to that instance.** Everything already delivered keeps working at the client (plugins,
   arbitration, monitoring, failover); repman shows a warning 30 days before and a "renew" state after.
   A test licence (never paid) is the other case: once ended, its paid plugins are not used.
+- **Arbitration once unlocked on an instance stays unlocked, for life:** no licence end, plan answer,
+  re-registration or restart may turn it off. A client's production must never depend on a date. Every
+  release is gated by a real active/passive test: unlocked, then plan free and licence ended, then a
+  restart, and the failover is still arbitrated.
 - Reference: the registration workflow in the CRM library (`registration-workflow`).
 
 ## Debugging discipline — investigate FULLY before you unblock
