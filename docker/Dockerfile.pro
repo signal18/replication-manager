@@ -60,8 +60,11 @@ RUN apt-get update && apt-get -y install mydumper ca-certificates restic mariadb
 COPY --from=sysbench /sysbench/usr/ /usr/
 COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY --from=builder /go/src/github.com/signal18/replication-manager/etc/local/config.toml.docker /usr/share/replication-manager/config.toml.default
-# A public image: the .sig of the enterprise plugins, never their binaries (#2519)
-RUN sh /usr/share/replication-manager/scripts/check_no_enterprise_binaries.sh /usr/share/replication-manager/plugins/enterprise-plugins.list /
+# A public image: the .sig of the enterprise plugins, never their binaries (#2519); built with
+# them (PLUGIN_ENTERPRISE=ON), their list must be there
+ARG PLUGIN_ENTERPRISE="OFF"
+RUN req=; [ "$PLUGIN_ENTERPRISE" = "ON" ] && req=--require; \
+    sh /usr/share/replication-manager/scripts/check_no_enterprise_binaries.sh $req /usr/share/replication-manager/plugins/enterprise-plugins.list /
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["replication-manager", "monitor", "--http-server"]

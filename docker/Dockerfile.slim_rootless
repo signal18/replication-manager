@@ -45,8 +45,11 @@ COPY --from=builder /go/src/github.com/signal18/replication-manager/build/binari
 RUN curl -LsS https://r.mariadb.com/downloads/mariadb_repo_setup | bash -s -- --mariadb-server-version="mariadb-$MARIADB_VERSION" --skip-maxscale
 COPY docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY --from=builder /go/src/github.com/signal18/replication-manager/etc/local/config.toml.docker /usr/share/replication-manager/config.toml.default
-# A public image: the .sig of the enterprise plugins, never their binaries (#2519)
-RUN sh /usr/share/replication-manager/scripts/check_no_enterprise_binaries.sh /usr/share/replication-manager/plugins/enterprise-plugins.list /
+# A public image: the .sig of the enterprise plugins, never their binaries (#2519); built with
+# them (PLUGIN_ENTERPRISE=ON), their list must be there
+ARG PLUGIN_ENTERPRISE="OFF"
+RUN req=; [ "$PLUGIN_ENTERPRISE" = "ON" ] && req=--require; \
+    sh /usr/share/replication-manager/scripts/check_no_enterprise_binaries.sh $req /usr/share/replication-manager/plugins/enterprise-plugins.list /
 RUN groupadd -g 10001 repman \
   && useradd -r -u 10001 -g repman -d /var/lib/replication-manager -s /usr/sbin/nologin repman \
   && chown -R repman:repman /etc/replication-manager /etc/replication-manager/cluster.d /var/lib/replication-manager \

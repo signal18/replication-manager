@@ -54,18 +54,24 @@ done
 # Their content is share/ and build/binaries (nfpm/*.yaml); the built packages are listed too.
 echo "# Checking the packages hold no enterprise plugin binary"
 list=share/plugins/enterprise-plugins.list
-sh share/scripts/check_no_enterprise_binaries.sh "$list" share
-sh share/scripts/check_no_enterprise_binaries.sh "$list" build/binaries
+req=""
+[ "${PLUGIN_ENTERPRISE:-OFF}" = "ON" ] && req=--require
+sh share/scripts/check_no_enterprise_binaries.sh $req "$list" share
+sh share/scripts/check_no_enterprise_binaries.sh $req "$list" build/binaries
 for pkg in build/release/*.deb; do
   [ -f "$pkg" ] || continue
   if command -v dpkg-deb >/dev/null 2>&1; then
-    dpkg-deb -c "$pkg" | sh share/scripts/check_no_enterprise_binaries.sh "$list" -
+    dpkg-deb -c "$pkg" | sh share/scripts/check_no_enterprise_binaries.sh $req "$list" -
+  else
+    echo "WARNING: no dpkg-deb on this host: $pkg not listed (its content, share/ and build/binaries, was checked)"
   fi
 done
 for pkg in build/release/*.rpm; do
   [ -f "$pkg" ] || continue
   if command -v rpm >/dev/null 2>&1; then
-    rpm -qpl "$pkg" 2>/dev/null | sh share/scripts/check_no_enterprise_binaries.sh "$list" -
+    rpm -qpl "$pkg" 2>/dev/null | sh share/scripts/check_no_enterprise_binaries.sh $req "$list" -
+  else
+    echo "WARNING: no rpm on this host: $pkg not listed (its content, share/ and build/binaries, was checked)"
   fi
 done
 

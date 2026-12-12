@@ -416,6 +416,7 @@ ifeq ($(PLUGIN_ENTERPRISE),ON)
 plugins-enterprise: plugin-keys
 endif
 plugins-enterprise:
+	@rm -f "$(PLUGIN_ENTERPRISE_LIST)"
 	@if [ "$(PLUGIN_ENTERPRISE)" != "ON" ]; then \
 		echo "PLUGIN_ENTERPRISE not ON -- enterprise plugins (signer repo source) skipped, public plugins only"; \
 	elif [ -z "$(PLUGIN_SIGNER_USER)" ] || [ -z "$(PLUGIN_SIGNER_TOKEN)" ]; then \

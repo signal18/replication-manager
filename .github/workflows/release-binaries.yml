@@ -166,7 +166,8 @@ jobs:
               echo "ERROR: $a must hold its one replication-manager binary and plugin signatures only, holds: $entries" >&2
               exit 1
             fi
-            printf '%s\n' "$entries" | sh ../../share/scripts/check_no_enterprise_binaries.sh ../../share/plugins/enterprise-plugins.list -
+            req=; [ "${{ matrix.os }}" = "linux" ] && req=--require
+            printf '%s\n' "$entries" | sh ../../share/scripts/check_no_enterprise_binaries.sh $req ../../share/plugins/enterprise-plugins.list -
           done
 
       - name: Upload binaries to release

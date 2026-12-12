@@ -6,6 +6,9 @@
 # repository only and reach an instance through the back office, by subscription.
 #
 # Usage:
+#   check_no_enterprise_binaries.sh [--require] <list> <dir|->
+#   --require: the list must exist and be non-empty (an official build, PLUGIN_ENTERPRISE=ON): a
+#              build that failed to write it would otherwise turn the check off silently.
 #   check_no_enterprise_binaries.sh <list> <dir>   scan the files under <dir> (an image root, a
 #                                                  package's source tree)
 #   check_no_enterprise_binaries.sh <list> -       read file paths on stdin, one per line: a plain
@@ -21,13 +24,22 @@
 # (replplugin-*, repl-mariadb-*-cdc, snapshotplugin-*, plugin-snapshot), no system file has one.
 # Exit 0: clean; 1: an enterprise binary found (each one printed); 2: usage error.
 
+require=0
+if [ "$1" = "--require" ]; then
+	require=1
+	shift
+fi
 list=$1
 target=$2
 if [ -z "$list" ] || [ -z "$target" ]; then
-	echo "usage: $0 <enterprise-plugins.list> <dir|->" >&2
+	echo "usage: $0 [--require] <enterprise-plugins.list> <dir|->" >&2
 	exit 2
 fi
 if [ ! -s "$list" ]; then
+	if [ "$require" = 1 ]; then
+		echo "ERROR: no enterprise plugin list ($list) in a build with the enterprise plugins" >&2
+		exit 1
+	fi
 	echo "check_no_enterprise_binaries: no enterprise plugin list ($list): nothing to check"
 	exit 0
 fi
