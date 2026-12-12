@@ -502,9 +502,9 @@ plugins-enterprise:
 #
 # Enterprise plugins go to their own directory, enterprise/ under the same dir: the BO copies
 # the dir to every instance and its enterprise/ only to the instances whose plan includes the
-# enterprise plugins; on the instance both land in the same plugins/ dir. Enterprise = built from
-# the signer repo's source/<name>/ (plugins-enterprise), or a <name>.manifest.json with
-# "tier": "enterprise".
+# enterprise plugins; on the instance both land in the same plugins/ dir. Enterprise = named in this
+# build's share/plugins/enterprise-plugins.list (plugins-enterprise, a signer branch's source
+# included), in the clone's source/, or a <name>.manifest.json with "tier": "enterprise".
 #
 # Concurrent publishers (a release of each line, the nightly) write different directories: the
 # push retries up to 5 times, each time on the latest main (reset, copy again, commit, push), so
@@ -517,26 +517,26 @@ plugin-push:
 	@if [ -n "$(PLUGIN_SIGNER_USER)" ] && [ -n "$(PLUGIN_SIGNER_TOKEN)" ] && [ -d "$(PLUGIN_SIGNER_CLONE)/.git" ]; then \
 		echo "Publishing plugins to signer repo [$(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)]"; \
 		AUTH_URL=$$(echo "$(PLUGIN_SIGNER_REPO)" | sed "s|https://|https://$(PLUGIN_SIGNER_USER):$(PLUGIN_SIGNER_TOKEN)@|"); \
-		is_enterprise() { [ -d "$(PLUGIN_ENTERPRISE_SRC_DIR)/$$1" ] || \
-			grep -Eq '"tier"[[:space:]]*:[[:space:]]*"enterprise"' "$(PLUGIN_BINDIR)/$$1.manifest.json" 2>/dev/null; }; \
+		is_enterprise() { grep -qx "$$1" "$(CURDIR)/$(PLUGIN_ENTERPRISE_LIST)" 2>/dev/null || [ -d "$(PLUGIN_ENTERPRISE_SRC_DIR)/$$1" ] || \
+			grep -Eq '"tier"[[:space:]]*:[[:space:]]*"enterprise"' "$(CURDIR)/$(PLUGIN_BINDIR)/$$1.manifest.json" 2>/dev/null; }; \
 		publish() { \
 			WIREDIR="$(PLUGIN_SIGNER_CLONE)/plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)"; \
 			rm -rf "$$WIREDIR"; mkdir -p "$$WIREDIR"; \
 			for name in $(PLUGIN_NAMES); do \
-				bin=$(PLUGIN_BINDIR)/$$name; \
+				bin=$(CURDIR)/$(PLUGIN_BINDIR)/$$name; \
 				if [ -f $$bin ] && ! is_enterprise $$name; then \
 					cp $$bin "$$WIREDIR/$$name"; \
 					echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/"; \
 				fi; \
 			done; \
-			for bin in $(PLUGIN_BINDIR)/*; do \
+			for bin in $(CURDIR)/$(PLUGIN_BINDIR)/*; do \
 				name=$$(basename $$bin); \
 				case "$$name" in *.*|plugin-licence) continue;; esac; \
 				[ -f "$$bin" ] && is_enterprise $$name || continue; \
 				mkdir -p "$$WIREDIR/enterprise"; \
 				cp $$bin "$$WIREDIR/enterprise/$$name"; \
-				[ -f "$(PLUGIN_SIG_DIR)/$$name.sig" ] && cp "$(PLUGIN_SIG_DIR)/$$name.sig" "$$WIREDIR/enterprise/"; \
-				[ -f "$(PLUGIN_BINDIR)/$$name.manifest.json" ] && cp "$(PLUGIN_BINDIR)/$$name.manifest.json" "$$WIREDIR/enterprise/"; \
+				[ -f "$(CURDIR)/$(PLUGIN_SIG_DIR)/$$name.sig" ] && cp "$(CURDIR)/$(PLUGIN_SIG_DIR)/$$name.sig" "$$WIREDIR/enterprise/"; \
+				[ -f "$(CURDIR)/$(PLUGIN_BINDIR)/$$name.manifest.json" ] && cp "$(CURDIR)/$(PLUGIN_BINDIR)/$$name.manifest.json" "$$WIREDIR/enterprise/"; \
 				echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/enterprise/"; \
 			done; \
 			if [ -n "$(PLUGIN_SYMLINK_VERSION)" ]; then \
@@ -550,13 +550,13 @@ plugin-push:
 		git config user.name  "replication-manager CI" || exit 1; \
 		pushed=""; \
 		for attempt in 1 2 3 4 5; do \
-			git fetch --quiet "$$AUTH_URL" main && git reset --quiet --hard FETCH_HEAD || { sleep 5; continue; }; \
+			git fetch --quiet "$$AUTH_URL" main && git reset --quiet --hard FETCH_HEAD || { echo "plugin-push: attempt $$attempt: cannot fetch the signer main"; sleep 5; continue; }; \
 			publish; \
 			git add -A; \
 			if git diff --cached --quiet; then echo "Signer repo already holds this set"; pushed=1; break; fi; \
 			git commit --quiet -m "plugins($(PLUGIN_CHANNEL)) [$(PLUGIN_PLATFORM)] → $(PLUGIN_PUBLISH_SUBDIR) [$(FULLVERSION)]" && \
-			git -c http.postBuffer=104857600 push --quiet "$$AUTH_URL" HEAD:main && { pushed=1; break; }; \
-			echo "plugin-push: attempt $$attempt refused (main moved), retrying on the latest main"; sleep $$((attempt * 5)); \
+			if perr=$$(git -c http.postBuffer=104857600 push --quiet "$$AUTH_URL" HEAD:main 2>&1); then pushed=1; break; fi; \
+			echo "plugin-push: attempt $$attempt refused: $$(printf '%s' "$$perr" | sed -E 's#://[^@/ ]+@#://***@#g' | tail -2), retrying on the latest main"; sleep $$((attempt * 5)); \
 		done; \
 		[ -n "$$pushed" ] || { echo "ERROR: plugin-push failed after 5 attempts"; exit 1; }; \
 		echo "Pushed $(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR) to signer repo"; \
