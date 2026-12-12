@@ -16,6 +16,31 @@ package/repo publication, tag naming rules) see
 > Every other build (docker images, nightly, dev, osc, slim, …) leaves `PLUGIN_PUSH` unset and
 > therefore **skips** publishing.
 
+## The signature rule and one set per release (#2519, #2523, 3.1.55)
+
+> **A plugin is verified only against the `.sig` its installed release ships**
+> (`<ShareDir>/plugins/<name>.sig`, with `plugin-signing.pub`). The back office delivers binaries
+> only. So each release must receive the exact bytes its own build signed.
+
+- **Reproducible plugin builds.** The package and the release images are separate builds of the
+  same tag, and the set the back office delivers comes from the package build. Every plugin is
+  built with `-trimpath -buildvcs=false` (`PLUGIN_BUILD_FLAGS`), an empty Go build ID
+  (`-ldflags -buildid=`) and the exact toolchain of `go.mod`'s `go` line
+  (`GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN)`), so every build of the tag gives the same bytes. The
+  rootless images build with the official signer key, as the root ones.
+- **One set per release.** A release publishes into `plugins/<os-arch>/releases/<version>/` and
+  `<os-arch>/replication-manager-<version>` points at it; no later release rewrites it. Before,
+  every release overwrote `wire-v<N>/` and every older release's symlink pointed at it, so an
+  instance on an older release received the latest build and refused all of it (WARN0206).
+  Those directories and symlinks are left as they are. A release set is published by its tag's
+  build only (`FULLVERSION` = `VERSION`), and a failed publish fails the build.
+- The nightly channel is unchanged. The 3.1 line has no external enterprise plugins (they are
+  built into the binary): its sets hold the public log plugins only.
+- `PLUGIN_SIGNER_PUBLISH_BRANCH` (default `main`) is the store branch `plugin-push` publishes to;
+  a delivery test uses a test branch created from `main` first.
+- The package build is grouped per tag: a group shared with the nightly cancelled a queued tag
+  build (v3.1.54).
+
 ## Why the package build is the publisher
 
 Plugins are platform-specific — one set per OS/arch, grouped by the plugin **wire protocol

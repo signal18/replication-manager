@@ -5,6 +5,24 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.55] - Unreleased
+
+A plugin delivery release of the 3.1 line: no change of topology, monitoring or failover behaviour.
+
+### Fixed
+- An instance keeps receiving the plugins it can verify (#2523). The plugin store kept one set per release
+  line, overwritten by each release, so an instance on an earlier release received the latest release's
+  binaries and refused all of them (WARN0206). Each release from 3.1.55 on publishes its own set, which no
+  later release rewrites.
+- Plugin builds are reproducible (#2519), so the package and every image of a release ship the signatures of
+  the exact plugins delivered for it; the rootless images use the official signing key.
+- A release's package build is no longer cancelled by a nightly build queued at the same time.
+
+### Upgrade notes
+- The one plugin set per release starts with 3.1.55. An instance on an earlier release still receives the
+  shared set of its line and refuses it until it upgrades, or until the maintainers restore that release's own
+  set in the plugin store (package installs only: the images of earlier releases match no published set).
+
 ## [3.1.54] - 2026-12-12
 
 A security and fix release of the 3.1 line.

@@ -11,12 +11,12 @@ on:
         required: false
         default: ''
 
-# Match Jenkins concurrentBuild: false — queue builds, don't cancel
+# Match Jenkins concurrentBuild: false — queue builds, don't cancel. One group per tag: GitHub
+# keeps one pending run per group, so a group shared with the nightly cancelled a queued tag
+# build (v3.1.54). The signer push needs no group: concurrent publishers write different
+# directories and plugin-push retries on the latest branch (#2519, #2523).
 concurrency:
-  # Shared with docker-build-push.yml build-nightly: the release publisher and the
-  # nightly publisher must never push to the plugin-signer repo concurrently.
-  # (Also still serializes release-vs-release re-dispatch, as before.)
-  group: plugin-signer-publish
+  group: build-packages-${{ github.event.inputs.tag || github.ref }}
   cancel-in-progress: false
 
 jobs:
