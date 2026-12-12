@@ -173,12 +173,8 @@ PLUGIN_PLATFORM     := $(OS)-$(ARCH)
 PLUGIN_SIGNER_CLONE := $(PLUGIN_KEY_DIR)/signer-repo
 
 # ---- Publishing channel -----------------------------------------------------
-# release (default): binaries → plugins/<platform>/<line>/releases/<VERSION>/, ONE set per release
-#                    (#2519), and the version symlink <platform>/replication-manager-<VERSION>
-#                    pointing to it. Cut on tagged release builds only (FULLVERSION = VERSION), so
-#                    a release's set is never overwritten by another release of its line: each
-#                    set matches the .sig its own release ships. The sets of releases published
-#                    before (their symlinks to <line>/wire-v<N>/) are left as they are.
+# release (default): binaries → plugins/<platform>/<line>/wire-v<N>/, version symlink
+#                    keyed by the base tag (VERSION). Cut on tagged release builds.
 # nightly          : binaries → plugins/<platform>/<line>/nightly/wire-v<N>/, OVERWRITTEN
 #                    every develop build — one "latest" set per wire version. No
 #                    per-commit dirs and no version symlink. The back office delivers
@@ -201,7 +197,7 @@ ifeq ($(PLUGIN_CHANNEL),nightly)
   PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)nightly/wire-v$(WIRE_VERSION)
   PLUGIN_SYMLINK_VERSION :=
 else
-  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)releases/$(VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)wire-v$(WIRE_VERSION)
   PLUGIN_SYMLINK_VERSION := $(VERSION)
 endif
 
@@ -492,11 +488,11 @@ plugins-enterprise:
 	fi
 
 # Push built plugins back to the signer repo under (channel-dependent):
-#   release: plugins/$(PLUGIN_PLATFORM)/<line>/releases/$(VERSION)/  + symlink replication-manager-$(VERSION)
+#   release: plugins/$(PLUGIN_PLATFORM)/<line>/wire-v$(WIRE_VERSION)/  + symlink replication-manager-$(VERSION)
 #   nightly: plugins/$(PLUGIN_PLATFORM)/<line>/nightly/wire-v$(WIRE_VERSION)/  (overwritten, no symlink)
 #   enterprise plugins: the same dir + enterprise/
-# Published: every plugin this build made (log, replication, archive plugins; enterprise ones in
-# enterprise/), never plugin-licence (one per seat, the licence builder's). The .sig are NOT
+# Published: the public log plugins, and every enterprise plugin of this build in enterprise/;
+# never plugin-licence (one per seat, the licence builder's). The .sig are NOT
 # delivered to instances: they ship with the package/image (ShareDir), the BO delivers binaries
 # only, and an instance verifies each binary against its release's .sig only. The images and the
 # package are separate builds of the same tag: the plugin builds are reproducible
@@ -518,9 +514,6 @@ plugins-enterprise:
 # Skipped silently for dev/source builds.
 plugin-push:
 	@if [ -n "$(PLUGIN_SIGNER_USER)" ] && [ -n "$(PLUGIN_SIGNER_TOKEN)" ] && [ -d "$(PLUGIN_SIGNER_CLONE)/.git" ]; then \
-		if [ "$(PLUGIN_CHANNEL)" != "nightly" ] && [ "$(FULLVERSION)" != "$(VERSION)" ]; then \
-			echo "ERROR: release channel on $(FULLVERSION), not a tag: a release set is published by its tag's build only"; exit 1; \
-		fi; \
 		echo "Publishing plugins to signer repo [$(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)]"; \
 		AUTH_URL=$$(echo "$(PLUGIN_SIGNER_REPO)" | sed "s|https://|https://$(PLUGIN_SIGNER_USER):$(PLUGIN_SIGNER_TOKEN)@|"); \
 		is_enterprise() { [ -d "$(PLUGIN_ENTERPRISE_SRC_DIR)/$$1" ] || \
@@ -528,21 +521,22 @@ plugin-push:
 		publish() { \
 			WIREDIR="$(PLUGIN_SIGNER_CLONE)/plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)"; \
 			rm -rf "$$WIREDIR"; mkdir -p "$$WIREDIR"; \
+			for name in $(PLUGIN_NAMES); do \
+				bin=$(PLUGIN_BINDIR)/$$name; \
+				if [ -f $$bin ] && ! is_enterprise $$name; then \
+					cp $$bin "$$WIREDIR/$$name"; \
+					echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/"; \
+				fi; \
+			done; \
 			for bin in $(PLUGIN_BINDIR)/*; do \
 				name=$$(basename $$bin); \
 				case "$$name" in *.*|plugin-licence) continue;; esac; \
-				[ -f "$$bin" ] || continue; \
-				if is_enterprise $$name; then \
-					mkdir -p "$$WIREDIR/enterprise"; \
-					cp $$bin "$$WIREDIR/enterprise/$$name"; \
-					[ -f "$(PLUGIN_SIG_DIR)/$$name.sig" ] && cp "$(PLUGIN_SIG_DIR)/$$name.sig" "$$WIREDIR/enterprise/"; \
-					[ -f "$(PLUGIN_BINDIR)/$$name.manifest.json" ] && cp "$(PLUGIN_BINDIR)/$$name.manifest.json" "$$WIREDIR/enterprise/"; \
-					echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/enterprise/"; \
-				else \
-					cp $$bin "$$WIREDIR/$$name"; \
-					[ -f "$(PLUGIN_BINDIR)/$$name.manifest.json" ] && cp "$(PLUGIN_BINDIR)/$$name.manifest.json" "$$WIREDIR/"; \
-					echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/"; \
-				fi; \
+				[ -f "$$bin" ] && is_enterprise $$name || continue; \
+				mkdir -p "$$WIREDIR/enterprise"; \
+				cp $$bin "$$WIREDIR/enterprise/$$name"; \
+				[ -f "$(PLUGIN_SIG_DIR)/$$name.sig" ] && cp "$(PLUGIN_SIG_DIR)/$$name.sig" "$$WIREDIR/enterprise/"; \
+				[ -f "$(PLUGIN_BINDIR)/$$name.manifest.json" ] && cp "$(PLUGIN_BINDIR)/$$name.manifest.json" "$$WIREDIR/enterprise/"; \
+				echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/enterprise/"; \
 			done; \
 			if [ -n "$(PLUGIN_SYMLINK_VERSION)" ]; then \
 				mkdir -p "$(PLUGIN_SIGNER_CLONE)/$(PLUGIN_PLATFORM)"; \

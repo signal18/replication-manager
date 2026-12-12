@@ -17,20 +17,7 @@ package/repo publication, tag naming rules) see
 > (release images, dev, osc, slim, …) leaves `PLUGIN_PUSH` unset and therefore **skips**
 > publishing.
 
-## Where a set is published (#2519)
-
-| Channel | Directory in the signer repo | Symlink |
-|---|---|---|
-| release (tag build only: `FULLVERSION` = `VERSION`, else the push fails) | `plugins/<platform>/<line>/releases/<VERSION>/`, enterprise ones in `enterprise/` | `<platform>/replication-manager-<VERSION>` → that directory |
-| nightly | `plugins/<platform>/<line>/nightly/wire-v<N>/` (overwritten by each nightly) | none; `release-lines.json` names it |
-
-**One set per release:** a release's set is never overwritten by the next release of its line, so
-it always matches the `.sig` its release ships. The sets of the releases published before #2519
-(their symlinks to `<line>/wire-v<N>/`) are left as they are. A set holds every plugin of the build
-(log, replication and archive plugins; the enterprise ones in `enterprise/`, with their `.sig` and
-manifest as the build's record), never `plugin-licence` (one per seat, the licence builder's). The
-back office needs no change: it follows the exact symlink (`readlink -f`), copies the files of the
-directory to every instance and `enterprise/` by plan, and skips every `.sig`.
+## Publishing and the queue (#2519)
 
 **No shared concurrency group.** The package build and the nightly image used to share the group
 `plugin-signer-publish`; GitHub keeps one pending run per group, so a queued nightly cancelled the
@@ -62,17 +49,14 @@ Two consequences for the builds:
   `share/` and the server binary), and the publishing build pushes the enterprise binaries of that
   same build to `enterprise/`. A publishing build without the switch, without signer credentials,
   or with an enterprise plugin that fails to build or sign, **fails** instead of printing a line.
-- **Never an enterprise binary in a public artifact.** The images, packages and release archives
-  are public; the enterprise binaries go to the private signer repository only. `make
+- **Never an enterprise binary in a public artifact.** The images and packages are public (the
+  release archives hold the replication-manager binaries only); the enterprise binaries go to the private signer repository only. `make
   plugins-enterprise` writes their names to `share/plugins/enterprise-plugins.list`, and
   `share/scripts/check_no_enterprise_binaries.sh` fails the build when a file of one of those names
   (or its `.manifest.json`) is in an image (last step of every Dockerfile that ships `share/`), in
-  the package content or the built `.deb`/`.rpm` (`package_linux.sh`); `release-binaries.yml` checks
-  each archive holds its one `replication-manager` binary and, for the server archive,
-  `share/plugins/` signatures only (the `.sig` of every plugin, the public key and the enterprise
-  list, so a tar install can place them in its ShareDir and verify). The official Dockerfiles,
-  `package_linux.sh` and the Linux release archives pass `--require`: built with the enterprise
-  plugins, a missing list fails the check instead of turning it off.
+  the package content or the built `.deb`/`.rpm` (`package_linux.sh`). The official Dockerfiles
+  and `package_linux.sh` pass `--require`: built with the enterprise plugins, a missing list fails
+  the check instead of turning it off.
 
 ## Why the package build is the publisher
 
