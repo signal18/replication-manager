@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.1.55] - Unreleased
 
+A plugin delivery and Cloud18 registration release of the 3.1 line. Topology, monitoring and failover are
+unchanged, except that the end of a licence no longer turns arbitration off (below).
+
+### Fixed
+- Arbitration once unlocked on an instance stays unlocked on its release line (#2529). An instance that switched
+  arbitration on with a support or partner plan keeps it whatever happens next on the 3.1 line: the end of the
+  licence, the plan answered by the back office, a re-registration or an unregistration, a restart, an upgrade
+  within the line. The end of the licence (ERR00122) used to make the failover ignore the arbitrator and to pause
+  the standby's monitoring: neither happens any more. The unlock is recorded in the file `arbitration-unlocked`
+  of the working directory; an instance that never unlocked arbitration keeps the plan's rule.
+- On an active/passive pair the standby keeps its Cloud18 registration after a restart (#2528). The config is
+  saved by the active only, so the registration of the standby was never written: after a restart it was no
+  longer registered (GWARN014) and stopped renewing its git token, losing GitLab access when the token ended.
+  The registration, a token renewal and an unregistration are now saved at once on both instances.
+- Each instance of a pair renews only its own personal git token (#2528): the token is looked up by the
+  instance's own name, never by the URI both peers share.
+- Plugin builds are reproducible (#2519): no build path, VCS stamp or build id in a plugin, and go.mod's exact
+  toolchain. The rootless images build with the official signing key, like the other images.
+- A release's package build is no longer cancelled by a nightly build queued at the same time, and a plugin
+  set that fails to publish fails the build instead of shipping unpublished.
+
 ### Changed
 - A plugin carries its own signature (#2526). Every plugin binary is signed at build with the official key,
   and the signature, with the plugin's name and wire version, is embedded in the binary: it is the only proof
@@ -17,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   more. The licence file (`license.json` + `license.sig`) keeps its own signature.
 
 ### Upgrade notes
+- A standby restarted before 3.1.55 may have lost its registration: register it again once under the same URI
+  (a reconnect), it keeps it from then on.
+- Arbitration is recorded as unlocked at the first heartbeat of 3.1.55 when it is on with a support or partner
+  plan; the unlock holds for every later 3.1 release. Moving to 4.0 follows the 4.0 licence.
 - From 3.1.55 on, a plugin built before the embedded signature is still accepted when the `.sig` its release
   shipped verifies it; nothing else. Releases before 3.1.55 cannot read an embedded signature: they keep
   verifying against their own `.sig`.

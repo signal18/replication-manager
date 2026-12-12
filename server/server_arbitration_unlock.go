@@ -8,13 +8,17 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
-// arbitrationReleaseLine is the release line an unlock of arbitration is recorded for: the
-// build's line, else the one of its version.
+// sourceReleaseLine is the release line this source belongs to (release/3.1): the line of a build
+// whose version names none (a source build).
+const sourceReleaseLine = "3.1"
+
+// arbitrationReleaseLine is the release line an unlock of arbitration is recorded for: the one of
+// the build's version, else this source's.
 func arbitrationReleaseLine() string {
-	if ReleaseLine != "" {
-		return ReleaseLine
+	if line := config.ReleaseLineOf(Version); line != "" {
+		return line
 	}
-	return config.ReleaseLineOf(Version)
+	return sourceReleaseLine
 }
 
 // trackArbitrationUnlock (each heartbeat, both instances of a pair) reads once whether arbitration
