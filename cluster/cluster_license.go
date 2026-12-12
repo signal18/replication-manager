@@ -7,12 +7,9 @@ package cluster
 
 // Cloud18 enterprise licence expiry (#2309). The authority is the signed plugin-licence: its
 // expiry date is baked in at build and the ed25519 signature covers the binary, so it is
-// unforgeable. RunLogPlugins drives LicenseExpired from the plugin's ERR00122 finding. The flag
-// has two effects, both re-derived, never a shutdown or an on-disk cookie:
-//   - the PASSIVE (standby) monitor's tick is paused (cluster.Run) so two un-arbitrated repman
-//     never both act;
-//   - the ACTIVE monitor treats arbitration as off (isActiveArbitration) so it keeps failover
-//     without the lapsed external arbitrator — safe because the passive stood down.
+// unforgeable. RunLogPlugins drives LicenseExpired from the plugin's ERR00122 finding: a state
+// shown to the operator. It never turns arbitration off nor pauses the standby monitor: an
+// arbitration unlocked on the instance stays unlocked on its release line (T34, #2529).
 
 // SetLicenseExpired records the signed plugin-licence's verdict for this cluster.
 func (cluster *Cluster) SetLicenseExpired(expired bool) { cluster.LicenseExpired = expired }

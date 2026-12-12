@@ -124,6 +124,9 @@ func (repman *ReplicationManager) cloud18Register(domain, subdomain, zone, plan,
 	if err := repman.keepCloud18Account(conf, password); err != nil {
 		notes = append(notes, "the Cloud18 password was not kept ("+err.Error()+"): this instance cannot register again by itself")
 	}
+	// saved at once, before the login below (its retries take up to a minute and a half): a
+	// restart in between kept no password on a standby (#2528)
+	repman.saveCloud18Registration(conf)
 	// the Cloud18 login, with the password just given: the S3 SSO storages and the Cloud18 vault
 	// use it from now on. A realm out of reach is asked again a few times, and a login not made is
 	// said in the registration's result, not only in the log
@@ -259,7 +262,9 @@ func (repman *ReplicationManager) cloud18Declare(conf *config.Config, glToken, d
 		return repman.regState()
 	}
 	repman.cloud18PasswordRefused.Store(false)
-	repman.Save()
+	// saved at once on both instances of a pair: the standby never runs the config save gate, a
+	// registration only marked for save was lost at its next restart (#2528)
+	repman.saveCloud18Registration(conf)
 	if repman.ConfigManager != nil && conf == repman.Conf {
 		// the reset cloud18-unregister reaches GitLab now, not at the next periodic push
 		repman.ConfigManager.GitPush(conf, repman.ClusterList, false)
@@ -294,11 +299,11 @@ func (repman *ReplicationManager) rotateCloud18GitTokens(conf *config.Config, fo
 	}
 	if err != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlErr, "Cloud18 git tokens not renewed: %s", err)
-		repman.Save()
+		repman.saveCloud18Registration(conf)
 		return err
 	}
 	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlInfo, "Cloud18 git tokens renewed until %s", conf.Cloud18GitTokenExpires)
-	repman.saveRenewedToken(conf)
+	repman.saveCloud18Registration(conf)
 	return nil
 }
 
@@ -325,17 +330,21 @@ func (repman *ReplicationManager) rotateCloud18PersonalToken(conf *config.Config
 		keepGitAccessToken(conf, conf.GetDecryptedValue("git-acces-token"))
 		repman.shareCloud18Registration(conf)
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlInfo, "Cloud18 personal git token renewed by itself until %s", conf.Cloud18GitTokenExpires)
-		repman.saveRenewedToken(conf)
+		repman.saveCloud18Registration(conf)
 	}
 	return nil
 }
 
-// saveRenewedToken saves at once a token GitLab just renewed: the old one is already revoked, a
-// crash before the save would leave the instance with a dead token.
-func (repman *ReplicationManager) saveRenewedToken(conf *config.Config) {
+// saveCloud18Registration saves at once a registration or a token GitLab just renewed: the old
+// token is already revoked, a crash before the save would leave the instance with a dead token.
+// Synchronous on the running config, on the active and on the standby alike: the config save
+// gate runs on the active only, so a standby whose registration were only marked for save would
+// lose it at its next restart (#2528).
+// The save is also marked (repman.Save): on the active the gate saves again, a retry of a failed
+// or skipped (stopping) synchronous save.
+func (repman *ReplicationManager) saveCloud18Registration(conf *config.Config) {
 	if conf == repman.Conf && repman.ConfigManager != nil {
 		repman.ConfigManager.SaveConfig(repman, true)
-		return
 	}
 	repman.Save()
 }

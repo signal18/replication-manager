@@ -153,12 +153,17 @@ type ReplicationManager struct {
 	// logged again at the next pull (#2233). Only syncPluginsFromPull uses it,
 	// and the git manager runs one pull at a time.
 	pullPluginRefused map[string]string `json:"-"`
+	// pullPluginRefusedReason is why each of them was refused, shown as WARN0206 on every
+	// cluster (cluster.SetPluginRefusals) while the pull holds the refused binary.
+	pullPluginRefusedReason map[string]string `json:"-"`
 	// licensePullRefused is why the last license-pull was refused, kept as GWARN023 until
 	// the next license-pull, and licensePullChecksum the checksum of the last package loaded
 	// (#2309); licensePullMu guards both and runs one license-pull at a time.
 	licensePullMu       sync.Mutex `json:"-"`
 	licensePullRefused  string     `json:"-"`
 	licensePullChecksum string     `json:"-"`
+	// licence is what the instance last read of its licences (server/license.go, T34)
+	licence licenceRead
 	//Adding default flags from AddFlags
 	CommandLineFlag []string `json:"-"`
 	ConfigPathList  []string `json:"-"`
@@ -378,6 +383,11 @@ type Heartbeat struct {
 	// REPLICATION_MANAGER_URL: its peer offers it to init containers as the DR
 	// fallback (REPLICATION_MANAGER_URL_DR).
 	APIURL string `json:"apiUrl,omitempty"`
+	// ArbitrationUnlocked is the release line on which arbitration is unlocked on the answering
+	// instance (T34): a peer of the same pair (same arbitration secret) on that line records the
+	// unlock too, so a standby that lost its registration before it could record one (#2528) is
+	// never locked out of the pair's arbitration.
+	ArbitrationUnlocked string `json:"arbitrationUnlocked,omitempty"`
 }
 
 var confs = make(map[string]config.Config)
@@ -2282,13 +2292,11 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 	repman.PeerManager.SetInterval(repman.Conf.Cloud18HealthRefreshInterval)
 
 	if init_git {
-		if repman.Conf.Cloud18LicenseFile != "" {
-			// Air-gapped / PCI: no internet to reach the CRM. Source the plan from
-			// the signed offline license instead (verified against the embedded
-			// plugin-signing public key, identity-bound to this instance). Soft:
-			// on any failure the plan stays at its default (free) with a WARN.
-			repman.loadOfflineLicensePlan()
-		} else {
+		// The licences the instance holds (the -pull's licence file, or cloud18-license-file, and
+		// the licence plugin): they decide whether a commercial plugin starts (T34). With
+		// cloud18-license-file (air-gapped / PCI) the licence is also the courier of the plan.
+		repman.readInstanceLicence()
+		if repman.Conf.Cloud18LicenseFile == "" {
 			// Sync the CRM's current plan for this URI so a node booting with cloud18
 			// already set (e.g. a copied config, or a second node registering against
 			// an already-subscribed URI) doesn't stay stuck on a stale local plan.
@@ -3299,6 +3307,11 @@ func (repman *ReplicationManager) Run() error {
 		// Liveness signal for the GUI: a frozen loop cannot report itself
 		// through states, so the dashboard watches this tick advance instead.
 		repman.LoopTick = counter
+		// before the heartbeat, whether arbitration is on or not: an unlock read at start, recorded
+		// once arbitration is on with an eligible plan (T34, #2529)
+		if cfgGroup != "arbitrator" {
+			repman.trackArbitrationUnlock()
+		}
 		if repman.Conf.Arbitration {
 			repman.Heartbeat()
 		}
@@ -3460,6 +3473,7 @@ func (repman *ReplicationManager) Run() error {
 		repman.ProduceClusterAggregateStates()
 		repman.ProduceContractedCapacityState()
 		repman.ProduceLicensePullState()
+		repman.ProduceLicenceState()
 		if counter%60 == 0 {
 			repman.ProduceCloud18ConnectivityStates()
 		} else {
@@ -4067,6 +4081,7 @@ func (repman *ReplicationManager) HeartbeatPeerSplitBrain(peer string, bcksplitb
 		return true
 	}
 	delete(repman.peerHeartbeatFailures, peer)
+	repman.takePeerArbitrationUnlock(peer, h)
 	if h.UID == repman.Conf.ArbitrationSasUniqueId {
 		repman.peerHeartbeatSameUID = true
 	}

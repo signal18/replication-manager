@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // A cluster's archives (#2077, doc/implementation/cluster/BACKUP_ARCHIVE_PLUGINS.md):
@@ -92,26 +93,19 @@ const (
 	ConstArchiveSettingGroupAdvanced = "advanced"
 )
 
-// ConstArchiveTierEnterprise: the plugin needs an enterprise plan (IsEnterprisePlan).
+// ConstArchiveTierEnterprise: a commercial plugin, started only with a licence of the instance
+// (CommercialPluginsLicensed, T34).
 const ConstArchiveTierEnterprise = "enterprise"
 
-// ErrArchiveEnterprisePlan: an enterprise plugin on a plan that does not grant it.
-var ErrArchiveEnterprisePlan = errors.New("an enterprise archive plugin: it needs a partner, support or developer plan")
-
-// EnterprisePluginsPlan: the plans that may run the enterprise plugins: the enterprise plans,
-// and for now the developer plan, so the plugins can be tested on the development instances
-// (arbitration keeps IsEnterprisePlan).
-func (conf *Config) EnterprisePluginsPlan() bool {
-	if conf.IsEnterprisePlan() {
-		return true
-	}
-	return conf.Cloud18GitUser != "" && strings.EqualFold(strings.TrimSpace(conf.Cloud18SubscriptionPlan), "developer")
-}
+// ErrArchiveEnterprisePlan: a commercial plugin the instance's licence does not let start.
+var ErrArchiveEnterprisePlan = errors.New("a commercial plugin: it starts only with a Cloud18 licence of this instance (paid, or a test licence still running)")
 
 // ArchivePluginAllowed is nil when this config may add or attach an archive of the plugin.
 func (conf *Config) ArchivePluginAllowed(plugin string) error {
-	if m, ok := ArchivePlugin(plugin); ok && m.Tier == ConstArchiveTierEnterprise && !conf.EnterprisePluginsPlan() {
-		return fmt.Errorf("plugin %s is %w", plugin, ErrArchiveEnterprisePlan)
+	if m, ok := ArchivePlugin(plugin); ok && m.Tier == ConstArchiveTierEnterprise {
+		if err := CommercialPluginsLicensed(time.Now()); err != nil {
+			return fmt.Errorf("plugin %s is %w (%v)", plugin, ErrArchiveEnterprisePlan, err)
+		}
 	}
 	return nil
 }

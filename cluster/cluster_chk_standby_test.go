@@ -43,8 +43,8 @@ func TestStandbyLeavesFailoverToLiveActive(t *testing.T) {
 // The gate CheckFailed applies (failoverArbitrationCheck), against a stub arbitrator that
 // always answers winner and counts its calls: a standby with a live active peer never asks it
 // and does not fail over; the same standby in a split brain asks and may fail over; a healthy
-// master is never sent to the arbitrator. With arbitration off, or on an active whose licence
-// expired, the gate passes without asking (isActiveArbitration's early returns).
+// master is never sent to the arbitrator. With arbitration off the gate passes without asking;
+// an expired licence changes nothing, the arbitrator is asked (T34, #2529).
 func TestFailoverArbitrationCheckStandbyNeverAsks(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +76,9 @@ func TestFailoverArbitrationCheckStandbyNeverAsks(t *testing.T) {
 		{"standby, split brain, master failed", ConstMonitorStandby, true, stateFailed, true, false, true, 1, false},
 		{"active, master failed", ConstMonitorActif, false, stateFailed, true, false, true, 1, false},
 		{"standby, healthy master", ConstMonitorStandby, false, stateMaster, true, false, true, 0, false},
-		{"active, licence expired, master failed", ConstMonitorActif, false, stateFailed, true, true, true, 0, false},
+		// the end of the licence never turns arbitration off (T34, #2529): the arbitrator is asked
+		{"active, licence expired, master failed", ConstMonitorActif, false, stateFailed, true, true, true, 1, false},
+		{"standby, licence expired, split brain, master failed", ConstMonitorStandby, true, stateFailed, true, true, true, 1, false},
 		{"standby, arbitration off, master failed", ConstMonitorStandby, false, stateFailed, false, false, true, 0, false},
 	} {
 		calls.Store(0)

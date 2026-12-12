@@ -526,6 +526,24 @@ func (r *Registry) ExternalCount() int {
 	return n
 }
 
+// CommercialBuiltinPrefix names the built-in commercial log plugins of the 3.1 line (enterprise-*):
+// they run only with a licence of the instance (config.CommercialPluginsLicensed, T34).
+const CommercialBuiltinPrefix = "enterprise-"
+
+// IsCommercialBuiltin: a built-in commercial log plugin.
+func IsCommercialBuiltin(name string) bool { return strings.HasPrefix(name, CommercialBuiltinPrefix) }
+
+// CommercialBuiltins are the built-in commercial log plugins.
+func CommercialBuiltins() []string {
+	var out []string
+	for _, p := range GlobalRegistry.All() {
+		if IsCommercialBuiltin(p.Name()) {
+			out = append(out, p.Name())
+		}
+	}
+	return out
+}
+
 // NewRegistry returns a new per-cluster registry pre-seeded with the built-in
 // plugins from GlobalRegistry.  External plugins are then added to this registry
 // by LoadPluginsFromDir, keeping each cluster's set of external plugins isolated.

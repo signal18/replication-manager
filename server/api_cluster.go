@@ -12583,7 +12583,7 @@ func (repman *ReplicationManager) handlerMuxFetchDynamicClustersFromGit(w http.R
 		return
 	}
 
-	if !repman.Conf.IsEligibleForArbitration() {
+	if !repman.Conf.IsEnterprisePlan() {
 		http.Error(w, `{"error":"dynamic cluster git import requires a registered Cloud18 account with a support, support-services, or partner subscription plan"}`, http.StatusForbidden)
 		return
 	}

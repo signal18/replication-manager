@@ -81,7 +81,13 @@ func (server *ServerMonitor) RunLogPlugins(spikeCache map[string]*logplugin.Spik
 	// without importing the cluster config package.
 	monitoringFlags := buildMonitoringFlags(cluster, server)
 
+	commercialAllowed := cluster.Conf.CommercialPluginsAllowed()
 	for _, p := range cluster.pluginRegistry.All() {
+		// the built-in enterprise-* plugins are commercial: run only with a licence of the instance
+		// (T34); not run otherwise, GWARN031 says why
+		if logplugin.IsCommercialBuiltin(p.Name()) && !commercialAllowed {
+			continue
+		}
 		cacheKey := spikeCacheKey(server.URL, p.Name())
 		// Allocate a cache entry on first use so DetectSpike can write back into it.
 		if spikeCache[cacheKey] == nil {
@@ -1048,8 +1054,10 @@ func (cluster *Cluster) ReloadLogPlugins() {
 }
 
 // CheckPluginRejectionStates asserts one state per rejected external plugin on
-// every monitoring tick. Signature problems appear once in the state machine
-// (OPENED WARN0206@<plugin-type>) and resolve when the plugin loads cleanly.
+// every monitoring tick: the log plugins of this cluster's last reload, and the
+// plugins of any family the pull or a loader refused (plugin_refusals.go).
+// Signature problems appear once in the state machine (OPENED
+// WARN0206@<plugin-type>) and resolve when the plugin loads cleanly.
 // These are HA warnings: monitoring is degraded but failover is not blocked.
 func (cluster *Cluster) CheckPluginRejectionStates() {
 	cluster.pluginStateLock.Lock()
@@ -1057,7 +1065,11 @@ func (cluster *Cluster) CheckPluginRejectionStates() {
 	if cluster.pluginPubKeyMissing != "" {
 		cluster.SetState("WARN0207", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0207"], cluster.pluginPubKeyMissing), ErrFrom: "PLUGIN"})
 	}
+	rejections := pluginRefusalsCopy()
 	for name, reason := range cluster.pluginRejections {
+		rejections[name] = reason
+	}
+	for name, reason := range rejections {
 		pluginType := strings.TrimPrefix(name, "plugin-")
 		cluster.SetState("WARN0206@"+pluginType, state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0206"], name, reason), ErrFrom: "PLUGIN"})
 	}

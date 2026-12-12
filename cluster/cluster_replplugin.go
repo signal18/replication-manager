@@ -312,7 +312,9 @@ func (cluster *Cluster) verifiedReplPlugin(plugin string) (string, error) {
 	}
 	if key := cluster.Conf.PluginSigningPublicKey; key != "" {
 		if _, serr := os.Stat(key); serr == nil {
-			if err := logplugin.VerifyPluginSignature(bin, filepath.Join(cluster.Conf.ShareDir, "plugins"), key); err != nil {
+			err := logplugin.VerifyPluginSignature(bin, filepath.Join(cluster.Conf.ShareDir, "plugins"), key)
+			notePluginVerification(bin, err)
+			if err != nil {
 				return "", fmt.Errorf("signature: %w", err)
 			}
 		}
@@ -329,7 +331,7 @@ func (cluster *Cluster) replPluginEnv(c wire.Config) []string {
 		wire.EnvSourcePassword + "=" + cluster.replPluginSourcePass(c),
 		wire.EnvTargetPassword + "=" + cluster.GetDbPass(),
 	}
-	if cluster.Conf.EnterprisePluginsPlan() {
+	if cluster.Conf.CommercialPluginsAllowed() {
 		env = append(env, wire.EnvEnterprisePlan+"=1")
 	}
 	return env
@@ -409,15 +411,18 @@ func (cluster *Cluster) ReplicationPluginAllowed(plugin string) error {
 	return cluster.replPluginAllowed(plugin)
 }
 
-// replPluginAllowed is nil when the plugin is installed and the seat's plan grants it: an
-// enterprise-tier plugin needs EnterprisePluginsPlan, the archive plugins' gate.
+// replPluginAllowed is nil when the plugin is installed and may start: an enterprise-tier
+// (commercial) plugin needs a licence of the instance (config.CommercialPluginsLicensed, T34), the
+// archive plugins' gate.
 func (cluster *Cluster) replPluginAllowed(plugin string) error {
 	m, err := cluster.replPluginManifest(plugin)
 	if err != nil {
 		return err
 	}
-	if m.Tier == config.ConstArchiveTierEnterprise && !cluster.Conf.EnterprisePluginsPlan() {
-		return fmt.Errorf("plugin %s needs an enterprise plan (partner, support or developer)", plugin)
+	if m.Tier == config.ConstArchiveTierEnterprise {
+		if err := config.CommercialPluginsLicensed(time.Now()); err != nil {
+			return fmt.Errorf("commercial plugin %s not started: %v", plugin, err)
+		}
 	}
 	return nil
 }

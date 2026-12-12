@@ -4134,8 +4134,11 @@ func (conf *Config) IsEnterprisePlan() bool {
 	return plan == "support" || plan == "partner" || plan == "support-services"
 }
 
+// IsEligibleForArbitration: arbitration may run on this instance. A support or partner plan
+// unlocks it; once unlocked on the instance's release line it stays unlocked, whatever the plan,
+// the licence or the registration says afterwards (ArbitrationUnlocked, T34, #2529).
 func (conf *Config) IsEligibleForArbitration() bool {
-	return conf.IsEnterprisePlan()
+	return ArbitrationUnlocked() || conf.IsEnterprisePlan()
 }
 
 func (conf *Config) SetRestoreConfigOnStart(val bool) {
