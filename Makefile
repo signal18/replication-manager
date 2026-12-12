@@ -147,11 +147,11 @@ PLUGIN_GO_TOOLCHAIN := go$(shell awk '/^go /{print $$2; exit}' go.mod)
 #   │   │   └── wire-v1/ ...
 #   │   └── darwin-arm64/
 #   │       └── wire-v1/ ...
-#   │   └── linux-amd64/4.0/v4.0.3/ ...           (a release since #2523: its own set,
+#   │   └── linux-amd64/4.0/releases/v4.0.3/ ...  (a release since #2523: its own set,
 #   │                                              enterprise/ inside, never rewritten)
 #   └── linux-amd64/
 #       ├── replication-manager-v3.2.1 -> ../plugins/linux-amd64/wire-v1/
-#       └── replication-manager-v4.0.3 -> ../plugins/linux-amd64/4.0/v4.0.3
+#       └── replication-manager-v4.0.3 -> ../plugins/linux-amd64/4.0/releases/v4.0.3
 #
 # The back office reads the repman version and OS/arch of the server, resolves
 # the symlink, and copies the directory it points at into the instance's -pull
@@ -178,7 +178,7 @@ PLUGIN_PLATFORM     := $(OS)-$(ARCH)
 PLUGIN_SIGNER_CLONE := $(abspath $(PLUGIN_KEY_DIR)/signer-repo)
 
 # ---- Publishing channel -----------------------------------------------------
-# release (default): binaries → plugins/<platform>/<line>/<VERSION>/, one directory per
+# release (default): binaries → plugins/<platform>/<line>/releases/<VERSION>/, one directory per
 #                    release (#2523), and the version symlink replication-manager-<VERSION>
 #                    pointing at it. Cut on tagged release builds. A later release never
 #                    rewrites it: an instance verifies a delivered plugin only against the .sig
@@ -208,7 +208,7 @@ ifeq ($(PLUGIN_CHANNEL),nightly)
   PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)nightly/wire-v$(WIRE_VERSION)
   PLUGIN_SYMLINK_VERSION :=
 else
-  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)$(VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)releases/$(VERSION)
   PLUGIN_SYMLINK_VERSION := $(VERSION)
 endif
 # The signer branch plugin-push publishes to: main for every official build; a test branch for a
@@ -502,7 +502,7 @@ plugins-enterprise:
 	fi
 
 # Push built plugins back to the signer repo under (channel-dependent):
-#   release: plugins/$(PLUGIN_PLATFORM)/<line>/$(VERSION)/  + symlink replication-manager-$(VERSION) (#2523)
+#   release: plugins/$(PLUGIN_PLATFORM)/<line>/releases/$(VERSION)/  + symlink replication-manager-$(VERSION) (#2523)
 #   nightly: plugins/$(PLUGIN_PLATFORM)/<line>/nightly/wire-v$(WIRE_VERSION)/  (overwritten, no symlink)
 #   enterprise plugins: the same dir + enterprise/
 # Published: the public log plugins, and every enterprise plugin of this build in enterprise/;
@@ -529,8 +529,8 @@ plugins-enterprise:
 # Skipped silently for dev/source builds.
 plugin-push:
 	@if [ -n "$(PLUGIN_SIGNER_USER)" ] && [ -n "$(PLUGIN_SIGNER_TOKEN)" ] && [ -d "$(PLUGIN_SIGNER_CLONE)/.git" ]; then \
-		if [ "$(PLUGIN_CHANNEL)" != "nightly" ] && ! echo "$(VERSION)" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+'; then \
-			echo "ERROR: plugin-push release: VERSION '$(VERSION)' is not a release tag (vX.Y.Z...): no per-release directory to publish (#2523)"; exit 1; \
+		if [ "$(PLUGIN_CHANNEL)" != "nightly" ] && { [ -z "$(VERSION)" ] || [ "$(FULLVERSION)" != "$(VERSION)" ]; }; then \
+			echo "ERROR: release channel on '$(FULLVERSION)', not a tag: a release set is published by its tag's build only (#2523)"; exit 1; \
 		fi; \
 		echo "Publishing plugins to signer repo [$(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR), branch $(PLUGIN_SIGNER_PUBLISH_BRANCH)]"; \
 		AUTH_URL=$$(echo "$(PLUGIN_SIGNER_REPO)" | sed "s|https://|https://$(PLUGIN_SIGNER_USER):$(PLUGIN_SIGNER_TOKEN)@|"); \

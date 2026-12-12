@@ -62,7 +62,7 @@ Two consequences for the builds:
 
 ## One set per release (#2523)
 
-> **A release publishes into its own directory, `plugins/<os-arch>/[<line>/]<version>/`**
+> **A release publishes into its own directory, `plugins/<os-arch>/[<line>/]releases/<version>/`**
 > (its enterprise plugins in `enterprise/` inside), and `<os-arch>/replication-manager-<version>`
 > points at it. No later build rewrites it.
 
@@ -75,11 +75,12 @@ its 30 plugins; the symlinks of 3.1.50 to 3.1.53 resolved to the same directory.
 
 | Channel | Directory | Symlink | Rewritten by |
 |---|---|---|---|
-| release | `plugins/<os-arch>/[<line>/]<version>/` (`PLUGIN_PUBLISH_SUBDIR`) | `<os-arch>/replication-manager-<version>` | a rebuild of the same tag only |
+| release | `plugins/<os-arch>/[<line>/]releases/<version>/` (`PLUGIN_PUBLISH_SUBDIR`) | `<os-arch>/replication-manager-<version>` | a rebuild of the same tag only |
 | nightly | `plugins/<os-arch>/[<line>/]nightly/wire-v<N>/` | none | every nightly build of the line (unchanged) |
 
-- `<version>` is `VERSION` (`git describe --abbrev=0 --tags`, the tag being built). A release
-  publish with a `VERSION` that is not a `vX.Y.Z` tag fails instead of publishing.
+- `<version>` is `VERSION` (`git describe --abbrev=0 --tags`). A release set is published by its
+  tag's build only: a release publish on a commit that is not the tag (`FULLVERSION` differs from
+  `VERSION`) fails instead of publishing under the previous tag's name.
 - The back office needs no change: it resolves a release by its exact symlink
   (`readlink -f`) and copies the directory it points at, whatever its name; a nightly build by
   the line's `nightly` entry of the signer's `release-lines.json`.

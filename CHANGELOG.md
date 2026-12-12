@@ -18,6 +18,10 @@ A plugin delivery release of the 4.0 line: no change of topology, monitoring or 
 - The rootless images are built with the official signing key, like the other images, so they accept the
   delivered plugins.
 - A release's package build is no longer cancelled by a nightly build queued at the same time.
+- An instance on an older release keeps receiving the plugins it can verify (#2523). The plugin store kept one
+  set per release line, overwritten by each release, so an instance still on an earlier release received the
+  latest release's binaries and refused all of them. Each release now publishes its own set, which no later
+  release rewrites.
 
 ### Added
 - Enterprise plugins in the official builds, by subscription (#2519). Every official image and package ships
