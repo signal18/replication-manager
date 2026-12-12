@@ -101,6 +101,11 @@ func (repman *ReplicationManager) keepCloud18Account(conf *config.Config, passwo
 		return err
 	}
 	conf.Cloud18GitPassword = password
+	// a dynamic secret, written encrypted in default.toml by every save (keepGitAccessToken's
+	// pattern): found by the lab gate, a standby restarted after its registration read no password
+	// (GWARN022, registered without its Cloud18 login) although the server's versioned file held it
+	// (a password set by a file under /etc stays that file's: SaveDynamic skips immutable keys)
+	conf.SetDynamicFlag("cloud18-gitlab-password", conf.EncryptSecretValue(password))
 	if err != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Cloud18: the account's password is kept but %s", err)
 	}
