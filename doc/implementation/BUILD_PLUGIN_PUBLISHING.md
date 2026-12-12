@@ -102,14 +102,21 @@ its 30 plugins; the symlinks of 3.1.50 to 3.1.53 resolved to the same directory.
 
   ```
   git fetch origin main
-  export GIT_INDEX_FILE=$(mktemp -u); git read-tree FETCH_HEAD
-  git ls-tree -r <c> plugins/<os-arch>/wire-v<N>/ | while read mode type blob path; do
-    git update-index --add --cacheinfo "$mode,$blob,plugins/<os-arch>/releases/<v>/${path##*/}"; done
-  link=$(printf '%s' ../plugins/<os-arch>/releases/<v> | git hash-object -w --stdin)
-  git update-index --add --cacheinfo "120000,$link,<os-arch>/replication-manager-<v>"
-  new=$(git commit-tree $(git write-tree) -p FETCH_HEAD -m "plugins(release) [<os-arch>] → releases/<v>: restored from <c>")
+  new=$(
+    # a scratch index of its own, in a subshell: the shell's index is never touched
+    export GIT_INDEX_FILE="$(git rev-parse --git-dir)/restore-<v>.index"
+    git read-tree FETCH_HEAD
+    old=plugins/<os-arch>/wire-v<N>/
+    git ls-tree -r <c> "$old" | while read -r mode type blob path; do
+      git update-index --add --cacheinfo "$mode,$blob,plugins/<os-arch>/releases/<v>/${path#"$old"}"; done
+    link=$(printf '%s' ../plugins/<os-arch>/releases/<v> | git hash-object -w --stdin)
+    git update-index --add --cacheinfo "120000,$link,<os-arch>/replication-manager-<v>"
+    git commit-tree "$(git write-tree)" -p FETCH_HEAD -m "plugins(release) [<os-arch>] → releases/<v>: restored from <c>"
+  )
   git push origin "$new:main"    # the maintainer's decision, a test branch first
   ```
+  The relative path is kept (an `enterprise/` subdirectory, if the old set had one, stays one).
+  The scratch index stays in the clone's `.git` and can be deleted afterwards.
 - The store grows by one set per release and platform. Plugin builds are reproducible, so a
   plugin whose source and toolchain did not change between two releases has the same bytes and
   git stores it once.
