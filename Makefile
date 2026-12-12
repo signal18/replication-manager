@@ -369,10 +369,11 @@ plugin-sigs: plugin-keys
 # On in every official build (#2519): the package build, the release images and the nightly
 # image set PLUGIN_ENTERPRISE=ON (the binaries are never in the package or image, the back office
 # delivers them by subscription; check_no_enterprise_binaries.sh reads their list to make sure),
-# and the publishing build pushes the enterprise binaries of that same build, each signed. A publishing build (PLUGIN_PUSH=ON) without
-# the switch, without credentials, or with an enterprise plugin that fails to build or sign,
-# fails. The dev image and the dev scripts (docker/dev) set it too. A local build without the
-# switch or without credentials: public plugins only, one line says so.
+# and the publishing build pushes the enterprise binaries of that same build, each signed.
+# A publishing build (PLUGIN_PUSH=ON) without the switch, without credentials, or with an
+# enterprise plugin that fails to build or sign, fails. The dev image and the dev scripts
+# (docker/dev) set it too. A local build without the switch or without credentials: public
+# plugins only, one line says so.
 #
 # A plugin's go.mod points at the sibling checkout (replace ... => ../../../replication-manager),
 # and at a shared module of the signer source when it has one (replace ... => ../cdc-formats, a
@@ -558,6 +559,7 @@ plugin-push:
 		echo "Skipping plugin-push (no credentials or dev build)"; \
 	fi
 
+# The .sig removed here are those of builds before the embedded signature (#2526): none is written now.
 plugins-clean:
 	rm -rf $(PLUGIN_BINDIR) $(PLUGIN_ENTERPRISE_BRANCH_DIR)
 	rm -f $(PLUGIN_SIGNER_BIN)

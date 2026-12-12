@@ -35,7 +35,7 @@ package build is grouped per tag, and `plugin-push` retries up to 5 times, each 
 > only for a binary built before that change. The rest of this section describes the releases
 > before it.
 
-> **A plugin is verified only against the `.sig` its installed release ships**
+> **(Before #2526) A plugin is verified only against the `.sig` its installed release ships**
 > (`<ShareDir>/plugins/<name>.sig`, with `plugin-signing.pub`), never against a `.sig` from the
 > `-pull` repository. The back office delivers **binaries only** (the enterprise set by
 > subscription).

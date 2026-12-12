@@ -12,10 +12,11 @@
 //
 //	<binary> <meta JSON> <signature, 64 bytes> <len(meta JSON), uint32 BE> <format, uint32 BE> <magic, 8 bytes>
 //
-// The signed message is the domain prefix, the format, the meta JSON and the binary, so the
-// signature covers the plugin's name, family and wire: it cannot be moved to another plugin.
-// Executables ignore bytes after their image (ELF and Mach-O load what their headers map), so
-// the signed binary runs unchanged.
+// The signed message is the domain prefix, the format, the meta JSON and the SHA-512 of the
+// binary, so the signature covers the plugin's name, family and wire: it cannot be moved to
+// another plugin. The digest is computed while the file is read: a verification holds the
+// trailer in memory, never the binary. Executables ignore bytes after their image (ELF and
+// Mach-O load what their headers map), so the signed binary runs unchanged.
 //
 // The licence file (license.json + license.sig) is not a plugin and keeps its detached
 // signature: this package is for plugin binaries only.
@@ -24,11 +25,14 @@
 package pluginsig
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"crypto/sha512"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,44 +108,81 @@ func FamilyOf(name string) (family string, wire int, err error) {
 	return "", 0, fmt.Errorf("%w: %s", ErrUnknownFamily, name)
 }
 
-func message(metaJSON, bin []byte) []byte {
-	msg := make([]byte, 0, len(domain)+4+len(metaJSON)+len(bin))
+// message is what the key signs: the domain, the format, the meta and the binary's SHA-512.
+func message(metaJSON, binDigest []byte) []byte {
+	msg := make([]byte, 0, len(domain)+4+len(metaJSON)+len(binDigest))
 	msg = append(msg, domain...)
 	msg = binary.BigEndian.AppendUint32(msg, Format)
 	msg = append(msg, metaJSON...)
-	return append(msg, bin...)
+	return append(msg, binDigest...)
+}
+
+func digestOf(r io.Reader) ([]byte, error) {
+	h := sha512.New()
+	if _, err := io.Copy(h, r); err != nil {
+		return nil, err
+	}
+	return h.Sum(nil), nil
+}
+
+// trailer is a signature trailer read from a binary of size n: binLen is the size of the
+// binary before it.
+type trailer struct {
+	binLen   int64
+	meta     Meta
+	metaJSON []byte
+	sig      []byte
+}
+
+// readTrailer reads the trailer at the end of r (n bytes). found is false when there is none;
+// err is set when a trailer is there but cannot be read.
+func readTrailer(r io.ReaderAt, n int64) (t trailer, found bool, err error) {
+	if n < int64(footerLen) {
+		return t, false, nil
+	}
+	foot := make([]byte, footerLen)
+	if _, err := r.ReadAt(foot, n-int64(footerLen)); err != nil {
+		return t, false, err
+	}
+	if string(foot[footerLen-len(Magic):]) != Magic {
+		return t, false, nil
+	}
+	end := footerLen - len(Magic)
+	format := binary.BigEndian.Uint32(foot[end-4 : end])
+	metaLen := int64(binary.BigEndian.Uint32(foot[end-8 : end-4]))
+	if format != Format {
+		return t, true, fmt.Errorf("%w: format %d, this replication-manager reads %d", ErrMalformed, format, Format)
+	}
+	if metaLen <= 0 || metaLen > maxMetaLen || n-int64(footerLen)-metaLen < 0 {
+		return t, true, fmt.Errorf("%w: meta length %d", ErrMalformed, metaLen)
+	}
+	t.sig = append([]byte(nil), foot[:ed25519.SignatureSize]...)
+	t.binLen = n - int64(footerLen) - metaLen
+	t.metaJSON = make([]byte, metaLen)
+	if _, err := r.ReadAt(t.metaJSON, t.binLen); err != nil {
+		return t, true, err
+	}
+	if err := json.Unmarshal(t.metaJSON, &t.meta); err != nil {
+		return t, true, fmt.Errorf("%w: %v", ErrMalformed, err)
+	}
+	return t, true, nil
 }
 
 // Split separates a binary from its signature trailer. found is false when the binary has
 // none; err is set when a trailer is there but cannot be read.
-func Split(data []byte) (bin []byte, meta Meta, metaJSON, sig []byte, found bool, err error) {
-	if len(data) < footerLen || string(data[len(data)-len(Magic):]) != Magic {
-		return data, meta, nil, nil, false, nil
+func Split(data []byte) (bin []byte, meta Meta, found bool, err error) {
+	t, found, err := readTrailer(bytes.NewReader(data), int64(len(data)))
+	if !found || err != nil {
+		return data, meta, found, err
 	}
-	end := len(data) - len(Magic)
-	format := binary.BigEndian.Uint32(data[end-4 : end])
-	metaLen := int(binary.BigEndian.Uint32(data[end-8 : end-4]))
-	if format != Format {
-		return data, meta, nil, nil, true, fmt.Errorf("%w: format %d, this replication-manager reads %d", ErrMalformed, format, Format)
-	}
-	sigEnd := end - 8
-	sigStart := sigEnd - ed25519.SignatureSize
-	if metaLen <= 0 || metaLen > maxMetaLen || sigStart-metaLen < 0 {
-		return data, meta, nil, nil, true, fmt.Errorf("%w: meta length %d", ErrMalformed, metaLen)
-	}
-	metaStart := sigStart - metaLen
-	metaJSON = data[metaStart:sigStart]
-	if err := json.Unmarshal(metaJSON, &meta); err != nil {
-		return data, meta, nil, nil, true, fmt.Errorf("%w: %v", ErrMalformed, err)
-	}
-	return data[:metaStart], meta, metaJSON, data[sigStart:sigEnd], true, nil
+	return data[:t.binLen], t.meta, true, nil
 }
 
 // Sign returns the binary with its signature appended, for the plugin of that name. A binary
 // already signed is signed again from its unsigned bytes (the same key gives the same bytes:
 // Ed25519 is deterministic, so a reproducible build stays reproducible once signed).
 func Sign(priv ed25519.PrivateKey, data []byte, name string) ([]byte, error) {
-	bin, _, _, _, _, err := Split(data)
+	bin, _, _, err := Split(data)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +194,8 @@ func Sign(priv ed25519.PrivateKey, data []byte, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	sig := ed25519.Sign(priv, message(metaJSON, bin))
+	d := sha512.Sum512(bin)
+	sig := ed25519.Sign(priv, message(metaJSON, d[:]))
 	out := make([]byte, 0, len(bin)+len(metaJSON)+footerLen)
 	out = append(out, bin...)
 	out = append(out, metaJSON...)
@@ -163,36 +205,43 @@ func Sign(priv ed25519.PrivateKey, data []byte, name string) ([]byte, error) {
 	return append(out, Magic...), nil
 }
 
-// Verify checks the signature a binary carries, for the plugin named name: the signature with
-// the public key, then the name and the wire version this replication-manager speaks for the
-// plugin's family. Returns ErrUnsigned (wrapped) when there is no signature.
-func Verify(pub ed25519.PublicKey, data []byte, name string) (Meta, error) {
-	bin, meta, metaJSON, sig, found, err := Split(data)
-	if err != nil {
-		return meta, err
+// verify checks a trailer against the binary's digest, for the plugin named name: the
+// signature with the public key, then the name and the wire version this replication-manager
+// speaks for the plugin's family.
+func verify(pub ed25519.PublicKey, t trailer, binDigest []byte, name string) (Meta, error) {
+	if !ed25519.Verify(pub, message(t.metaJSON, binDigest), t.sig) {
+		return t.meta, ErrBadSignature
 	}
-	if !found {
-		return meta, ErrUnsigned
-	}
-	if !ed25519.Verify(pub, message(metaJSON, bin), sig) {
-		return meta, ErrBadSignature
-	}
-	if meta.Name != name {
-		return meta, fmt.Errorf("%w: signed for %s, installed as %s", ErrWrongName, meta.Name, name)
+	if t.meta.Name != name {
+		return t.meta, fmt.Errorf("%w: signed for %s, installed as %s", ErrWrongName, t.meta.Name, name)
 	}
 	family, wire, err := FamilyOf(name)
 	if err != nil {
-		return meta, err
+		return t.meta, err
 	}
-	if meta.Family != family || meta.Wire != wire {
-		return meta, fmt.Errorf("%w: plugin built for %s wire %d, this replication-manager speaks %s wire %d", ErrWrongWire, meta.Family, meta.Wire, family, wire)
+	if t.meta.Family != family || t.meta.Wire != wire {
+		return t.meta, fmt.Errorf("%w: plugin built for %s wire %d, this replication-manager speaks %s wire %d", ErrWrongWire, t.meta.Family, t.meta.Wire, family, wire)
 	}
-	return meta, nil
+	return t.meta, nil
+}
+
+// Verify checks the signature a binary in memory carries, for the plugin named name. Returns
+// ErrUnsigned (wrapped) when there is no signature.
+func Verify(pub ed25519.PublicKey, data []byte, name string) (Meta, error) {
+	t, found, err := readTrailer(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return t.meta, err
+	}
+	if !found {
+		return t.meta, ErrUnsigned
+	}
+	d := sha512.Sum512(data[:t.binLen])
+	return verify(pub, t, d[:], name)
 }
 
 // HasSignature says whether a binary carries a signature trailer (verified or not).
 func HasSignature(data []byte) bool {
-	_, _, _, _, found, _ := Split(data)
+	_, _, found, _ := Split(data)
 	return found
 }
 
@@ -210,26 +259,53 @@ func ReadPublicKey(path string) (ed25519.PublicKey, error) {
 
 // VerifyFile is the check of every plugin family before it is copied or run: the signature the
 // binary carries, verified with the public key at pubKeyPath, for the name the binary has on
-// disk. Transition for binaries built before the embedded signature: a binary with no
-// signature in it is accepted when legacySigDir holds a detached <name>.sig that verifies the
-// whole binary (the .sig a release shipped in ShareDir/plugins); nothing else.
+// disk. The file is streamed through the digest: only its trailer is held in memory.
+// Transition for binaries built before the embedded signature: a binary with no signature in
+// it is accepted when legacySigDir holds a detached <name>.sig that verifies the whole binary
+// (the .sig a release shipped in ShareDir/plugins); nothing else.
 func VerifyFile(binPath, pubKeyPath, legacySigDir string) error {
 	pub, err := ReadPublicKey(pubKeyPath)
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(binPath)
+	f, err := os.Open(binPath) // #nosec G304 — a plugin path from the plugin directories
+	if err != nil {
+		return fmt.Errorf("cannot read plugin binary %s: %w", binPath, err)
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		return fmt.Errorf("cannot read plugin binary %s: %w", binPath, err)
 	}
 	name := filepath.Base(binPath)
-	_, verr := Verify(pub, data, name)
-	if !errors.Is(verr, ErrUnsigned) || legacySigDir == "" {
-		return verr
+	t, found, err := readTrailer(f, info.Size())
+	if err != nil {
+		return err
+	}
+	if found {
+		d, err := digestOf(io.NewSectionReader(f, 0, t.binLen))
+		if err != nil {
+			return fmt.Errorf("cannot read plugin binary %s: %w", binPath, err)
+		}
+		_, err = verify(pub, t, d, name)
+		return err
+	}
+	return verifyLegacy(pub, binPath, name, legacySigDir)
+}
+
+// verifyLegacy is the transition: the detached .sig of the release over the whole binary
+// (pure Ed25519 needs the whole message: the binary is read, as before this package).
+func verifyLegacy(pub ed25519.PublicKey, binPath, name, legacySigDir string) error {
+	if legacySigDir == "" {
+		return ErrUnsigned
 	}
 	sig, err := os.ReadFile(filepath.Join(legacySigDir, name+".sig"))
 	if err != nil {
-		return verr
+		return ErrUnsigned
+	}
+	data, err := os.ReadFile(binPath) // #nosec G304
+	if err != nil {
+		return fmt.Errorf("cannot read plugin binary %s: %w", binPath, err)
 	}
 	if !ed25519.Verify(pub, data, sig) {
 		return fmt.Errorf("%w (the detached %s.sig of this release does not match it either)", ErrUnsigned, name)
@@ -256,7 +332,7 @@ func SignFile(priv ed25519.PrivateKey, path string) (Meta, error) {
 	if err != nil {
 		return Meta{}, err
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 — a build output named on the command line
 	if err != nil {
 		return Meta{}, err
 	}
@@ -283,6 +359,6 @@ func SignFile(priv ed25519.PrivateKey, path string) (Meta, error) {
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return Meta{}, err
 	}
-	_, meta, _, _, _, _ := Split(signed)
+	_, meta, _, _ := Split(signed)
 	return meta, nil
 }

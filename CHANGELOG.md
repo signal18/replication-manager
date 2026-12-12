@@ -13,16 +13,15 @@ A plugin delivery release of the 4.0 line: no change of topology, monitoring or 
 - Plugins delivered to Docker instances verify again (#2519). The plugin set a registered instance receives
   was built apart from its image, and the builds were not reproducible (each one embedded its build path), so
   an image refused every delivered plugin with WARN0206 "signature mismatch". Plugin builds are now
-  reproducible, so every official image and package of a release ships the signatures of the exact plugins
-  delivered for it.
+  reproducible, and each plugin carries its own signature (#2526, below), so an instance no longer depends
+  on the build that made its image.
 - The rootless images are built with the official signing key, like the other images, so they accept the
   delivered plugins.
 - A release's package build is no longer cancelled by a nightly build queued at the same time.
 
 ### Added
-- Enterprise plugins in the official builds, by subscription (#2519). Every official image and package ships
-  the signatures of the enterprise plugins, never their binaries; the binaries are delivered to the instances
-  whose plan includes them. A build that would publish a plugin set without every enterprise plugin, or a
+- Enterprise plugins in the official builds, by subscription (#2519). No official image or package holds an
+  enterprise plugin binary; the signed binaries are delivered to the instances whose plan includes them. A build that would publish a plugin set without every enterprise plugin, or a
   public image or package that would hold an enterprise plugin binary, fails.
 
 ### Changed
@@ -35,8 +34,8 @@ A plugin delivery release of the 4.0 line: no change of topology, monitoring or 
   published any more. The licence file (`license.json` + `license.sig`) keeps its own signature.
 
 ### Upgrade notes
-- A plugin is verified only against the signatures its installed release ships: an instance receives the
-  enterprise plugins once it runs 4.0.3 or later, the release that ships their signatures.
+- An instance receives the enterprise plugins once it runs 4.0.3 or later, the first 4.0 release that reads
+  the signature each plugin carries.
 - From 4.0.3 on, a plugin built before the embedded signature is still accepted when the `.sig` its release
   shipped verifies it; nothing else. Releases before 4.0.3 cannot read an embedded signature: they keep
   verifying against their own `.sig` (a fix on the 3.1 line brings the embedded signature there).
