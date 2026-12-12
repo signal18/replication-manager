@@ -134,6 +134,10 @@ func (repman *ReplicationManager) cloud18Register(domain, subdomain, zone, plan,
 		_, msg, _ := repman.RegStatus.snapshot()
 		repman.setRegStatus(RegStateOK, msg+"; "+strings.Join(notes, "; "), res)
 	}
+	// the account's password just kept, saved at once like the registration (#2528): the standby
+	// never runs the config save gate, and without it after a restart it asked to be registered
+	// again (GWARN022, "registered without its Cloud18 login")
+	repman.saveCloud18Registration(conf)
 	return RegStateOK, nil
 }
 
