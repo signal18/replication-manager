@@ -120,10 +120,9 @@ WIRE_VERSION := $(shell grep -m1 'WireVersion = ' cluster/logplugin/plugins/wire
 PLUGIN_SIGNER_BIN := build/tools/plugin-signer
 
 # Every plugin build is reproducible (#2519): no absolute build path, no VCS stamp and no Go build ID
-# (-ldflags -buildid=, it hashes build-environment inputs) in the binary. A plugin is verified only
-# against the .sig its installed release ships (ShareDir/plugins), while the set the back office
-# delivers is published by another build (the package build): both builds must give the same
-# bytes from the same source and Go toolchain.
+# (-ldflags -buildid=, it hashes build-environment inputs) in the binary. Each plugin carries its
+# own signature (embedded by plugin-sigs, cluster/pluginsig), so an instance runs a plugin of any
+# build of the same wire; reproducible builds still let anyone check a binary against its source.
 PLUGIN_BUILD_FLAGS := -trimpath -buildvcs=false
 # ... and the same Go toolchain: the exact version of go.mod's go line, whatever Go the builder
 # has (the package runner's setup-go and the images' golang:1.26 can be two patch releases apart);
@@ -140,8 +139,7 @@ PLUGIN_GO_TOOLCHAIN := go$(shell awk '/^go /{print $$2; exit}' go.mod)
 #   ├── plugins/
 #   │   ├── linux-amd64/
 #   │   │   └── wire-v1/
-#   │   │       ├── plugin-connection-storm
-#   │   │       ├── plugin-connection-storm.sig
+#   │   │       ├── plugin-connection-storm        (signature embedded in the binary)
 #   │   │       └── plugin-slow-query-regression ...
 #   │   ├── linux-arm64/
 #   │   │   └── wire-v1/ ...
@@ -183,8 +181,8 @@ PLUGIN_SIGNER_CLONE := $(abspath $(PLUGIN_KEY_DIR)/signer-repo)
 #                    a nightly image exactly like a release, but instead of resolving
 #                    the exact version it picks the nightly set (the newest
 #                    nightly/wire-v<N>/). The :nightly image is a moving tag, so a
-#                    nightly container is expected to run the latest image; its
-#                    embedded .sig matches this latest set. Never clobbers release wire-v<N>/.
+#                    nightly container is expected to run the latest image. Never
+#                    clobbers release wire-v<N>/.
 #
 # Release line: each line publishes under its own directory, plugins/<platform>/<line>/, so a
 # build of one line never overwrites (rm -rf) the set another line's instances receive, even
@@ -240,7 +238,7 @@ plugins: $(PLUGIN_SIGNER_BIN)
 	done
 	$(MAKE) plugin-sigs plugins-enterprise
 	@if [ "$(PLUGIN_PUSH)" = "ON" ]; then \
-		$(MAKE) plugin-push || { echo "ERROR: plugin-push failed: the release would ship .sig of unpublished plugins"; exit 1; }; \
+		$(MAKE) plugin-push || { echo "ERROR: plugin-push failed: the plugin set of this build is not published"; exit 1; }; \
 	else \
 		echo "PLUGIN_PUSH not ON -- skipping publish. Publishing is opt-in and single-owner:"; \
 		echo "  only the tagged release build sets PLUGIN_PUSH=ON. All other builds skip."; \
@@ -263,7 +261,7 @@ plugin-licence: $(PLUGIN_SIGNER_BIN) plugin-keys
 	    --ldflags "-extldflags '-static' -w -s -buildid= -X main.licenceURI=$(LICENCE_URI) -X main.licenceExpiry=$(LICENCE_EXPIRY)" \
 	    -o $(PLUGIN_BINDIR)/plugin-licence \
 	    ./cluster/logplugin/plugins/plugin-licence/...
-	$(PLUGIN_SIGNER_BIN) sign --private-key "$(PLUGIN_SIGNING_KEY)" --sig-dir "$(PLUGIN_SIG_DIR)" $(PLUGIN_BINDIR)/plugin-licence
+	$(PLUGIN_SIGNER_BIN) sign --private-key "$(PLUGIN_SIGNING_KEY)" $(PLUGIN_BINDIR)/plugin-licence
 
 $(PLUGIN_SIGNER_BIN):
 	@mkdir -p $(dir $(PLUGIN_SIGNER_BIN))
@@ -343,19 +341,18 @@ plugin-keys: $(PLUGIN_SIGNER_BIN)
 			--public-key  "$(PLUGIN_SIGNING_PUB)"; \
 	fi
 
-# Sign all built plugin binaries using the key resolved by plugin-keys.
+# Sign all built plugin binaries using the key resolved by plugin-keys: the signature, the
+# plugin's name and its family's wire version are embedded in each binary (cluster/pluginsig,
+# doc/implementation/cluster/PLUGIN_EMBEDDED_SIGNATURE.md); no .sig file is written.
 # The public key is copied into share/plugins/ so it is included in every
 # package/Docker image and can be used for runtime signature verification.
 plugin-sigs: plugin-keys
 	@mkdir -p $(PLUGIN_SIG_DIR)
-	@echo "Signing plugins → $(PLUGIN_SIG_DIR)  [wire-v$(WIRE_VERSION)]"
+	@echo "Signing plugins (embedded signature) [log wire-v$(WIRE_VERSION)]"
 	@for name in $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES); do \
 		bin=$(PLUGIN_BINDIR)/$$name; \
 		if [ -f $$bin ]; then \
-			$(PLUGIN_SIGNER_BIN) sign \
-				--private-key "$(PLUGIN_SIGNING_KEY)" \
-				--sig-dir     "$(PLUGIN_SIG_DIR)" \
-				$$bin && echo "  signed $$name"; \
+			$(PLUGIN_SIGNER_BIN) sign --private-key "$(PLUGIN_SIGNING_KEY)" $$bin || exit 1; \
 		fi; \
 	done
 	@cp "$(PLUGIN_SIGNING_PUB)" "$(PLUGIN_SIG_DIR)/plugin-signing.pub"
@@ -366,17 +363,17 @@ plugin-sigs: plugin-keys
 # repo, source/<name>/ (main.go, <name>.manifest.json, go.mod). With PLUGIN_ENTERPRISE=ON and
 # the signer credentials set, plugin-keys has cloned that repo into PLUGIN_SIGNER_CLONE, and
 # every source/<name>/ holding a go.mod and a main.go is built as build/plugins/<name> against
-# THIS checkout, signed with the same key as the public plugins (.sig in share/plugins), its
+# THIS checkout, signed with the same key as the public plugins (signature embedded), its
 # <name>.manifest.json copied next to the binary (where repman reads it).
 #
 # On in every official build (#2519): the package build, the release images and the nightly
-# image set PLUGIN_ENTERPRISE=ON, so the release ships the .sig of every enterprise plugin in
-# share/plugins (the only signature an instance verifies against; the binaries are never in the
-# package or image, the back office delivers them by subscription), and the publishing build
-# pushes the enterprise binaries of that same build. A publishing build (PLUGIN_PUSH=ON) without
-# the switch, without credentials, or with an enterprise plugin that fails to build or sign,
-# fails. The dev image and the dev scripts (docker/dev) set it too. A local build without the
-# switch or without credentials: public plugins only, one line says so.
+# image set PLUGIN_ENTERPRISE=ON (the binaries are never in the package or image, the back office
+# delivers them by subscription; check_no_enterprise_binaries.sh reads their list to make sure),
+# and the publishing build pushes the enterprise binaries of that same build, each signed.
+# A publishing build (PLUGIN_PUSH=ON) without the switch, without credentials, or with an
+# enterprise plugin that fails to build or sign, fails. The dev image and the dev scripts
+# (docker/dev) set it too. A local build without the switch or without credentials: public
+# plugins only, one line says so.
 #
 # A plugin's go.mod points at the sibling checkout (replace ... => ../../../replication-manager),
 # and at a shared module of the signer source when it has one (replace ... => ../cdc-formats, a
@@ -407,7 +404,7 @@ PLUGIN_SIGNER_SOURCE_BRANCH ?= $(shell sh share/scripts/signer_source_branch.sh 
 PLUGIN_ENTERPRISE_BRANCH_DIR := build/plugins-enterprise-src
 PLUGIN_PUBLIC_NAMES       := plugin-licence $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES)
 # The names of the enterprise plugins of this build (#2519), shipped in share/plugins: the public
-# artifacts carry their .sig, never their binaries, and share/scripts/check_no_enterprise_binaries.sh
+# artifacts never carry their binaries, and share/scripts/check_no_enterprise_binaries.sh
 # reads this list to fail an image or a package that would hold one.
 PLUGIN_ENTERPRISE_LIST    := $(PLUGIN_SIG_DIR)/enterprise-plugins.list
 
@@ -469,7 +466,6 @@ plugins-enterprise:
 			        -o "$(CURDIR)/$(PLUGIN_BINDIR)/$$name" .) \
 			   && $(PLUGIN_SIGNER_BIN) sign \
 			        --private-key "$(PLUGIN_SIGNING_KEY)" \
-			        --sig-dir     "$(PLUGIN_SIG_DIR)" \
 			        "$(PLUGIN_BINDIR)/$$name"; then \
 				rm -f "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
 				if [ -f "$$dir/$$name.manifest.json" ]; then \
@@ -477,7 +473,7 @@ plugins-enterprise:
 				fi; \
 				built="$$built $$name"; echo "  signed $$name"; \
 			else \
-				rm -f "$(PLUGIN_BINDIR)/$$name" "$(PLUGIN_BINDIR)/$$name.manifest.json" "$(PLUGIN_SIG_DIR)/$$name.sig"; \
+				rm -f "$(PLUGIN_BINDIR)/$$name" "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
 				failed="$$failed $$name"; \
 				echo "ERROR: enterprise plugin $$name failed to build or sign -- skipped"; \
 			fi; \
@@ -494,12 +490,10 @@ plugins-enterprise:
 #   nightly: plugins/$(PLUGIN_PLATFORM)/<line>/nightly/wire-v$(WIRE_VERSION)/  (overwritten, no symlink)
 #   enterprise plugins: the same dir + enterprise/
 # Published: the public log plugins, and every enterprise plugin of this build in enterprise/;
-# never plugin-licence (one per seat, the licence builder's). The .sig are NOT
-# delivered to instances: they ship with the package/image (ShareDir), the BO delivers binaries
-# only, and an instance verifies each binary against its release's .sig only. The images and the
-# package are separate builds of the same tag: the plugin builds are reproducible
-# (PLUGIN_BUILD_FLAGS, PLUGIN_GO_TOOLCHAIN), so every one of them ships the .sig of these binaries;
-# the enterprise .sig and manifests are kept next to their binaries as the build's record.
+# never plugin-licence (one per seat, the licence builder's). Signed binaries only: each one
+# carries its signature (plugin-sigs), the only proof Signal18 built it, and runs on every
+# release of the same wire; no .sig is published. The enterprise manifests are kept next to
+# their binaries.
 #
 # Enterprise plugins go to their own directory, enterprise/ under the same dir: the BO copies
 # the dir to every instance and its enterprise/ only to the instances whose plan includes the
@@ -536,7 +530,6 @@ plugin-push:
 				[ -f "$$bin" ] && is_enterprise $$name || continue; \
 				mkdir -p "$$WIREDIR/enterprise" || return 1; \
 				cp $$bin "$$WIREDIR/enterprise/$$name" || return 1; \
-				cp "$(CURDIR)/$(PLUGIN_SIG_DIR)/$$name.sig" "$$WIREDIR/enterprise/" || { echo "ERROR: enterprise plugin $$name has no .sig"; return 1; }; \
 				if [ -f "$(CURDIR)/$(PLUGIN_BINDIR)/$$name.manifest.json" ]; then cp "$(CURDIR)/$(PLUGIN_BINDIR)/$$name.manifest.json" "$$WIREDIR/enterprise/" || return 1; fi; \
 				echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/enterprise/"; \
 			done; \
@@ -566,6 +559,7 @@ plugin-push:
 		echo "Skipping plugin-push (no credentials or dev build)"; \
 	fi
 
+# The .sig removed here are those of builds before the embedded signature (#2526): none is written now.
 plugins-clean:
 	rm -rf $(PLUGIN_BINDIR) $(PLUGIN_ENTERPRISE_BRANCH_DIR)
 	rm -f $(PLUGIN_SIGNER_BIN)

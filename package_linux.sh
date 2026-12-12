@@ -50,7 +50,7 @@ for type in deb rpm; do
   done
 done
 
-# The packages are public: the .sig of the enterprise plugins, never their binaries (#2519).
+# The packages are public: never the enterprise plugin binaries (#2519).
 # Their content is share/ and build/binaries (nfpm/*.yaml); the built packages are listed too.
 echo "# Checking the packages hold no enterprise plugin binary"
 list=share/plugins/enterprise-plugins.list
