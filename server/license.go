@@ -270,12 +270,12 @@ func (repman *ReplicationManager) ProduceLicenceState() {
 	refused := repman.licence.refused
 	repman.licence.mu.Unlock()
 	if refused != "" {
-		repman.SetState(licenseStateKey, state.State{ErrType: config.LvlWarn, ErrKey: "GWARN015",
+		repman.SetState(licenseStateKey, state.State{ErrType: "WARNING", ErrKey: "GWARN015",
 			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN015"], refused), ErrFrom: "REPMAN"})
 	}
 	v, ok := repman.licenceVerdict(time.Now())
 	if ok && v.Key != "" {
-		errType := config.LvlWarn
+		errType := "WARNING"
 		if v.Status == licence.Expired {
 			errType = config.LvlErr
 		}

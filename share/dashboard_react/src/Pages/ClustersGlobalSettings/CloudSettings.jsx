@@ -606,6 +606,22 @@ Start create an account in https://gitlab.signal18.io
         </VStack>
       )
     }] : []),
+    // the licence the instance holds (#2525): the signed licence file the -pull repository
+    // delivers (or cloud18-license-file), its plan, kind and end, and its state
+    ...((config?.licencePlan || config?.licenceState) ? [{
+      key: 'Licence',
+      help: h(`**Licence**\n\nThe signed licence this instance holds, delivered with its -pull repository (or in the package loaded above), read at each pull, no setting needed. Its plan grants the paid features.\n\n| State | Meaning |\n|------|---------|\n| — | valid |\n| WARN0315 | ends within 30 days: renew |\n| WARN0316 | ended, 2-month renewal grace: everything keeps working, renew |\n| ERR00122 | grace over: arbitration off, a standby monitor pauses; the databases, their monitoring and their failover are not affected |\n\nA renewed licence clears the state at the next pull, no restart.`, 'Licence'),
+      value: (
+        <Text fontSize='sm'>
+          {[
+            plans.find(p => p.value === config?.licencePlan)?.label || config?.licencePlan || '—',
+            config?.licenceKind ? `${config.licenceKind} licence` : null,
+            config?.licenceExpiresAt ? `ends ${config.licenceExpiresAt.slice(0, 10)}` : (config?.licencePlan ? 'no end' : null),
+            config?.licenceState || null
+          ].filter(Boolean).join(' · ')}
+        </Text>
+      )
+    }] : []),
     ...(config?.cloud18 ? [{
       key: 'Subscription',
       help: h(hSubscription, 'Subscription Plan'),
@@ -710,7 +726,7 @@ Start create an account in https://gitlab.signal18.io
   // Not Interested in Clusters For Sale: shown to every registered instance, for paying customers
   // only (#2268): a Developer, Support or Support and Services plan, or a licence. The server's rule
   // is the same (Config.Cloud18ForSaleOptOutAllowed): the free and partner plans see the sale.
-  const forSaleOptOutAllowed = ['developer', 'support', 'support-services'].includes(config?.cloud18SubscriptionPlan) || !!config?.cloud18LicenseFile
+  const forSaleOptOutAllowed = ['developer', 'support', 'support-services'].includes(config?.cloud18SubscriptionPlan) || !!config?.cloud18LicenseFile || !!config?.licencePlan
   const marketplaceData = isConnected ? [
     {
       globalSetting: 'cloud18-disable-for-sale',
