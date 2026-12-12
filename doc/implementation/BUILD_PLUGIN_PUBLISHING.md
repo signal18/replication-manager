@@ -37,7 +37,9 @@ Two consequences for the builds:
 
 - **Reproducible plugin builds.** The release images and the package are separate builds of the
   same tag, and the set the back office delivers comes from the package build. Every plugin is
-  built with `-trimpath -buildvcs=false` (`PLUGIN_BUILD_FLAGS`) and the exact toolchain of
+  built with `-trimpath -buildvcs=false` (`PLUGIN_BUILD_FLAGS`), an empty Go build ID
+  (`-ldflags -buildid=`: a Docker build and a runner build of the same source gave different IDs
+  for every replication plugin) and the exact toolchain of
   `go.mod`'s `go` line (`GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN)`; the runner's `setup-go 1.26` and the
   images' `golang:1.26` can be patch releases apart), so no absolute build path, VCS stamp or
   toolchain difference enters the binary and every build of the tag gives the same bytes.

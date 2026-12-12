@@ -119,10 +119,11 @@ WIRE_VERSION := $(shell grep -m1 'WireVersion = ' cluster/logplugin/plugins/wire
 # Standalone plugin signing tool — no repman-server dependency.
 PLUGIN_SIGNER_BIN := build/tools/plugin-signer
 
-# Every plugin build is reproducible (#2519): no absolute build path and no VCS stamp in the
-# binary. A plugin is verified only against the .sig its installed release ships
-# (ShareDir/plugins), while the set the back office delivers is published by another build (the
-# package build): both builds must give the same bytes from the same source and Go toolchain.
+# Every plugin build is reproducible (#2519): no absolute build path, no VCS stamp and no Go build ID
+# (-ldflags -buildid=, it hashes build-environment inputs) in the binary. A plugin is verified only
+# against the .sig its installed release ships (ShareDir/plugins), while the set the back office
+# delivers is published by another build (the package build): both builds must give the same
+# bytes from the same source and Go toolchain.
 PLUGIN_BUILD_FLAGS := -trimpath -buildvcs=false
 # ... and the same Go toolchain: the exact version of go.mod's go line, whatever Go the builder
 # has (the package runner's setup-go and the images' golang:1.26 can be two patch releases apart);
@@ -216,7 +217,7 @@ plugins: $(PLUGIN_SIGNER_BIN)
 		echo "Building plugin: $$name"; \
 		env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN) \
 		  go build -v $(PLUGIN_BUILD_FLAGS) \
-		    --ldflags "-extldflags '-static' -w -s" \
+		    --ldflags "-extldflags '-static' -w -s -buildid=" \
 		    -o $(PLUGIN_BINDIR)/$$name \
 		    ./cluster/logplugin/plugins/$$name/... || exit 1; \
 	done
@@ -225,7 +226,7 @@ plugins: $(PLUGIN_SIGNER_BIN)
 		echo "Building replication plugin: $$name"; \
 		(cd $$dir && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN) \
 		  go build $(PLUGIN_BUILD_FLAGS) \
-		    --ldflags "-extldflags '-static' -w -s" \
+		    --ldflags "-extldflags '-static' -w -s -buildid=" \
 		    -o $(CURDIR)/$(PLUGIN_BINDIR)/$$name .) || exit 1; \
 	done
 	@for dir in $(ARCHPLUGIN_SRC_DIRS); do \
@@ -233,7 +234,7 @@ plugins: $(PLUGIN_SIGNER_BIN)
 		echo "Building archive plugin: $$name"; \
 		(cd $$dir && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN) \
 		  go build $(PLUGIN_BUILD_FLAGS) \
-		    --ldflags "-extldflags '-static' -w -s" \
+		    --ldflags "-extldflags '-static' -w -s -buildid=" \
 		    -o $(CURDIR)/$(PLUGIN_BINDIR)/$$name .) || exit 1; \
 	done
 	$(MAKE) plugin-sigs plugins-enterprise
@@ -258,7 +259,7 @@ plugin-licence: $(PLUGIN_SIGNER_BIN) plugin-keys
 	@mkdir -p $(PLUGIN_BINDIR) $(PLUGIN_SIG_DIR)
 	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN) \
 	  go build $(PLUGIN_BUILD_FLAGS) \
-	    --ldflags "-extldflags '-static' -w -s -X main.licenceURI=$(LICENCE_URI) -X main.licenceExpiry=$(LICENCE_EXPIRY)" \
+	    --ldflags "-extldflags '-static' -w -s -buildid= -X main.licenceURI=$(LICENCE_URI) -X main.licenceExpiry=$(LICENCE_EXPIRY)" \
 	    -o $(PLUGIN_BINDIR)/plugin-licence \
 	    ./cluster/logplugin/plugins/plugin-licence/...
 	$(PLUGIN_SIGNER_BIN) sign --private-key "$(PLUGIN_SIGNING_KEY)" --sig-dir "$(PLUGIN_SIG_DIR)" $(PLUGIN_BINDIR)/plugin-licence
@@ -463,7 +464,7 @@ plugins-enterprise:
 			[ -f "$$dir/go.sum" ] || : > "$$dir/go.sum"; \
 			if (cd "$$dir" && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN) \
 			      go build $(PLUGIN_BUILD_FLAGS) -tags enterprise -mod=mod \
-			        --ldflags "-extldflags '-static' -w -s" \
+			        --ldflags "-extldflags '-static' -w -s -buildid=" \
 			        -o "$(CURDIR)/$(PLUGIN_BINDIR)/$$name" .) \
 			   && $(PLUGIN_SIGNER_BIN) sign \
 			        --private-key "$(PLUGIN_SIGNING_KEY)" \
