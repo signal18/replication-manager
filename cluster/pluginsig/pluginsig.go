@@ -127,7 +127,7 @@ func parseBuildVersion(v string) (nums [3]int, commits int, ok bool) {
 		nums[i] = n
 	}
 	if rest != "" {
-		if c, _, found := strings.Cut(rest, "-"); found || c != "" {
+		if c, _, _ := strings.Cut(rest, "-"); c != "" {
 			n := 0
 			digits := c != ""
 			for _, d := range c {
@@ -400,6 +400,10 @@ func VerifyFile(binPath, pubKeyPath, legacySigDir string) error {
 func verifyLegacy(pub ed25519.PublicKey, binPath, name, legacySigDir string) error {
 	if legacySigDir == "" {
 		return ErrUnsigned
+	}
+	// a detached .sig carries no build version: refused once the family has a minimum
+	if family, _, err := FamilyOf(name); err == nil && MinBuildVersion[family] != "" {
+		return fmt.Errorf("%w: a plugin with a detached .sig carries no build version, this replication-manager runs %s plugins from build %s on", ErrTooOld, family, MinBuildVersion[family])
 	}
 	sig, err := os.ReadFile(filepath.Join(legacySigDir, name+".sig"))
 	if err != nil {

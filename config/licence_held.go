@@ -54,13 +54,33 @@ var instanceLicence struct {
 }
 
 // SetLicenceFile records the licence file the instance holds; nil keeps the one held (a licence once
-// granted is never taken back by us: a missing or refused file does not remove it).
+// granted is never taken back by us: a missing or refused file does not remove it). A later file
+// replaces the one held only when it grants at least as much (betterLicence): a test licence after a
+// paid one keeps the paid one, what was paid is kept for life.
 func SetLicenceFile(l *HeldLicence) {
 	instanceLicence.mu.Lock()
 	defer instanceLicence.mu.Unlock()
-	if l != nil {
-		instanceLicence.file, instanceLicence.refused = l, ""
+	if l == nil {
+		return
 	}
+	instanceLicence.refused = ""
+	if old := instanceLicence.file; old == nil || old.URI != l.URI || !betterLicence(old, l) {
+		instanceLicence.file = l
+	}
+}
+
+// betterLicence: a grants more than b: paid before test, then the later end (no end is the latest).
+func betterLicence(a, b *HeldLicence) bool {
+	if a.Paid() != b.Paid() {
+		return a.Paid()
+	}
+	switch {
+	case a.End.IsZero():
+		return !b.End.IsZero()
+	case b.End.IsZero():
+		return false
+	}
+	return a.End.After(b.End)
 }
 
 // SetLicencePlugin records the licence plugin the instance holds, nil when there is none.

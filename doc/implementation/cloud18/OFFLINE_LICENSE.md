@@ -100,3 +100,12 @@ alongside it (also accepts `license.json.sig`).
 - **Nothing else is cut by a licence.** The end of a licence no longer turns arbitration off nor pauses a
   standby monitor (arbitration once unlocked stays unlocked on its release line,
   `HEARTBEAT_AND_ARBITRATION.md`); the plan is never overwritten by a licence of a registered instance.
+- **Reading details.** A file is verified once per content and identity; a refused file is verified again
+  at every read (a refusal can depend on the moment: no identity yet before the registration, a key
+  unreadable), and a registration made after the first read is taken at the next one. A later file
+  replaces the licence held only when it grants at least as much (paid before test, then the later end).
+  The licence plugin is held only for the instance's own identity; one built before its `identity` mode
+  (recognised by its answer: "decode error", exit 1) is held as the instance's own; any other failure
+  holds nothing and is asked again. The licences are read from disk at each start: a failed first clone of
+  the `-pull` keeps the commercial plugins stopped until the first pull. A test licence's end is read
+  against the instance's clock (soft enforcement).

@@ -139,7 +139,10 @@ this replication-manager runs per family (log, replication, archive, snapshot): 
 without a version while a minimum is set, is refused (`ErrTooOld`, WARN0206 with the reason). Every
 minimum is empty today (every build accepted); one is raised only when a fix in a plugin must not be
 undone by an older build still delivered somewhere. Versions compare as `X.Y.Z`, then the commit count
-of a nightly (`v4.0.2-30-g…` is after `v4.0.2-25-g…`, before `v4.0.3`).
+of a nightly (`v4.0.2-30-g…` is after `v4.0.2-25-g…`, before `v4.0.3`; an `-rc1` compares equal to its
+release). A plugin accepted through a detached `.sig` (built before the embedded signature) carries no
+version: it is refused as soon as its family has a minimum. Raising a minimum refuses every older signed
+plugin of the family, and every unversioned one.
 
 ## Commercial plugins and the licence
 
