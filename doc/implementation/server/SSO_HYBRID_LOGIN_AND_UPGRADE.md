@@ -18,6 +18,11 @@ is a local account, `admin` included. The login handler (`isAPIUser`) validates 
 against `cluster.APIUsers` and does **not** wait for, initiate, or fall back to SSO. A wrong
 password is a 401. Holding `global-admin-show` or any other grant plays no part.
 
+The instance-wide gates (the host terminal, the global settings, the git cluster import) take the
+instance's own admin only (`isInstanceAdminSession`): a local session of `admin` whose password is
+the `admin` entry of `api-credentials`. A cluster section's `admin` account with another password
+does not pass. When `api-credentials` has no `admin` entry, these gates stay closed to everyone.
+
 ### The `system` Service Account
 
 `system` is the compute sensor's account: its password is the key derived from repman's secret key (`GetSystemAPIKey`), and it is never a GitLab user. It uses **local auth only**, like an admin: no async SSO upgrade on success and no SSO fallback on failure (401) (#2147).
