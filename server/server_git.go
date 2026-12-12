@@ -855,6 +855,11 @@ func (repman *ReplicationManager) applyPullDir(pullDir string, withCloud18Config
 	// Copy global plugin data files (e.g. enterprise-security-issues.json)
 	// from pull repo root plugins/data/ → ShareDir/plugins/data/.
 	repman.syncPluginDataFromPull(pullDir)
+
+	// The licence (#2525): the signed licence file at the root of the pull, and a licence plugin
+	// the pull brought. A new licence clears the states at the next tick, no restart.
+	repman.readLicenceFile()
+	repman.checkLicencePluginChanged()
 }
 
 // syncPluginsFromPull copies plugin binaries from the pull repo root

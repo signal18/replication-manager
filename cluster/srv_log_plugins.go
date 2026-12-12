@@ -162,22 +162,13 @@ func (server *ServerMonitor) RunLogPlugins(spikeCache map[string]*logplugin.Spik
 
 		result := p.Evaluate(src)
 
-		// Cloud18 enterprise licence (#2309): the signed plugin-licence is the sole authority on
-		// expiry — its date is baked in at build and the ed25519 signature covers the binary, so it
-		// is unforgeable (neither the client config nor a hex-edit of the date can move it). Drive
-		// the cluster's expired flag from its ERR00122 finding, re-evaluated each time it runs. The
-		// flag gates the passive node's tick (cluster.Run) and the active's arbitration
-		// (isActiveArbitration). A paused passive stops re-evaluating; renewal lifts it via the
-		// license-pull path (clearLicenseExpiredOnPull), not the tick.
+		// Cloud18 licence (#2309, #2525): the licence plugin's findings are the instance's licence
+		// verdict, not this server's: the cluster keeps it and the server opens the one licence
+		// state of the instance from the best licence it holds (licence file or plugin), never a
+		// state per server in the HA state machine (T3, T4).
 		if p.Name() == "plugin-licence" {
-			expired := false
-			for _, f := range result.Findings {
-				if f.ErrKey == "ERR00122" {
-					expired = true
-					break
-				}
-			}
-			cluster.SetLicenseExpired(expired)
+			cluster.setLicencePluginVerdict(result.Findings)
+			continue
 		}
 
 		// Determine result type for log routing.

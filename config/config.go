@@ -1118,8 +1118,19 @@ type Config struct {
 	Cloud18SubscriptionPlan          string  `scope:"server" mapstructure:"cloud18-subscription-plan" toml:"cloud18-subscription-plan" json:"cloud18SubscriptionPlan"`
 	// Cloud18LicenseFile, when set, is the single switch for offline-license mode:
 	// the instance sources its plan from this signed file instead of the CRM (for
-	// air-gapped/PCI instances). Empty = normal online CRM path.
+	// air-gapped/PCI instances). Empty = the licence the -pull repository delivers
+	// (license.json at its root), read at each pull (#2525).
 	Cloud18LicenseFile                          string  `scope:"server" mapstructure:"cloud18-license-file" toml:"cloud18-license-file" json:"cloud18LicenseFile"`
+	// The licence the instance holds (#2525), runtime only (never a key, never saved), set by
+	// the server at each pull and tick: the plan of the signed licence file accepted, its kind
+	// (test, support), its last valid instant (RFC 3339, empty: no end), the expiry state of the
+	// best licence held (WARN0315, WARN0316, ERR00122, empty: valid or none) and whether the
+	// renewal grace has elapsed (ERR00122).
+	LicencePlan                                 string  `mapstructure:"-" toml:"-" json:"licencePlan"`
+	LicenceKind                                 string  `mapstructure:"-" toml:"-" json:"licenceKind"`
+	LicenceExpiresAt                            string  `mapstructure:"-" toml:"-" json:"licenceExpiresAt"`
+	LicenceState                                string  `mapstructure:"-" toml:"-" json:"licenceState"`
+	LicenceExpired                              bool    `mapstructure:"-" toml:"-" json:"licenceExpired"`
 	Cloud18PeerHealthMode                       string  `scope:"server" mapstructure:"cloud18-peer-health-mode" toml:"cloud18-peer-health-mode" json:"cloud18PeerHealthMode"`
 	Cloud18DisablePeers                         bool    `scope:"server" mapstructure:"cloud18-disable-peers" toml:"cloud18-disable-peers" json:"cloud18DisablePeers"`
 	Cloud18SelfServiceClusters                  bool    `scope:"server" mapstructure:"cloud18-self-service-clusters" toml:"cloud18-self-service-clusters" json:"cloud18SelfServiceClusters"`
@@ -2161,7 +2172,7 @@ func (conf *Config) Cloud18ForSaleOptOutAllowed() bool {
 	case "developer", "support", "support-services":
 		return true
 	}
-	return strings.TrimSpace(conf.Cloud18LicenseFile) != ""
+	return strings.TrimSpace(conf.Cloud18LicenseFile) != "" || conf.LicencePlan != ""
 }
 
 // ImmuableFlagValues maps each key the immutable configuration sets to the value it sets there,
@@ -4127,11 +4138,41 @@ func (conf *Config) MonitorAPIURL() string {
 // enterprise features (arbitration, the enterprise plugins). The plan is self-declared; the
 // CRM checks it afterwards.
 func (conf *Config) IsEnterprisePlan() bool {
+	// a signed licence of an enterprise plan grants it, with or without a Cloud18 account (an
+	// air-gapped seat has none), whatever plan the instance declares (#2525)
+	if enterprisePlanName(conf.LicencePlan) {
+		return true
+	}
 	if conf.Cloud18GitUser == "" {
 		return false
 	}
-	plan := strings.ToLower(strings.TrimSpace(conf.Cloud18SubscriptionPlan))
+	return enterprisePlanName(conf.Cloud18SubscriptionPlan)
+}
+
+// enterprisePlanName: the plans that grant the enterprise features.
+func enterprisePlanName(plan string) bool {
+	plan = strings.ToLower(strings.TrimSpace(plan))
 	return plan == "support" || plan == "partner" || plan == "support-services"
+}
+
+// SetLicenceHeld records the licence the instance holds (#2525): runtime fields, written only
+// when they change.
+func (conf *Config) SetLicenceHeld(plan, kind, expiresAt, state string, expired bool) {
+	if conf.LicencePlan != plan {
+		conf.LicencePlan = plan
+	}
+	if conf.LicenceKind != kind {
+		conf.LicenceKind = kind
+	}
+	if conf.LicenceExpiresAt != expiresAt {
+		conf.LicenceExpiresAt = expiresAt
+	}
+	if conf.LicenceState != state {
+		conf.LicenceState = state
+	}
+	if conf.LicenceExpired != expired {
+		conf.LicenceExpired = expired
+	}
 }
 
 func (conf *Config) IsEligibleForArbitration() bool {

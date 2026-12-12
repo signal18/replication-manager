@@ -449,7 +449,12 @@ var GlobalError = map[string]string{
 	"GWARN012": "ReplicationManager cannot reach Meet support service: %s",
 	"GWARN013": "Periodic %s task still running from the previous cycle: the cycle is longer than its period (see the cycle timing log; a hung pull/push hits its own timeout)",
 	"GWARN014": "Instance not registered on Cloud18 (%s) — some community features may be disabled",
-	"GWARN015": "Offline license invalid — plan falls back to free: %s",
+	"GWARN015": "Licence file refused, the instance keeps the licence it held before (none: no licence): %s -- check the licence was issued for this instance (domain, sub-domain, zone) with its signature file next to it, or ask Signal18 for a new one",
+	// The licence states (#2525), the same keys as the licence plugin's findings; the detail
+	// (utils/licence) names the licence, its dates and what to do.
+	"WARN0315": "Licence ending soon: %s",
+	"WARN0316": "Licence ended, renewal grace running: %s",
+	"ERR00122": "Licence ended and its renewal grace is over: %s",
 	"GWARN016": "Total contracted capacity reached the resource limit: %s",
 	"GWARN017": "Borrowed resources exceed the unreserved capacity, plans take precedence and the borrowed part must give way: %s",
 	"GWARN018": "Peer heartbeat failed: %s",
