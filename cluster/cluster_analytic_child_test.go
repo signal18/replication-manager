@@ -106,6 +106,8 @@ func TestAnalyticChildReplicateIgnore(t *testing.T) {
 // A plugin is allowed when installed and, for an enterprise tier, when the plan grants it;
 // its manifest gives its tags and image.
 func TestReplPluginAllowed(t *testing.T) {
+	config.ResetHeldLicences()
+	defer config.ResetHeldLicences()
 	cl := newColumnstoreTestCluster()
 	cl.Conf.WorkingDir = t.TempDir()
 	dir := filepath.Join(cl.Conf.WorkingDir, logplugin.PluginDirName)
@@ -125,10 +127,11 @@ func TestReplPluginAllowed(t *testing.T) {
 	if err := os.WriteFile(bin+".manifest.json", []byte(`{"name":"colstore","tier":"enterprise","tags":["eng","localinfile"],"image":"example/db:1","singleServer":true}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := cl.replPluginAllowed("colstore"); err == nil || !strings.Contains(err.Error(), "enterprise") {
+	if err := cl.replPluginAllowed("colstore"); err == nil || !strings.Contains(err.Error(), "commercial") {
 		t.Fatalf("an enterprise plugin without the plan: %v", err)
 	}
 	cl.Conf.Cloud18GitUser, cl.Conf.Cloud18SubscriptionPlan = "someone", "developer"
+	config.SetLicenceFile(&config.HeldLicence{Kind: "support"}) // the licence, not the plan, lets it start (T34)
 	if err := cl.replPluginAllowed("colstore"); err != nil {
 		t.Fatalf("an enterprise plugin on a granting plan: %v", err)
 	}
@@ -187,6 +190,8 @@ func TestAnalyticIndexModeSeedsNoChannel(t *testing.T) {
 // without its binary refuses it with the tier, and its binary, even with a manifest that says no
 // tier, runs only on a granting plan.
 func TestPostgreSQLFeedIsEnterprise(t *testing.T) {
+	config.ResetHeldLicences()
+	defer config.ResetHeldLicences()
 	cl := newColumnstoreTestCluster()
 	cl.Conf.WorkingDir = t.TempDir()
 	dir := filepath.Join(cl.Conf.WorkingDir, logplugin.PluginDirName)
@@ -194,7 +199,7 @@ func TestPostgreSQLFeedIsEnterprise(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"postgresql", ReplicationPluginPostgreSQLMariaDBCDC} {
-		if err := cl.replPluginAllowed(name); err == nil || !strings.Contains(err.Error(), "enterprise plugin, not installed") {
+		if err := cl.replPluginAllowed(name); err == nil || !strings.Contains(err.Error(), "commercial plugin, not installed") {
 			t.Fatalf("%s without its binary: %v", name, err)
 		}
 	}
@@ -202,13 +207,14 @@ func TestPostgreSQLFeedIsEnterprise(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := cl.replPluginAllowed("postgresql"); err == nil || !strings.Contains(err.Error(), "needs an enterprise plan") {
+	if err := cl.replPluginAllowed("postgresql"); err == nil || !strings.Contains(err.Error(), "not started") {
 		t.Fatalf("the binary without the plan: %v", err)
 	}
 	if m := cl.cdcManifestOf("postgresql"); m.Tier != config.ConstArchiveTierEnterprise {
 		t.Fatalf("its manifest's tier %q", m.Tier)
 	}
 	cl.Conf.Cloud18GitUser, cl.Conf.Cloud18SubscriptionPlan = "someone", "developer"
+	config.SetLicenceFile(&config.HeldLicence{Kind: "support"}) // the licence, not the plan, lets it start (T34)
 	if err := cl.replPluginAllowed("postgresql"); err != nil {
 		t.Fatalf("on a granting plan: %v", err)
 	}
@@ -218,18 +224,20 @@ func TestPostgreSQLFeedIsEnterprise(t *testing.T) {
 // build without its binary refuses it with the tier, and an index into a Kafka app is refused at
 // its put with that reason; the free destinations are not gated.
 func TestKafkaDestinationIsEnterprise(t *testing.T) {
+	config.ResetHeldLicences()
+	defer config.ResetHeldLicences()
 	cl := newColumnstoreTestCluster()
 	cl.Conf.WorkingDir = t.TempDir()
 	if err := os.MkdirAll(filepath.Join(cl.Conf.WorkingDir, logplugin.PluginDirName), 0755); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"kafka", ReplicationPluginMariaDBKafkaCDC, ReplicationPluginMariaDBDuckDBCDC, ReplicationPluginMariaDBS3CDC, "valkey", ReplicationPluginMariaDBValkeyCDC} {
-		if err := cl.replPluginAllowed(name); err == nil || !strings.Contains(err.Error(), "enterprise plugin, not installed") {
+		if err := cl.replPluginAllowed(name); err == nil || !strings.Contains(err.Error(), "commercial plugin, not installed") {
 			t.Fatalf("%s without its binary: %v", name, err)
 		}
 	}
 	for _, name := range []string{ReplicationPluginMariaDBRabbitMQCDC, ReplicationPluginMariaDBElasticsearchCDC, ReplicationPluginMariaDBMemcachedCDC, ReplicationPluginMariaDBManticoreCDC, ReplicationPluginMariaDBMariaDBCDC, ReplicationPluginMariaDBColumnStoreCDC} {
-		if err := cl.replPluginAllowed(name); err != nil && strings.Contains(err.Error(), "enterprise") {
+		if err := cl.replPluginAllowed(name); err != nil && strings.Contains(err.Error(), "commercial") {
 			t.Fatalf("%s is free: %v", name, err)
 		}
 	}

@@ -192,12 +192,19 @@ PLUGIN_SIGNER_CLONE := $(abspath $(PLUGIN_KEY_DIR)/signer-repo)
 # which the back office follows. Change it with the branch, never per build.
 PLUGIN_RELEASE_LINE  ?= 4.0
 PLUGIN_LINE_PREFIX   := $(if $(PLUGIN_RELEASE_LINE),$(PLUGIN_RELEASE_LINE)/)
+# Embedded-signature sets (T34): a plugin that carries its signature is refused by every build of
+# repman before it (they verify the .sig their own release shipped), so these sets are published in
+# their own directories, <line>/embedded/[nightly/]wire-v<N>/, never in a directory an older instance
+# resolves to (<line>/[nightly/]wire-v<N>/, the release symlinks of the releases before). The back
+# office resolves an instance to them only when its build reads the embedded signature
+# (dbaas-portal inject_plugins.sh).
+PLUGIN_SIGNATURE_DIR := embedded/
 PLUGIN_CHANNEL       ?= release
 ifeq ($(PLUGIN_CHANNEL),nightly)
-  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)nightly/wire-v$(WIRE_VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)$(PLUGIN_SIGNATURE_DIR)nightly/wire-v$(WIRE_VERSION)
   PLUGIN_SYMLINK_VERSION :=
 else
-  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)wire-v$(WIRE_VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)$(PLUGIN_SIGNATURE_DIR)wire-v$(WIRE_VERSION)
   PLUGIN_SYMLINK_VERSION := $(VERSION)
 endif
 
@@ -261,7 +268,7 @@ plugin-licence: $(PLUGIN_SIGNER_BIN) plugin-keys
 	    --ldflags "-extldflags '-static' -w -s -buildid= -X main.licenceURI=$(LICENCE_URI) -X main.licenceExpiry=$(LICENCE_EXPIRY)" \
 	    -o $(PLUGIN_BINDIR)/plugin-licence \
 	    ./cluster/logplugin/plugins/plugin-licence/...
-	$(PLUGIN_SIGNER_BIN) sign --private-key "$(PLUGIN_SIGNING_KEY)" $(PLUGIN_BINDIR)/plugin-licence
+	$(PLUGIN_SIGNER_BIN) sign --build-version "$(FULLVERSION)" --private-key "$(PLUGIN_SIGNING_KEY)" $(PLUGIN_BINDIR)/plugin-licence
 
 $(PLUGIN_SIGNER_BIN):
 	@mkdir -p $(dir $(PLUGIN_SIGNER_BIN))
@@ -352,7 +359,7 @@ plugin-sigs: plugin-keys
 	@for name in $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES); do \
 		bin=$(PLUGIN_BINDIR)/$$name; \
 		if [ -f $$bin ]; then \
-			$(PLUGIN_SIGNER_BIN) sign --private-key "$(PLUGIN_SIGNING_KEY)" $$bin || exit 1; \
+			$(PLUGIN_SIGNER_BIN) sign --build-version "$(FULLVERSION)" --private-key "$(PLUGIN_SIGNING_KEY)" $$bin || exit 1; \
 		fi; \
 	done
 	@cp "$(PLUGIN_SIGNING_PUB)" "$(PLUGIN_SIG_DIR)/plugin-signing.pub"
@@ -464,7 +471,7 @@ plugins-enterprise:
 			      go build $(PLUGIN_BUILD_FLAGS) -tags enterprise -mod=mod \
 			        --ldflags "-extldflags '-static' -w -s -buildid=" \
 			        -o "$(CURDIR)/$(PLUGIN_BINDIR)/$$name" .) \
-			   && $(PLUGIN_SIGNER_BIN) sign \
+			   && $(PLUGIN_SIGNER_BIN) sign --build-version "$(FULLVERSION)" \
 			        --private-key "$(PLUGIN_SIGNING_KEY)" \
 			        "$(PLUGIN_BINDIR)/$$name"; then \
 				rm -f "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
@@ -556,6 +563,9 @@ plugin-push:
 		[ -n "$$pushed" ] || { echo "ERROR: plugin-push failed after 5 attempts"; exit 1; }; \
 		echo "Pushed $(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR) to signer repo"; \
 	else \
+		if [ "$(PLUGIN_PUSH)" = "ON" ]; then \
+			echo "ERROR: PLUGIN_PUSH=ON but no signer credentials or signer clone: the plugin set of this build would not be published"; exit 1; \
+		fi; \
 		echo "Skipping plugin-push (no credentials or dev build)"; \
 	fi
 

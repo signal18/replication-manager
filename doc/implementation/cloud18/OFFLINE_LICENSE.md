@@ -78,3 +78,34 @@ alongside it (also accepts `license.json.sig`).
 - Continuous re-evaluation of the WARN state across ticks (stamped once at startup
   load today).
 - **BO side (private repo):** generate + sign + publish the per-client license.
+
+## The licence decides whether a commercial plugin starts (T34, 4.0.3 / 3.1.55)
+
+- **Read by itself at each pull.** repman reads `license.json` + `license.sig` from the root of its
+  `-pull` repository at start and after every pull (git pull, license-pull), with no setting
+  (`server/license.go` `readInstanceLicence`); `cloud18-license-file` stays an override (and then the
+  licence is also the courier of the plan, as before). The signature (the plugin key), the identity
+  (domain, sub-domain, zone) and the end (`expiresAt`) are verified. A missing file changes nothing; a
+  refused one (another identity: a copied licence, a bad signature) opens GWARN015 and never takes back
+  a licence held before.
+- **The licence plugin** (`plugin-licence`, an air-gapped seat) is a paid licence when it is installed
+  (signature verified by the pull). `plugin-licence identity` prints its URI and end; one of another
+  identity is not held; one built before that mode is held as the instance's own.
+- **The rule** (`config.CommercialPluginsLicensed`): a commercial plugin (tier `enterprise`: archive,
+  snapshot, replication plugins; on 3.1 also the built-in `enterprise-*` log plugins) starts with a paid
+  licence of the instance (kind `support`, or none for a licence signed before kinds), valid or expired
+  (paid is kept for life), or a test licence (kind `test`) still running. No licence, a licence of
+  another identity, an ended test licence: it is not started, nothing is deleted, and GWARN031 names the
+  plugins and the reason while one is installed. Free plugins never depend on a licence.
+- **Nothing else is cut by a licence.** The end of a licence no longer turns arbitration off nor pauses a
+  standby monitor (arbitration once unlocked stays unlocked on its release line,
+  `HEARTBEAT_AND_ARBITRATION.md`); the plan is never overwritten by a licence of a registered instance.
+- **Reading details.** A file is verified once per content and identity; a refused file is verified again
+  at every read (a refusal can depend on the moment: no identity yet before the registration, a key
+  unreadable), and a registration made after the first read is taken at the next one. A later file
+  replaces the licence held only when it grants at least as much (paid before test, then the later end).
+  The licence plugin is held only for the instance's own identity; one built before its `identity` mode
+  (recognised by its answer: "decode error", exit 1) is held as the instance's own; any other failure
+  holds nothing and is asked again. The licences are read from disk at each start: a failed first clone of
+  the `-pull` keeps the commercial plugins stopped until the first pull. A test licence's end is read
+  against the instance's clock (soft enforcement).

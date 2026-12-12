@@ -101,6 +101,14 @@ func (repman *ReplicationManager) keepCloud18Account(conf *config.Config, passwo
 		return err
 	}
 	conf.Cloud18GitPassword = password
+	// held in the running config's secrets as well, whatever the credential chain did with it (on a
+	// standby the save that follows found none and wrote none)
+	conf.Secrets.Set("cloud18-gitlab-password", config.Secret{Value: password})
+	// a dynamic secret, written encrypted in default.toml by every save (keepGitAccessToken's
+	// pattern): found by the lab gate, a standby restarted after its registration read no password
+	// (GWARN022, registered without its Cloud18 login) although the server's versioned file held it
+	// (a password set by a file under /etc stays that file's: SaveDynamic skips immutable keys)
+	conf.SetDynamicFlag("cloud18-gitlab-password", conf.EncryptSecretValue(password))
 	if err != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Cloud18: the account's password is kept but %s", err)
 	}
@@ -129,6 +137,8 @@ func (repman *ReplicationManager) eraseCloud18Account(conf *config.Config) {
 	}
 	conf.Cloud18GitPassword = ""
 	conf.Secrets.Set("cloud18-gitlab-password", config.Secret{})
+	// the dynamic secret keepCloud18Account marked: never written back by the next save
+	conf.DeleteDynamicFlag("cloud18-gitlab-password")
 	conf.Cloud18GitUser = ""
 }
 

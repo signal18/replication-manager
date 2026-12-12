@@ -117,7 +117,7 @@ func (cluster *Cluster) VolumeSnapshotPlugins() VolumeSnapshotPluginList {
 	out := VolumeSnapshotPluginList{Selected: cluster.Conf.SnapshotPluginName(), Pinned: cluster.VolumeSnapshotPluginsPinned(), Plugins: []VolumeSnapshotPluginInfo{}}
 	for _, m := range config.SnapshotPlugins() {
 		info := VolumeSnapshotPluginInfo{SnapshotPluginManifest: m, Entry: cluster.Conf.SnapshotPluginEntryOf(m.Name), Allowed: true}
-		if m.Tier == config.ConstArchiveTierEnterprise && !cluster.Conf.EnterprisePluginsPlan() {
+		if m.Tier == config.ConstArchiveTierEnterprise && !cluster.Conf.CommercialPluginsAllowed() {
 			info.Allowed = false
 		}
 		out.Plugins = append(out.Plugins, info)

@@ -134,17 +134,20 @@ func TestVolumeSnapshotterRefusals(t *testing.T) {
 }
 
 func TestVolumeSnapshotterEnterpriseTier(t *testing.T) {
+	config.ResetHeldLicences()
+	defer config.ResetHeldLicences()
 	cl, server := newTestClusterServer(t)
 	if err := config.RegisterSnapshotPlugin(config.SnapshotPluginManifest{Name: "test-array", Tier: config.ConstArchiveTierEnterprise}, "/bin/true"); err != nil {
 		t.Fatal(err)
 	}
 	cl.Conf.BackupSnapshot = true
 	cl.Conf.BackupSnapshotPlugin = "test-array"
-	if _, err := cl.VolumeSnapshotter(server); err == nil || !strings.Contains(err.Error(), "enterprise") {
+	if _, err := cl.VolumeSnapshotter(server); err == nil || !strings.Contains(err.Error(), "commercial") {
 		t.Fatalf("enterprise plugin without the plan: %v", err)
 	}
 	cl.Conf.Cloud18GitUser = "someone"
 	cl.Conf.Cloud18SubscriptionPlan = "support"
+	config.SetLicenceFile(&config.HeldLicence{Kind: "support"}) // the licence, not the plan, lets it start (T34)
 	vs, err := cl.VolumeSnapshotter(server)
 	if err != nil {
 		t.Fatalf("enterprise plugin with the plan: %v", err)

@@ -132,7 +132,7 @@ func (repman *ReplicationManager) cloud18RequestUnregister() (map[string]string,
 	// the account's user and password Register kept, for the automatic re-registration
 	repman.eraseCloud18Account(conf)
 	repman.shareCloud18Registration(conf)
-	repman.Save()
+	repman.saveCloud18Registration(conf)
 	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
 		"Cloud18: unregistration of %s pushed for the back office; Cloud18 stopped on this instance", uri)
 	return map[string]string{"state": "requested", "uri": uri,

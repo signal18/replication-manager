@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -490,8 +491,11 @@ func TestArchiveConfigForArchive(t *testing.T) {
 	}
 }
 
-// an enterprise archive plugin needs a partner or support plan, registered to Cloud18
+// an enterprise (commercial) archive plugin starts only with a licence of the instance (T34), whatever
+// its plan
 func TestArchivePluginEnterpriseGate(t *testing.T) {
+	defer resetInstanceLicence()
+	resetInstanceLicence()
 	archiveManifests()
 	archivePluginManifests["test-enterprise"] = ArchivePluginManifest{Name: "test-enterprise", Tier: ConstArchiveTierEnterprise}
 	defer delete(archivePluginManifests, "test-enterprise")
@@ -504,9 +508,14 @@ func TestArchivePluginEnterpriseGate(t *testing.T) {
 	}
 	for _, plan := range []string{"partner", "support", "Support-Services", "developer"} {
 		conf.Cloud18SubscriptionPlan = plan
-		if err := conf.ArchivePluginAllowed("test-enterprise"); err != nil {
-			t.Errorf("%s: %v", plan, err)
+		if err := conf.ArchivePluginAllowed("test-enterprise"); err == nil {
+			t.Errorf("%s without a licence: a commercial plugin must not start", plan)
 		}
+	}
+	SetLicenceFile(&HeldLicence{Kind: "support", End: time.Now().AddDate(-1, 0, 0)})
+	conf.Cloud18SubscriptionPlan = "free"
+	if err := conf.ArchivePluginAllowed("test-enterprise"); err != nil {
+		t.Errorf("an expired paid licence keeps a commercial plugin: %v", err)
 	}
 	if conf.IsEnterprisePlan() {
 		t.Fatal("the developer plan opens the enterprise plugins, not arbitration")

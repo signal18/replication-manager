@@ -24,8 +24,10 @@ Mach-O load what their headers map), so the signed binary runs unchanged
 <binary> <meta JSON> <signature: 64 bytes> <len(meta JSON): uint32 BE> <format: uint32 BE = 1> <magic: "S18PLSIG">
 ```
 
-- **meta JSON**: `{"name":"<binary name>","family":"log|replication|archive|snapshot","wire":<N>}`,
-  at most 4096 bytes.
+- **meta JSON**: `{"name":"<binary name>","family":"log|replication|archive|snapshot","wire":<N>,"version":"<build version>"}`,
+  at most 4096 bytes. `version` is the build's version (`git describe --tags`: `v4.0.3`, or
+  `v4.0.2-30-gf3f08` for a nightly), absent from a plugin signed before it (4.0.3, 3.1.55); an older
+  reader ignores it (unknown JSON key).
 - **signature**: Ed25519 with the official plugin key over
   `"replication-manager-plugin-signature\0" || format (uint32 BE) || meta JSON || SHA-512(binary)`.
   The digest is computed while the file is streamed: a verification holds the trailer and the
@@ -94,21 +96,57 @@ No signing key configured (`plugin-signing-public-key` empty): no verification, 
 ## Build and publishing
 
 - `make plugin-sigs` (and `plugins-enterprise`, `plugin-licence`): `plugin-signer sign
-  --private-key <key> <binary>...` signs each binary in place. No `.sig` is written;
-  `--sig-dir` is accepted and ignored so older scripts run. `replication-manager plugin-sign`
-  does the same.
-- `make plugin-push` publishes signed binaries only (and the enterprise manifests).
+  --build-version "$(FULLVERSION)" --private-key <key> <binary>...` signs each binary in place, the
+  build version inside the signed data. No `.sig` is written; `--sig-dir` is accepted and ignored so
+  older scripts run. `replication-manager plugin-sign` does the same (its own version).
+- `make plugin-push` publishes signed binaries only (and the enterprise manifests), in the
+  **embedded-signature directories**: `plugins/<os-arch>/<line>/embedded/wire-v<N>/` (release, with
+  the `replication-manager-<version>` symlink) and `plugins/<os-arch>/<line>/embedded/nightly/wire-v<N>/`
+  (nightly). 3.1 publishes under `3.1/embedded/`.
 - Snapshot plugins (`snapshotplugin-*`) have no public build in this repository: the enterprise
   ones are built and signed by `plugins-enterprise`, like every enterprise plugin.
-- The back office copies the published directory as it is: no change.
 - The licence builder takes a plugin whose signature is embedded without a `.sig`, and still
   carries a detached `.sig` for a binary built before (transition).
 
-## Anti-downgrade
+## Transition: never an embedded set to an older build
 
-Not built. The detached-`.sig` design refused an older official build delivered through the
-pull (only the release's own `.sig` matched); the embedded signature accepts it, by design. Any official plugin of the same wire is ours, so an older official plugin passes
-the check. A downgrade only matters if someone who can write the pull repository or the plugin
-directory replays an older official build with a known bug. If wanted: add the build version to
-the signed meta, and refuse a plugin older than a minimum per family that replication-manager
-carries (raised when a plugin fix must not be undone). Decision pending.
+Every replication-manager build before the embedded signature (3.1.54 and older, 4.0.2 and older,
+the 4.0 nightlies before `49b95d29e`) verifies a delivered plugin only against the `.sig` its own
+release shipped: it refuses every plugin of an embedded set, the free ones too. So:
+
+- **Publish side:** an embedded set is never published into a directory an older instance resolves
+  to (`<line>/[nightly/]wire-v<N>/`, `wire-v<N>/`, `releases/<version>/`, and the release symlinks
+  pointing there): it goes to `<line>/embedded/...` only (Makefile `PLUGIN_SIGNATURE_DIR`). Older
+  releases keep their own sets, untouched.
+- **Back office side** (dbaas-portal `scripts/inject_plugins.sh`): an instance is resolved to an
+  embedded set only when its build reads it: it reports `repmgrPluginSignature` (`pluginsig.Scheme`,
+  `embedded-v1`) in its cluster state, or its version is at least the line's `embeddedSince` in the
+  signer's `release-lines.json` (the builds between the first embedded build and the one that reports
+  the field: `v4.0.2-25` for 4.0). A release resolves through its own symlink (an embedded release's
+  symlink points at its embedded directory); an embedded-aware nightly to the line's `embedded`
+  nightly directory (release-lines.json), else the one `wire-v*` directory under
+  `<line>/embedded/nightly/`. Every other instance keeps resolving as before.
+- A release before the embedded signature keeps receiving the set of its own build: the release
+  symlink of the older releases that pointed at a shared `wire-v<N>/` directory overwritten by a later
+  release had to be repointed to a restored set (`releases/v3.1.40`, `releases/v3.1.43`); the 3.1.44 to
+  3.1.54 and 4.0.1/4.0.2 symlinks still point at shared directories that no embedded build writes
+  any more.
+
+## Build version and minimum per family
+
+The signed meta carries the plugin's build version. `pluginsig.MinBuildVersion` is the oldest build
+this replication-manager runs per family (log, replication, archive, snapshot): a plugin older, or one
+without a version while a minimum is set, is refused (`ErrTooOld`, WARN0206 with the reason). Every
+minimum is empty today (every build accepted); one is raised only when a fix in a plugin must not be
+undone by an older build still delivered somewhere. Versions compare as `X.Y.Z`, then the commit count
+of a nightly (`v4.0.2-30-g…` is after `v4.0.2-25-g…`, before `v4.0.3`; an `-rc1` compares equal to its
+release). A plugin accepted through a detached `.sig` (built before the embedded signature) carries no
+version: it is refused as soon as its family has a minimum. Raising a minimum refuses every older signed
+plugin of the family, and every unversioned one.
+
+## Commercial plugins and the licence
+
+The signature proves origin; the licence grants the right to run (T34). A commercial plugin (tier
+`enterprise`: archive, snapshot and replication plugins) starts only when the instance holds a licence
+of its own identity: a paid licence valid or expired, or a test licence still running
+(`config.CommercialPluginsLicensed`). See `doc/implementation/cloud18/OFFLINE_LICENSE.md`.

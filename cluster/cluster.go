@@ -36,6 +36,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/cluster/logplugin"
 	"github.com/signal18/replication-manager/cluster/nbc"
+	"github.com/signal18/replication-manager/cluster/pluginsig"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
@@ -1312,14 +1313,9 @@ func (cluster *Cluster) Run() {
 	cluster.MarkSecretVersionStoreDirty()
 
 	for !cluster.exit.Load() {
-		// Cloud18 enterprise licence expired (#2309): the PASSIVE (standby) monitor stands down — its
-		// tick is paused so that, with arbitration lapsed, two un-arbitrated repman never both act on
-		// the cluster. The ACTIVE monitor is never gated here: it keeps monitoring and failover, so
-		// the client's DB HA is untouched (F2). The HTTP/GUI runs outside this tick, so the expired
-		// state stays visible even on the paused node. Renewal (a freshly pulled, in-date licence)
-		// clears the flag via the license-pull path and the tick resumes — no restart, no cookie.
-		licencePause := cluster.LicenseExpired && !cluster.IsActive()
-		if !cluster.Conf.MonitorPause && !licencePause {
+		// The end of the licence never pauses the standby monitor (T34, #2529): arbitration stays
+		// in force, the pair stays arbitrated.
+		if !cluster.Conf.MonitorPause {
 			// See reloadMu's declaration: serializes this tick's synchronous
 			// work against a concurrent ReloadConfig() rebuild. Wrapped in a
 			// func() purely so a panic anywhere in the tick still releases
@@ -2291,6 +2287,10 @@ type ClusterState struct {
 	// RepmgrReleaseLine is the release line of this build (e.g. 4.0, server.ReleaseLine): the
 	// BO picks the plugin set of this line first, before reading it from the version string.
 	RepmgrReleaseLine string `json:"repmgrReleaseLine"`
+	// RepmgrPluginSignature is the plugin signature this build reads (pluginsig.Scheme,
+	// "embedded-v1"): the BO delivers an embedded-signature set only to a build that reports it
+	// (T34; a build before it refuses every plugin of such a set).
+	RepmgrPluginSignature string `json:"repmgrPluginSignature"`
 	// RepmgrRestartTime is when THIS repman process started (Unix seconds) — repman's
 	// own restart time, distinct from the database-side SLA/uptime.
 	RepmgrRestartTime int64  `json:"repmgrRestartTime"`
@@ -2363,6 +2363,7 @@ func (cluster *Cluster) stateToSave() ClusterState {
 	clsave.RepmgrVersion = cluster.RepMgrVersion
 	clsave.RepmgrFullVersion = cluster.RepMgrFullVersion
 	clsave.RepmgrReleaseLine = cluster.RepMgrReleaseLine
+	clsave.RepmgrPluginSignature = pluginsig.Scheme
 	clsave.RepmgrRestartTime = cluster.RepMgrRestartTime
 	clsave.RepmgrArch = cluster.Conf.GoArch
 	clsave.RepmgrOS = cluster.Conf.GoOS
