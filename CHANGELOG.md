@@ -5,7 +5,7 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.0.2] - unreleased
+## [4.0.2] - 2026-12-12
 
 A security release of the 4.0 line: 4.0.1 with authorization fixes only, no change of topology, monitoring or
 failover behaviour.
