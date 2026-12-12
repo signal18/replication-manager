@@ -20,10 +20,10 @@ A plugin delivery release of the 4.0 line: no change of topology, monitoring or 
 - A release's package build is no longer cancelled by a nightly build queued at the same time.
 
 ### Added
-- Enterprise plugin signatures in the official builds (#2519). Every official image and package ships the
-  signatures of the enterprise plugins, never their binaries, which the back office delivers to the instances
-  whose plan includes them. A publishing build without every enterprise plugin signed, or a public image or
-  package that would hold an enterprise plugin binary, fails.
+- Enterprise plugins in the official builds, by subscription (#2519). Every official image and package ships
+  the signatures of the enterprise plugins, never their binaries; the binaries are delivered to the instances
+  whose plan includes them. A build that would publish a plugin set without every enterprise plugin, or a
+  public image or package that would hold an enterprise plugin binary, fails.
 
 ### Upgrade notes
 - A plugin is verified only against the signatures its installed release ships: an instance receives the

@@ -45,11 +45,9 @@ Two consequences for the builds:
   failed verification against the `.sig` of the 4.0.2 `-pro` image (WARN0206).
 - **Enterprise plugins in every official build.** The package build, the release images (root and
   rootless) and the nightly images build with `PLUGIN_ENTERPRISE=ON`: the release ships the `.sig`
-  of every enterprise plugin and discards their binaries (the images copy `share/` only, the
-  packages `share/` and the server binary; `plugin-push` never publishes them). The back office
-  builds and delivers the enterprise binaries by subscription: built from the same tag with the
-  same Makefile rules (reproducible flags, the `go.mod` toolchain, the relative replace), they
-  are the bytes the shipped `.sig` sign. A publishing build without the switch, without signer credentials,
+  of every enterprise plugin (never the binaries: the images copy `share/` only, the packages
+  `share/` and the server binary), and the publishing build pushes the enterprise binaries of that
+  same build to `enterprise/`. A publishing build without the switch, without signer credentials,
   or with an enterprise plugin that fails to build or sign, **fails** instead of printing a line.
 - **Never an enterprise binary in a public artifact.** The images and packages are public (the
   release archives hold the replication-manager binaries only); the enterprise binaries go to the private signer repository only. `make
@@ -157,7 +155,7 @@ Who sets the switch:
 |---|---|---|
 | dev image (`docker/Dockerfile.dev`) | `ON` | enterprise plugins built with the CI credentials; `build/plugins` is copied into the image |
 | dev instance (`docker/dev/run.sh`, `restart.sh`) | `ON` unless set in the environment | built only when the credentials are in the container environment; otherwise public only |
-| package build (`build-packages.yml`), release images, nightly images (`docker-build-push.yml`) | `ON` | the `.sig` of every enterprise plugin in `share/plugins` (shipped); their binaries discarded |
+| package build (`build-packages.yml`), release images, nightly images (`docker-build-push.yml`) | `ON` | the `.sig` of every enterprise plugin in `share/plugins` (shipped); the publishing build pushes the binaries, `.sig` and manifest to `enterprise/` |
 | a local `make` | unset (`OFF`) | public plugins only |
 
 **The enterprise list.** `plugins-enterprise` removes `share/plugins/enterprise-plugins.list`, then
@@ -166,5 +164,8 @@ writes the name of each enterprise plugin before building it (a failed one is li
 after one of them, or its `.manifest.json`, is in the tree (or in a listing on stdin); `<name>.sig`
 is allowed.
 
-`plugin-push` publishes the public log plugins only, never an enterprise plugin. The signer clone itself (signing key, source) never enters an image: it lives in
+`plugin-push` publishes the enterprise binaries in `enterprise/` of the set's directory, each
+with its `.sig` and manifest (the `.sig` there is the build's record; instances verify against the
+copy their release ships). The back office copies `enterprise/` only to the instances whose plan
+includes the enterprise plugins. The signer clone itself (signing key, source) never enters an image: it lives in
 the builder stage's `PLUGIN_KEY_DIR`, and only `build/plugins` and `share/plugins` are copied.

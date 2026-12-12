@@ -369,10 +369,11 @@ plugin-sigs: plugin-keys
 #
 # On in every official build (#2519): the package build, the release images and the nightly
 # image set PLUGIN_ENTERPRISE=ON, so the release ships the .sig of every enterprise plugin in
-# share/plugins (the only signature an instance verifies against). Their binaries are discarded:
-# never in the package or image, never published by CI; the back office builds and delivers them
-# by subscription. A publishing build (PLUGIN_PUSH=ON) without the switch, without credentials, or
-# with an enterprise plugin that fails to build or sign, fails. The dev image and the dev scripts (docker/dev) set it too. A local build without the
+# share/plugins (the only signature an instance verifies against; the binaries are never in the
+# package or image, the back office delivers them by subscription), and the publishing build
+# pushes the enterprise binaries of that same build. A publishing build (PLUGIN_PUSH=ON) without
+# the switch, without credentials, or with an enterprise plugin that fails to build or sign,
+# fails. The dev image and the dev scripts (docker/dev) set it too. A local build without the
 # switch or without credentials: public plugins only, one line says so.
 #
 # A plugin's go.mod points at the sibling checkout (replace ... => ../../../replication-manager),
@@ -489,17 +490,20 @@ plugins-enterprise:
 # Push built plugins back to the signer repo under (channel-dependent):
 #   release: plugins/$(PLUGIN_PLATFORM)/<line>/wire-v$(WIRE_VERSION)/  + symlink replication-manager-$(VERSION)
 #   nightly: plugins/$(PLUGIN_PLATFORM)/<line>/nightly/wire-v$(WIRE_VERSION)/  (overwritten, no symlink)
-# Published: the public log plugins only; never plugin-licence (one per seat, the licence
-# builder's) and never an enterprise plugin: CI builds the enterprise plugins only for their
-# .sig, shipped in share/plugins; their binaries are built and delivered by the back office, by
-# subscription, from the same tag (#2519). The .sig are NOT
+#   enterprise plugins: the same dir + enterprise/
+# Published: the public log plugins, and every enterprise plugin of this build in enterprise/;
+# never plugin-licence (one per seat, the licence builder's). The .sig are NOT
 # delivered to instances: they ship with the package/image (ShareDir), the BO delivers binaries
 # only, and an instance verifies each binary against its release's .sig only. The images and the
 # package are separate builds of the same tag: the plugin builds are reproducible
-# (PLUGIN_BUILD_FLAGS, PLUGIN_GO_TOOLCHAIN), so every one of them ships the .sig of these binaries,
-# and an enterprise binary the back office builds from the same tag the same way verifies too.
-# Enterprise = built from the signer repo's source/<name>/ (plugins-enterprise), or a
-# <name>.manifest.json with "tier": "enterprise": never published here.
+# (PLUGIN_BUILD_FLAGS, PLUGIN_GO_TOOLCHAIN), so every one of them ships the .sig of these binaries;
+# the enterprise .sig and manifests are kept next to their binaries as the build's record.
+#
+# Enterprise plugins go to their own directory, enterprise/ under the same dir: the BO copies
+# the dir to every instance and its enterprise/ only to the instances whose plan includes the
+# enterprise plugins; on the instance both land in the same plugins/ dir. Enterprise = built from
+# the signer repo's source/<name>/ (plugins-enterprise), or a <name>.manifest.json with
+# "tier": "enterprise".
 #
 # Concurrent publishers (a release of each line, the nightly) write different directories: the
 # push retries up to 5 times, each time on the latest main (reset, copy again, commit, push), so
@@ -524,7 +528,16 @@ plugin-push:
 					echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/"; \
 				fi; \
 			done; \
-
+			for bin in $(PLUGIN_BINDIR)/*; do \
+				name=$$(basename $$bin); \
+				case "$$name" in *.*|plugin-licence) continue;; esac; \
+				[ -f "$$bin" ] && is_enterprise $$name || continue; \
+				mkdir -p "$$WIREDIR/enterprise"; \
+				cp $$bin "$$WIREDIR/enterprise/$$name"; \
+				[ -f "$(PLUGIN_SIG_DIR)/$$name.sig" ] && cp "$(PLUGIN_SIG_DIR)/$$name.sig" "$$WIREDIR/enterprise/"; \
+				[ -f "$(PLUGIN_BINDIR)/$$name.manifest.json" ] && cp "$(PLUGIN_BINDIR)/$$name.manifest.json" "$$WIREDIR/enterprise/"; \
+				echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/enterprise/"; \
+			done; \
 			if [ -n "$(PLUGIN_SYMLINK_VERSION)" ]; then \
 				mkdir -p "$(PLUGIN_SIGNER_CLONE)/$(PLUGIN_PLATFORM)"; \
 				ln -sfn "../plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)" \
