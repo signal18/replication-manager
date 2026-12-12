@@ -115,20 +115,42 @@ jobs:
             --ldflags "-w -s -X github.com/signal18/replication-manager/server.Version=${{ steps.version.outputs.version }} -X github.com/signal18/replication-manager/server.FullVersion=${{ steps.version.outputs.fullversion }} -X github.com/signal18/replication-manager/server.Build=${{ steps.version.outputs.build }}" \
             -o "build/binaries/${BINARY_NAME}"
 
+      # The plugin signatures of this release (#2519): a plugin delivered to an instance is verified
+      # only against the .sig its release ships (ShareDir/plugins). The plugin builds are
+      # reproducible, so these are the .sig of the set the package build publishes; the enterprise
+      # ones included (PLUGIN_ENTERPRISE=ON), never their binaries (they stay in build/plugins).
+      - name: Build and sign the plugins (signatures only are shipped)
+        if: matrix.os == 'linux'
+        env:
+          PLUGIN_SIGNER_USER: ${{ secrets.PLUGIN_SIGNER_USER }}
+          PLUGIN_SIGNER_TOKEN: ${{ secrets.PLUGIN_SIGNER_TOKEN }}
+          PLUGIN_ENTERPRISE: "ON"
+        run: |
+          echo "::add-mask::${PLUGIN_SIGNER_USER}:${PLUGIN_SIGNER_TOKEN}"
+          make plugins OS=${{ matrix.os }} ARCH=${{ matrix.arch }}
+
       - name: Compress binaries
         run: |
           cd build/binaries
+          sigs=""
+          if [ -f ../../share/plugins/plugin-signing.pub ]; then
+            sigs=$(cd ../.. && ls share/plugins/*.sig share/plugins/plugin-signing.pub share/plugins/enterprise-plugins.list 2>/dev/null)
+          fi
           for file in *; do
             if [ "${{ matrix.os }}" = "windows" ]; then
               zip "${file%.exe}.zip" "$file"
+            elif [ -n "$sigs" ] && [ "$file" = "replication-manager-${{ matrix.os }}-${{ matrix.arch }}" ]; then
+              # the server archive: the binary and share/plugins (the signatures to install in ShareDir)
+              tar -czf "${file}.tar.gz" "$file" -C ../.. $sigs
             else
               tar -czf "${file}.tar.gz" "$file"
             fi
           done
 
-      # The release archives are public: each holds its one replication-manager binary, never a
-      # plugin (the enterprise plugin binaries go to the private signer repository only, #2519).
-      - name: Check the archives hold only their binary
+      # The release archives are public: each holds its one replication-manager binary and, for the
+      # server, the plugin signatures; never a plugin binary (the enterprise ones go to the private
+      # signer repository only, #2519).
+      - name: Check the archives hold no plugin binary
         run: |
           cd build/binaries
           for a in *.tar.gz *.zip; do
@@ -137,12 +159,14 @@ jobs:
               *.tar.gz) entries=$(tar -tzf "$a") ;;
               *.zip) entries=$(unzip -Z1 "$a") ;;
             esac
-            n=$(printf '%s\n' "$entries" | grep -c .)
-            case "$entries" in replication-manager*) ;; *) n=0 ;; esac
-            if [ "$n" -ne 1 ]; then
-              echo "ERROR: $a must hold its one replication-manager binary, holds: $entries" >&2
+            bins=$(printf '%s\n' "$entries" | grep -c '^replication-manager[^/]*$' || true)
+            other=$(printf '%s\n' "$entries" | grep -v '^replication-manager[^/]*$' \
+              | grep -v -E '^share/plugins/([^/]+\.sig|plugin-signing\.pub|enterprise-plugins\.list)$' | grep -c . || true)
+            if [ "$bins" -ne 1 ] || [ "$other" -ne 0 ]; then
+              echo "ERROR: $a must hold its one replication-manager binary and plugin signatures only, holds: $entries" >&2
               exit 1
             fi
+            printf '%s\n' "$entries" | sh ../../share/scripts/check_no_enterprise_binaries.sh ../../share/plugins/enterprise-plugins.list -
           done
 
       - name: Upload binaries to release
