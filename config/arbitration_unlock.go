@@ -154,6 +154,9 @@ func ArbitrationUnlocked() bool {
 	return a.unlocked
 }
 
+// ResetArbitrationUnlock forgets the unlock in memory (tests of other packages).
+func ResetArbitrationUnlock() { resetArbitrationUnlock() }
+
 // resetArbitrationUnlock is for tests.
 func resetArbitrationUnlock() {
 	a := &arbitrationUnlock

@@ -547,6 +547,9 @@ func (repman *ReplicationManager) handlerHeartbeat(w http.ResponseWriter, r *htt
 	send.Secret = repman.Conf.ArbitrationSasSecret
 	send.Status = repman.Status
 	send.APIURL = repman.selfAPIURL()
+	if config.ArbitrationUnlocked() {
+		send.ArbitrationUnlocked = arbitrationReleaseLine()
+	}
 	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 	if err := json.NewEncoder(w).Encode(send); err != nil {
 		http.Error(w, "Encoding error", http.StatusInternalServerError)

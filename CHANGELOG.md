@@ -16,7 +16,8 @@ unchanged, except that the end of a licence no longer turns arbitration off (bel
   licence, the plan answered by the back office, a re-registration or an unregistration, a restart, an upgrade
   within the line. The end of the licence (ERR00122) used to make the failover ignore the arbitrator and to pause
   the standby's monitoring: neither happens any more. The unlock is recorded in the file `arbitration-unlocked`
-  of the working directory; an instance that never unlocked arbitration keeps the plan's rule.
+  of the working directory; an instance that never unlocked arbitration keeps the plan's rule. The two instances of
+  a pair are unlocked together: a standby that lost its registration (below) takes the unlock of its active.
 - On an active/passive pair the standby keeps its Cloud18 registration after a restart (#2528). The config is
   saved by the active only, so the registration of the standby was never written: after a restart it was no
   longer registered (GWARN014) and stopped renewing its git token, losing GitLab access when the token ended.
