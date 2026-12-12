@@ -382,10 +382,13 @@ plugin-sigs: plugin-keys
 #
 # A plugin's go.mod points at the sibling checkout (replace ... => ../../../replication-manager),
 # and at a shared module of the signer source when it has one (replace ... => ../cdc-formats, a
-# directory without main.go, built into the plugins that import it, never as a plugin);
-# a copy of it under build/plugins-enterprise/ (go build -modfile) points at $(CURDIR) instead,
-# and -mod=mod lets Go resolve the dependencies of this checkout. Nothing is ever written in the
-# clone: plugin-push commits it with git add -A.
+# directory without main.go, built into the plugins that import it, never as a plugin).
+# The source is copied to build/plugins-enterprise-src/source/ (a fixed place in this checkout) and
+# each copied go.mod points at this checkout by the relative path ../../../.. : the build info
+# records replace paths as written, so a relative, fixed path keeps the enterprise binaries
+# reproducible wherever the checkout sits (#2519); ../cdc-formats stays as it is. -mod=mod lets Go
+# resolve the dependencies of this checkout. Nothing is ever written in the clone: plugin-push
+# commits it with git add -A.
 # -mod=mod may download modules: an offline build fails that plugin only.
 # A plugin that fails to build or sign is reported (ERROR), its outputs removed, and skipped:
 # the other enterprise plugins and the public set are unaffected (a publishing build then fails).
@@ -395,14 +398,13 @@ plugin-sigs: plugin-keys
 # in build/plugins and share/plugins until `make plugins-clean` (a dev tree mounted by restart.sh keeps it).
 PLUGIN_ENTERPRISE         ?= OFF
 PLUGIN_ENTERPRISE_SRC_DIR  = $(PLUGIN_SIGNER_CLONE)/source
-PLUGIN_ENTERPRISE_MODDIR  := build/plugins-enterprise
 # The signer branch the enterprise source comes from: the release line (release/X) this checkout
 # contains, by ancestry (a detached HEAD or a local merge on top of it included), when the signer
 # has that branch, else main (share/scripts/signer_source_branch.sh; plugins-enterprise prints the
 # branch and why). A release
 # line builds against the plugin source of its own cdc API; develop, 3.1 and the nightly keep
-# main. The clone itself stays on main (its keys, plugin-push); the branch's source/ is extracted
-# apart, under build/plugins-enterprise-src.*.
+# main. The clone itself stays on main (its keys, plugin-push); the source built (the branch's,
+# extracted, or main's, copied) is under build/plugins-enterprise-src/source/
 PLUGIN_SIGNER_SOURCE_BRANCH ?= $(shell sh share/scripts/signer_source_branch.sh 2>/dev/null || echo main)
 PLUGIN_ENTERPRISE_BRANCH_DIR := build/plugins-enterprise-src
 PLUGIN_PUBLIC_NAMES       := plugin-licence $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES)
@@ -431,12 +433,12 @@ plugins-enterprise:
 		else \
 			echo "Signer source branch $(PLUGIN_SIGNER_SOURCE_BRANCH): set by PLUGIN_SIGNER_SOURCE_BRANCH ($(origin PLUGIN_SIGNER_SOURCE_BRANCH))"; \
 		fi; \
-		mkdir -p $(PLUGIN_BINDIR) $(PLUGIN_SIG_DIR) $(PLUGIN_ENTERPRISE_MODDIR); \
-		src="$(PLUGIN_ENTERPRISE_SRC_DIR)"; \
+		mkdir -p $(PLUGIN_BINDIR) $(PLUGIN_SIG_DIR); \
+		bdir="$(CURDIR)/$(PLUGIN_ENTERPRISE_BRANCH_DIR)"; rm -rf "$$bdir"; mkdir -p "$$bdir"; \
+		src=""; \
 		if [ "$(PLUGIN_SIGNER_SOURCE_BRANCH)" != "main" ]; then \
 			AUTH_URL=$$(echo "$(PLUGIN_SIGNER_REPO)" | sed "s|https://|https://$(PLUGIN_SIGNER_USER):$(PLUGIN_SIGNER_TOKEN)@|"); \
 			if (cd "$(PLUGIN_SIGNER_CLONE)" && git fetch --quiet --depth 1 "$$AUTH_URL" "$(PLUGIN_SIGNER_SOURCE_BRANCH)" 2>/dev/null); then \
-				bdir=$$(mktemp -d "$(CURDIR)/$(PLUGIN_ENTERPRISE_BRANCH_DIR).XXXXXX") && \
 				(cd "$(PLUGIN_SIGNER_CLONE)" && git archive FETCH_HEAD source) | tar -x -C "$$bdir" && \
 				src="$$bdir/source" && \
 				echo "Enterprise plugin source: signer branch $(PLUGIN_SIGNER_SOURCE_BRANCH)"; \
@@ -446,6 +448,7 @@ plugins-enterprise:
 		else \
 			echo "Enterprise plugin source: signer main"; \
 		fi; \
+		if [ -z "$$src" ]; then cp -a "$(PLUGIN_ENTERPRISE_SRC_DIR)" "$$bdir/source" && src="$$bdir/source"; fi; \
 		built=""; failed=""; : > "$(PLUGIN_ENTERPRISE_LIST)"; \
 		for dir in "$$src"/*/; do \
 			dir=$${dir%/}; name=$$(basename "$$dir"); \
@@ -456,16 +459,14 @@ plugins-enterprise:
 				continue;; esac; \
 			echo "$$name" >> "$(PLUGIN_ENTERPRISE_LIST)"; \
 			echo "Building enterprise plugin: $$name"; \
-			mod="$(CURDIR)/$(PLUGIN_ENTERPRISE_MODDIR)/$$name.mod"; \
-			sed -E -e 's#=>[[:space:]]+(\.\./)+replication-manager(/|[[:space:]]|$$)#=> $(CURDIR)\2#' \
-			       -e 's#=>[[:space:]]+\.\./([A-Za-z0-9._-]+)[[:space:]]*$$#=> '"$$(cd "$$src" && pwd)"'/\1#' "$$dir/go.mod" > "$$mod"; \
-			if grep -q 'github.com/signal18/replication-manager' "$$mod" && ! grep -q '=> $(CURDIR)' "$$mod"; then \
+			sed -E -e 's#=>[[:space:]]+(\.\./)+replication-manager(/|[[:space:]]|$$)#=> ../../../..\2#' "$$dir/go.mod" > "$$dir/go.mod.rel" && mv "$$dir/go.mod.rel" "$$dir/go.mod"; \
+			if grep -q 'github.com/signal18/replication-manager' "$$dir/go.mod" && ! grep -q '=> \.\./\.\./\.\./\.\.' "$$dir/go.mod"; then \
 				failed="$$failed $$name"; \
 				echo "ERROR: enterprise plugin $$name requires replication-manager without a replace to ../replication-manager -- skipped"; \
 				continue; fi; \
-			if [ -f "$$dir/go.sum" ]; then cp "$$dir/go.sum" "$${mod%.mod}.sum"; else : > "$${mod%.mod}.sum"; fi; \
+			[ -f "$$dir/go.sum" ] || : > "$$dir/go.sum"; \
 			if (cd "$$dir" && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN) \
-			      go build $(PLUGIN_BUILD_FLAGS) -tags enterprise -modfile="$$mod" -mod=mod \
+			      go build $(PLUGIN_BUILD_FLAGS) -tags enterprise -mod=mod \
 			        --ldflags "-extldflags '-static' -w -s" \
 			        -o "$(CURDIR)/$(PLUGIN_BINDIR)/$$name" .) \
 			   && $(PLUGIN_SIGNER_BIN) sign \
@@ -569,7 +570,7 @@ plugin-push:
 	fi
 
 plugins-clean:
-	rm -rf $(PLUGIN_BINDIR) $(PLUGIN_ENTERPRISE_MODDIR)
+	rm -rf $(PLUGIN_BINDIR) $(PLUGIN_ENTERPRISE_BRANCH_DIR)
 	rm -f $(PLUGIN_SIGNER_BIN)
 	rm -f $(PLUGIN_SIG_DIR)/plugin-*.sig
 	rm -f $(PLUGIN_ENTERPRISE_LIST)

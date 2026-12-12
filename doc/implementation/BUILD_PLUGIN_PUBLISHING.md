@@ -140,11 +140,14 @@ before.
 What the `plugins-enterprise` target does, for every `source/<name>/` holding a `go.mod` and a
 `main.go`:
 
-1. Copies its `go.mod`/`go.sum` to `build/plugins-enterprise/<name>.{mod,sum}`, the
-   `replace ... => ../../../replication-manager` lines rewritten to the checkout being built
-   (`$(CURDIR)`), and builds with `go build -modfile=<that copy> -mod=mod`: the plugin is
-   compiled against **this** checkout, whatever directory the signer clone sits in. Nothing is
-   written inside the clone (`plugin-push` commits the clone with `git add -A`).
+1. Copies the source (the signer branch's, or the clone's `source/`) to
+   `build/plugins-enterprise-src/source/`, rewrites each copied `replace ... =>
+   ../../../replication-manager` to `../../../..` (this checkout, by a relative, fixed path), and
+   builds there with `go build -mod=mod`: the plugin is compiled against **this** checkout,
+   whatever directory the signer clone sits in. The build info records replace paths as written,
+   so the relative path keeps the enterprise binaries reproducible wherever the checkout sits
+   (an absolute one made the image and package builds differ, #2519). Nothing is written inside
+   the clone (`plugin-push` commits the clone with `git add -A`).
 2. Writes the binary to `build/plugins/<name>` (same static, `CGO_ENABLED=0` flags as the public
    plugins), signs it with the same key (`share/plugins/<name>.sig`), and copies
    `<name>.manifest.json` next to the binary, where repman reads the sidecar.
