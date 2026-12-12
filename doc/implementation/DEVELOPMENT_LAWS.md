@@ -518,8 +518,8 @@ compatible, whatever release built it.
 - The wire version goes up only on a breaking protocol change; the plugin store keeps one set per
   wire version, and the back office delivers the set of the client's wire.
 - **What a client paid for is kept for life, on its wire version:** the back office never removes a
-  delivered plugin or licence. Upgrading to a release with a new wire version needs plugins built for it,
-  which are new plugins (a current contract). The plan the CRM accepts decides what is added next (new plugins, updates).
+  delivered plugin or licence. The client keeps what existed during its contract; what is built afterwards
+  (new plugins, plugins for a newer wire version) is delivered only with a renewed licence. The plan the CRM accepts decides what is added next (new plugins, updates).
 - **The end of a paid licence cuts one single thing: the back office stops delivering new plugins and
   updates to that instance.** Everything already delivered keeps working at the client (plugins,
   arbitration, monitoring, failover); repman shows a warning 30 days before and a "renew" state after.
