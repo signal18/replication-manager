@@ -7,6 +7,7 @@ package config
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestSnapshotPluginAllowed(t *testing.T) {
@@ -42,10 +43,15 @@ func TestSnapshotPluginEnterpriseTier(t *testing.T) {
 	if _, err := conf.SnapshotPluginAllowed(); !errors.Is(err, ErrSnapshotEnterprisePlan) {
 		t.Fatalf("enterprise without the plan: %v", err)
 	}
+	defer resetInstanceLicence()
 	conf.Cloud18GitUser, conf.Cloud18SubscriptionPlan = "someone", "developer"
+	if _, err := conf.SnapshotPluginAllowed(); !errors.Is(err, ErrSnapshotEnterprisePlan) {
+		t.Fatalf("a plan without a licence: %v", err)
+	}
+	SetLicenceFile(&HeldLicence{Kind: "test", End: time.Now().Add(time.Hour)})
 	m, err := conf.SnapshotPluginAllowed()
 	if err != nil || !m.External || m.Run != ConstSnapshotRunMonitorHost || !m.Can(ConstSnapshotActionSnapback) {
-		t.Fatalf("enterprise with the developer plan: %+v %v", m, err)
+		t.Fatalf("enterprise with a running test licence: %+v %v", m, err)
 	}
 	if err := RegisterSnapshotPlugin(SnapshotPluginManifest{Name: ConstSnapshotPluginZFS}, "/tmp/x"); err == nil {
 		t.Fatal("a built-in plugin can not be replaced")

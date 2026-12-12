@@ -1,0 +1,72 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package config
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+// T34: a commercial plugin starts with a paid licence of the instance, valid or expired, or a test
+// licence still running; never without a licence or with an ended test licence.
+func TestCommercialPluginsLicensed(t *testing.T) {
+	defer resetInstanceLicence()
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	past, future := now.AddDate(0, -1, 0), now.AddDate(0, 1, 0)
+	for _, c := range []struct {
+		name    string
+		file    *HeldLicence
+		plugin  *HeldLicence
+		refused string
+		ok      bool
+	}{
+		{"no licence", nil, nil, "", false},
+		{"no licence, a copied licence refused", nil, nil, "identity mismatch", false},
+		{"paid valid", &HeldLicence{Kind: "support", End: future}, nil, "", true},
+		{"paid expired: kept for life", &HeldLicence{Kind: "support", End: past}, nil, "", true},
+		{"paid before kinds, no end", &HeldLicence{}, nil, "", true},
+		{"test running", &HeldLicence{Kind: "test", End: future}, nil, "", true},
+		{"test ended", &HeldLicence{Kind: "test", End: past}, nil, "", false},
+		{"test ended, licence plugin of a seat", &HeldLicence{Kind: "test", End: past}, &HeldLicence{Kind: "support", End: past}, "", true},
+	} {
+		resetInstanceLicence()
+		SetLicenceFile(c.file)
+		SetLicencePlugin(c.plugin)
+		SetLicenceRefused(c.refused)
+		err := CommercialPluginsLicensed(now)
+		if (err == nil) != c.ok {
+			t.Errorf("%s: licensed %v, want %v (%v)", c.name, err == nil, c.ok, err)
+		}
+		if err != nil && !errors.Is(err, ErrNoCommercialLicence) {
+			t.Errorf("%s: %v does not wrap ErrNoCommercialLicence", c.name, err)
+		}
+	}
+	// a licence once held is kept when a later file is missing or refused (nil keeps it)
+	resetInstanceLicence()
+	SetLicenceFile(&HeldLicence{Kind: "support"})
+	SetLicenceFile(nil)
+	SetLicenceRefused("signature mismatch")
+	if err := CommercialPluginsLicensed(now); err != nil {
+		t.Fatalf("a refused later file must not take back the licence held: %v", err)
+	}
+}
+
+func TestParseLicenceEnd(t *testing.T) {
+	for in, want := range map[string]time.Time{
+		"2026-12-31T23:59:59Z": time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		"2026-12-31":           time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		"202612":               time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		"":                     {},
+	} {
+		got, err := ParseLicenceEnd(in)
+		if err != nil || !got.Equal(want) {
+			t.Errorf("ParseLicenceEnd(%q) = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	if _, err := ParseLicenceEnd("soon"); err == nil {
+		t.Error("an unreadable end must be an error")
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Volume snapshot plugins (#2443, doc/implementation/cluster/VOLUME_SNAPSHOTS.md): what takes,
@@ -112,7 +113,7 @@ var (
 var snapshotPluginNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // ErrSnapshotEnterprisePlan: an enterprise snapshot plugin on a plan that does not grant it.
-var ErrSnapshotEnterprisePlan = errors.New("an enterprise snapshot plugin: it needs a partner, support or developer plan")
+var ErrSnapshotEnterprisePlan = errors.New("a commercial snapshot plugin: it starts only with a Cloud18 licence of this instance (paid, or a test licence still running)")
 
 // RegisterSnapshotPlugin adds the manifest of an external snapshot plugin run by binary; the
 // built-in plugins cannot be replaced.
@@ -182,8 +183,10 @@ func (conf *Config) SnapshotPluginAllowed() (SnapshotPluginManifest, error) {
 	if m.Name == ConstSnapshotPluginScript && strings.TrimSpace(conf.BackupSnapshotScript) == "" {
 		return m, errors.New("snapshot plugin script without backup-snapshot-script")
 	}
-	if m.Tier == ConstArchiveTierEnterprise && !conf.EnterprisePluginsPlan() {
-		return m, fmt.Errorf("snapshot plugin %s is %w", m.Name, ErrSnapshotEnterprisePlan)
+	if m.Tier == ConstArchiveTierEnterprise {
+		if err := CommercialPluginsLicensed(time.Now()); err != nil {
+			return m, fmt.Errorf("snapshot plugin %s is %w (%v)", m.Name, ErrSnapshotEnterprisePlan, err)
+		}
 	}
 	return m, nil
 }

@@ -23,6 +23,9 @@ unchanged, except that the end of a licence no longer turns arbitration off (bel
   The registration, a token renewal and an unregistration are now saved at once on both instances.
 - Each instance of a pair renews only its own personal git token (#2528): the token is looked up by the
   instance's own name, never by the URI both peers share.
+- An instance on an older release keeps receiving the plugins it can verify. The plugins that carry their
+  signature (below) are published in their own directories (`<line>/embedded/...`), and the back office
+  delivers them only to a build that reads them; every older build keeps the set of its own build.
 - Plugins delivered to Docker instances verify again (#2519). The plugin set a registered instance receives
   was built apart from its image, and the builds were not reproducible (each one embedded its build path), so
   an image refused every delivered plugin with WARN0206 "signature mismatch". Plugin builds are now
@@ -45,12 +48,24 @@ unchanged, except that the end of a licence no longer turns arbitration off (bel
   plugin or built for another wire is refused with WARN0206 naming the reason, for every plugin family (log,
   replication, archive, snapshot) and for a plugin of the pull not installed. No `.sig` file is written or
   published any more. The licence file (`license.json` + `license.sig`) keeps its own signature.
+- The plugin signature carries the plugin's build version; replication-manager refuses a plugin older than
+  the minimum it ships for its family (every minimum empty in this release: every build accepted).
+- A commercial plugin (archive, snapshot and replication plugins of the enterprise tier) starts only when
+  the instance holds a Cloud18 licence of its own identity: a paid licence, valid or expired (what was paid
+  is kept for life), or a test licence still running. No licence, a licence of another identity or an
+  ended test licence: it is not started, nothing is deleted, and GWARN031 says why. Free plugins never
+  depend on a licence. replication-manager reads the licence file (`license.json` + `license.sig`) of its
+  `-pull` repository by itself at each pull (no setting; `cloud18-license-file` stays an override) and
+  the licence plugin.
 
 ### Upgrade notes
 - A standby restarted before 4.0.3 may have lost its registration: register it again once under the same URI
   (a reconnect), it keeps it from then on.
 - Arbitration is recorded as unlocked at the first heartbeat of 4.0.3 when it is on with a support or partner
   plan. An unlock on 3.1 does not carry over to 4.0: the 4.0 line follows its own licence.
+- **Commercial plugins need a licence of the instance.** An instance without a Cloud18 licence file in its
+  `-pull` repository (or whose test licence ended) stops starting its commercial plugins after the upgrade,
+  whatever its plan; GWARN031 lists them. Ask Signal18 for the licence of the instance.
 - An instance receives the enterprise plugins once it runs 4.0.3 or later, the first 4.0 release that reads
   the signature each plugin carries.
 - From 4.0.3 on, a plugin built before the embedded signature is still accepted when the `.sig` its release

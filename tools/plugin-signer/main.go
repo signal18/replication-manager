@@ -93,6 +93,7 @@ func runSign(args []string) {
 	fs := flag.NewFlagSet("sign", flag.ExitOnError)
 	privPath := fs.String("private-key", "", "Path to the Ed25519 private key")
 	_ = fs.String("sig-dir", "", "Ignored: the signature is embedded in the binary (kept so older build scripts run)")
+	version := fs.String("build-version", os.Getenv("PLUGIN_BUILD_VERSION"), "The build version signed with the plugin (the release, or git describe for a nightly)")
 	_ = fs.Parse(args)
 
 	if *privPath == "" {
@@ -108,13 +109,13 @@ func runSign(args []string) {
 	}
 	failed := 0
 	for _, binPath := range binaries {
-		meta, err := pluginsig.SignFile(priv, binPath)
+		meta, err := pluginsig.SignFile(priv, binPath, *version)
 		if err != nil {
 			log.Printf("sign: %s: %v", binPath, err)
 			failed++
 			continue
 		}
-		fmt.Printf("Signed: %-40s  (%s wire %d, signature embedded)\n", binPath, meta.Family, meta.Wire)
+		fmt.Printf("Signed: %-40s  (%s wire %d, build %s, signature embedded)\n", binPath, meta.Family, meta.Wire, meta.Version)
 	}
 	if failed > 0 {
 		os.Exit(1)

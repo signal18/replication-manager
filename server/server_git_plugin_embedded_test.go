@@ -50,7 +50,7 @@ func TestSyncPluginsFromPullEmbeddedSignature(t *testing.T) {
 		return b
 	}
 
-	signed, err := pluginsig.Sign(priv, []byte("a newer build of plugin-a"), "plugin-a")
+	signed, err := pluginsig.Sign(priv, []byte("a newer build of plugin-a"), "plugin-a", "")
 	if err != nil {
 		t.Fatal(err)
 	}

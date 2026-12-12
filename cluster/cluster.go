@@ -36,6 +36,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/cluster/logplugin"
 	"github.com/signal18/replication-manager/cluster/nbc"
+	"github.com/signal18/replication-manager/cluster/pluginsig"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
@@ -2286,6 +2287,10 @@ type ClusterState struct {
 	// RepmgrReleaseLine is the release line of this build (e.g. 4.0, server.ReleaseLine): the
 	// BO picks the plugin set of this line first, before reading it from the version string.
 	RepmgrReleaseLine string `json:"repmgrReleaseLine"`
+	// RepmgrPluginSignature is the plugin signature this build reads (pluginsig.Scheme,
+	// "embedded-v1"): the BO delivers an embedded-signature set only to a build that reports it
+	// (T34; a build before it refuses every plugin of such a set).
+	RepmgrPluginSignature string `json:"repmgrPluginSignature"`
 	// RepmgrRestartTime is when THIS repman process started (Unix seconds) — repman's
 	// own restart time, distinct from the database-side SLA/uptime.
 	RepmgrRestartTime int64  `json:"repmgrRestartTime"`
@@ -2358,6 +2363,7 @@ func (cluster *Cluster) stateToSave() ClusterState {
 	clsave.RepmgrVersion = cluster.RepMgrVersion
 	clsave.RepmgrFullVersion = cluster.RepMgrFullVersion
 	clsave.RepmgrReleaseLine = cluster.RepMgrReleaseLine
+	clsave.RepmgrPluginSignature = pluginsig.Scheme
 	clsave.RepmgrRestartTime = cluster.RepMgrRestartTime
 	clsave.RepmgrArch = cluster.Conf.GoArch
 	clsave.RepmgrOS = cluster.Conf.GoOS

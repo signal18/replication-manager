@@ -446,7 +446,7 @@ func (cluster *Cluster) replPluginEnv(c wire.Config) []string {
 		wire.EnvTargetPassword + "=" + cluster.replPluginTargetPass(c),
 		wire.EnvStatePassword + "=" + cluster.replPluginStatePass(c),
 	}
-	if cluster.Conf.EnterprisePluginsPlan() {
+	if cluster.Conf.CommercialPluginsAllowed() {
 		env = append(env, wire.EnvEnterprisePlan+"=1")
 	}
 	if m := cluster.cdcManifestOf(c.Plugin); len(m.Settings) > 0 {
@@ -545,20 +545,23 @@ func (cluster *Cluster) ReplicationPluginAllowed(plugin string) error {
 	return cluster.replPluginAllowed(plugin)
 }
 
-// replPluginAllowed is nil when the plugin is installed and the seat's plan grants it: an
-// enterprise-tier plugin needs EnterprisePluginsPlan, the archive plugins' gate.
+// replPluginAllowed is nil when the plugin is installed and may start: an enterprise-tier
+// (commercial) plugin needs a licence of the instance (config.CommercialPluginsLicensed, T34), the
+// archive plugins' gate.
 func (cluster *Cluster) replPluginAllowed(plugin string) error {
 	known := defaultCDCManifest(plugin).Tier == config.ConstArchiveTierEnterprise
 	m, err := cluster.replPluginManifest(plugin)
 	if err != nil {
 		if known {
 			// a public build: the enterprise plugin set is not installed
-			return fmt.Errorf("plugin %s is an enterprise plugin, not installed on this replication-manager: it ships with the enterprise plugin set and needs an enterprise plan (partner, support or developer) (%v)", plugin, err)
+			return fmt.Errorf("plugin %s is a commercial plugin, not installed on this replication-manager: the back office delivers it with a Cloud18 licence of this instance (%v)", plugin, err)
 		}
 		return err
 	}
-	if (known || m.Tier == config.ConstArchiveTierEnterprise) && !cluster.Conf.EnterprisePluginsPlan() {
-		return fmt.Errorf("plugin %s needs an enterprise plan (partner, support or developer)", plugin)
+	if known || m.Tier == config.ConstArchiveTierEnterprise {
+		if err := config.CommercialPluginsLicensed(time.Now()); err != nil {
+			return fmt.Errorf("commercial plugin %s not started: %v", plugin, err)
+		}
 	}
 	return nil
 }
