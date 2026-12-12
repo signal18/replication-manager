@@ -504,6 +504,25 @@ asynchronous: an instance keeps working when those services are down.
   forwards the member's token to the instance's API): that is a person using the API, not the
   instance calling Signal18.
 
+**T34. A plugin carries its own proof: its signature is embedded in the binary, and it runs on every
+repman that speaks its wire version.** The signature made with the official Signal18 key at build
+time is inside the plugin binary itself; it is the only proof the binary was built by Signal18.
+repman verifies it with the public key built into every release, then checks the plugin's wire
+(protocol) version for its family: a plugin works as long as it is delivered and its wire version is
+compatible, whatever release built it.
+- No signature file travels beside a plugin, and no plugin is tied to the build of one release
+  (a signature shipped with a release accepts only that build: every older release then rejects
+  compatible plugins).
+- **Single exception: the licence.** It is made for one client (identity, plan, end), so it is a
+  signed file (`license.json` + `license.sig`) issued by the CRM and checked with the same public key.
+- The wire version goes up only on a breaking protocol change; the plugin store keeps one set per
+  wire version, and the back office delivers the set of the client's wire.
+- **What a client paid for is kept for life:** the back office never removes a delivered plugin or
+  licence. The plan the CRM accepts decides what is added next (new plugins, updates).
+- **An ended licence cuts nothing:** a warning 30 days before, a renewal period, then a "renew" state;
+  monitoring, failover and arbitration keep running.
+- Reference: the registration workflow in the CRM library (`registration-workflow`).
+
 ## Debugging discipline — investigate FULLY before you unblock
 
 **Never unblock a stuck issue before you have investigated it fully.** A restart, a
