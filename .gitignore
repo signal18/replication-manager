@@ -49,3 +49,4 @@ node_modules
 tmp
 # copied from share/scripts/columnstore_entrypoint.sh by the image workflow
 docker/columnstore/columnstore-entrypoint.sh
+share/plugins/enterprise-plugins.list

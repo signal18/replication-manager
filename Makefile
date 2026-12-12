@@ -382,6 +382,10 @@ PLUGIN_ENTERPRISE_MODDIR  := build/plugins-enterprise
 PLUGIN_SIGNER_SOURCE_BRANCH ?= $(shell sh share/scripts/signer_source_branch.sh 2>/dev/null || echo main)
 PLUGIN_ENTERPRISE_BRANCH_DIR := build/plugins-enterprise-src
 PLUGIN_PUBLIC_NAMES       := plugin-licence $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES)
+# The names of the enterprise plugins of this build (#2519), shipped in share/plugins: the public
+# artifacts carry their .sig, never their binaries, and share/scripts/check_no_enterprise_binaries.sh
+# reads this list to fail an image or a package that would hold one.
+PLUGIN_ENTERPRISE_LIST    := $(PLUGIN_SIG_DIR)/enterprise-plugins.list
 
 # The keys (and the clone) only when the switch is on: off, the target prints its line only.
 ifeq ($(PLUGIN_ENTERPRISE),ON)
@@ -415,7 +419,7 @@ plugins-enterprise:
 		else \
 			echo "Enterprise plugin source: signer main"; \
 		fi; \
-		built=""; failed=""; \
+		built=""; failed=""; : > "$(PLUGIN_ENTERPRISE_LIST)"; \
 		for dir in "$$src"/*/; do \
 			dir=$${dir%/}; name=$$(basename "$$dir"); \
 			{ [ -f "$$dir/go.mod" ] && [ -f "$$dir/main.go" ]; } || continue; \
@@ -423,6 +427,7 @@ plugins-enterprise:
 				failed="$$failed $$name"; \
 				echo "ERROR: enterprise plugin $$name has the name of a public plugin -- skipped, the public one kept"; \
 				continue;; esac; \
+			echo "$$name" >> "$(PLUGIN_ENTERPRISE_LIST)"; \
 			echo "Building enterprise plugin: $$name"; \
 			mod="$(CURDIR)/$(PLUGIN_ENTERPRISE_MODDIR)/$$name.mod"; \
 			sed -E -e 's#=>[[:space:]]+(\.\./)+replication-manager(/|[[:space:]]|$$)#=> $(CURDIR)\2#' \
@@ -518,6 +523,7 @@ plugins-clean:
 	rm -rf $(PLUGIN_BINDIR) $(PLUGIN_ENTERPRISE_MODDIR)
 	rm -f $(PLUGIN_SIGNER_BIN)
 	rm -f $(PLUGIN_SIG_DIR)/plugin-*.sig
+	rm -f $(PLUGIN_ENTERPRISE_LIST)
 	rm -rf $(PLUGIN_SIGNER_CLONE)
 
 
