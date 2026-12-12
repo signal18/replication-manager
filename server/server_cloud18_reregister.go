@@ -101,6 +101,9 @@ func (repman *ReplicationManager) keepCloud18Account(conf *config.Config, passwo
 		return err
 	}
 	conf.Cloud18GitPassword = password
+	// held in the running config's secrets as well, whatever the credential chain did with it (on a
+	// standby the save that follows found none and wrote none)
+	conf.Secrets.Set("cloud18-gitlab-password", config.Secret{Value: password})
 	// a dynamic secret, written encrypted in default.toml by every save (keepGitAccessToken's
 	// pattern): found by the lab gate, a standby restarted after its registration read no password
 	// (GWARN022, registered without its Cloud18 login) although the server's versioned file held it
