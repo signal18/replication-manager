@@ -128,6 +128,7 @@ PLUGIN_BUILD_FLAGS := -trimpath -buildvcs=false
 # ... and the same Go toolchain: the exact version of go.mod's go line, whatever Go the builder
 # has (the package runner's setup-go and the images' golang:1.26 can be two patch releases apart);
 # Go downloads it when it differs (GOTOOLCHAIN, golang.org/toolchain).
+# (keep go.mod's go line a full release, go 1.26.10: GOTOOLCHAIN needs a release name)
 PLUGIN_GO_TOOLCHAIN := go$(shell awk '/^go /{print $$2; exit}' go.mod)
 
 # ---- Plugin signing keys & distribution repo --------------------------------
@@ -171,7 +172,7 @@ PLUGIN_SIG_DIR      := share/plugins
 PLUGIN_PLATFORM     := $(OS)-$(ARCH)
 
 # Temporary clone of the signer repo — populated by plugin-keys, reused by plugin-push.
-PLUGIN_SIGNER_CLONE := $(PLUGIN_KEY_DIR)/signer-repo
+PLUGIN_SIGNER_CLONE := $(abspath $(PLUGIN_KEY_DIR)/signer-repo)
 
 # ---- Publishing channel -----------------------------------------------------
 # release (default): binaries → plugins/<platform>/<line>/wire-v<N>/, version symlink
@@ -525,7 +526,7 @@ plugin-push:
 			for name in $(PLUGIN_NAMES); do \
 				bin=$(CURDIR)/$(PLUGIN_BINDIR)/$$name; \
 				if [ -f $$bin ] && ! is_enterprise $$name; then \
-					cp $$bin "$$WIREDIR/$$name"; \
+					cp $$bin "$$WIREDIR/$$name" || return 1; \
 					echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/"; \
 				fi; \
 			done; \
@@ -533,10 +534,10 @@ plugin-push:
 				name=$$(basename $$bin); \
 				case "$$name" in *.*|plugin-licence) continue;; esac; \
 				[ -f "$$bin" ] && is_enterprise $$name || continue; \
-				mkdir -p "$$WIREDIR/enterprise"; \
-				cp $$bin "$$WIREDIR/enterprise/$$name"; \
-				[ -f "$(CURDIR)/$(PLUGIN_SIG_DIR)/$$name.sig" ] && cp "$(CURDIR)/$(PLUGIN_SIG_DIR)/$$name.sig" "$$WIREDIR/enterprise/"; \
-				[ -f "$(CURDIR)/$(PLUGIN_BINDIR)/$$name.manifest.json" ] && cp "$(CURDIR)/$(PLUGIN_BINDIR)/$$name.manifest.json" "$$WIREDIR/enterprise/"; \
+				mkdir -p "$$WIREDIR/enterprise" || return 1; \
+				cp $$bin "$$WIREDIR/enterprise/$$name" || return 1; \
+				cp "$(CURDIR)/$(PLUGIN_SIG_DIR)/$$name.sig" "$$WIREDIR/enterprise/" || { echo "ERROR: enterprise plugin $$name has no .sig"; return 1; }; \
+				if [ -f "$(CURDIR)/$(PLUGIN_BINDIR)/$$name.manifest.json" ]; then cp "$(CURDIR)/$(PLUGIN_BINDIR)/$$name.manifest.json" "$$WIREDIR/enterprise/" || return 1; fi; \
 				echo "  published $$name → plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/enterprise/"; \
 			done; \
 			if [ -n "$(PLUGIN_SYMLINK_VERSION)" ]; then \
@@ -551,11 +552,12 @@ plugin-push:
 		pushed=""; \
 		for attempt in 1 2 3 4 5; do \
 			git fetch --quiet "$$AUTH_URL" main && git reset --quiet --hard FETCH_HEAD || { echo "plugin-push: attempt $$attempt: cannot fetch the signer main"; sleep 5; continue; }; \
-			publish; \
+			publish || { echo "ERROR: plugin-push could not copy the set into the signer clone"; exit 1; }; \
 			git add -A; \
 			if git diff --cached --quiet; then echo "Signer repo already holds this set"; pushed=1; break; fi; \
 			git commit --quiet -m "plugins($(PLUGIN_CHANNEL)) [$(PLUGIN_PLATFORM)] → $(PLUGIN_PUBLISH_SUBDIR) [$(FULLVERSION)]" && \
 			if perr=$$(git -c http.postBuffer=104857600 push --quiet "$$AUTH_URL" HEAD:main 2>&1); then pushed=1; break; fi; \
+			case "$$perr" in *uthentication*|*" 403"*|*"403 "*|*"not found"*) echo "ERROR: plugin-push refused: $$(printf '%s' "$$perr" | sed -E 's#://[^@/ ]+@#://***@#g' | tail -2)"; break;; esac; \
 			echo "plugin-push: attempt $$attempt refused: $$(printf '%s' "$$perr" | sed -E 's#://[^@/ ]+@#://***@#g' | tail -2), retrying on the latest main"; sleep $$((attempt * 5)); \
 		done; \
 		[ -n "$$pushed" ] || { echo "ERROR: plugin-push failed after 5 attempts"; exit 1; }; \
