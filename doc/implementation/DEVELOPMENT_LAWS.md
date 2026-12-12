@@ -513,6 +513,13 @@ compatible, whatever release built it.
 - No signature file travels beside a plugin, and no plugin is tied to the build of one release
   (a signature shipped with a release accepts only that build: every older release then rejects
   compatible plugins).
+- **A commercial plugin starts only with a paid licence for that instance, valid or expired** (the
+  licence plugin or the licence file, signed for its identity), or a test licence still running: a copied
+  commercial plugin is useless anywhere else. An expired paid licence keeps it running (paid is kept for
+  life); only an ended test licence stops it. The
+  signature proves origin; the licence grants the right to run.
+- The signed data carries the plugin's build version; repman refuses a plugin older than the minimum it
+  ships per family (raised only when a fix must not be undone).
 - **Single exception: the licence.** It is made for one client (identity, plan, end), so it is a
   signed file (`license.json` + `license.sig`) issued by the CRM and checked with the same public key.
 - The wire version goes up only on a breaking protocol change; the plugin store keeps one set per
