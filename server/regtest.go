@@ -701,6 +701,12 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testSavedMasterReplicasDown" {
 				res = regtest.TestSavedMasterReplicasDown(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testSavedMasterChanged" {
+				res = regtest.TestSavedMasterChanged(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testSavedMasterUpgrade" {
+				res = regtest.TestSavedMasterUpgrade(cl, test.ConfigFile, &test)
+			}
 		}()
 
 		// A test that finds nothing to exercise on this cluster says why (test.SkipReason):

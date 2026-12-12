@@ -409,14 +409,23 @@ func (cluster *Cluster) GetPersistentState() error {
 	file, err := os.ReadFile(cluster.WorkingDir + "/clusterstate.json")
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlInfo, "No file found: %v\n", err)
+		cluster.savedMasterAtStart(nil, false)
 		return err
 	}
 	var clsave ClusterState
 	err = json.Unmarshal(file, &clsave)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "File error: %v\n", err)
+		cluster.savedMasterAtStart(nil, false)
 		return err
 	}
+	// the saved master, re-declared or dropped by the first discovery (#2508); a state without the
+	// lastMaster key was saved by 4.0.1 or before
+	var saved struct {
+		LastMaster *string `json:"lastMaster"`
+	}
+	_ = json.Unmarshal(file, &saved)
+	cluster.savedMasterAtStart(&clsave, saved.LastMaster != nil)
 	if len(clsave.Crashes) > 0 {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlInfo, "Restoring %d crashes from file: %s\n", len(clsave.Crashes), cluster.Conf.WorkingDir+"/"+cluster.Name+"/clusterstate.json")
 	}

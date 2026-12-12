@@ -81,8 +81,9 @@ var tests = []string{
 	// otherwise. Run them by name. testFirstArmingDumpCountAlone, testFirstArmingReplicaProof and testFirstArmingSlotsAlone (#2508)
 	// check the proof that arms a master when none is known (a binlog dump thread or WAL sender count alone arms nothing, the replicas
 	// arm their master): they rotate the binary logs of a standalone server, stop replicas (a PostgreSQL standby included) and restart
-	// the cluster's monitoring. Run them by name. testSavedMasterReplicasDown (#2508) checks that the master survives a restart of the
-	// cluster's monitoring with every replica down: it stops the replicas and restarts the monitoring. Run it by name.
+	// the cluster's monitoring. Run them by name. testSavedMasterReplicasDown, testSavedMasterChanged and testSavedMasterUpgrade (#2508)
+	// check that the master survives a restart of the cluster's monitoring: they stop every replica, switch over with the saved master
+	// frozen, and restart the monitoring. Run them by name.
 	"testSlaReplAllSlavesStopNoSemiSync",
 	"testSlaReplAllSlavesDelayNoSemiSync",
 	"testMasterSuspect",

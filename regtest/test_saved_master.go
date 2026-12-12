@@ -22,6 +22,9 @@ import (
 //     arm the saved master again on the first pass or the next one, with CINF0044 open and no ERR00012.
 //     The proof rule alone (4.0.1) leaves the cluster with no master until a replica answers again:
 //     the test fails there. The replicas are started again at the end.
+//   - testSavedMasterChanged and testSavedMasterUpgrade (test_saved_master_change.go): the master changed
+//     while the saved one was not updated, and the first start after an upgrade from a release that
+//     saved no master.
 
 // savedMasterTicks: the master is armed by the first pass after a fresh start or the next one; the
 // tick count read after the fresh start may include one more pass already started.

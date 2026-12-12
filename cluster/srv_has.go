@@ -711,6 +711,13 @@ func (server *ServerMonitor) IsRunning() bool {
 	return !server.IsDown()
 }
 
+// answeredLastCheck: the server's last check connected to it and read it (Ping, Refresh), and no check
+// of it is still running: its replication, read_only and GTID position are this pass's. The state says
+// less while no master is known: a standalone server stays Suspect after a start (#2508).
+func (server *ServerMonitor) answeredLastCheck() bool {
+	return server.lastCheckAnswered.Load() && server.monitorPhase.Load() == serverPhaseIdle
+}
+
 func (server *ServerMonitor) IsConnected() bool {
 	cluster := server.ClusterGroup
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Waiting state running state is %s with topology %s", server.State, server.GetCluster().GetTopology())

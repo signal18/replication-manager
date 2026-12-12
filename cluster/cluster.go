@@ -444,6 +444,7 @@ type Cluster struct {
 	testSaved                           testSavedConf                 `json:"-"` // the configuration a regression test restores (SaveTestConf/RestoreConf)
 	testStartCluster                    bool                          `json:"-"`
 	lastmaster                          *ServerMonitor                `json:"-"`
+	savedMaster                         savedMasterTrack              `json:"-"` // the master clusterstate.json saves, re-declared after a restart (#2508)
 	benchmarkType                       string                        `json:"-"`
 	HaveDBTLSCert                       bool                          `json:"haveDBTLSCert" groups:"web"`
 	HaveDBTLSOldCert                    bool                          `json:"haveDBTLSOldCert" groups:"web"`
@@ -2302,9 +2303,14 @@ type ClusterState struct {
 	IsMasterDown  bool `json:"isMasterDown"`
 	IsFailable    bool `json:"isFailable"`
 	IsProvisioned bool `json:"isProvisioned"`
-	// LastMaster: the URL of lastmaster, the master seen when the whole cluster went
-	// down, so a full Galera start bootstraps it even after replication-manager restarted.
-	LastMaster string `json:"lastMaster,omitempty"`
+	// LastMaster: the master as last known. For the replicated targets (master-slave and the
+	// others whose replicas prove the master) the master whenever one is armed or changes, kept
+	// while the cluster has none, emptied by a bootstrap or an unprovision: a restart of
+	// replication-manager re-declares it unless the topology changed meanwhile (#2508,
+	// cluster_topo_saved_master.go). For Galera, lastmaster: the node seen last when the whole
+	// cluster went down, which a full start bootstraps. Always written: a state without the key
+	// was saved by 4.0.1 or before (the upgrade decision, armLoneServerAfterUpgrade).
+	LastMaster string `json:"lastMaster"`
 }
 
 // ClearAppProvisioned removes the provision cookie and marks the app explicitly
@@ -2370,9 +2376,7 @@ func (cluster *Cluster) stateToSave() ClusterState {
 	clsave.IsMasterDown = cluster.GetMaster() == nil || cluster.GetMaster().State == "Failed"
 	clsave.IsFailable = !cluster.IsNotMonitoring && cluster.StateMachine.GetHeartbeats() > 0
 	clsave.IsProvisioned = cluster.IsProvision
-	if cluster.lastmaster != nil {
-		clsave.LastMaster = cluster.lastmaster.URL
-	}
+	clsave.LastMaster = cluster.lastMasterToSave()
 	return clsave
 }
 

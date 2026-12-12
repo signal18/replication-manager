@@ -451,8 +451,10 @@ func (cluster *Cluster) Unprovision() error {
 	// stays for a removal that failed.
 	if allGone {
 		cluster.ResetStates()
+		cluster.clearSavedMaster("cluster unprovisioned")
 	} else if err := cluster.WaitClusterStop(); err == nil {
 		cluster.ResetStates()
+		cluster.clearSavedMaster("cluster unprovisioned")
 	} else {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Failed to wait for all databases down : %s", err)
 	}
@@ -950,6 +952,8 @@ func (cluster *Cluster) BootstrapReplicationCleanup(ftwrl bool) error {
 	cluster.master = nil
 	cluster.vmaster = nil
 	cluster.slaves = nil
+	// no master by a deliberate action: a restart has none to re-declare (#2508)
+	cluster.clearSavedMaster("replication cleaned up")
 	cluster.StateMachine.RemoveFailoverState()
 	return nil
 }
@@ -993,6 +997,8 @@ func (cluster *Cluster) BootstrapReplication(clean bool, ftwrl bool) error {
 	if err == nil {
 		return errors.New("Environment already has an existing master/slave setup")
 	}
+	// the bootstrap sets the master: the saved one, if any, is no longer the topology's (#2508)
+	cluster.clearSavedMaster("replication bootstrap")
 
 	cluster.StateMachine.SetFailoverState()
 	masterKey := 0

@@ -96,8 +96,14 @@ func (cluster *Cluster) replicaSource(sl *ServerMonitor) *ServerMonitor {
 // ring, where every server replicates from another (a multi-master pair or ring keeps its own
 // election).
 func (cluster *Cluster) masterFromReplicas() *ServerMonitor {
-	source := make(map[*ServerMonitor]*ServerMonitor, len(cluster.slaves))
-	for _, sl := range cluster.slaves {
+	return cluster.masterFromReplicaList(cluster.slaves)
+}
+
+// masterFromReplicaList is masterFromReplicas for the replicas listed (the saved master's decision
+// lists the replicas answering before the discovery lists cluster.slaves, #2508).
+func (cluster *Cluster) masterFromReplicaList(slaves []*ServerMonitor) *ServerMonitor {
+	source := make(map[*ServerMonitor]*ServerMonitor, len(slaves))
+	for _, sl := range slaves {
 		src := cluster.replicaSource(sl)
 		if src == nil {
 			return nil
@@ -105,14 +111,14 @@ func (cluster *Cluster) masterFromReplicas() *ServerMonitor {
 		source[sl] = src
 	}
 	var root *ServerMonitor
-	for _, sl := range cluster.slaves {
+	for _, sl := range slaves {
 		top := source[sl]
 		for hops := 0; ; hops++ {
 			next, isReplica := source[top]
 			if !isReplica {
 				break
 			}
-			if hops >= len(cluster.slaves) {
+			if hops >= len(slaves) {
 				return nil
 			}
 			top = next

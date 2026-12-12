@@ -251,8 +251,15 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Server %s disable read only as single server master", m.URL)
 			}
 		}
+		cluster.trackSavedMaster()
 		return nil
 	}
+
+	// The saved master, before any other arming: a start or a reload forgot the master, the saved
+	// one is master again unless what this pass reads shows that the master changed meanwhile
+	// (#2508, cluster_topo_saved_master.go). Before TopologyClusterDown: a master re-declared on the
+	// first pass is no "cluster down" (ERR00021) on it.
+	cluster.restoreSavedMaster()
 
 	// Wait for at least one full monitoring pass so every server's IsSlave
 	// reflects a real Refresh() rather than its zero-value default, otherwise
@@ -714,6 +721,10 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 			cluster.SetStagingServer(staging)
 		}
 	}
+
+	// the master this pass ends with is the one a restart re-declares (#2508)
+	cluster.trackSavedMaster()
+	cluster.raiseSavedMasterNotice()
 
 	if cluster.StateMachine.CanMonitor() {
 		return nil

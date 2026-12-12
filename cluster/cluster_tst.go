@@ -1062,6 +1062,22 @@ func (cluster *Cluster) ForgetTopology() error {
 	return nil
 }
 
+// ForgetSavedMaster makes the next reload (ReloadConfig, a regression test's fresh start) decide as
+// the first start after an upgrade from a release that saved no master (#2508): no saved master, the
+// server answering alone, not a replica, is armed. Memory only: clusterstate.json is written by the
+// config-sync gate alone (T25), and from what is in memory.
+func (cluster *Cluster) ForgetSavedMaster() {
+	cluster.savedMaster.upgradeNextReload()
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Saved master forgotten: the next reload decides as the first start after an upgrade")
+}
+
+// FreezeSavedMaster keeps the saved master as it is until the next reload (regtests, #2508): a master
+// changed meanwhile is not saved, as when it changed while replication-manager was stopped.
+func (cluster *Cluster) FreezeSavedMaster() {
+	cluster.savedMaster.freeze()
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Saved master frozen until the next reload")
+}
+
 // sysbenchTablesArg: the tables of the oltp tests (sysbench 1.0 syntax and later), from
 // sysbench-tables; it was passed to tpcc only, the oltp tests always ran one table (#2239).
 func (cluster *Cluster) sysbenchTablesArg() string {
