@@ -17,12 +17,18 @@ A plugin delivery release of the 4.0 line: no change of topology, monitoring or 
   delivered for it.
 - The rootless images are built with the official signing key, like the other images, so they accept the
   delivered plugins.
+- Each release keeps its own plugin set: a later release of the same line no longer replaces the set an older
+  release's instances receive.
+- A release's package build is no longer cancelled by a nightly build queued at the same time.
 
 ### Added
 - Enterprise plugins in the official builds, by subscription (#2519). Every official image and package ships
   the signatures of the enterprise plugins, never their binaries; the binaries are delivered to the instances
   whose plan includes them. A build that would publish a plugin set without every enterprise plugin, or a
   public image, package or archive that would hold an enterprise plugin binary, fails.
+- The server archive of the release binaries carries the plugin signatures (`share/plugins`), so an
+  installation from the archive verifies the delivered plugins too.
+- The replication and archive plugins are delivered with the log plugins.
 
 ### Upgrade notes
 - A plugin is verified only against the signatures its installed release ships: an instance receives the
