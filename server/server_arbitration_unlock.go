@@ -61,6 +61,8 @@ func (repman *ReplicationManager) takePeerArbitrationUnlock(peer string, h Heart
 		return
 	}
 	if err := config.MarkArbitrationUnlocked(repman.Conf.WorkingDir, line); err != nil {
+		// in force in memory: ArbitrationUnlocked is now true, so this is not asked again; the
+		// write is retried by trackArbitrationUnlock at each tick
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlErr, "Arbitration unlocked by the peer %s on release line %s, not recorded yet: %s", peer, line, err)
 		return
 	}

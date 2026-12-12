@@ -137,6 +137,8 @@ func (repman *ReplicationManager) eraseCloud18Account(conf *config.Config) {
 	}
 	conf.Cloud18GitPassword = ""
 	conf.Secrets.Set("cloud18-gitlab-password", config.Secret{})
+	// the dynamic secret keepCloud18Account marked: never written back by the next save
+	conf.DeleteDynamicFlag("cloud18-gitlab-password")
 	conf.Cloud18GitUser = ""
 }
 
