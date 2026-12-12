@@ -58,7 +58,7 @@ Each cluster runs its own arbitrator handler per-cluster in the monitor loop. **
 
 #### Flow when IsSplitBrain is true:
 
-1. **Eligibility check**: `IsEligibleForArbitration()` — requires `Cloud18GitUser != ""` AND a paid plan (support/partner/support-services). If not eligible, sets `IsSplitBrainBck = IsSplitBrain` (consuming the transition) and returns.
+1. **Eligibility check**: `IsEligibleForArbitration()` — arbitration unlocked on this instance for its release line (`config.ArbitrationUnlocked`, below), or `Cloud18GitUser != ""` AND a paid plan (support/partner/support-services). If not eligible, sets `IsSplitBrainBck = IsSplitBrain` (consuming the transition) and returns.
 
 2. **Heartbeat**: `SetArbitratorReport()` (`cluster/cluster_set.go`):
    - Computes `IsLostMajority` via `LostMajority()` — checks if more than half of database servers in the cluster are failed
@@ -364,3 +364,27 @@ The peer heartbeat is `GET <arbitration-peer-hosts entry>/api/heartbeat`. That r
 ## Flow Diagram
 
 See [MONITOR_LOOP_FLOW.md](MONITOR_LOOP_FLOW.md) for the full phased execution diagram of the cluster monitor tick.
+
+## Arbitration once unlocked stays unlocked on its release line (T34, #2529)
+
+A client's HA must never depend on a date. Once arbitration has been switched on with a support or
+partner plan on an instance, nothing turns it off on that instance within the same release line
+(3.1.x, 4.0.x):
+
+- **The unlock is recorded** by `trackArbitrationUnlock` (`server/server_arbitration_unlock.go`, each
+  heartbeat, on both instances of a pair): arbitration on (server or a cluster) and `IsEnterprisePlan()`
+  writes the release line (`server.ReleaseLine`, else `config.ReleaseLineOf(Version)`) to the file
+  `arbitration-unlocked` of the working directory, one row per line, once. It is a state of the instance,
+  not a setting: never in the config repository, never pushed. It is read once per process
+  (`config.LoadArbitrationUnlock`), so a restart and a package upgrade within the line keep it.
+- **`IsEligibleForArbitration()` = `ArbitrationUnlocked() || IsEnterprisePlan()`.** Every arbitration gate
+  reads it: the split-brain election (`ArbitratorHandler`, ERR00104), the server heartbeat (GERR004, the
+  transition reports), the `arbitration-external` switch of the global settings. The plan answered by the
+  back office (`cloud18.toml` in the pull repository) is a view only and never changed the plan; a
+  re-registration or an unregistration that clears the account no longer matters once unlocked.
+- **The end of the licence (ERR00122, `LicenseExpired`) no longer touches arbitration**: the failover
+  gate (`isActiveArbitration`) asks the arbitrator as usual and the standby monitor's tick is no longer
+  paused. The flag stays a state shown to the operator.
+- **Another line follows its own licence**: an instance unlocked on 3.1 and upgraded to 4.0 is not
+  unlocked on 4.0 until its plan unlocks it there. A never-unlocked instance keeps the plan's rule.
+- The dynamic cluster import from git stays a plan feature (`IsEnterprisePlan()`), not an arbitration one.

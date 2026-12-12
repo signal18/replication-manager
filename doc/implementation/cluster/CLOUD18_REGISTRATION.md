@@ -229,3 +229,14 @@ admin, may create groups, identity `openid_connect`); the repman-side walk above
 gave an account without password and the actions verify email and choose password. GitLab's token
 endpoint has no token exchange (`authorization_code`, `password`, `client_credentials`, `device_code`
 only): a realm token is not accepted by GitLab's API or git (401).
+
+## The standby of a pair saves its registration at once (#2528)
+
+The config save gate runs on the active instance only. A registration, a reconnect, an automatic
+re-registration, a token renewal (also a failed one) and an unregistration therefore save the global
+config synchronously (`saveCloud18Registration`: `ConfigManager.SaveConfig(repman, true)` on the running
+config) instead of only marking it for save: on the standby a marked save was never written, so after its
+restart it was no longer registered (GWARN014) and never renewed its token. The personal-token path of
+`RotateGitAccessToken` (`config/manager`) looks its token up by the instance's own name
+(`GetInstancePATName`, with the arbitration unique id), never by the URI alone, which is shared by both
+peers: neither may rotate the other's token.

@@ -1312,14 +1312,9 @@ func (cluster *Cluster) Run() {
 	cluster.MarkSecretVersionStoreDirty()
 
 	for !cluster.exit.Load() {
-		// Cloud18 enterprise licence expired (#2309): the PASSIVE (standby) monitor stands down — its
-		// tick is paused so that, with arbitration lapsed, two un-arbitrated repman never both act on
-		// the cluster. The ACTIVE monitor is never gated here: it keeps monitoring and failover, so
-		// the client's DB HA is untouched (F2). The HTTP/GUI runs outside this tick, so the expired
-		// state stays visible even on the paused node. Renewal (a freshly pulled, in-date licence)
-		// clears the flag via the license-pull path and the tick resumes — no restart, no cookie.
-		licencePause := cluster.LicenseExpired && !cluster.IsActive()
-		if !cluster.Conf.MonitorPause && !licencePause {
+		// The end of the licence never pauses the standby monitor (T34, #2529): arbitration stays
+		// in force, the pair stays arbitrated.
+		if !cluster.Conf.MonitorPause {
 			// See reloadMu's declaration: serializes this tick's synchronous
 			// work against a concurrent ReloadConfig() rebuild. Wrapped in a
 			// func() purely so a panic anywhere in the tick still releases

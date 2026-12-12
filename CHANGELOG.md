@@ -7,9 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.0.3] - Unreleased
 
-A plugin delivery release of the 4.0 line: no change of topology, monitoring or failover behaviour.
+A plugin delivery and Cloud18 registration release of the 4.0 line. Topology, monitoring and failover are
+unchanged, except that the end of a licence no longer turns arbitration off (below).
 
 ### Fixed
+- Arbitration once unlocked on an instance stays unlocked on its release line (#2529). An instance that switched
+  arbitration on with a support or partner plan keeps it whatever happens next on the 4.0 line: the end of the
+  licence, the plan answered by the back office, a re-registration or an unregistration, a restart, an upgrade
+  within the line. The end of the licence (ERR00122) used to make the failover ignore the arbitrator and to pause
+  the standby's monitoring: neither happens any more. The unlock is recorded in the file `arbitration-unlocked`
+  of the working directory; an instance that never unlocked arbitration keeps the plan's rule.
+- On an active/passive pair the standby keeps its Cloud18 registration after a restart (#2528). The config is
+  saved by the active only, so the registration of the standby was never written: after a restart it was no
+  longer registered (GWARN014) and stopped renewing its git token, losing GitLab access when the token ended.
+  The registration, a token renewal and an unregistration are now saved at once on both instances.
+- Each instance of a pair renews only its own personal git token (#2528): the token is looked up by the
+  instance's own name, never by the URI both peers share.
 - Plugins delivered to Docker instances verify again (#2519). The plugin set a registered instance receives
   was built apart from its image, and the builds were not reproducible (each one embedded its build path), so
   an image refused every delivered plugin with WARN0206 "signature mismatch". Plugin builds are now
@@ -34,6 +47,10 @@ A plugin delivery release of the 4.0 line: no change of topology, monitoring or 
   published any more. The licence file (`license.json` + `license.sig`) keeps its own signature.
 
 ### Upgrade notes
+- A standby restarted before 4.0.3 may have lost its registration: register it again once under the same URI
+  (a reconnect), it keeps it from then on.
+- Arbitration is recorded as unlocked at the first heartbeat of 4.0.3 when it is on with a support or partner
+  plan. An unlock on 3.1 does not carry over to 4.0: the 4.0 line follows its own licence.
 - An instance receives the enterprise plugins once it runs 4.0.3 or later, the first 4.0 release that reads
   the signature each plugin carries.
 - From 4.0.3 on, a plugin built before the embedded signature is still accepted when the `.sig` its release
