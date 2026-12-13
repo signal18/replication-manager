@@ -3655,8 +3655,6 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.SwitchRejoinZFSFlashback()
 	case "autorejoin-mysqldump":
 		mycluster.SwitchRejoinDump()
-	case "autorejoin-diverged-slave-reseed":
-		mycluster.SwitchRejoinDivergedSlaveReseed()
 	case "autorejoin-logical-backup":
 		mycluster.SwitchRejoinLogicalBackup()
 	case "autorejoin-physical-backup":
@@ -3681,8 +3679,6 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.SwitchSchedulerDatabaseLogs()
 	case "scheduler-jobs-ssh":
 		mycluster.SwitchSchedulerDbJobsSsh()
-	case "scheduler-jobs-cli-fetch":
-		mycluster.Conf.SchedulerJobsCliFetch = !mycluster.Conf.SchedulerJobsCliFetch
 	case "scheduler-db-servers-logs-table-rotate":
 		mycluster.SwitchSchedulerDatabaseLogsTableRotate()
 	case "scheduler-rolling-restart":
@@ -5128,11 +5124,6 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 	case "scheduler-jobs-ssh-cron":
 		mycluster.SetSchedulerJobsSshCron(value)
 	case "scheduler-jobs-mode":
-		// api or sql only: any other word ("undefined" from a select without a value) was saved
-		// and rendered into the jobs scripts, which then ran in sql mode
-		if err := config.ValidateSchedulerJobsMode(value); err != nil {
-			return err
-		}
 		mycluster.Conf.SchedulerJobsMode = value
 	case "scheduler-jobs-exec-remote":
 		mycluster.Conf.SchedulerJobsExecRemote = value
@@ -5946,8 +5937,6 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.AutorejoinZFSFlashback = applyIsActive(mycluster.Conf.AutorejoinZFSFlashback, isactive)
 	case "autorejoin-mysqldump":
 		mycluster.Conf.AutorejoinMysqldump = applyIsActive(mycluster.Conf.AutorejoinMysqldump, isactive)
-	case "autorejoin-diverged-slave-reseed":
-		mycluster.Conf.AutorejoinDivergedSlaveReseed = applyIsActive(mycluster.Conf.AutorejoinDivergedSlaveReseed, isactive)
 	case "autorejoin-logical-backup":
 		mycluster.Conf.AutorejoinLogicalBackup = applyIsActive(mycluster.Conf.AutorejoinLogicalBackup, isactive)
 	case "autorejoin-physical-backup":
@@ -5996,8 +5985,6 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		if oldValue != newValue {
 			mycluster.SwitchSchedulerDbJobsSsh()
 		}
-	case "scheduler-jobs-cli-fetch":
-		mycluster.Conf.SchedulerJobsCliFetch = applyIsActive(mycluster.Conf.SchedulerJobsCliFetch, isactive)
 	case "scheduler-db-servers-logs-table-rotate":
 		oldValue := mycluster.Conf.SchedulerDatabaseLogsTableRotate
 		newValue := applyIsActive(oldValue, isactive)

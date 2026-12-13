@@ -47,7 +47,6 @@ func (o *openSVCOrchestrator) Traits() OrchestratorTraits {
 		ProvisionsNewHosts:  true,
 		HasTerminal:         true,
 		HasAtomicRestart:    true,
-		JobsInitContainer:   "container#02",
 	}
 }
 

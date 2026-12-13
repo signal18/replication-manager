@@ -1130,11 +1130,10 @@ func (server *ServerMonitor) JobsCheckErrors(Conn *sqlx.Conn) error {
 			}
 			server.cleanupResticReseedForTask(task.String, "job-error")
 			if server.HasReseedingState(task.String) {
-				server.recordReseedFailure(task.String, "its job ended in error: "+result.String) // WARN0410 (#2557)
 				defer server.SetInReseedBackup("")
 			}
 		case "xtrabackup", "mariabackup":
-			server.openFailedPhysicalBackupState()
+			cluster.SetState("WARN0115", state.State{ErrType: "WARNING", ErrDesc: clusterError["WARN0115"], ErrFrom: "JOB", ServerUrl: server.URL})
 			server.failEncryptedPhysicalBackup(result.String)
 		}
 	}
@@ -1692,8 +1691,6 @@ func (server *ServerMonitor) failPhysicalBackupRun(task, result string, state, d
 	if prior >= JobStateErrorExec {
 		return nil
 	}
-	// the alert of a failed physical backup, as JobsCheckErrors opens it in SQL mode (#2557)
-	server.openFailedPhysicalBackupState()
 	server.backupMetaMutex.Lock()
 	meta := server.LastBackupMeta.Physical // the run this report is about
 	server.backupMetaMutex.Unlock()
@@ -2037,65 +2034,15 @@ func (server *ServerMonitor) UpgradeJobsScript() error {
 		server.DelRollingJobsUpgradeCookie()
 	}
 	server.jobsUpgradeDeferred.Store(nil)
-	// an older script (legacy job body) got the current one, which runs only through
-	// replication-manager-cli: it downloads one when the container has none that runs it
-	// (scheduler-jobs-cli-fetch); until its jobs call through it, ERR00155 after jobsCliAfterUpgrade
-	if server.postsLegacyJobBodies() {
-		server.jobsLegacyUpgradeAt.Store(time.Now().Unix())
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo,
-			"Jobs script of %s upgraded from an older one (legacy job body): its jobs run again once they call through replication-manager-cli", server.URL)
-	}
 
 	server.SetWaitJobsCheckCookie()
 	return nil
 }
 
-// jobsCliAfterUpgrade is how long the jobs of a server whose older script (legacy job body) was
-// sent the current one may stay without a call through replication-manager-cli before ERR00155:
-// the current script downloads its CLI in its first run, at most 5 minutes, and tries again every
-// 10 minutes.
-const jobsCliAfterUpgrade = 10 * time.Minute
-
-// DeferJobsUpgradeWithoutCli decides a needs jobs-upgrade asked without a CLI version (an older
-// script over socat, or an older CLI), body being the job body it was posted with; true when the
-// upgrade is deferred (the answer is then "false"):
-//   - a legacy body of this server's own script (LegacyJobsUpgradeBody), scheduler-jobs-cli-fetch
-//     on: not deferred. That script is refused on every other call, its jobs stop until it runs the
-//     current script (F8: less broken), which downloads its CLI itself when the container has none
-//     that runs it. A replay of the body can only make replication-manager send this server the
-//     current script;
-//   - anything else, a one-time body (an older script whose jobs go on with it) or a body that does
-//     not open: deferred until the service restarts (DeferJobsUpgrade), as before.
-func (server *ServerMonitor) DeferJobsUpgradeWithoutCli(body []byte, now time.Time) bool {
-	if server.ClusterGroup.Conf.SchedulerJobsCliFetch && server.LegacyJobsUpgradeBody(body, now) {
-		server.jobsUpgradeDeferred.Store(nil)
-		return false
-	}
-	server.DeferJobsUpgrade("")
-	return true
-}
-
-// jobsCliRefreshAction is what brings a database's jobs container the CLI and the current
-// script when replication-manager cannot, from its orchestrator's traits (T7): the init container
-// run again then the jobs container restarted, the database container untouched (OpenSVC with
-// docker or podman), else the start of the service (its init container on Kubernetes).
-func (server *ServerMonitor) jobsCliRefreshAction() string {
-	cluster := server.ClusterGroup
-	traits := cluster.Orchestrator().Traits()
-	if rid := traits.JobsInitContainer; rid != "" && server.ServiceName != "" && (cluster.Conf.ProvType == "docker" || cluster.Conf.ProvType == "podman") {
-		return fmt.Sprintf("run its init container then restart its jobs container, the database container keeps running: om %s restart --rid %s, then om %s restart --rid %s (or restart the database service)", server.ServiceName, rid, server.ServiceName, RestartRidJobsContainer)
-	}
-	if traits.RunsJobsInContainer {
-		return "restart its database service (its pod on Kubernetes): its init container brings the CLI and the current script"
-	}
-	return "restart its database service: its init brings the CLI and the current script"
-}
-
 // DeferJobsUpgrade: the jobs asked whether to upgrade their script (needs jobs-upgrade) without
 // a replication-manager-cli that names its version (cli ""): an older script (bash and socat) or
-// an older CLI, whose jobs go on with it (DeferJobsUpgradeWithoutCli: an older script refused
-// everywhere is not deferred). The current script reaches replication-manager only through a CLI
-// new enough, which a script upgrade does not bring, so the upgrade waits for the service restart,
+// an older CLI. The current script reaches replication-manager only through a CLI new enough,
+// and a script upgrade does not bring the CLI, so the upgrade waits for the service restart,
 // whose init brings both. The upgrade and rolling cookies are dropped (the rolling jobs upgrade
 // does not wait on this server), and WARN0325 (config domain) says so until the upgrade is
 // delivered or the jobs call with a CLI version (JobsCliCalled).
@@ -2116,16 +2063,10 @@ func (server *ServerMonitor) DeferJobsUpgrade(cli string) {
 }
 
 // JobsCliCalled records the CLI version a jobs call named; the jobs then run with a CLI new
-// enough for the current script, so a deferred upgrade is no longer deferred, and an older
-// script upgraded live no longer waits for its CLI (ERR00155).
+// enough for the current script, so a deferred upgrade is no longer deferred.
 func (server *ServerMonitor) JobsCliCalled(version string) {
 	server.jobsCliVersion.Store(&version)
 	server.jobsUpgradeDeferred.Store(nil)
-	if at := server.jobsLegacyUpgradeAt.Swap(0); at != 0 {
-		cluster := server.ClusterGroup
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo,
-			"Jobs of %s run the current script with replication-manager-cli %s, upgraded from an older script at %s", server.URL, version, time.Unix(at, 0).UTC().Format(time.RFC3339))
-	}
 }
 
 // setJobsCliError records why the on-premise jobs cannot run on the host, "" when they can.
@@ -2134,12 +2075,9 @@ func (server *ServerMonitor) setJobsCliError(msg string) {
 }
 
 // CheckJobsCli runs every tick: it publishes the CLI version and the CLI error of each server
-// (JobsCliVersion, JobsCliError, read by the API), keeps WARN0325 open while a server's script
-// upgrade is deferred, and ERR00155 while the jobs of a server whose older script was upgraded
-// live have not called through the CLI for jobsCliAfterUpgrade (an ERROR, T3: its backups and log
-// collection do not run until someone acts), naming what brings the CLI.
+// (JobsCliVersion, JobsCliError, read by the API) and keeps WARN0325 open while a server's
+// script upgrade is deferred.
 func (cluster *Cluster) CheckJobsCli() {
-	now := time.Now()
 	for _, s := range cluster.Servers {
 		if s == nil {
 			continue
@@ -2156,10 +2094,6 @@ func (cluster *Cluster) CheckJobsCli() {
 		if cli := s.jobsUpgradeDeferred.Load(); cli != nil {
 			cluster.ConfigStateMachine.AddState("WARN0325", state.State{ErrType: "WARNING", ErrFrom: "JOB", ServerUrl: s.URL,
 				ErrDesc: fmt.Sprintf(clusterError["WARN0325"], s.URL, *cli)})
-		}
-		if at := s.jobsLegacyUpgradeAt.Load(); at != 0 && !s.IsIgnored() && now.Sub(time.Unix(at, 0)) >= jobsCliAfterUpgrade {
-			cluster.ConfigStateMachine.AddState("ERR00155", state.State{ErrType: "ERROR", ErrFrom: "JOB", ServerUrl: s.URL,
-				ErrDesc: fmt.Sprintf(clusterError["ERR00155"], s.URL, time.Unix(at, 0).UTC().Format(time.RFC3339), s.jobsCliRefreshAction())})
 		}
 	}
 }
@@ -2185,24 +2119,24 @@ func (server *ServerMonitor) LastFailedLogicalBackup() *config.Task {
 	if last == nil || last.State < 5 {
 		return nil
 	}
-	if b := server.LastCompletedBackup(backupmgr.BackupMethodLogical); b != nil && b.EndTime.Unix() >= last.End {
+	if end := server.lastCompletedLogicalBackupEnd(); !end.IsZero() && end.Unix() >= last.End {
 		return nil
 	}
 	return last
 }
 
-// LastCompletedBackup is the server's last completed backup in the catalogue, of the methods
-// given (any when none is given), nil for none.
-func (server *ServerMonitor) LastCompletedBackup(methods ...backupmgr.BackupMethod) *backupmgr.BackupMetadata {
+// lastCompletedLogicalBackupEnd is when the server's last completed logical backup in the
+// catalogue ended, zero for none.
+func (server *ServerMonitor) lastCompletedLogicalBackupEnd() time.Time {
+	var end time.Time
 	if server.ClusterGroup == nil || server.ClusterGroup.BackupMetaMap == nil {
-		return nil
+		return end
 	}
-	var last *backupmgr.BackupMetadata
 	server.ClusterGroup.BackupMetaMap.Callback(func(_ int64, meta *backupmgr.BackupMetadata) bool {
-		if meta != nil && meta.Completed && !meta.EndTime.IsZero() && meta.Source == server.URL && (len(methods) == 0 || slices.Contains(methods, meta.BackupMethod)) && (last == nil || meta.EndTime.After(last.EndTime)) {
-			last = meta
+		if meta != nil && meta.Completed && meta.Source == server.URL && meta.BackupMethod == backupmgr.BackupMethodLogical && meta.EndTime.After(end) {
+			end = meta.EndTime
 		}
 		return true
 	})
-	return last
+	return end
 }

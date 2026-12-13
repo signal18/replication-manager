@@ -307,11 +307,6 @@ func (cluster *Cluster) SwitchAutoseed() {
 func (cluster *Cluster) SwitchRejoinDump() {
 	cluster.Conf.AutorejoinMysqldump = !cluster.Conf.AutorejoinMysqldump
 }
-
-// SwitchRejoinDivergedSlaveReseed toggles autorejoin-diverged-slave-reseed (#2556).
-func (cluster *Cluster) SwitchRejoinDivergedSlaveReseed() {
-	cluster.Conf.AutorejoinDivergedSlaveReseed = !cluster.Conf.AutorejoinDivergedSlaveReseed
-}
 func (cluster *Cluster) SwitchRejoinLogicalBackup() {
 	cluster.Conf.AutorejoinLogicalBackup = !cluster.Conf.AutorejoinLogicalBackup
 }

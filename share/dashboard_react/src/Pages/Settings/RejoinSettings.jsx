@@ -37,7 +37,6 @@ function RejoinSettings({ selectedCluster, user, openConfirmModal }) {
   const hPhysical = `**Failback Via Physical Backup**\n\nReseeds from the most recent physical backup (Xtrabackup, Mariabackup).\nFastest restore for large datasets.\n\nConfig: \`autorejoin-physical-backup\``
   const hForce = `**Force Rejoin With Restore**\n\nForces a full restore even if the node appears only slightly behind.\nUse when automatic divergence detection is unreliable.\n\nConfig: \`autorejoin-force-restore\``
   const hAutoseed = `**Auto Seed From Backup Standalone Server**\n\nAutomatically seeds a standalone server from the latest backup and adds it to the replication topology.\n\nConfig: \`autoseed\``
-  const hDivergedReseed = `**Reseed A Diverged Replica**\n\nA replica whose replication stopped on a data divergence error (a duplicate key, a missing row, an object or account that exists or is missing) is a divergence: state ERR00150, alerting.\nOn (default), with Failback on and a reseed method armed above (direct master dump, logical or physical backup, or the backup load script), it is reseeded once per divergence with that method: its data is replaced with the master's.\nOff: the state only, the reseed is left to the operator.\n\nConfig: \`autorejoin-diverged-slave-reseed\``
 
   const dataObject = [
     { clusterSetting: 'autorejoin', key: 'Failback', help: h(hFailback, 'Failback'), value: sw('autorejoin', 'autorejoin', arLoading) },
@@ -49,7 +48,6 @@ function RejoinSettings({ selectedCluster, user, openConfirmModal }) {
     { clusterSetting: 'autorejoin-physical-backup', key: 'Failback Via Physical Backup', help: h(hPhysical, 'Failback Via Physical Backup'), value: sw('autorejoin-physical-backup', 'autorejoinPhysicalBackup', arPhysicalBackupLoading) },
     { clusterSetting: 'autorejoin-force-restore', key: 'Force Rejoin With Restore', help: h(hForce, 'Force Rejoin With Restore'), value: sw('autorejoin-force-restore', 'autorejoinForceRestore', arForceRestoreLoading) },
     { clusterSetting: 'autoseed', key: 'Auto Seed From Backup Standalone Server', help: h(hAutoseed, 'Auto Seed From Backup Standalone Server'), value: sw('autoseed', 'autoseed', autoseedLoading) },
-    { clusterSetting: 'autorejoin-diverged-slave-reseed', key: 'Reseed A Diverged Replica', help: h(hDivergedReseed, 'Reseed A Diverged Replica'), value: sw('autorejoin-diverged-slave-reseed', 'autorejoinDivergedSlaveReseed', false) },
   ]
 
   return (

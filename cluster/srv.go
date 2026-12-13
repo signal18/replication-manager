@@ -49,17 +49,6 @@ import (
 
 // ServerMonitor defines a server to monitor.
 type ServerMonitor struct {
-	// the prepared XA transactions the last check found (checkPreparedXA), nil when none: WARN0400 (#2554)
-	preparedXA        atomic.Pointer[preparedXAFound]
-	preparedXARunning atomic.Bool  // one check at a time per server
-	preparedXAAttempt atomic.Int64 // unix nanoseconds of the last check started: the re-checks are paced on it
-	// the divergence of a replica whose SQL thread stopped on a divergence error, nil when none:
-	// ERR00150 and its one automatic reseed (CheckDivergedReplicas, #2556)
-	divergence atomic.Pointer[replicaDivergence]
-	// the last automatic reseed of this replica for a divergence, nil when none or re-armed: it
-	// outlives the episode, so a divergence back after it is not reseeded again by itself
-	divergenceLastReseed atomic.Pointer[divergenceReseed]
-
 	lastCheck        atomic.Int32 // the outcome of the last check that reached a verdict (serverCheck*): answeredLastCheck
 	legacyJobLoginAt int64        // unix time of the last legacy job body (OpenJobBody), read atomically; 0 never
 	jobBodyAt        int64        // unix time of the last job body accepted from this server's jobs (OpenJobBody), read atomically; 0 never (WARN0324)
@@ -68,11 +57,6 @@ type ServerMonitor struct {
 	jobStreamRefused atomic.Value // jobStreamRefusal: the last stream of this server's jobs refused by a receiver (WARN0277)
 	jobsCheckSST     atomic.Pointer[SST] // the server's open jobs check receiver (SSTRunJobsCheckReceiver): one at a time
 	jobLoginRefused  atomic.Value // jobStreamRefusal: the last one-time job body of this server refused once decrypted (ERR00120)
-	jobLogRefused    atomic.Value // jobStreamRefusal: the last log body of this server's jobs refused (write-log, WARN0158)
-	// unix time the current jobs script was sent to this server while its script posted legacy
-	// job bodies (UpgradeJobsScript); 0 none, or once its jobs called through
-	// replication-manager-cli (JobsCliCalled) or the older script was seen again (ERR00155)
-	jobsLegacyUpgradeAt atomic.Int64
 
 	Id                          string                   `json:"id" groups:"apps"` //Unique name given by cluster & crc64(URL) used by test to provision
 	Name                        string                   `json:"name" groups:"apps"`
@@ -370,8 +354,6 @@ type ServerMonitor struct {
 	rejoinReseedStart           atomic.Int64                       // unix-nanos when the rejoin armed its reseed; drives the generic "rejoin reseed in progress, started T" state (WARN0189) for methods without byte instrumentation
 	reseedFailedAt              atomic.Int64                       // unix-nanos of the last reseed job that reported a failure (#1866): a reseed armed before it is reconciled as FAILED whatever the replica looks like
 	reseedLastError             atomic.Value                       // string: the error of that failure
-	lastReseedFailure           atomic.Pointer[reseedFailure]      // the last reseed or flashback of this server that stopped on an error, and why (#2557): WARN0410 until the next one is armed or the server replicates from the primary again
-	lastFailedBackupRun         atomic.Pointer[config.Task]        // the last backup run of this server that ended without a valid artifact (#2557): WARN0366 with the failed logical jobs, until a backup of the server completes
 	logicalRestorePosition      atomic.Pointer[splitdump.Metadata] // the replication position of the last mysqldump restored (its stream, or the splitdump metadata), read by the reseed to point the replica after the load (pointLogicalReseedReplica)
 	reseedInfo                  atomic.Value                       // *ReseedProgress: the in-flight restore's backup (nil when idle) — for the progress state
 	reseedBytes                 atomic.Int64                       // raw bytes streamed so far (compressed input; no decompression accounting yet)

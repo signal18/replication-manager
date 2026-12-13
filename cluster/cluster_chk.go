@@ -1537,19 +1537,6 @@ func (cluster *Cluster) CheckJobsExecRemoteIgnored() {
 	}
 }
 
-// CheckSchedulerJobsMode runs every tick: WARN0405 (config domain) while scheduler-jobs-mode is
-// neither api nor sql. The settings API refuses such a value (config.ValidateSchedulerJobsMode); one
-// saved before it did, or set in a configuration file, runs the jobs in sql mode, which nobody
-// chose, and is written into every jobs script rendered meanwhile.
-func (cluster *Cluster) CheckSchedulerJobsMode() {
-	if cluster.ConfigStateMachine == nil {
-		return
-	}
-	if err := config.ValidateSchedulerJobsMode(cluster.Conf.SchedulerJobsMode); err != nil {
-		cluster.ConfigStateMachine.AddState("WARN0405", state.State{ErrType: "WARNING", ErrKey: "WARN0405", ErrDesc: fmt.Sprintf(clusterError["WARN0405"], cluster.Conf.SchedulerJobsMode), ErrFrom: "CONF"})
-	}
-}
-
 func (cluster *Cluster) CheckClusterServiceAgents() {
 	if cluster.Conf.ProvOrchestrator != "opensvc" {
 		return
