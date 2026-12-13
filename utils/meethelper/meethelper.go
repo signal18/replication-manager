@@ -422,6 +422,9 @@ func meetTokenAt(client *http.Client, meetBase string, isLogSupport bool) (strin
 			return tok, nil
 		}
 		link := meetRedirectTarget(body)
+		if msg := gitlabOAuthError(final, body); msg != "" {
+			return "", fmt.Errorf("GitLab refused Meet's sign-in: %s", msg)
+		}
 		if reason := meetLoginPage(final, body, link != ""); reason != "" {
 			return "", &MeetAuthRequiredError{Reason: reason}
 		}
@@ -484,6 +487,27 @@ func meetLoginPage(final *url.URL, body string, redirect bool) string {
 		return MeetAuthConsent
 	case strings.HasSuffix(path, "/users/sign_in"):
 		return MeetAuthSignIn
+	}
+	return ""
+}
+
+// gitlabOAuthErrorText finds the message of GitLab's OAuth error page ("An error has occurred" then
+// the reason, e.g. "The requested scope is invalid, unknown, or malformed.").
+var gitlabOAuthErrorText = regexp.MustCompile(`(?s)An error has occurred\s*(?:<[^>]+>\s*)*([^<]{1,300})`)
+
+// gitlabOAuthError is the reason of GitLab's OAuth error page, "" for any other page. The error page
+// is served at /oauth/authorize like the consent page but has no form: it was reported as "GitLab asks
+// to authorize Meet" (fresh-install test 2026-12-13), while GitLab had refused the Meet application's
+// request (invalid scope), something no person and no trusted-application setting can answer.
+func gitlabOAuthError(final *url.URL, body string) string {
+	if !strings.HasSuffix(strings.TrimRight(final.Path, "/"), "/oauth/authorize") || strings.Contains(body, `action="/oauth/authorize"`) {
+		return ""
+	}
+	if m := gitlabOAuthErrorText.FindStringSubmatch(body); len(m) == 2 {
+		return strings.TrimSpace(html.UnescapeString(m[1]))
+	}
+	if strings.Contains(body, "An error has occurred") {
+		return "an OAuth error page"
 	}
 	return ""
 }

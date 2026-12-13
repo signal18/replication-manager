@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -138,5 +139,24 @@ func TestMeetAuthRequiredErrorMessage(t *testing.T) {
 	want := "GitLab asks to authorize Meet for ops@example.com; an admin can mark the Meet application trusted in GitLab"
 	if e.Error() != want {
 		t.Fatalf("got %q", e.Error())
+	}
+}
+
+// GitLab refuses the Meet application's request itself (its OAuth error page at /oauth/authorize, no
+// form): a plain error naming GitLab's reason, never a consent or sign-in error.
+func TestMeetTokenAtOAuthErrorPage(t *testing.T) {
+	f := newFakeLogin(t)
+	f.authorize = func(w http.ResponseWriter, r *http.Request, meet string) {
+		// GitLab 18.11's page, as served for the Meet application on 2026-12-13
+		w.Write([]byte("<html><body><header><div><h1 class=\"gl-heading-1\" data-testid=\"page-heading\">\nAn error has occurred\n</h1>\n</div>\n</header>\n" +
+			"<main role=\"main\">\n<pre>The requested scope is invalid, unknown, or malformed.</pre>\n</main></body></html>"))
+	}
+	_, err := meetTokenAt(jarClient(), f.meet.URL, false)
+	var authErr *MeetAuthRequiredError
+	if err == nil || errors.As(err, &authErr) {
+		t.Fatalf("err %v; want a plain error, not a MeetAuthRequiredError", err)
+	}
+	if !strings.Contains(err.Error(), "The requested scope is invalid, unknown, or malformed.") {
+		t.Fatalf("err %v; want GitLab's reason", err)
 	}
 }
