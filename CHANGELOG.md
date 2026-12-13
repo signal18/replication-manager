@@ -24,6 +24,14 @@ checks of the monitor are bounded (below).
   command by `db-servers-exec-timeout` and its output to 64 KiB, and the hosts are checked and read together,
   so the tick waits at most one connect timeout. A host without a `cpu MHz` line in `/proc/cpuinfo` (arm64) no
   longer makes the read panic.
+- The archive (restic) task queue of a cluster no longer freezes for good once its snapshot list exceeds 64 KB
+  (#2537). `restic snapshots --json` prints the list as one line; the reader stopped at 64 KB, restic blocked on
+  its full output pipe and every later archive task (fetch, purge, archive push, check) and the backups waiting
+  on them stayed stuck. restic's output is now read to its end whatever the line length, and every restic
+  command, the archive push included, runs under `backup-restic-timeout` (default 2 h): at the deadline restic
+  gets SIGINT (it removes its lock), is killed 30 s later if still running, and the task fails with its archive
+  state (WARN0093 for a fetch) instead of hanging. The same unbounded-line reader now copies the output of the
+  backup and reseed tools to the log: a line over 64 KB no longer blocks the tool.
 - Arbitration once unlocked on an instance stays unlocked on its release line (#2529). An instance that switched
   arbitration on with a support or partner plan keeps it whatever happens next on the 4.0 line: the end of the
   licence, the plan answered by the back office, a re-registration or an unregistration, a restart, an upgrade
@@ -71,6 +79,21 @@ checks of the monitor are bounded (below).
   depend on a licence. replication-manager reads the licence file (`license.json` + `license.sig`) of its
   `-pull` repository by itself at each pull (no setting; `cloud18-license-file` stays an override) and
   the licence plugin.
+
+### Fixed (air-gapped seats)
+- An air-gapped seat keeps its plugins across a package upgrade. license-pull wrote the detached `.sig` of a
+  licence package into the package's own plugin directory, which the upgrade replaces: every seat plugin built
+  before the embedded signature was refused after it. The `.sig` are now kept in the datadir
+  (`licence-sigs`), read by every plugin check; the package's pre-install step moves the ones an earlier
+  release wrote there, so a seat upgraded from an earlier release loads its plugins with no new license-pull.
+- The licence builder gives every plugin it signs a detached `.sig` over the signed binary too, so a seat
+  built today loads on a release before the embedded signature as on this one.
+
+### Changed (licence end)
+- A commercial plugin running under a test licence stops by itself when that licence ends (or when no licence
+  is held any more), within a minute, without a restart: a replication plugin is stopped with ERR00132 saying
+  why, its link, state and position kept; it starts again by itself when a licence is delivered. A paid
+  licence, valid or expired, never stops anything.
 
 ### Upgrade notes
 - A standby restarted before 4.0.3 may have lost its registration: register it again once under the same URI

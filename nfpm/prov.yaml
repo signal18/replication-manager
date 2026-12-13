@@ -44,4 +44,5 @@ overrides:
       - replication-manager-osc
 
 scripts:
+  preinstall: ./scripts/pre_install.sh
   postinstall: ./scripts/post_install.sh

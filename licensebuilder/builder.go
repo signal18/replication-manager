@@ -2,6 +2,7 @@ package licensebuilder
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -581,10 +582,36 @@ func collectPlugins(src string) ([]Plugin, error) {
 			if sig, err = os.ReadFile(filepath.Join(src, "share", "plugins", e.Name()+".sig")); err != nil {
 				return nil, fmt.Errorf("plugin %s: no embedded signature: %w", e.Name(), err)
 			}
+		} else if sig, err = detachedSig(data); err != nil {
+			// also a detached .sig over the signed binary: a seat on a release before the embedded
+			// signature (3.1.54, 4.0.2 and older) verifies only that, a later one the embedded one
+			return nil, fmt.Errorf("plugin %s: %w", e.Name(), err)
 		}
 		plugins = append(plugins, Plugin{Name: e.Name(), Data: data, Sig: sig})
 	}
 	return plugins, nil
+}
+
+// signingKeyPath is where make plugin-keys leaves the Signal18 key (PLUGIN_KEY_DIR, else
+// $HOME/.replication-manager): the builder signs the detached .sig of each plugin with it.
+var signingKeyPath = func() string {
+	if d := os.Getenv("PLUGIN_KEY_DIR"); d != "" {
+		return filepath.Join(d, "plugin-signing.key")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".replication-manager", "plugin-signing.key")
+}
+
+// detachedSig is the detached signature of a plugin binary as it is delivered (its embedded
+// signature included), with the Signal18 key. No key is an error: a seat built without the
+// detached .sig would be refused by every release before the embedded signature.
+func detachedSig(data []byte) ([]byte, error) {
+	path := signingKeyPath()
+	priv, err := pluginsig.ReadPrivateKey(path)
+	if err != nil {
+		return nil, fmt.Errorf("the detached .sig older releases verify: %w", err)
+	}
+	return ed25519.Sign(priv, data), nil
 }
 
 var wirePattern = regexp.MustCompile(`WireVersion = (\d+)`)
