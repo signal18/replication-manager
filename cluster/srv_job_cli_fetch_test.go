@@ -10,6 +10,8 @@ package cluster
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -34,7 +36,7 @@ const jobsCliScript = "../share/scripts/dbjobs_new.sh"
 
 // jobsCliFuncs takes the functions as they are in the script (see its NOTE above
 // repman_client_usable).
-const jobsCliFuncs = `/^with_timeout() {/,/^}/p;/^repman_client_usable() {/,/^}/p;/^http_body_to() {/,/^}/p;/^download_repman_client() {/,/^}/p;/^fetch_repman_client() {/,/^}/p;/^require_repman_client() {/,/^}/p`
+const jobsCliFuncs = `/^with_timeout() {/,/^}/p;/^repman_client_usable() {/,/^}/p;/^http_body_to() {/,/^}/p;/^download_repman_client() {/,/^}/p;/^repman_client_sha256() {/,/^}/p;/^fetch_repman_client() {/,/^}/p;/^require_repman_client() {/,/^}/p`
 
 // jobSubcommandUses are the Use lines of the CLI's job subcommands (clients/client_job.go).
 func jobSubcommandUses(t *testing.T) []string {
@@ -81,7 +83,7 @@ func fakeCli(help string, versionRC int) []byte {
 func jobsCliBin(t *testing.T, downloader string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, tool := range []string{"timeout", "grep", "tail", "wc", "tr", "cat", "rm", "date", "df", "awk", "chmod", "mv", downloader} {
+	for _, tool := range []string{"timeout", "grep", "tail", "wc", "tr", "cat", "rm", "date", "df", "awk", "chmod", "mv", sha256Tool(t), downloader} {
 		p, err := exec.LookPath(tool)
 		if err != nil {
 			t.Skipf("no %s on this host", tool)
@@ -91,6 +93,25 @@ func jobsCliBin(t *testing.T, downloader string) string {
 		}
 	}
 	return dir
+}
+
+// sha256Tool is the first of sha256sum, openssl and shasum this host has, the order of
+// repman_client_sha256.
+func sha256Tool(t *testing.T) string {
+	t.Helper()
+	for _, tool := range []string{"sha256sum", "openssl", "shasum"} {
+		if _, err := exec.LookPath(tool); err == nil {
+			return tool
+		}
+	}
+	t.Skip("no sha256sum, openssl or shasum on this host")
+	return ""
+}
+
+// sha256Hex is the digest replication-manager writes in the script for the CLI it serves.
+func sha256Hex(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
 }
 
 // anyDownloader is the first of curl, wget and socat this host has.
@@ -113,7 +134,9 @@ type jobsCliRun struct {
 	jobs    string // the jobs directory
 }
 
-func newJobsCliRun(t *testing.T, downloader string, url string) *jobsCliRun {
+// newJobsCliRun runs the functions against the replication-manager at url, whose CLI has the
+// digest served (what replication-manager writes in the script, JOBS_CLI_SHA256).
+func newJobsCliRun(t *testing.T, downloader string, url string, served []byte) *jobsCliRun {
 	t.Helper()
 	sub, err := exec.Command("sed", "-n", `s/^readonly JOBS_CLI_SUBCOMMANDS="\(.*\)"$/\1/p`, jobsCliScript).Output()
 	if err != nil || len(bytes.TrimSpace(sub)) == 0 {
@@ -124,6 +147,7 @@ func newJobsCliRun(t *testing.T, downloader string, url string) *jobsCliRun {
 	r.vars = map[string]string{
 		"JOBS_CLI_SUBCOMMANDS":       strings.TrimSpace(string(sub)),
 		"JOBS_CLI_FETCH":             "true",
+		"JOBS_CLI_SHA256":            sha256Hex(served),
 		"JOBS_SCRIPT_FILE":           filepath.Join(r.scripts, "dbjobs_new"),
 		"JOBS_CLI_PATH":              "/static/configurator/bin/replication-manager-cli",
 		"JOBS_CLI_FETCH_RETRY":       "600",
@@ -262,7 +286,7 @@ func TestJobsCliFetch(t *testing.T) {
 	old := fakeCli(jobHelp(t, []string{"needs TASK", "receiver TASK [NAME]", "state TASK STATE", "usage", "config FILE"}), 0)
 
 	var hits atomic.Int32
-	r := newJobsCliRun(t, anyDownloader(t), cliServer(t, false, current, &hits).URL)
+	r := newJobsCliRun(t, anyDownloader(t), cliServer(t, false, current, &hits).URL, current)
 	beside := r.put(r.scripts, current)
 	if rc, client, out := r.require(); rc != "0" || client != beside || hits.Load() != 0 || out != "" {
 		t.Fatalf("a usable CLI is taken without a download: rc %q, client %q, %d requests, %s", rc, client, hits.Load(), out)
@@ -288,7 +312,7 @@ func TestJobsCliFetch(t *testing.T) {
 				}
 			}
 			var hits atomic.Int32
-			r := newJobsCliRun(t, c.tool, cliServer(t, c.tls, current, &hits).URL)
+			r := newJobsCliRun(t, c.tool, cliServer(t, c.tls, current, &hits).URL, current)
 			if c.old {
 				r.put(r.scripts, old)
 			}
@@ -347,7 +371,7 @@ func TestJobsCliFetchSlowSocat(t *testing.T) {
 				s = httptest.NewTLSServer(h)
 			}
 			defer s.Close()
-			r := newJobsCliRun(t, "socat", s.URL)
+			r := newJobsCliRun(t, "socat", s.URL, cli)
 			start := time.Now()
 			rc, client, out := r.require()
 			got, _ := os.ReadFile(filepath.Join(r.scripts, "replication-manager-cli"))
@@ -371,7 +395,7 @@ func TestJobsCliFetchRefusals(t *testing.T) {
 
 	t.Run("404 keeps the old CLI, then waits", func(t *testing.T) {
 		var hits atomic.Int32
-		r := newJobsCliRun(t, downloader, cliServer(t, false, nil, &hits).URL)
+		r := newJobsCliRun(t, downloader, cliServer(t, false, nil, &hits).URL, current)
 		oldPath := r.put(r.scripts, old)
 		rc, client, out := r.require()
 		if rc != "0" || client != oldPath || !statusRe.MatchString(r.status()) || !strings.Contains(r.status(), "too old") || hits.Load() != 1 {
@@ -387,7 +411,7 @@ func TestJobsCliFetchRefusals(t *testing.T) {
 
 	t.Run("404 without any CLI stops the run", func(t *testing.T) {
 		var hits atomic.Int32
-		r := newJobsCliRun(t, downloader, cliServer(t, false, nil, &hits).URL)
+		r := newJobsCliRun(t, downloader, cliServer(t, false, nil, &hits).URL, current)
 		rc, _, _ := r.require()
 		if rc != "1" || !statusRe.MatchString(r.status()) || !strings.Contains(r.status(), "the jobs reach replication-manager only through it") {
 			t.Fatalf("rc %q, jobs-status %q", rc, r.status())
@@ -407,7 +431,7 @@ func TestJobsCliFetchRefusals(t *testing.T) {
 			conn.Close()
 		}))
 		defer s.Close()
-		r := newJobsCliRun(t, downloader, s.URL)
+		r := newJobsCliRun(t, downloader, s.URL, current)
 		if rc, _, _ := r.require(); rc != "1" || hits.Load() != 1 || len(r.leftovers()) != 0 {
 			t.Fatalf("rc %q, %d requests, left %v, jobs-status %q", rc, hits.Load(), r.leftovers(), r.status())
 		}
@@ -418,20 +442,35 @@ func TestJobsCliFetchRefusals(t *testing.T) {
 
 	t.Run("does not run", func(t *testing.T) {
 		var hits atomic.Int32
-		r := newJobsCliRun(t, downloader, cliServer(t, false, fakeCli(jobHelp(t, uses), 1), &hits).URL)
+		broken := fakeCli(jobHelp(t, uses), 1)
+		r := newJobsCliRun(t, downloader, cliServer(t, false, broken, &hits).URL, broken)
 		if rc, _, _ := r.require(); rc != "1" || !strings.Contains(r.status(), "does not run") || len(r.leftovers()) != 0 {
 			t.Fatalf("rc %q, left %v, jobs-status %q", rc, r.leftovers(), r.status())
 		}
 	})
 
+	t.Run("not the CLI replication-manager serves", func(t *testing.T) {
+		// what the link delivered differs from the digest written in the script: never run
+		var hits atomic.Int32
+		r := newJobsCliRun(t, downloader, cliServer(t, false, current, &hits).URL, old)
+		rc, _, _ := r.require()
+		if rc != "1" || hits.Load() != 1 || !strings.Contains(r.status(), "is not the CLI replication-manager serves") || len(r.leftovers()) != 0 {
+			t.Fatalf("rc %q, %d requests, left %v, jobs-status %q", rc, hits.Load(), r.leftovers(), r.status())
+		}
+		if _, err := os.Stat(filepath.Join(r.scripts, "replication-manager-cli")); err == nil {
+			t.Fatal("a download with another digest is never installed")
+		}
+	})
+
 	for name, set := range map[string]func(r *jobsCliRun){
+		"no digest":        func(r *jobsCliRun) { r.vars["JOBS_CLI_SHA256"] = "" },
 		"too little space": func(r *jobsCliRun) { r.vars["JOBS_CLI_FETCH_MIN_FREE_KB"] = "9000000000000000" },
 		"setting off":      func(r *jobsCliRun) { r.vars["JOBS_CLI_FETCH"] = "false" },
 		"over SSH":         func(r *jobsCliRun) { r.vars["JOBS_SCRIPT_FILE"] = "" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var hits atomic.Int32
-			r := newJobsCliRun(t, downloader, cliServer(t, false, current, &hits).URL)
+			r := newJobsCliRun(t, downloader, cliServer(t, false, current, &hits).URL, current)
 			set(r)
 			if rc, _, _ := r.require(); rc != "1" || hits.Load() != 0 || !statusRe.MatchString(r.status()) {
 				t.Fatalf("rc %q, %d requests, jobs-status %q", rc, hits.Load(), r.status())

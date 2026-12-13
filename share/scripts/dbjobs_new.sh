@@ -160,6 +160,12 @@ readonly JOBS_CLI_SUBCOMMANDS="needs receiver state usage log check upgrade conf
 # where JOBS_CLI_FETCH_MIN_FREE_KB are free (the CLI is about 150 MB, the directory is on the
 # database volume: never fill it)
 readonly JOBS_CLI_FETCH="%%ENV:SVC_CONF_ENV_JOBS_CLI_FETCH%%"
+# The SHA-256 of the CLI replication-manager serves, written here by replication-manager when it
+# renders this script: a download is installed and run only with it. The download's TLS has no
+# certificate check (a self-signed certificate, as the bootstrap), so the digest is what proves
+# it is replication-manager's CLI, as much as this script itself. Empty when replication-manager
+# has no CLI on its host: then nothing is downloaded.
+readonly JOBS_CLI_SHA256="%%ENV:SVC_CONF_ENV_JOBS_CLI_SHA256%%"
 # this script's file, empty when it is piped into a shell (on-premise over SSH: replication-manager
 # copies the CLI before each run there); read here, a function sees "main" instead
 readonly JOBS_SCRIPT_FILE="${BASH_SOURCE[0]:-}"
@@ -410,21 +416,42 @@ download_repman_client() {
     return 1
 }
 
+# repman_client_sha256 FILE: its SHA-256 in hexadecimal, with sha256sum, else openssl, else
+# shasum. Exit 1 when the jobs container has none of them.
+repman_client_sha256() {
+    local sum
+    if command -v sha256sum >/dev/null 2>&1; then
+        sum=$(sha256sum "$1" 2>/dev/null) || return 1
+    elif command -v openssl >/dev/null 2>&1; then
+        sum=$(openssl dgst -sha256 -r "$1" 2>/dev/null) || return 1
+    elif command -v shasum >/dev/null 2>&1; then
+        sum=$(shasum -a 256 "$1" 2>/dev/null) || return 1
+    else
+        return 1
+    fi
+    printf '%s\n' "${sum%% *}"
+}
+
 # fetch_repman_client: downloads the CLI, as the OpenSVC bootstrap and the Kubernetes init
 # container do at each start, when no candidate runs this script (require_repman_client): a jobs
 # container keeps the CLI of its last start, so an older script replication-manager upgraded live
 # finds none, or one too old. Into this script's directory (where the init puts it), else the jobs
-# directory, where JOBS_CLI_FETCH_MIN_FREE_KB are free: a temporary file there, made executable,
-# run (version) and checked (repman_client_usable), then renamed over replication-manager-cli, so
-# a run never takes a half-written CLI. One attempt every JOBS_CLI_FETCH_RETRY seconds (the last
-# failed one and why in $TMP_DIR/.cli_fetch_failed); none over SSH, none with
-# scheduler-jobs-cli-fetch off. Sets REPMAN_CLIENT, else returns 1 with the reason in
-# CLI_FETCH_ERROR.
+# directory, where JOBS_CLI_FETCH_MIN_FREE_KB are free: a temporary file there, checked against
+# the SHA-256 replication-manager wrote in this script (JOBS_CLI_SHA256), made executable, run
+# (version) and checked (repman_client_usable), then renamed over replication-manager-cli, so a
+# run never takes a half-written CLI, nor one that is not replication-manager's. One attempt every
+# JOBS_CLI_FETCH_RETRY seconds (the last failed one and why in $TMP_DIR/.cli_fetch_failed); none
+# over SSH, none with scheduler-jobs-cli-fetch off, none without the digest. Sets REPMAN_CLIENT,
+# else returns 1 with the reason in CLI_FETCH_ERROR.
 fetch_repman_client() {
-    local mark="$TMP_DIR/.cli_fetch_failed" now last why dir tmp free reasons=""
+    local mark="$TMP_DIR/.cli_fetch_failed" now last why dir tmp free sum reasons=""
     CLI_FETCH_ERROR=""
     if [[ "$JOBS_CLI_FETCH" == "false" ]]; then
         CLI_FETCH_ERROR="its download is off (scheduler-jobs-cli-fetch)"
+        return 1
+    fi
+    if [[ ! "$JOBS_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+        CLI_FETCH_ERROR="replication-manager wrote no digest of its CLI in this script to check a download against (no CLI on its host)"
         return 1
     fi
     if [[ -z "$JOBS_SCRIPT_FILE" ]]; then
@@ -452,6 +479,16 @@ fetch_repman_client() {
             rm -f "$tmp"
             reasons+="$CLI_FETCH_ERROR; "
             break # the same source, from the other directory, fails the same way
+        fi
+        if ! sum=$(repman_client_sha256 "$tmp"); then
+            rm -f "$tmp"
+            reasons+="no sha256sum, openssl or shasum in the jobs container to check the download with; "
+            break
+        fi
+        if [[ "$sum" != "$JOBS_CLI_SHA256" ]]; then
+            rm -f "$tmp"
+            reasons+="the download is not the CLI replication-manager serves (SHA-256 $sum, $JOBS_CLI_SHA256 expected), never run; "
+            break
         fi
         chmod 755 "$tmp"
         if ! with_timeout 30 "$tmp" version >/dev/null 2>&1; then

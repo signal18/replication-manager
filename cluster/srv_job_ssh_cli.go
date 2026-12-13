@@ -92,6 +92,18 @@ func (cluster *Cluster) localJobsCli() (jobsCliLocal, error) {
 	return c, nil
 }
 
+// jobsCliServedSHA256 is the SHA-256 of the CLI the monitor serves on its static route (the file
+// localJobsCli hashes), written into the jobs script: its CLI download is installed only with this
+// digest (fetch_repman_client). "" when the monitor has no CLI on disk: the script then downloads
+// none.
+func (cluster *Cluster) jobsCliServedSHA256() string {
+	c, err := cluster.localJobsCli()
+	if err != nil {
+		return ""
+	}
+	return c.hash
+}
+
 // jobsCliVersion is the "Full Version" the CLI prints, "unknown" when it does not run.
 func jobsCliVersion(path string) string {
 	out, err := exec.Command(path, "version").Output()

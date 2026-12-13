@@ -64,7 +64,9 @@ pg_prepared_xacts` on PostgreSQL; the count exact, the first 20 identifiers as t
 ends one names them). They survive a restart and keep their locks: a replication applying the
 same rows waits on them. Found, they are WARN0400 (HA domain, warning) every tick until a check
 finds none; the server is checked again every 30 seconds in the background (`CheckPreparedXA`, one
-check at a time per server, the tick never runs the query). Nothing is committed or rolled back:
+check at a time per server, the tick never runs the query; each read bounded to 10 seconds,
+`preparedXAReadTimeout`, so a server that does not answer never holds the rejoin or the next
+check). Nothing is committed or rolled back:
 that belongs to the application. A refused `XA RECOVER` (MySQL 8 without `XA_RECOVER_ADMIN`) is
 logged and keeps the previous result: an unknown is never read as none.
 
@@ -73,14 +75,25 @@ logged and keeps the previous result: an unknown is never read as none.
 `backupBinlog` runs the client first, as before (`captureLostEventsWithClient`), with its stderr
 logged in the general module and its last 5 lines in the error. When it fails, the binary log is
 read again with the replication protocol (`captureLostEventsWithProtocol`: go-mysql, the reader of
-the binary log metadata, raw mode, a replica server id leased from the pool, the monitoring account
-and its TLS), at most twice, 2 seconds apart. It writes what `mariadb-binlog --raw` writes: the
-binary log header, the format description, the events from the failover position, the fake rotate
-left out, up to the rotate ending the file or 3 seconds without an event (under the read lock the
-old master writes nothing more). The file is written beside the staging name and renamed once
-whole; the analysis and the archive read it as before.
+the binary log metadata, raw mode, a replica server id leased from the pool, the replication
+account of the client capture, `GetRplUser`, which reads the binary log, and the TLS of the other
+binary log readers), at most twice, 2 seconds apart. It writes what `mariadb-binlog --raw` writes:
+the binary log header, the format description, the events from the failover position, the fake
+rotate left out, up to the end of that one file, as the client without `--to-last-log`: its
+rotate, or the fake rotate the server sends when it moves to the next file (a file closed by a
+stop event at a restart, or cut by a crash, has no rotate; the next file is not written), or 3
+seconds without an event. The end is checked (`lostEventsCaptureComplete`): the server's binary
+log position is read before the read (`SHOW MASTER STATUS`; under the rejoin's read lock, the end
+of what the old master wrote); a read that stopped on the 3 seconds short of that position, or in
+a file the server no longer writes before its end, is an error (a slow or stalled link), never a
+capture, so a flashback never runs on part of the lost events. The file is written beside the staging name and
+renamed once whole; the analysis and the archive read it as before. The client keeps its account;
+its stderr is in the general module at error level (it was in the job module), and the line of a
+client that does not start masks the replication password it carries (it masked the database
+one).
 
-A capture that fails every way (`lostEventsNotCaptured`): the reason (600 characters at most) and
+A capture that fails every way (`lostEventsNotCaptured`): the reason (600 bytes at most, cut on a
+character boundary) and
 the time in the crash (`deltaCaptureError`, `deltaCaptureTs`), written to its `crash.json`;
 WARN0182 at once, then every tick (`assertLostEventsCaptureStates`) for each server whose latest
 crash has it, until a capture of that crash succeeds (a re-armed rejoin captures again) or a newer
@@ -106,20 +119,34 @@ only once the capture was analysed.
   by itself once it applies again or stops on another error.
 - One episode from the first tick it is seen (a new error number is a new episode).
 - With `autorejoin`, a rejoin reseed method armed (`autorejoin-mysqldump`, `backup-load-script`,
-  `autorejoin-logical-backup`, `autorejoin-physical-backup`, in that order, as the rejoin) and
+  `autorejoin-logical-backup`, `autorejoin-physical-backup`, in that order: `rejoinReseedMethod`
+  names it and `reseedWithRejoinMethod` dispatches on it, one choice for both) and
   `autorejoin-diverged-slave-reseed` (default on, API switch and GUI Rejoin settings): one reseed
-  per episode with that method (`reseedWithRejoinMethod`, the body of `ReseedMasterSST` without
-  its fresh-node proof: the node is a replica of the cluster proven diverged by its own
-  replication error, and the operator armed the reseed of a rejoin), started off the tick on an
-  active monitor, the master up, the replica in no maintenance, reseed or rejoin. Its data is
-  replaced with the master's.
+  with that method (`reseedWithRejoinMethod`, the body of `ReseedMasterSST` without its
+  fresh-node proof: the node is a replica of the cluster proven diverged by its own replication
+  error, and the operator armed the reseed of a rejoin), started off the tick on an active
+  monitor, the master up, the replica in no maintenance, reseed or rejoin, in a goroutine whose
+  panic is recovered (`LogPanicToFile`, panic.log) and recorded as the reseed's error. Its data
+  is replaced with the master's, rows written on the replica only included.
+- Not in a loop: the reseed clears the error it is meant to repair (its RESET SLAVE, a physical
+  restore restarting the server), so the episode goes on while the replica is reseeded, rejoined
+  or restarted, and the server's last automatic reseed (`divergenceLastReseed`: when, with what,
+  for which error) outlives the episode. A divergence that comes back on that replica is not
+  reseeded by itself until it has replicated (both threads, no divergence, no reseed, rejoin or
+  restart) for `divergedReplicaReseedRearm` (one hour) after it: sooner, the reseed did not remove
+  the cause (a writer on the replica, a filter), and a reseed per divergence would replace its
+  data again and again. The process start re-arms it (in memory).
 - Otherwise, or once that reseed did not repair it, ERR00150 says what to do: reseed it by hand,
   or arm the automatic reseed. It is not retried by itself.
+- Upgrade: a cluster that armed `autorejoin` with a reseed method gets this reseed from this
+  release; `autorejoin-diverged-slave-reseed = false` keeps the state alone.
 
 ## Tests
 
-- Unit: `cluster/srv_rejoin_position_test.go` (the position rule, the protocol capture's file,
-  WARN0182 kept and closed, the divergence episode and ERR00150, the reseed arming, WARN0400),
+- Unit: `cluster/srv_rejoin_position_test.go` (the position rule, the protocol capture's file and
+  its end check, WARN0182 kept and closed, the divergence of a slave status, the episode and
+  ERR00150, the reseed arming, no second reseed when the divergence comes back and the re-arming
+  after an hour of replication, WARN0400),
   `utils/dbhelper/xa_test.go` (MariaDB and PostgreSQL branches, the bounded list, a refused
   `XA RECOVER`), `cluster/cluster_acl_test.go` (`TestDatabaseServerJobsReadRule`).
 - Regtest `testRejoinOldMasterReplicaPosition` (`regtest/test_rejoin_old_master_replica_position.go`):

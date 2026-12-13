@@ -36,6 +36,10 @@ type preparedXAFound struct {
 	CheckedAt time.Time
 }
 
+// preparedXAReadTimeout bounds one read of a server's prepared transactions: a server that does
+// not answer never holds the rejoin, nor the check of the next tick (preparedXARunning).
+const preparedXAReadTimeout = 10 * time.Second
+
 // checkPreparedXA lists the server's prepared transactions (dbhelper.GetPreparedXATransactions) and
 // keeps them for CheckPreparedXA, nil when there are none. A check that cannot run (no connection,
 // an XA RECOVER refused for lack of privilege) is logged and keeps the previous result: an unknown
@@ -47,7 +51,7 @@ func (server *ServerMonitor) checkPreparedXA() {
 	defer server.preparedXARunning.Store(false)
 	server.preparedXAAttempt.Store(time.Now().UnixNano())
 	cluster := server.ClusterGroup
-	count, ids, logs, err := dbhelper.GetPreparedXATransactions(server.Conn, server.DBVersion)
+	count, ids, logs, err := dbhelper.GetPreparedXATransactions(server.Conn, server.DBVersion, preparedXAReadTimeout)
 	cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlWarn, "Could not list the prepared XA transactions of %s: %s", server.URL, err)
 	if err != nil {
 		return

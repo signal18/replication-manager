@@ -8,9 +8,11 @@
 package dbhelper
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/jmoiron/sqlx"
@@ -30,10 +32,14 @@ const PreparedXALimit = 20
 //     parts quoted, others in hexadecimal (X'..'). MySQL 8 needs XA_RECOVER_ADMIN: its refusal is
 //     returned as the error.
 //   - PostgreSQL: pg_prepared_xacts, the gid of each, as COMMIT PREPARED takes it.
-func GetPreparedXATransactions(db *sqlx.DB, myver *version.Version) (int, []string, string, error) {
+//
+// The read is bounded by timeout: a server that does not answer never holds its caller.
+func GetPreparedXATransactions(db *sqlx.DB, myver *version.Version, timeout time.Duration) (int, []string, string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	if myver != nil && myver.IsPostgreSQL() {
 		query := "SELECT gid FROM pg_prepared_xacts ORDER BY prepared"
-		rows, err := db.Queryx(query)
+		rows, err := db.QueryxContext(ctx, query)
 		if err != nil {
 			return 0, nil, query, err
 		}
@@ -54,7 +60,7 @@ func GetPreparedXATransactions(db *sqlx.DB, myver *version.Version) (int, []stri
 		return count, ids, query, rows.Err()
 	}
 	query := "XA RECOVER"
-	rows, err := db.Queryx(query)
+	rows, err := db.QueryxContext(ctx, query)
 	if err != nil {
 		return 0, nil, query, err
 	}
