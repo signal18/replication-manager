@@ -5,6 +5,18 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.56] - Unreleased
+
+### Fixed
+- A master whose check failed for a moment is Master again as soon as it answers, on a standby too (#2544).
+  A failed check of the master (a name lookup timeout, a refused connection) moves it to Suspect until it
+  answers again or `failover-falsepositive-ping-counter` checks have failed. The standby of an arbitrated
+  pair kept it Suspect for good with its failure count, and so did an active whose master had no replica
+  attached: the master looked down while it served, and every later blip added to the count kept, so a
+  short failure could declare a live master Failed after a single failed check. The server check now sets
+  the master back to Master and its failure count to 0 when it answers again. Nothing is written on the
+  database and no master change is recorded; the failover, switchover and election decisions are unchanged.
+
 ## [3.1.55] - 2026-12-13
 
 A plugin delivery and Cloud18 registration release of the 3.1 line. Topology, monitoring and failover are
