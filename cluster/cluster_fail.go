@@ -277,6 +277,9 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 		// usually ended the session already, and its lock with it: the error is then expected.
 		logs, err := readLock.release(cluster.dbExecTimeout())
 		cluster.logReadLockRelease(cluster.oldMaster, "MasterFailover", logs, err)
+		// logged above: the release's answer (a session the KillThreads ended answers "invalid
+		// connection") must not be logged again as the GTID check's below
+		logs, err = "", nil
 
 		// Moved in freeze
 		//cluster.oldMaster.StopSlave() // This is helpful in some cases the old master can have an old replication running
