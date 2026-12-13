@@ -109,3 +109,13 @@ alongside it (also accepts `license.json.sig`).
   holds nothing and is asked again. The licences are read from disk at each start: a failed first clone of
   the `-pull` keeps the commercial plugins stopped until the first pull. A test licence's end is read
   against the instance's clock (soft enforcement).
+- **A licence that ends stops what it let run, by itself.** The verdict (`config.CommercialPluginsLicensed`)
+  is evaluated again at each change of the licences held (each licence read, at every pull) and otherwise at
+  most once per `LicenceCheckInterval` (a minute), never at every tick; every gate reads the last verdict.
+  When it turns negative (a test licence ended, no licence): a running commercial replication plugin is
+  stopped by the supervisor at its next pass (`CheckReplicationPlugins`), ERR00132 naming the plugin, the
+  cluster, the reason and that its link, state and position are kept (T27: nothing deleted, no channel
+  touched); archive and snapshot operations of a commercial plugin are refused when they start; on 3.1 the
+  built-in `enterprise-*` log plugins are skipped. When a licence lets them again they start again by
+  themselves, no restart. A paid licence, valid or expired, never stops anything; free plugins, monitoring,
+  failover and arbitration are never touched.
