@@ -230,7 +230,7 @@ func TestGetArbitratorDB_SQLiteBusyIsNotLost(t *testing.T) {
 	}
 }
 
-// The SQLite store is opened in WAL mode with a busy timeout.
+// The SQLite store is opened in WAL mode with a busy timeout under the connect timeout.
 func TestSQLiteArbitratorStorePragmas(t *testing.T) {
 	resetArbitratorTestState(t)
 	defer resetArbitratorTestState(t)
@@ -247,8 +247,8 @@ func TestSQLiteArbitratorStorePragmas(t *testing.T) {
 		t.Errorf("journal_mode = %q (error %v), want wal", mode, err)
 	}
 	var busy int
-	if err := db.QueryRowx("PRAGMA busy_timeout").Scan(&busy); err != nil || busy <= 0 {
-		t.Errorf("busy_timeout = %d ms (error %v), want a wait", busy, err)
+	if err := db.QueryRowx("PRAGMA busy_timeout").Scan(&busy); err != nil || busy <= 0 || busy >= 3000 {
+		t.Errorf("busy_timeout = %d ms (error %v), want a wait under the 3 s connect timeout", busy, err)
 	}
 }
 
