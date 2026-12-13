@@ -383,7 +383,6 @@ var ClusterError = map[string]string{
 	"WARN0214":  "Cluster %s: prov-db-dynamic-resource is ON but the container is still capped at the DOCKER SCOPE (prov-db-docker-run-args-limit ON) -- a live cgroup resize cannot take effect (the docker run-arg limit binds, not the om3 PG slice); move the cap to the PG slice (set prov-db-docker-run-args-limit OFF) and rolling-restart to recreate the container resize-ready",
 	"WARN0216":  "Slave %s: could not enforce replication parallel mode %s (SET slave_parallel_mode needs the SQL thread stopped; retried after the cooldown): %s",
 	"WARN0217":  "Switchover long-write guard on %s: %d write query/transaction past switchover-wait-write-query=%ds, %s (never killed)",
-	"WARN0415":  "Switchover on %s: %s waited switchover-wait-trx=%ds without getting its lock and was abandoned, its session closed (%s) -- %s",
 	"WARN0218":  "DBU reading for %s is stale: %s -- monitoring-system-resources is on but the reading cannot be trusted right now",
 	"WARN0219":  "Backup encryption failed on %s for %s: %s -- the staged plaintext was deleted, no backup, metadata or Restic snapshot was published",
 	"WARN0220":  "Backup encryption succeeded on %s for %s but the plaintext source could not be removed: %s -- both artifacts remain on disk",

@@ -11,7 +11,6 @@
 package dbhelper
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"runtime"
@@ -282,27 +281,29 @@ func TableShapeOf(db *sqlx.DB, schema, table string) (TableShape, error) {
 	return shape, nil
 }
 
-// InjectLongTrx holds a transaction open for seconds: START TRANSACTION, a row written, SELECT SLEEP,
-// COMMIT, all on one session of db (db.Connx). Through the pool, each statement could run on another
-// session: the INSERT committed alone, the COMMIT ended nothing, and the long transaction the switchover
-// tests wait for did not exist (#2553). The session is discarded at the end, never given back to the pool
-// inside a transaction.
-func InjectLongTrx(db *sqlx.DB, seconds int) error {
-	ctx := context.Background()
-	if err := benchPrepare(ctx, db); err != nil {
+// InjectLongTrx injects a long-running transaction for testing
+func InjectLongTrx(db *sqlx.DB, time int) error {
+	if err := benchWarmup(db); err != nil {
 		return err
 	}
-	conn, err := db.Connx(ctx)
+
+	_, err := db.Exec("START TRANSACTION")
 	if err != nil {
 		return err
 	}
-	defer DiscardConn(conn)
-	for _, q := range []string{"START TRANSACTION", "INSERT INTO replication_manager_schema.bench(val) VALUES(1)", fmt.Sprintf("SELECT SLEEP(%d)", seconds), "COMMIT"} {
-		if _, err := conn.ExecContext(ctx, q); err != nil {
-			return err
-		}
+
+	_, err = db.Exec("INSERT INTO replication_manager_schema.bench(val) VALUES(1)")
+	if err != nil {
+		return err
 	}
-	return nil
+
+	_, err = db.Exec(fmt.Sprintf("SELECT SLEEP(%d)", time))
+	if err != nil {
+		return err
+	}
+
+	_, err = db.Exec("COMMIT")
+	return err
 }
 
 // InjectTrxWithoutCommit injects a transaction without committing for testing
@@ -358,31 +359,32 @@ func CreateReplicationManagerSchema(db *sqlx.DB, myver *version.Version) (string
 	return query, err
 }
 
-// benchWarmup prepares the benchmark's own pool: 16 idle sessions, the bench table (benchPrepare).
+// benchWarmup prepares the database for benchmarking
 func benchWarmup(db *sqlx.DB) error {
 	db.SetMaxIdleConns(16)
-	return benchPrepare(context.Background(), db)
-}
-
-// benchPrepare creates replication_manager_schema.bench again with one row and reads it twice. It never
-// changes the pool it is given: InjectLongTrx prepares on replication-manager's own pool of the master,
-// whose idle sessions a benchmark setting would have raised to 16 for the rest of the process.
-func benchPrepare(ctx context.Context, db execConn) error {
-	for _, q := range []string{
-		"CREATE DATABASE IF NOT EXISTS replication_manager_schema",
-		"DROP TABLE IF EXISTS replication_manager_schema.bench",
-		"CREATE TABLE IF NOT EXISTS replication_manager_schema.bench(id bigint unsigned primary key auto_increment, val bigint unsigned)",
-		"INSERT INTO replication_manager_schema.bench(val) VALUES(1)",
-	} {
-		if _, err := db.ExecContext(ctx, q); err != nil {
-			return err
-		}
+	_, err := db.Exec("CREATE DATABASE IF NOT EXISTS replication_manager_schema")
+	if err != nil {
+		return err
 	}
+	_, err = db.Exec("DROP TABLE IF EXISTS replication_manager_schema.bench")
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec("CREATE TABLE IF NOT EXISTS replication_manager_schema.bench(id bigint unsigned primary key auto_increment, val bigint unsigned)")
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec("INSERT INTO replication_manager_schema.bench(val) VALUES(1)")
+	if err != nil {
+		return err
+	}
+
 	for i := 0; i < 2; i++ {
-		rows, err := db.QueryContext(ctx, "SELECT val FROM replication_manager_schema.bench")
+		rows, err := db.Query("SELECT val FROM replication_manager_schema.bench")
 		if err != nil {
 			return err
 		}
+
 		if err = rows.Close(); err != nil {
 			return err
 		}
