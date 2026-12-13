@@ -85,7 +85,11 @@ stop event at a restart, or cut by a crash, has no rotate; the next file is not 
 server's binary log position is read before the read (`SHOW MASTER STATUS`; under the rejoin's
 read lock, the end of what the old master wrote): in the file the server writes, the read stops
 there (the replication protocol waits for new events, so a server still written, the read lock
-not taken, would never end it), else after 3 seconds without an event. The end is checked
+not taken, would never end it), else after 3 seconds without an event. On a server still written
+the capture is the state at that position: what is written after it is not in it (the rejoin
+warns that the read lock was refused). A failover position past the end of the file the server
+writes (the file reset, `RESET MASTER` reusing its name, or cut by the crash) is not read: the
+lost events cannot be known, and an empty read would claim there were none. The end is checked
 (`lostEventsCaptureComplete`): a read that stopped on the 3 seconds short of that position, or in
 a file the server no longer writes before its end, is an error (a slow or stalled link), never a
 capture, so a flashback never runs on part of the lost events. The file is written beside the staging name and

@@ -77,6 +77,12 @@ func (server *ServerMonitor) captureLostEventsWithProtocol(crash *Crash, staging
 	if err != nil {
 		return fmt.Errorf("the end of its binary log not read: %w", err)
 	}
+	if end.File == crash.FailoverMasterLogFile && pos > uint64(end.Position) {
+		// the file the failover recorded ends before the failover position: reset (RESET MASTER
+		// reuses the name) or cut by the crash; what followed that position cannot be read, and
+		// an empty read is no proof that nothing did
+		return fmt.Errorf("its binary log %s ends at %d, before the failover position %d: it was reset or cut since, the lost events cannot be read", end.File, end.Position, pos)
+	}
 	serverID, release, err := cluster.binlogServerIDPool().Acquire("rejoin-fetch")
 	if err != nil {
 		return err
@@ -183,7 +189,8 @@ func lostEventsCaptureComplete(file string, start uint32, got lostEventsCopy, en
 // file's last event), or the fake rotate the server sends when it moves to the next file (a file
 // closed by a stop event or cut by a crash has no rotate), not written; at stopAt when it is not 0
 // (the end of the file the server writes, read before: reached with the event that ends there, or
-// at once when start is already there); or when next reaches its deadline. It returns what it read.
+// right after the format description event when start is already there); or when next reaches its
+// deadline. It returns what it read.
 func copyLostEvents(w io.Writer, next func() (*replication.BinlogEvent, error), start, stopAt uint32) (lostEventsCopy, error) {
 	var got lostEventsCopy
 	for {
