@@ -78,7 +78,12 @@ func (server *ServerMonitor) RunLogPlugins(spikeCache map[string]*logplugin.Spik
 	// without importing the cluster config package.
 	monitoringFlags := buildMonitoringFlags(cluster, server)
 
+	commercialAllowed := cluster.Conf.CommercialPluginsAllowed()
 	for _, p := range cluster.pluginRegistry.All() {
+		// a commercial plugin (enterprise tier) runs only with a licence of the instance (T34)
+		if !logplugin.Runnable(p, commercialAllowed) {
+			continue
+		}
 		cacheKey := spikeCacheKey(server.URL, p.Name())
 		// Allocate a cache entry on first use so DetectSpike can write back into it.
 		if spikeCache[cacheKey] == nil {

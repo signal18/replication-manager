@@ -227,8 +227,13 @@ type prerequisitesSidecar struct {
 // If a <binPath>.manifest.json sidecar exists, its metadata, prerequisites,
 // and config schema are loaded. Falls back to legacy .prerequisites.json.
 func NewExternalLogPlugin(name, binPath string, timeout time.Duration) *ExternalLogPlugin {
-	p := &ExternalLogPlugin{name: name, binPath: binPath, timeout: timeout}
-	p.manifest = loadManifestSidecar(binPath + ".manifest.json")
+	return newExternalLogPlugin(name, binPath, timeout, loadManifestSidecar(binPath+".manifest.json"))
+}
+
+// newExternalLogPlugin creates the wrapper with the manifest already read (nil: none), so the
+// loader's decision and the plugin's manifest come from the same read.
+func newExternalLogPlugin(name, binPath string, timeout time.Duration, manifest *PluginManifest) *ExternalLogPlugin {
+	p := &ExternalLogPlugin{name: name, binPath: binPath, timeout: timeout, manifest: manifest}
 	if p.manifest != nil {
 		p.prerequisites = manifestToPrerequisites(p.manifest)
 	} else {
@@ -268,17 +273,28 @@ func (p *ExternalLogPlugin) Prerequisites() []Prerequisite { return p.prerequisi
 // Manifest implements LogPluginWithManifest when a .manifest.json was loaded.
 func (p *ExternalLogPlugin) Manifest() *PluginManifest { return p.manifest }
 
-// loadManifestSidecar reads and parses a .manifest.json sidecar file.
+// loadManifestSidecar reads and parses a .manifest.json sidecar file; nil when there is none or
+// it can not be read.
 func loadManifestSidecar(path string) *PluginManifest {
+	m, _ := readManifestSidecar(path)
+	return m
+}
+
+// readManifestSidecar reads and parses a .manifest.json sidecar file: nil and no error when the
+// file does not exist, an error when it exists but can not be read or parsed.
+func readManifestSidecar(path string) (*PluginManifest, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	var m PluginManifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil
+		return nil, err
 	}
-	return &m
+	return &m, nil
 }
 
 // manifestToPrerequisites converts manifest prerequisites to the internal type.
@@ -458,6 +474,13 @@ type LoadOptions struct {
 //
 // Rules:
 //   - Non-executable files and dotfiles are silently skipped.
+//   - A binary whose <binary>.manifest.json names another kind than a log plugin (an action
+//     tool a job runs) is skipped: it is never executed as a log plugin. A binary without a
+//     manifest, or with a manifest without a kind, is a log plugin.
+//   - A manifest that exists but can not be read or parsed rejects its binary (WARN0206): it
+//     is never run as a log plugin on a guess.
+//   - A binary whose manifest says enterprise tier is loaded; it runs only while the instance
+//     holds a licence (Runnable, law T34), so a licence installed later needs no reload.
 //   - A plugin whose name already exists in reg is hot-replaced in place.
 //   - When opts.PubKeyPath is set AND the key file exists, every plugin must
 //     pass VerifyPluginSignature; plugins that fail are rejected.
@@ -512,6 +535,14 @@ func LoadPluginsFromDir(pluginDir string, reg *Registry, opts LoadOptions) (load
 		binPath := filepath.Join(pluginDir, e.Name())
 
 		name := pluginNameFromBinary(e.Name())
+		manifest, merr := readManifestSidecar(binPath + ".manifest.json")
+		if merr != nil {
+			rejections = append(rejections, fmt.Sprintf("%s: unreadable manifest: %v", e.Name(), merr))
+			continue
+		}
+		if !manifest.IsLogPlugin() {
+			continue // an action tool a job runs, not a log plugin
+		}
 		// Skip external plugins that duplicate a built-in enterprise plugin.
 		// The built-in versions have additional protections (free plan warnings,
 		// error handling, correct severity routing).
@@ -528,7 +559,7 @@ func LoadPluginsFromDir(pluginDir string, reg *Registry, opts LoadOptions) (load
 				continue
 			}
 		}
-		reg.replace(name, NewExternalLogPlugin(name, binPath, DefaultPluginTimeout))
+		reg.replace(name, newExternalLogPlugin(name, binPath, DefaultPluginTimeout, manifest))
 		loaded++
 	}
 	return loaded, rejections, nil
