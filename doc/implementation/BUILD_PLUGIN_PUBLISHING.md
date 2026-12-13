@@ -79,6 +79,38 @@ store has no published set for the shipped arches. That turns "silent, discovere
 the field" into "red release build." (Recommended follow-up; see the `plugins`/`plugin-push`
 targets for the paths involved.)
 
+## The published set is the built set (#2549)
+
+`plugin-push` publishes every public plugin the build signs, all families: the log plugins, the
+replication plugins (`replplugin-*`) and the archive plugins (`archiveplugin-*`), one Makefile list
+`PLUGIN_SIGNED_NAMES` shared with `plugin-sigs`; the enterprise ones go to `enterprise/`. Until
+#2549 the copy took `PLUGIN_NAMES` (log plugins) only: the 4.0.3 and 3.1.55 sets held no
+replication and no archive plugin, and no instance on the official image received them.
+
+The copy is `share/scripts/plugin_publish_set.sh publish`, which ends with its `check`: every
+plugin binary of `build/plugins` (no dot in the name, `plugin-licence` excepted: one per seat) is
+published, the same bytes, at the root or in `enterprise/`, and nothing else is. A difference fails
+the push, so the release fails instead of shipping a partial set. The CI job runs
+`share/scripts/tests/plugin_publish_set/check.sh` on every PR: the real names of the checkout
+(`make plugin-signed-names`), fake binaries, every family published, and the check failing when one
+built plugin is missing.
+
+## The official key, loud (#2549)
+
+The official public key's SHA-256 is `pluginsig.OfficialKeyFingerprint` (the key itself is in the
+signer repo and in every official build). `plugin-sigs` runs `plugin-signer check-key` on the key it
+ships in `share/plugins/plugin-signing.pub`: not the official one (a build without
+`PLUGIN_SIGNER_USER` + `PLUGIN_SIGNER_TOKEN`, signing with the local keypair of
+`~/.replication-manager`), it prints a banner and goes on; a publishing build (`PLUGIN_PUSH=ON`)
+fails. At run time, `ProducePluginKeyStates` opens GWARN032 while `plugin-signing-public-key` is a
+readable key that is not the official one: the instance refuses every delivered plugin. Read again
+only when the key file's path or mtime changes.
+
+A pulled plugin file refused while the installed copy of that plugin verifies (a stale file in the
+pull: the plugin keeps running) is one instance-level GWARN033@<plugin> naming the pulled file, not
+a WARN0206 on every cluster; a refused file with no valid installed copy (the plugin is missing)
+stays WARN0206 on every cluster. Both last while the pull holds the refused file.
+
 ## Adding an arch
 
 Publishing follows wherever the package build compiles. To publish plugins for a new arch, add it
