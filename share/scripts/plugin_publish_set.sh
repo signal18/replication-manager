@@ -29,27 +29,27 @@ is_plugin_binary() { # a plugin binary: no extension, not the per-seat licence p
 }
 
 check() { # check <bindir> <wiredir>
-	bindir=$1 wiredir=$2 bad=0 n=0
-	[ -d "$bindir" ] && [ -d "$wiredir" ] || { echo "plugin set check: $bindir or $wiredir is not a directory" >&2; return 1; }
-	for bin in "$bindir"/*; do
-		[ -f "$bin" ] || continue
-		name=$(basename "$bin")
-		is_plugin_binary "$name" || continue
-		n=$((n + 1))
-		if [ -f "$wiredir/$name" ]; then pub="$wiredir/$name"
-		elif [ -f "$wiredir/enterprise/$name" ]; then pub="$wiredir/enterprise/$name"
-		else echo "ERROR: plugin $name built and signed but NOT published"; bad=1; continue; fi
-		cmp -s "$bin" "$pub" || { echo "ERROR: published $name differs from the one built"; bad=1; }
+	c_bin=$1 c_wire=$2 c_bad=0 c_n=0
+	[ -d "$c_bin" ] && [ -d "$c_wire" ] || { echo "plugin set check: $c_bin or $c_wire is not a directory" >&2; return 1; }
+	for c_f in "$c_bin"/*; do
+		[ -f "$c_f" ] || continue
+		c_name=$(basename "$c_f")
+		is_plugin_binary "$c_name" || continue
+		c_n=$((c_n + 1))
+		if [ -f "$c_wire/$c_name" ]; then c_pub="$c_wire/$c_name"
+		elif [ -f "$c_wire/enterprise/$c_name" ]; then c_pub="$c_wire/enterprise/$c_name"
+		else echo "ERROR: $c_name is in $c_bin (a plugin of this build, or a stray file there: a release builds from a clean tree) but NOT published"; c_bad=1; continue; fi
+		cmp -s "$c_f" "$c_pub" || { echo "ERROR: published $c_name differs from the one built"; c_bad=1; }
 	done
-	for pub in "$wiredir"/* "$wiredir"/enterprise/*; do
-		[ -f "$pub" ] || continue
-		name=$(basename "$pub")
-		is_plugin_binary "$name" || continue
-		[ -f "$bindir/$name" ] || { echo "ERROR: published $name is not a plugin of this build"; bad=1; }
+	for c_pub in "$c_wire"/* "$c_wire"/enterprise/*; do
+		[ -f "$c_pub" ] || continue
+		c_name=$(basename "$c_pub")
+		is_plugin_binary "$c_name" || continue
+		[ -f "$c_bin/$c_name" ] || { echo "ERROR: published $c_name is not a plugin of this build"; c_bad=1; }
 	done
-	[ "$n" -gt 0 ] || { echo "ERROR: no plugin binary in $bindir"; bad=1; }
-	if [ "$bad" = 0 ]; then echo "Published set = built set ($n plugins)"; fi
-	return $bad
+	[ "$c_n" -gt 0 ] || { echo "ERROR: no plugin binary in $c_bin"; c_bad=1; }
+	if [ "$c_bad" = 0 ]; then echo "Published set = built set ($c_n plugins)"; fi
+	return $c_bad
 }
 
 publish() { # publish <bindir> <wiredir> <enterprise-list> <enterprise-src-dir> <name>...
@@ -58,6 +58,7 @@ publish() { # publish <bindir> <wiredir> <enterprise-list> <enterprise-src-dir> 
 		{ [ -n "$list" ] && grep -qx "$1" "$list" 2>/dev/null; } || { [ -n "$esrc" ] && [ -d "$esrc/$1" ]; } || \
 			grep -Eq '"tier"[[:space:]]*:[[:space:]]*"enterprise"' "$bindir/$1.manifest.json" 2>/dev/null
 	}
+	case "$wiredir" in ''|/|.|..) echo "ERROR: refusing to empty the publish directory '$wiredir'"; return 1;; esac
 	rm -rf "$wiredir" && mkdir -p "$wiredir" || return 1
 	for name in "$@"; do
 		is_plugin_binary "$name" || continue
