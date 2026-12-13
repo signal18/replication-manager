@@ -1339,7 +1339,7 @@ func (cluster *Cluster) CheckOnPremiseSSHKey() {
 // CheckOnPremiseSSHConnect checks that every database and proxy host answers the on-premise SSH
 // connection, authentication included, when on-premise SSH is enabled: dbjobs and the config push
 // depend on it (WARN0178). It runs in the monitoring tick, so the hosts are checked together, each
-// within db-servers-connect-timeout (onPremiseSSHRun bounds the handshake too: a host that accepted
+// within db-servers-connect-timeout (OnPremiseSSHRun bounds the handshake too: a host that accepted
 // the TCP connection and never answered held the tick for good): the tick waits at most that long,
 // whatever the number of hosts.
 func (cluster *Cluster) CheckOnPremiseSSHConnect() {
@@ -1367,7 +1367,7 @@ func (cluster *Cluster) CheckOnPremiseSSHConnect() {
 		wg.Add(1)
 		go func(i int, host string) {
 			defer wg.Done()
-			_, errs[i] = cluster.onPremiseSSHRun(host)
+			_, errs[i] = cluster.OnPremiseSSHRun(host)
 		}(i, t.host)
 	}
 	wg.Wait()

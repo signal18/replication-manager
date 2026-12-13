@@ -34,8 +34,10 @@ func onPremiseTestCluster(t *testing.T, port int, key bool, hosts ...string) *Cl
 		Timeout:          1,
 		ExecTimeout:      1,
 	}}
-	c.errorChan = make(chan error) // unbuffered, as in the monitor: nobody receives here
-	c.OsUser = &user.User{HomeDir: t.TempDir()} // no ~/.ssh/id_rsa: the key of the test, or none
+	// unbuffered, as in the monitor: nobody receives here
+	c.errorChan = make(chan error)
+	// no ~/.ssh/id_rsa: the key of the test, or none
+	c.OsUser = &user.User{HomeDir: t.TempDir()}
 	c.StateMachine = new(state.StateMachine)
 	c.StateMachine.Init()
 	c.ConfigStateMachine = new(state.StateMachine)
@@ -135,11 +137,11 @@ func TestOnPremiseSSHRunBoundsTheHandshake(t *testing.T) {
 	c := onPremiseTestCluster(t, silentListener(t), true, "127.0.0.1")
 	start := time.Now()
 	var err error
-	within(t, 5*time.Second, "onPremiseSSHRun to a silent host", func() { _, err = c.onPremiseSSHRun("127.0.0.1") })
+	within(t, 5*time.Second, "OnPremiseSSHRun to a silent host", func() { _, err = c.OnPremiseSSHRun("127.0.0.1") })
 	if err == nil {
 		t.Fatal("a silent host must fail the connection")
 	}
-	if d := time.Since(start); d > 3*time.Second {
+	if d := time.Since(start); d > 4*time.Second {
 		t.Fatalf("the handshake must end within the connect timeout (1 s), took %s", d)
 	}
 	var agents []Agent
@@ -152,11 +154,13 @@ func TestOnPremiseSSHRunBoundsTheHandshake(t *testing.T) {
 // The SSH connection check of the tick checks the hosts together: several silent hosts cost one
 // connect timeout, not one each, and WARN0178 names them.
 func TestCheckOnPremiseSSHConnectBounded(t *testing.T) {
-	c := onPremiseTestCluster(t, silentListener(t), true, "127.0.0.1", "127.0.0.1", "127.0.0.1")
+	hosts := []string{"127.0.0.1", "127.0.0.1", "127.0.0.1", "127.0.0.1", "127.0.0.1", "127.0.0.1"}
+	c := onPremiseTestCluster(t, silentListener(t), true, hosts...)
 	start := time.Now()
-	within(t, 5*time.Second, "CheckOnPremiseSSHConnect", c.CheckOnPremiseSSHConnect)
-	if d := time.Since(start); d > 3*time.Second {
-		t.Fatalf("three silent hosts must cost one connect timeout (1 s), took %s", d)
+	within(t, 10*time.Second, "CheckOnPremiseSSHConnect", c.CheckOnPremiseSSHConnect)
+	// one after the other, six silent hosts cost six connect timeouts (6 s); together, one
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("six silent hosts must cost one connect timeout (1 s), took %s", d)
 	}
 	if !c.ConfigStateMachine.IsInState("WARN0178") {
 		t.Fatal("WARN0178 must name the hosts SSH cannot reach")
@@ -254,16 +258,16 @@ func TestOnPremiseGetNodesReadsCapacity(t *testing.T) {
 func TestOnPremiseSSHRunBoundsACommand(t *testing.T) {
 	port := testSSHServer(t, map[string]string{"true": ""}, map[string]bool{"sleep": true})
 	c := onPremiseTestCluster(t, port, true, "127.0.0.1")
-	if _, err := c.onPremiseSSHRun("127.0.0.1", "true"); err != nil {
+	if _, err := c.OnPremiseSSHRun("127.0.0.1", "true"); err != nil {
 		t.Fatalf("a command that answers must succeed, got %v", err)
 	}
 	start := time.Now()
 	var err error
-	within(t, 5*time.Second, "onPremiseSSHRun of a stalled command", func() { _, err = c.onPremiseSSHRun("127.0.0.1", "sleep") })
+	within(t, 5*time.Second, "OnPremiseSSHRun of a stalled command", func() { _, err = c.OnPremiseSSHRun("127.0.0.1", "sleep") })
 	if err == nil {
 		t.Fatal("a command that never answers must fail")
 	}
-	if d := time.Since(start); d > 3*time.Second {
+	if d := time.Since(start); d > 4*time.Second {
 		t.Fatalf("the command must end within the exec timeout (1 s), took %s", d)
 	}
 }

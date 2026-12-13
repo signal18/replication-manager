@@ -41,7 +41,7 @@ more (F2).
   named in the error (`errorInitNodes`, shown by `WaitOrchestratorNodes` when a provisioning waits
   for the nodes); the hosts read are listed. Nothing is sent on `errorChan` from the monitor any
   more. A missing line reads 0 (`onPremiseFirstNumber`), never a panic.
-- `onPremiseSSHRun(host, cmds...)` is the monitor's SSH: `net.DialTimeout`, then a deadline on the
+- `OnPremiseSSHRun(host, cmds...)` is the monitor's SSH: `net.DialTimeout`, then a deadline on the
   connection, so the TCP connect, the handshake and the authentication complete within
   `db-servers-connect-timeout` (5 s when unset); then each command within `db-servers-exec-timeout`
   (10 s when unset), again a deadline on the connection. A host that stops answering fails the call
@@ -53,7 +53,7 @@ more (F2).
 - `onPremiseSSHClientConfig` is the one SSH client configuration of the orchestrator (the user and
   password of `onpremise-ssh-credential`, or the private key when the password is empty; the host
   key is not checked, as before; the TCP connect bounded by `db-servers-connect-timeout`). The
-  monitor's `onPremiseSSHRun` and `OnPremiseConnect` / `OnPremiseConnectProxy` (provisioning, jobs,
+  monitor's `OnPremiseSSHRun` and `OnPremiseConnect` / `OnPremiseConnectProxy` (provisioning, jobs,
   scripts, through `onPremiseDial`) both use it; the authentication code was written twice before.
   `OnPremiseConnect` keeps go-sshclient, whose `Cmd`, `Shell` and `Sftp` its callers use: its TCP
   connect is bounded now, its handshake is not (the library dials itself). These are operator
@@ -84,7 +84,7 @@ in the arbitration and topology code and is not addressed here.
   both hosts named and nothing sent on the unbuffered `errorChan` (blocked forever before).
 - `TestOnPremiseSSHRunBoundsTheHandshake`: a listener that accepts and never answers fails the
   connection within the connect timeout; the node list leaves that host out.
-- `TestCheckOnPremiseSSHConnectBounded`: three silent hosts cost one connect timeout, `WARN0178` set.
+- `TestCheckOnPremiseSSHConnectBounded`: six silent hosts cost one connect timeout, not six; `WARN0178` set.
 - `TestOnPremiseGetNodesReadsCapacity`: an in-process SSH server answers the four commands; cores,
   kernel, memory are read, a missing `cpu MHz` reads 0.
 - `TestOnPremiseSSHRunBoundsACommand`: a command the host never answers fails within the exec
