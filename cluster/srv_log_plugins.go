@@ -640,8 +640,9 @@ func (cluster *Cluster) assertDomainObservabilityStates() {
 		}
 	}
 	// Config domain: servers whose last logical backup failed (the scheduler showed the
-	// job in error and nothing else said so). Asserted every tick, so a later logical
-	// backup ended OK closes it.
+	// job in error and nothing else said so), ERR00118, and servers whose last backup run,
+	// physical or logical, ended without a valid artifact and is not reported by ERR00118
+	// already, WARN0366 (#2557). Asserted every tick, so a later backup ended OK closes them.
 	if cluster.ConfigStateMachine != nil {
 		for _, srv := range cluster.Servers {
 			if srv == nil {
@@ -649,12 +650,13 @@ func (cluster *Cluster) assertDomainObservabilityStates() {
 			}
 			if t := srv.LastFailedLogicalBackup(); t != nil {
 				// the head says what failed, the tail carries the tool's last words
-				reason := strings.TrimSpace(t.Result)
-				if len(reason) > 400 {
-					reason = reason[:200] + " ... " + reason[len(reason)-200:]
-				}
+				reason := boundedBackupReason(t.Result)
 				cluster.ConfigStateMachine.AddState(state.BuildStateKey("ERR00118", srv.URL), state.State{ErrType: "ERROR", ErrKey: "ERR00118",
 					ErrDesc: fmt.Sprintf(clusterError["ERR00118"], srv.URL, t.Task, time.Unix(t.End, 0).UTC().Format("2006-01-02 15:04:05"), reason), ErrFrom: "CONFIG", ServerUrl: srv.URL})
+			}
+			if t := srv.LastFailedBackup(); t != nil {
+				cluster.ConfigStateMachine.AddState(state.BuildStateKey("WARN0366", srv.URL), state.State{ErrType: "WARNING", ErrKey: "WARN0366",
+					ErrDesc: failedBackupText(srv, t), ErrFrom: "CONFIG", ServerUrl: srv.URL})
 			}
 		}
 	}

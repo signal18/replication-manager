@@ -55,6 +55,8 @@ function CrashesModal({ isOpen, closeModal, clusterName, crashes }) {
   const noDivergence = (crash) => !crash.deltaAnalyzed && crash.rejoinResult === 'no-divergence'
 
   const verdict = (crash) => {
+    // the capture of the lost events failed: what was lost is unknown, never "none" (#2555)
+    if (crash.deltaCaptureError) return <Badge variant={badgeVariant} colorScheme='red' title={crash.deltaCaptureError}>not captured</Badge>
     if (noDivergence(crash)) return <Badge variant={badgeVariant} colorScheme='green'>none</Badge>
     if (!crash.deltaAnalyzed) return <Badge variant={badgeVariant} colorScheme='orange'>not analyzed</Badge>
     if (crash.deltaFlashable) return <Badge variant={badgeVariant} colorScheme='green'>flashback-able</Badge>

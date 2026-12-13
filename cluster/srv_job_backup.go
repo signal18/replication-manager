@@ -111,14 +111,33 @@ func (server *ServerMonitor) SetLastPhysicalRestoreMeta(restoreMeta *PhysicalRes
 	server.backupMetaMutex.Unlock()
 }
 
-func (server *ServerMonitor) RecoverPhysicalRestore(restoreMeta *PhysicalRestoreMeta) (string, error) {
+func (server *ServerMonitor) RecoverPhysicalRestore(restoreMeta *PhysicalRestoreMeta) (recoveryWarning string, recoveryErr error) {
 	cluster := server.ClusterGroup
 	if server.PointInTimeMeta.IsInPITR {
 		return "", nil
 	}
+	defer func() {
+		if recoveryErr != nil {
+			// the reseed restored its backup and did not end: WARN0410 says why (#2557)
+			task := "reseed"
+			if _, current := server.GetReseedingState(); current != "" {
+				task = current
+			}
+			server.recordReseedFailure(task, "the backup was restored, the recovery after it failed: "+recoveryErr.Error())
+		}
+	}()
 
 	hasGTID, isPositional := physicalRestoreRecoveryMode(server.DBVersion, restoreMeta)
 	isMultiSource := len(server.Replications) > 1
+	// A restore positions the managed link on its source, never moves it (law T27, #2557): a
+	// link pointing to another source than the primary is left stopped, neither positioned nor
+	// started (WARN0252 says why, recorded when the reseed was requested); moving it is the
+	// rejoin's job. A replica without the link yet (a new one) was given it on the primary. Read
+	// here, after the restore, as the request read it: the restore (partialRestore) imports the
+	// user databases into the running server, never the mysql schema nor the channel, and restarts
+	// nothing, so the channel is the one the request left, unless a failover moved it meanwhile;
+	// one a failover left on the old primary reads as not on the primary and stays stopped.
+	onSource, notOnSource := server.reseedLinkPointsToPrimary()
 
 	// Relay topology stays fully blocked: a relay's risk is a downstream
 	// dependent's continuity, a different problem from a multi-source
@@ -141,7 +160,7 @@ func (server *ServerMonitor) RecoverPhysicalRestore(restoreMeta *PhysicalRestore
 	// file/position the restore itself confirmed, rather than leaving it on
 	// whatever pointSlaveToMasterAutoDetect's positional branch computed
 	// before the restore from the pre-restore data.
-	if isPositional {
+	if isPositional && onSource {
 		if err := server.applyPhysicalRestorePositional(restoreMeta); err != nil {
 			return "", err
 		}
@@ -162,11 +181,15 @@ func (server *ServerMonitor) RecoverPhysicalRestore(restoreMeta *PhysicalRestore
 	var pausedChannels []string
 	for _, rep := range server.Replications {
 		channel := rep.ConnectionName.String
+		label := channel
+		if label == "" {
+			label = "<default>"
+		}
+		if !onSource && channel == server.ReplicationSourceName {
+			pausedChannels = append(pausedChannels, fmt.Sprintf("%s (source %s:%s, %s: the reseed does not move a link, rejoin the server)", label, rep.MasterHost.String, rep.MasterPort.String, notOnSource))
+			continue
+		}
 		if (hasGTID || isPositional) && isMultiSource && channel != server.ReplicationSourceName {
-			label := channel
-			if label == "" {
-				label = "<default>"
-			}
 			pausedChannels = append(pausedChannels, fmt.Sprintf("%s (source %s:%s)", label, rep.MasterHost.String, rep.MasterPort.String))
 			continue
 		}
@@ -182,6 +205,9 @@ func (server *ServerMonitor) RecoverPhysicalRestore(restoreMeta *PhysicalRestore
 		return "", nil
 	}
 	warning := fmt.Sprintf("managed channel recovered; extra replication source(s) left stopped for operator review (restore recovery only re-points this server's managed channel): %s", strings.Join(pausedChannels, ", "))
+	if !onSource {
+		warning = fmt.Sprintf("replication left stopped for operator review, a restore moves no link: %s", strings.Join(pausedChannels, ", "))
+	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "%s on %s", warning, server.URL)
 	return warning, nil
 }
@@ -297,13 +323,13 @@ func (server *ServerMonitor) AfterJobProcess(conn *sqlx.Conn, task DBTask) error
 
 	switch task.task {
 	case config.ConstBackupPhysicalTypeXtrabackup, config.ConstBackupPhysicalTypeMariaBackup:
-		if server.LastBackupMeta.Physical != nil {
-			server.SetBackupPhysicalCookie(task.task)
+		// The job reporting done is not a backup (#2557): the end of its receiver completes it
+		// once the stream is received and its artifact validates; the cookie follows, as in API
+		// mode. Stamping it completed here catalogued empty streams as backups.
+		errStr = "Job done: the backup completes once its stream is received and validated"
+		if server.MarkBackupPhysicalDone(task.task) {
+			errStr = "Backup completed"
 		}
-		if server.LastBackupMeta.Physical != nil {
-			server.LastBackupMeta.Physical.Completed = true
-		}
-		errStr = "Backup completed"
 	case "reseedxtrabackup", "reseedmariabackup", "flashbackxtrabackup", "flashbackmariabackup":
 		if server.HasWaitResticReseedCookie() {
 			if err := server.DelWaitResticReseedCookie(); err != nil {
@@ -363,6 +389,11 @@ func (server *ServerMonitor) FinishReseedJobState(task, reason string) {
 	}
 	server.cleanupResticReseedForTask(task, reason)
 	if server.HasReseedingState(task) {
+		if reason == "job-error" {
+			// WARN0410 (#2557): API mode's report carries no reason, the job's output on the
+			// server does
+			server.recordReseedFailure(task, "its job on the server reported an error (its output is in the job's log on the server)")
+		}
 		server.SetInReseedBackup("")
 	}
 }
@@ -389,12 +420,13 @@ func (server *ServerMonitor) FinishReseedJobState(task, reason string) {
 // A no-op for any task name other than the two plain physical backup types
 // (including reseed/flashback names, and unknown tasks) -- callers can call
 // this unconditionally from a shared completion path without an extra
-// taskname check.
-func (server *ServerMonitor) MarkBackupPhysicalDone(task string) {
+// taskname check. It reports whether the backup is completed (its stream
+// received and validated), the cookie set.
+func (server *ServerMonitor) MarkBackupPhysicalDone(task string) bool {
 	switch task {
 	case config.ConstBackupPhysicalTypeXtrabackup, config.ConstBackupPhysicalTypeMariaBackup:
 	default:
-		return
+		return false
 	}
 
 	// LastBackupMeta.Physical is shared with the restic completion goroutine
@@ -413,6 +445,7 @@ func (server *ServerMonitor) MarkBackupPhysicalDone(task string) {
 	if received {
 		server.SetBackupPhysicalCookie(task)
 	}
+	return received
 }
 
 func (server *ServerMonitor) JobBackupPhysicalWithOptions(opts BackupRunOptions) (err error) {
@@ -484,6 +517,17 @@ func (server *ServerMonitor) JobBackupPhysicalWithOptions(opts BackupRunOptions)
 
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Receive physical backup %s request for server: %s", physType, server.URL)
 
+	// Check for previous backup size: before the previous backup is renamed and the receiver
+	// opened on its file (#2557). Refused after them, the receiver stayed open on the previous
+	// backup's file and its end rewrote the previous backup's metadata, an empty file completed.
+	if cluster.Conf.BackupCheckFreeSpace {
+		if err := cluster.CheckEstimatedBackupSize("physical"); err != nil {
+			cluster.SetInPhysicalBackupState(false)
+			cluster.EndBackupProgress(cluster.backupProgressFor(server, "physical"))
+			return err
+		}
+	}
+
 	now := time.Now()
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Physical backup %s started at %s for: %s", physType, now.Format(time.RFC3339), server.URL)
 	var port string
@@ -534,14 +578,6 @@ func (server *ServerMonitor) JobBackupPhysicalWithOptions(opts BackupRunOptions)
 	var prevId int64
 	if prev := cluster.BackupMetaMap.GetPreviousBackup(physType, server.URL); prev != nil {
 		prevId = prev.Id
-	}
-
-	// Check for previous backup size
-	if cluster.Conf.BackupCheckFreeSpace {
-		err = cluster.CheckEstimatedBackupSize("physical")
-		if err != nil {
-			return err
-		}
 	}
 
 	// Remove from backup list, since the file will be replaced
@@ -724,20 +760,14 @@ func (server *ServerMonitor) JobReseedPhysicalBackup(backtype string) error {
 	// make the elapsed counter jump backward when the phase changes.
 	server.setReseedPhase(ReseedPhaseWaitingReceiver)
 
-	// Set replication master to current master if not PITR. Stop every
-	// channel (not just the managed one) before the hot partial-restore
-	// window opens: partialRestore() pivots tablespaces into a live mysqld,
-	// so any other channel left running would keep applying writes into the
-	// same datadir while it's being restored. Symmetric with the restart
-	// loop in AfterJobProcess.
+	// Stop every channel (not just the managed one) before the hot
+	// partial-restore window opens: partialRestore() pivots tablespaces into
+	// a live mysqld, so any other channel left running would keep applying
+	// writes into the same datadir while it's being restored. Symmetric with
+	// the restart loop in AfterJobProcess. The managed channel is positioned
+	// on the primary only when it points to it (law T27, #2557).
 	if !server.PointInTimeMeta.IsInPITR {
-		logs, err := server.StopAllSlaves()
-		if err != nil {
-			cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed stop slave on server: %s %s", server.URL, err)
-		}
-
-		logs, err = cluster.pointSlaveToMasterAutoDetect(server)
-		if err != nil {
+		if logs, err := server.stopLinksForPhysicalRestore(backupfile); err != nil {
 			cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Reseed can't changing master for physical backup %s request for server: %s %s", backtype, server.URL, err)
 			return err
 		}
@@ -855,17 +885,12 @@ func (server *ServerMonitor) JobReseedPhysicalBackupWithPayload(backtype, backup
 	// this is stamped here rather than left to WaitAndSendSST alone.
 	server.setReseedPhase(ReseedPhaseWaitingReceiver)
 
-	// Set replication master to current master if not PITR. Stop every
-	// channel (not just the managed one) before the hot partial-restore
-	// window opens -- see the matching comment in JobReseedPhysicalBackup.
+	// Stop every channel (not just the managed one) before the hot
+	// partial-restore window opens, the managed one positioned on the primary
+	// only when it points to it -- see the matching comment in
+	// JobReseedPhysicalBackup.
 	if !server.PointInTimeMeta.IsInPITR {
-		logs, err := server.StopAllSlaves()
-		if err != nil {
-			cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed stop slave on server: %s %s", server.URL, err)
-		}
-
-		logs, err = cluster.pointSlaveToMasterAutoDetect(server)
-		if err != nil {
+		if logs, err := server.stopLinksForPhysicalRestore(backupfile); err != nil {
 			cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Reseed can't changing master for physical backup %s request for server: %s %s", backtype, server.URL, err)
 			return err
 		}
@@ -5490,6 +5515,18 @@ func (server *ServerMonitor) JobBackupLogicalWithOptions(ctx context.Context, op
 
 	start := time.Now()
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Logical backup %s started at %s for: %s", logicalType, start.Format(time.RFC3339), server.URL)
+
+	// The dump of the accounts (--system=all of a MariaDB mysqldump, or the users sidecar)
+	// stops on the first account skip_name_resolve hides from the server: refuse before
+	// anything runs, with the accounts in the job result (ERR00118 shows it, #2046). Before the
+	// previous backup is retired and this run catalogued: a refused run replaces nothing, and is
+	// never a catalogue entry left pending (#2557).
+	if err := server.logicalBackupAccountsBlocker(logicalType); err != nil {
+		server.JobsUpdateStateRuntimeOnly(logicalType, err.Error(), 5, 1)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "%s", err)
+		return err
+	}
+
 	var prevId int64
 	if prev := cluster.BackupMetaMap.GetPreviousBackup(logicalType, server.URL); prev != nil {
 		prevId = prev.Id
@@ -5523,18 +5560,13 @@ func (server *ServerMonitor) JobBackupLogicalWithOptions(ctx context.Context, op
 	server.LastBackupMeta.Logical.ExecRemote = execRemote
 
 	cluster.BackupMetaMap.Set(server.LastBackupMeta.Logical.Id, server.LastBackupMeta.Logical)
+	// A run that returns before its end is recorded (an error before its tool ran, a panic)
+	// ends failed, with its end time and why: never pending in the catalogue (#2557).
+	run := server.LastBackupMeta.Logical
+	defer func() { server.endUnfinishedBackupRun(run, err) }()
 
 	// Removing previous valid backup state and start
 	server.DelBackupLogicalCookie()
-
-	// The dump of the accounts (--system=all of a MariaDB mysqldump, or the users sidecar)
-	// stops on the first account skip_name_resolve hides from the server: refuse before
-	// anything runs, with the accounts in the job result (ERR00118 shows it, #2046).
-	if err := server.logicalBackupAccountsBlocker(logicalType); err != nil {
-		server.JobsUpdateStateRuntimeOnly(logicalType, err.Error(), 5, 1)
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "%s", err)
-		return err
-	}
 
 	if cluster.Conf.BackupSplitMysqlUser {
 		server.LastBackupMeta.Logical.SplitUser = true
@@ -5645,23 +5677,15 @@ func (server *ServerMonitor) JobBackupLogicalWithOptions(ctx context.Context, op
 				if e2 := updateJobState(task, result, 5, 1); e2 != nil {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Task only updated in runtime. Error while writing to jobs table: %s", e2.Error())
 				}
-			} else {
-				if remoteRow {
-					// dbjobs already recorded the end of the dump on the row
-				} else if e2 := updateJobState(task, "Backup completed", 3, 1); e2 != nil {
+			} else if err = server.completeLogicalBackup(server.LastBackupMeta.Logical, config.ConstBackupLogicalTypeMysqldump); err != nil {
+				// the dump client ended well and left no dump (#2557): the job failed
+				if e2 := updateJobState(task, err.Error(), 5, 1); e2 != nil {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Task only updated in runtime. Error while writing to jobs table: %s", e2.Error())
 				}
-				checkPath := stagedFile
-				if cluster.Conf.BackupMysqldumpSplitDump {
-					checkPath = stagedDir
-				}
-				_, e3 := os.Stat(checkPath)
-				if e3 == nil {
-					server.LastBackupMeta.Logical.EndTime = time.Now()
-					server.LastBackupMeta.Logical.GetSizeAndFileCount()
-					server.LastBackupMeta.Logical.Completed = true
-					server.SetBackupLogicalCookie(config.ConstBackupLogicalTypeMysqldump)
-				}
+			} else if remoteRow {
+				// dbjobs already recorded the end of the dump on the row
+			} else if e2 := updateJobState(task, "Backup completed", 3, 1); e2 != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Task only updated in runtime. Error while writing to jobs table: %s", e2.Error())
 			}
 		case config.ConstBackupLogicalTypeDumpling:
 			outputdir := server.GetMyBackupDirectory() + "dumpling"
@@ -5682,21 +5706,16 @@ func (server *ServerMonitor) JobBackupLogicalWithOptions(ctx context.Context, op
 			}
 
 			err = server.JobBackupDumpling(stagedDir + "/")
+			if err == nil {
+				// the tool ended well: completed when its folder holds a dump (#2557)
+				err = server.completeLogicalBackup(server.LastBackupMeta.Logical, config.ConstBackupLogicalTypeDumpling)
+			}
 			if err != nil {
 				if e2 := updateJobState(task, err.Error(), 5, 1); e2 != nil {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Task only updated in runtime. Error while writing to jobs table: %s", e2.Error())
 				}
-			} else {
-				if e2 := updateJobState(task, "Backup completed", 3, 1); e2 != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Task only updated in runtime. Error while writing to jobs table: %s", e2.Error())
-				}
-				_, e3 := os.Stat(stagedDir)
-				if e3 == nil {
-					server.LastBackupMeta.Logical.EndTime = time.Now()
-					server.LastBackupMeta.Logical.GetSizeAndFileCount()
-					server.LastBackupMeta.Logical.Completed = true
-					server.SetBackupLogicalCookie(config.ConstBackupLogicalTypeDumpling)
-				}
+			} else if e2 := updateJobState(task, "Backup completed", 3, 1); e2 != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Task only updated in runtime. Error while writing to jobs table: %s", e2.Error())
 			}
 		case config.ConstBackupLogicalTypeMydumper:
 			outputdir := server.GetMyBackupDirectory() + "mydumper"
@@ -5717,22 +5736,16 @@ func (server *ServerMonitor) JobBackupLogicalWithOptions(ctx context.Context, op
 				}
 			}
 			err = server.JobBackupMyDumper(ctx, stagedDir+"/")
+			if err == nil {
+				// the tool ended well: completed when its folder holds a dump (#2557)
+				err = server.completeLogicalBackup(server.LastBackupMeta.Logical, config.ConstBackupLogicalTypeMydumper)
+			}
 			if err != nil {
 				if e2 := updateJobState(task, err.Error(), 5, 1); e2 != nil {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Task only updated in runtime. Error while writing to jobs table: %s", e2.Error())
 				}
-			} else {
-				if e2 := updateJobState(task, "Backup completed", 3, 1); e2 != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Task only updated in runtime. Error while writing to jobs table: %s", e2.Error())
-				}
-
-				_, e3 := os.Stat(stagedDir)
-				if e3 == nil {
-					server.LastBackupMeta.Logical.EndTime = time.Now()
-					server.LastBackupMeta.Logical.GetSizeAndFileCount()
-					server.LastBackupMeta.Logical.Completed = true
-					server.SetBackupLogicalCookie(config.ConstBackupLogicalTypeMydumper)
-				}
+			} else if e2 := updateJobState(task, "Backup completed", 3, 1); e2 != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Task only updated in runtime. Error while writing to jobs table: %s", e2.Error())
 			}
 		case string(config.ConstTaskPgDump):
 			// PostgreSQL: the jobs sidecar streams pg_dumpall to a receiver; this waits for it
@@ -5740,20 +5753,20 @@ func (server *ServerMonitor) JobBackupLogicalWithOptions(ctx context.Context, op
 			server.LastBackupMeta.Logical.Dest = cluster.prepareBackupStaging(dest)
 			server.LastBackupMeta.Logical.Compressed = true
 			err = server.runPostgresStreamTask(ctx, task, server.LastBackupMeta.Logical.Dest)
+			if err == nil {
+				// the stream ended: completed when it left a dump (#2557)
+				err = server.completeLogicalBackup(server.LastBackupMeta.Logical, task)
+			}
 			if err != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Error pg_dumpall backup request: %s", err.Error())
 				if e2 := updateJobState(task, err.Error(), 5, 1); e2 != nil {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Task only updated in runtime. Error while writing to jobs table: %s", e2.Error())
 				}
 			} else {
+				server.LastBackupMeta.Logical.StreamSize = progress.View().BytesDone // the next run's progress denominator
 				if e2 := updateJobState(task, "Backup completed", 3, 1); e2 != nil {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Task only updated in runtime. Error while writing to jobs table: %s", e2.Error())
 				}
-				server.LastBackupMeta.Logical.EndTime = time.Now()
-				server.LastBackupMeta.Logical.GetSizeAndFileCount()
-				server.LastBackupMeta.Logical.StreamSize = progress.View().BytesDone // the next run's progress denominator
-				server.LastBackupMeta.Logical.Completed = true
-				server.SetBackupLogicalCookie(task)
 			}
 		case config.ConstBackupLogicalTypeRiver:
 			//No change on river
@@ -7432,6 +7445,7 @@ func (server *ServerMonitor) WaitAndSendSST(task string, filename string, uncomp
 				elapsed := time.Since(sendStart).Round(time.Second)
 				if err != nil {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModSST, config.LvlErr, "SST send for %s failed after %s: %s", task, elapsed, err.Error())
+					server.recordReseedFailure(task, fmt.Sprintf("the stream of %s to the server failed after %s: %s", filename, elapsed, err)) // WARN0410 (#2557)
 					// done=0: JobsCheckErrors (srv_job.go) owns settling this row —
 					// it finds done=0/state=5 rows, runs restic-cookie/mount cleanup
 					// for reseed/flashback task names, then marks done=1 with End set.
@@ -7451,10 +7465,12 @@ func (server *ServerMonitor) WaitAndSendSST(task string, filename string, uncomp
 		}
 	}
 
-	// done=0: see JobsCheckErrors ownership note above.
-	server.JobsUpdateState(task, "Waiting more than max loop", JobStateErrorExec, 0)
+	// done=0: see JobsCheckErrors ownership note above. The reason is the job's result and the
+	// error, which the caller turns into WARN0410 (#2557): a give-up is never silent.
+	reason := server.sstWaitGiveUpReason(task, maxLoop-loop, retryDelay)
+	server.JobsUpdateState(task, reason, JobStateErrorExec, 0)
 	server.SetNeedRefreshJobs(true)
-	return errors.New("Error: waiting for " + task + " more than max loop.")
+	return errors.New(reason)
 }
 
 func (server *ServerMonitor) WaitAndSendSSTStream(ctx context.Context, task string, sourceName string, uncompress bool, loop int, opener SSTStreamOpener) error {
@@ -7517,6 +7533,7 @@ func (server *ServerMonitor) WaitAndSendSSTStream(ctx context.Context, task stri
 				elapsed := time.Since(sendStart).Round(time.Second)
 				if err != nil {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModSST, config.LvlErr, "SST stream send for %s failed after %s: %s", task, elapsed, err.Error())
+					server.recordReseedFailure(task, fmt.Sprintf("the stream of %s to the server failed after %s: %s", sourceName, elapsed, err)) // WARN0410 (#2557)
 					server.JobsUpdateState(task, err.Error(), JobStateErrorExec, 0)
 					return
 				}
@@ -7535,9 +7552,10 @@ func (server *ServerMonitor) WaitAndSendSSTStream(ctx context.Context, task stri
 		}
 	}
 
-	server.JobsUpdateState(task, "Waiting more than max loop", JobStateErrorExec, 0)
+	reason := server.sstWaitGiveUpReason(task, maxLoop-loop, retryDelay)
+	server.JobsUpdateState(task, reason, JobStateErrorExec, 0)
 	server.SetNeedRefreshJobs(true)
-	return errors.New("Error: waiting for " + task + " more than max loop.")
+	return errors.New(reason)
 }
 
 // pointLogicalReseedReplica points the managed channel (replication-source-name) at the
@@ -7887,14 +7905,21 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 				cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed stop slave on server: %s %s", server.URL, err)
 			}
 
-			if server.DBVersion.IsMySQLOrPercona() {
-				if server.HasMySQLGTID() {
-					cluster.pointSlaveToMasterWithMode(server, "MASTER_AUTO_POSITION")
-				} else {
-					cluster.pointSlaveToMasterPositional(server)
-				}
+			// positioned on its source only, as without a script: a link pointing elsewhere is
+			// left as it is, stopped (law T27, #2557)
+			if ok, why := server.reseedLinkPointsToPrimary(); !ok {
+				server.markReseedStoppedLinks([]string{cluster.Conf.MasterConn}, "restore by backup-load-script; "+why+": the reseed does not move a link, rejoin the server")
 			} else {
-				cluster.pointSlaveToMasterWithMode(server, "SLAVE_POS")
+				server.markReseedStoppedLinks([]string{cluster.Conf.MasterConn}, "restore by backup-load-script")
+				if server.DBVersion.IsMySQLOrPercona() {
+					if server.HasMySQLGTID() {
+						cluster.pointSlaveToMasterWithMode(server, "MASTER_AUTO_POSITION")
+					} else {
+						cluster.pointSlaveToMasterPositional(server)
+					}
+				} else {
+					cluster.pointSlaveToMasterWithMode(server, "SLAVE_POS")
+				}
 			}
 		}
 
@@ -8312,6 +8337,7 @@ func (server *ServerMonitor) ProcessReseedPhysical(task string) error {
 				err := server.WaitAndSendSSTStream(ctx, task, resticSourcePath, uncompress, 0, streamOpener)
 				if err != nil {
 					if server.HasReseedingState(task) {
+						server.reseedStopped(task, err) // why, as WARN0410 (#2557)
 						server.SetInReseedBackup("")
 					}
 				}
@@ -8356,6 +8382,7 @@ func (server *ServerMonitor) ProcessReseedPhysical(task string) error {
 		err := server.WaitAndSendSST(task, backupfile, uncompress, 0)
 		if err != nil {
 			if server.HasReseedingState(task) {
+				server.reseedStopped(task, err) // why, as WARN0410 (#2557)
 				server.SetInReseedBackup("")
 			}
 		}
@@ -8422,6 +8449,7 @@ func (server *ServerMonitor) ProcessFlashbackPhysical(task string) error {
 		err := server.WaitAndSendSST(task, backupfile, uncompress, 0)
 		if err != nil {
 			if server.HasReseedingState(task) {
+				server.reseedStopped(task, err) // why, as WARN0410 (#2557)
 				server.SetInReseedBackup("")
 			}
 		}
@@ -8501,6 +8529,11 @@ func (server *ServerMonitor) writeBackupMetadata(backtype backupmgr.BackupMethod
 		lastmeta.GetSizeAndFileCount()
 		lastmeta.EndTime = time.Now()
 	}
+	if lastmeta.EndTime.IsZero() {
+		// the run ended without an artifact in place (nothing written, a staging discarded): it
+		// has an end all the same, never "pending" in the catalogue (#2557)
+		lastmeta.EndTime = time.Now()
+	}
 	// Skip once encrypted: Dest is now a .enc/.tar.enc artifact whose bytes
 	// are ciphertext (or, for a directory, a single tar.enc file rather
 	// than the original tree), so neither the extension nor the magic-byte
@@ -8533,7 +8566,9 @@ func (server *ServerMonitor) writeBackupMetadata(backtype backupmgr.BackupMethod
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Continue for writing metadata for backup in %s", server.URL)
 
 	if task.State == 3 || task.State == 4 {
-		if backtype == backupmgr.BackupMethodPhysical && lastmeta.BackupTool == string(config.ConstTaskPgBaseBackup) {
+		if lastmeta.Error != "" {
+			// the run already failed (its artifact, its stream): no position to wait for
+		} else if backtype == backupmgr.BackupMethodPhysical && lastmeta.BackupTool == string(config.ConstTaskPgBaseBackup) {
 			// PostgreSQL: no binary log position to wait for, the tar carries the WAL it needs
 		} else if backtype == backupmgr.BackupMethodPhysical && !server.HaveBinlog {
 			// no binary log: the backup tool prints no position, there is nothing to wait for
@@ -8565,6 +8600,10 @@ func (server *ServerMonitor) writeBackupMetadata(backtype backupmgr.BackupMethod
 			// The job reported success, but the receiver that ends here did not get the stream
 			// a clean end: a backup another receiver completed stays so, any other is not completed.
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Backup of %s: its receiver did not get a cleanly ended stream, writing metadata without marking it completed", server.URL)
+		} else if lastmeta.Error != "" {
+			// The job reported success, its artifact is no backup (#2557): the job's report is
+			// not a backup, the artifact is.
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Backup of %s: its job reported success, its artifact is no backup (%s): writing metadata without marking it completed", server.URL, lastmeta.Error)
 		} else {
 			lastmeta.Completed = true
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Metadata completed: %v", lastmeta)
@@ -8577,6 +8616,18 @@ func (server *ServerMonitor) writeBackupMetadata(backtype backupmgr.BackupMethod
 			// own report was known: a job that failed leaves a backup that is not valid.
 			lastmeta.Completed = false
 		}
+		if lastmeta.Error == "" && !lastmeta.Completed {
+			reason := strings.TrimSpace(task.Result)
+			if reason == "" {
+				reason = "no reason reported"
+			}
+			markBackupRunFailedLocked(lastmeta, "its job ended in error: "+reason)
+		}
+	}
+	// A run that did not complete ends failed (#2557): recorded for WARN0366, WARN0115 for a
+	// physical one, the cookie of an artifact it overwrote removed: never a restore source.
+	if !lastmeta.Completed {
+		server.endFailedBackupRunLocked(lastmeta, task.State != 3 && task.State != 4)
 	}
 
 	// a logical backup's file as written (after its encryption): a file changed since, a
@@ -8757,7 +8808,7 @@ func (server *ServerMonitor) jobFinishReceiveFile(task string, streamed bool) er
 			// the stream ended: the job is over whatever the sidecar's own report says or
 			// when (WriteBackupMetadata waits on this state), and the server has a physical backup
 			server.JobsUpdateStateRuntimeOnly(task, "received", JobStateSuccess, 1)
-			if m := server.LastBackupMeta.Physical; m != nil && !m.Discovered && !isEmptyBackupStaging(m.Dest) {
+			if m := server.LastBackupMeta.Physical; m != nil && !m.Discovered && backupArtifactProblem(m) == "" {
 				server.SetBackupPhysicalCookie(task)
 			}
 		}
@@ -8765,31 +8816,49 @@ func (server *ServerMonitor) jobFinishReceiveFile(task string, streamed bool) er
 		// This used to rely on AfterJobProcess polling the DB job state, but
 		// file receipt can happen before the poll runs, causing a race where
 		// restic was skipped ("physical backup not completed").
-		if server.LastBackupMeta.Physical != nil {
+		if meta := server.LastBackupMeta.Physical; meta != nil {
 			// the bytes the receiver counted are the next run's progress denominator
 			if p := cluster.backupProgressFor(server, "physical"); p != nil && streamed {
-				server.LastBackupMeta.Physical.StreamSize = p.View().BytesDone
+				meta.StreamSize = p.View().BytesDone
 			}
 			// SourceJobFailed is set by the job-state callback, from another goroutine
 			server.backupMetaMutex.Lock()
-			sourceJobFailed := server.LastBackupMeta.Physical.SourceJobFailed
+			sourceJobFailed := meta.SourceJobFailed
 			server.backupMetaMutex.Unlock()
-			if sourceJobFailed && isBackupStagingPath(server.LastBackupMeta.Physical.Dest) {
+			// Every way it fails records its reason first (#2557): the end of the run
+			// (writeBackupMetadata) reports it, the end time and the reason in the catalogue.
+			if sourceJobFailed && isBackupStagingPath(meta.Dest) {
 				// The DB-side backup job already reported an error.
-				server.reportBackupEncryptionFailure(server.LastBackupMeta.Physical, "physical", errors.New("the backup job reported an error"))
-			} else if isEmptyBackupStaging(server.LastBackupMeta.Physical.Dest) {
+				server.markBackupRunFailed(meta, "its job reported an error")
+				server.reportBackupEncryptionFailure(meta, "physical", errors.New("the backup job reported an error"))
+			} else if isEmptyBackupStaging(meta.Dest) {
 				// No sender connected or nothing was streamed: never publish
 				// an empty artifact as a valid encrypted backup.
-				server.reportBackupEncryptionFailure(server.LastBackupMeta.Physical, "physical", errors.New("no data received from the backup stream"))
-			} else if !streamed && isBackupStagingPath(server.LastBackupMeta.Physical.Dest) {
+				server.markBackupRunFailed(meta, server.noStreamReason(meta))
+				server.reportBackupEncryptionFailure(meta, "physical", errors.New("no data received from the backup stream"))
+			} else if !streamed && isBackupStagingPath(meta.Dest) {
 				// the stream was cut (or failed to be written): never encrypt and publish a part
-				server.reportBackupEncryptionFailure(server.LastBackupMeta.Physical, "physical", errors.New("the backup stream did not end cleanly"))
+				server.markBackupRunFailed(meta, server.noStreamReason(meta))
+				server.reportBackupEncryptionFailure(meta, "physical", errors.New("the backup stream did not end cleanly"))
 			} else if !streamed {
 				// No stream ended cleanly on this receiver (no sender, nothing sent, read error
-				// midway): what the file holds is not a backup, so its end does not complete it.
+				// midway): what the file holds is not a backup, so its end does not complete it. A
+				// backup another receiver completed stays so.
+				server.backupMetaMutex.Lock()
+				completed := meta.Completed
+				server.backupMetaMutex.Unlock()
+				if !completed {
+					server.markBackupRunFailed(meta, server.noStreamReason(meta))
+				}
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Physical backup %s of %s: its receiver did not get a cleanly ended stream, the backup is not marked completed", task, server.URL)
+			} else if problem := backupArtifactProblem(meta); problem != "" {
+				// The stream ended cleanly and left no backup of its tool: nothing, an empty
+				// gzip stream, not an xbstream (#2557). Never completed; a plaintext staging that
+				// is no backup does not stay at rest.
+				server.markBackupRunFailed(meta, problem)
+				cluster.discardBackupStaging(meta)
 			} else {
-				server.completeReceivedPhysicalBackup(server.LastBackupMeta.Physical)
+				server.completeReceivedPhysicalBackup(meta)
 			}
 		}
 		// the run's own metadata: with backup-keep-until-valid a failed run's end rolls

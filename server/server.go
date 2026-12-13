@@ -593,7 +593,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.BoolVar(&conf.MonitorCapture, "monitoring-capture", true, "Enable capture on error for 5 monitor loops")
 	flags.StringVar(&conf.MonitorCaptureTrigger, "monitoring-capture-trigger", "ERR00076,ERR00041", "List of errno triggering capture mode")
 	flags.IntVar(&conf.MonitorCaptureFileKeep, "monitoring-capture-file-keep", 5, "Purge capture file keep that number of them")
-	flags.StringVar(&conf.MonitoringAlertTrigger, "monitoring-alert-trigger", "ERR00027,ERR00042,ERR00087,ERR00002,WARN0023,WARN0100,WARN0115,WARN0116,WARN0139,WARN0140,WARN0141,WARN0172,WARN0173", "List of errno triggering an alert to be send")
+	flags.StringVar(&conf.MonitoringAlertTrigger, "monitoring-alert-trigger", "ERR00027,ERR00042,ERR00087,ERR00002,ERR00150,WARN0023,WARN0100,WARN0115,WARN0116,WARN0139,WARN0140,WARN0141,WARN0172,WARN0173", "List of errno triggering an alert to be send")
 
 	flags.BoolVar(&conf.LogSQLInMonitoring, "log-sql-in-monitoring", false, "Log SQL queries send to servers in monitoring")
 	flags.IntVar(&conf.LogSQLLevel, "log-level-sql", 2, "Log SQL Level")
@@ -781,6 +781,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.AutorejoinBackupSelectorLogical, "autorejoin-backup-selector-logical", "", "JSON RestoreSelector choosing WHICH logical backup an automatic rejoin restores from (empty = newest, any origin/repo/location). Build and validate it with a manual rejoin, then set it here to promote that choice to automatic.")
 	flags.StringVar(&conf.AutorejoinBackupSelectorPhysical, "autorejoin-backup-selector-physical", "", "JSON RestoreSelector choosing WHICH physical backup an automatic rejoin restores from (empty = newest, any origin/repo/location). Build and validate it with a manual rejoin, then set it here to promote that choice to automatic.")
 	flags.BoolVar(&conf.AutorejoinSlavePositionalHeartbeat, "autorejoin-slave-positional-heartbeat", false, "Automatic rejoin extra slaves via pseudo gtid heartbeat for positional replication")
+	flags.BoolVar(&conf.AutorejoinDivergedSlaveReseed, "autorejoin-diverged-slave-reseed", true, "Reseed, once per divergence, a replica whose replication stopped on a data divergence error (duplicate key, missing row, an object or account that exists or is missing), with the armed rejoin reseed method (autorejoin-mysqldump, backup-load-script, autorejoin-logical-backup, autorejoin-physical-backup) when autorejoin is on; off, the divergence state ERR00150 only")
 	flags.BoolVar(&conf.AutorejoinForceRestore, "autorejoin-force-restore", false, "Automatic rejoin ahead force full new leader backup restore")
 
 	flags.StringVar(&conf.AlertScript, "alert-script", "", "Path for alerting script server status change")
@@ -1055,6 +1056,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.SchedulerJobsSSHCron, "scheduler-jobs-ssh-cron", "0 * * * * *", "Remote execution of dbjobs via ssh ")
 	flags.StringVar(&conf.SchedulerJobsMode, "scheduler-jobs-mode", "api", "Job dispatch mode: api (dbjobs checks its tasks and reports through the API, nothing written in the database) or sql (dbjobs polls the replication_manager_schema.jobs table)")
 	flags.StringVar(&conf.SchedulerJobsExecRemote, "scheduler-jobs-exec-remote", "", "Comma-separated list of tasks to force remote execution via dbjobs (e.g. mysqldump,optimize). Tasks not listed use their default mode.")
+	flags.BoolVar(&conf.SchedulerJobsCliFetch, "scheduler-jobs-cli-fetch", true, "The jobs script downloads replication-manager-cli from replication-manager's public static route when the jobs container has none or one too old to run it (a container whose service started before the CLI jobs), and an older script that posts the legacy job body gets the current script without waiting for its service restart. Off: the CLI comes only with the service start, such a script waits for it")
 	flags.BoolVar(&conf.SchedulerAlertDisable, "scheduler-alert-disable", false, "Schedule to disable alerting")
 	flags.StringVar(&conf.SchedulerAlertDisableCron, "scheduler-alert-disable-cron", "0 0 0 * * 0-4", "Disabling alert cron expression represents a set of times, using 6 space-separated fields.")
 	flags.IntVar(&conf.SchedulerAlertDisableTime, "scheduler-alert-disable-time", 3600, "Time in seconds to disable alerting")

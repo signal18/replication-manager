@@ -140,8 +140,9 @@ func TestReceiveTaskMariabackupAPIMode(t *testing.T) {
 		t.Fatalf("%d receivers open after three asks, want the backup's one", n)
 	}
 
-	// the stream the jobs script then sends goes to that receiver and completes the backup
-	payload := bytes.Repeat([]byte("mariabackup stream "), 4096)
+	// the stream the jobs script then sends goes to that receiver and completes the backup: an
+	// xbstream, the end of the receiver reads its magic (#2557)
+	payload := append([]byte("XBSTCK01"), bytes.Repeat([]byte("mariabackup stream "), 4096)...)
 	node.JobsUpdateState(task, "completed", cluster.JobStateSuccess, 1)
 	c, err := net.Dial("tcp", "127.0.0.1:"+port)
 	if err != nil {

@@ -65,6 +65,10 @@ type OrchestratorTraits struct {
 	ProvisionsNewHosts  bool // a child or self-service cluster can be provisioned on new servers: server_child_cluster.go, server_selfservice.go
 	HasTerminal         bool // a shell into the service container: server_tty.go, api.go
 	HasAtomicRestart    bool // a restart that is not a stop then a start: api_database.go restartSupportedForOrchestrator
+	// JobsInitContainer is the resource of a database service that brings its jobs the CLI and the
+	// script, which runs again on its own without the database container (OpenSVC container#02,
+	// the bootstrap); "" when only the service start does: srv_job.go jobsCliRefreshAction
+	JobsInitContainer string
 }
 
 // ServiceLayout is where a service keeps its data, configuration, binaries and socket, and
