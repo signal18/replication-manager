@@ -8,6 +8,7 @@
 package cluster
 
 import (
+	"compress/gzip"
 	"fmt"
 	"io"
 	"os"
@@ -393,8 +394,19 @@ func isEmptyBackupStaging(path string) bool {
 	}
 	// The gzip receiver writes a header even when no data arrives.
 	if !info.IsDir() && strings.HasSuffix(strings.TrimSuffix(path, partialSuffixForCleanup), ".gz") {
-		head, err := readArtifactHead(path, 1)
-		return err != nil || len(head) == 0
+		f, err := os.Open(path)
+		if err != nil {
+			return true
+		}
+		defer f.Close()
+		zr, err := gzip.NewReader(f)
+		if err != nil {
+			return true
+		}
+		defer zr.Close()
+		if n, _ := zr.Read(make([]byte, 1)); n == 0 {
+			return true
+		}
 	}
 	return false
 }

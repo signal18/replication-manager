@@ -49,7 +49,6 @@ func (o *openSVCOrchestrator) Traits() OrchestratorTraits {
 		HasAtomicRestart:    true,
 		AppResourceSensor:   true,
 		MakesDiskFS:         true,
-		JobsInitContainer:   "container#02",
 	}
 }
 

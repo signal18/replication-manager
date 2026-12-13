@@ -349,7 +349,6 @@ type Config struct {
 	AutorejoinNoSemisync                     bool                         `mapstructure:"autorejoin-flashback-on-unsync" toml:"autorejoin-flashback-on-unsync" json:"autorejoinFlashbackOnUnsync"`
 	AutorejoinAsyncFlashbackDropBinlog       bool                         `mapstructure:"autorejoin-async-flashback-drop-binlog" toml:"autorejoin-async-flashback-drop-binlog" json:"autorejoinAsyncFlashbackDropBinlog"`
 	AutorejoinSlavePositionalHeartbeat       bool                         `mapstructure:"autorejoin-slave-positional-heartbeat" toml:"autorejoin-slave-positional-heartbeat" json:"autorejoinSlavePositionalHeartbeat"`
-	AutorejoinDivergedSlaveReseed            bool                         `mapstructure:"autorejoin-diverged-slave-reseed" toml:"autorejoin-diverged-slave-reseed" json:"autorejoinDivergedSlaveReseed"`
 	CheckType                                string                       `mapstructure:"check-type" toml:"check-type" json:"checkType"`
 	CheckReplFilter                          bool                         `mapstructure:"check-replication-filters" toml:"check-replication-filters" json:"checkReplicationFilters"`
 	CheckBinFilter                           bool                         `mapstructure:"check-binlog-filters" toml:"check-binlog-filters" json:"checkBinlogFilters"`
@@ -1013,7 +1012,6 @@ type Config struct {
 	SchedulerJobsMode                         string            `mapstructure:"scheduler-jobs-mode" toml:"scheduler-jobs-mode" json:"schedulerJobsMode"`
 	SchedulerJobsExecRemote                   string            `mapstructure:"scheduler-jobs-exec-remote" toml:"scheduler-jobs-exec-remote" json:"schedulerJobsExecRemote"`
 	SchedulerJobsExecOverrides                map[TaskName]bool `json:"-" toml:"-" mapstructure:"-"` // parsed from SchedulerJobsExecRemote
-	SchedulerJobsCliFetch                     bool              `mapstructure:"scheduler-jobs-cli-fetch" toml:"scheduler-jobs-cli-fetch" json:"schedulerJobsCliFetch"`
 	Backup                                    bool              `mapstructure:"backup" toml:"backup" json:"backup"`
 	BackupLogicalType                         string            `mapstructure:"backup-logical-type" toml:"backup-logical-type" json:"backupLogicalType"`
 	BackupLogicalLoadThreads                  int               `mapstructure:"backup-logical-load-threads" toml:"backup-logical-load-threads" json:"backupLogicalLoadThreads"`

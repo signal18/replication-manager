@@ -130,10 +130,6 @@ var databaseACLRules = []ACLRule{
 
 	// the decoded transactions a failover left on the old master (the crash viewer)
 	{"/lost-events", nil, []string{config.GrantDBShowLogs, config.GrantClusterFailover}},
-	// the jobs of one server (its tasks view), read with the grants of the cluster's jobs list
-	// (#2559); "/actions/jobs-upgrade" contains it, and is in aclNoFallback so this read rule never
-	// grants that action
-	{"/jobs", nil, []string{config.GrantClusterProcess, config.GrantClusterShowJobs}},
 	// the usage push of the jobs and sensor tokens (DBU_RESOURCE_SENSOR.md)
 	{"/dbu", nil, []string{config.GrantClusterResourceSensor}},
 }
@@ -542,8 +538,6 @@ func (cluster *Cluster) checkACLRule(strUser string, rule ACLRule, URL string) (
 var aclNoFallback = map[string]bool{
 	"/backups/":                         true,
 	"/backups/verification-server/mark": true,
-	// the jobs script upgrade of a server: never granted by the /jobs read rule (#2559)
-	"/actions/jobs-upgrade": true,
 }
 
 func (cluster *Cluster) matchACLRules(strUser string, URL string, rules []ACLRule) bool {

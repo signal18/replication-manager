@@ -8,51 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [4.0.4] - Unreleased
 
 ### Fixed
-- Rejoin: an old master is never re-slaved on a replica position older than its own writes (#2554). A server
-  that was a replica, became master by a switchover and wrote has its own transactions only in its binary log;
-  re-slaved on its old `gtid_slave_pos` (the RESET MASTER rejoin methods `ignore-delta-force` and
-  `reset-master-reslave`, the rejoin of a replica pointing to the wrong source, the CHANGE MASTER before a direct
-  dump), its new master sent them again and it applied them a second time (errors 1396, 1062, 1032). The position
-  is read on the server at the re-slave: its current position (`MASTER_DEMOTE_TO_SLAVE` from MariaDB 10.10) when its
-  binary log ends on its own transactions past its replica position; after the RESET MASTER of those two methods,
-  `gtid_slave_pos` is set to what the new master received from it at the failover. Behaviour change: a flashback
-  (an operator's choice) on a crash that recorded no failover GTID is now refused, as it would rewind to no position.
-  The rejoin also lists the transactions the returning server holds prepared (XA RECOVER, pg_prepared_xacts, read
-  with a timeout): WARN0400 while some remain.
-- Rejoin: the capture of an old master's lost events no longer fails silently (#2555). A `mariadb-binlog` older than
-  the server refused it (`Master reported unrecognized MariaDB version`); the rejoin ended `success`, WARN0182 closed
-  at the next tick and the lost-events view showed nothing, as for no lost event. The client's stderr is now in the
-  log and in the error; when the client fails, the binary log is read again with the replication protocol, with the
-  client's replication account, and checked whole (to the end of its file, or to the position the server had written
-  when the read began: a stalled read is not a capture); a capture that fails every way is kept in the crash record
-  (`deltaCaptureError`), keeps WARN0182 open until a capture of that crash succeeds, and the lost-events view shows
-  "not captured" with the reason. The client's stderr is in the general log module at error level (it was in the
-  job module), and the line of a client that does not start masks the replication password it carries (it masked
-  the database one).
-- Replication: a replica stopped on a data divergence error (duplicate key, missing row, an account or object that
-  exists or is missing) is a state, ERR00150, alerting, with the action to take (#2556). It sat for two months with
-  only "skip slave in election". With `autorejoin`, a rejoin reseed method armed and the new switch
-  `autorejoin-diverged-slave-reseed` (default on), it is reseeded once with that method; a divergence that comes
-  back before the replica replicated an hour without one is not reseeded again by itself (the state says why).
-  Upgrade note: a cluster with `autorejoin` and `autorejoin-mysqldump`, `-logical-backup`, `-physical-backup` or
-  `backup-load-script` armed now gets this reseed, which replaces the replica's data with the master's, rows written
-  on the replica only included; `autorejoin-diverged-slave-reseed = false` keeps the state alone, as before.
-- Backups: a backup is completed only when its file holds a backup of its tool (#2557). Physical backups of a
-  server whose jobs could not reach replication-manager were catalogued completed at 25 bytes (an empty gzip
-  stream) every day, and a dump could stay running forever with no file. The artifact is checked (an xbstream with
-  data, a tar, a dump with data); a failed run ends with an end time and its reason, is never a restore source and
-  opens WARN0366. A reseed that stops says why (WARN0410). A restore moves no replication link: the physical reseed
-  pointed the managed channel at the primary whatever its source (WARN0352 "repointed by reseed"). No dynamic shrink
-  while a server of the cluster is restored.
-- Jobs: a database jobs container whose script predates the one-time job login is upgraded live (#2558). Its calls
-  were all refused while its upgrade waited for a service restart (WARN0325 said its jobs went on): backups and log
-  collection stopped. It now gets the current script, which downloads `replication-manager-cli` itself (curl, wget
-  or socat; `scheduler-jobs-cli-fetch`, default on, turns both off) and runs it only when its SHA-256 is the one
-  replication-manager wrote in the script for the CLI it serves; ERR00155 names the action when it cannot.
-  WARN0158 (a refused job log body) is a stable security state; `scheduler-jobs-mode` accepts only `api` or `sql`
-  (WARN0405 for another saved value).
-- API: `GET /api/clusters/{clusterName}/servers/{serverName}/jobs` was denied to every user, admin included: it has
-  its database ACL rule (cluster-process or cluster-show-jobs), which never grants the jobs upgrade action (#2559).
 - Switchover: the old master's read lock is taken and released on one session of its own (#2553). The
   switchover froze the old master with `FLUSH TABLES WITH READ LOCK` and released it with `UNLOCK TABLES`
   through the connection pool: when the pool gave `UNLOCK TABLES` another session, the lock stayed on an idle

@@ -50,7 +50,6 @@ function SchedulerSettings({ selectedCluster, user, openConfirmModal }) {
   const hChecksumTables = cronHelp('Monitor Checksum Tables', 'Schedules periodic table checksum verification to detect silent data divergence.', 'monitoring-checksum-scheduler / monitoring-checksum-scheduler-cron')
 
   const hJobsMode = `**Job Dispatch Mode**\n\nControls how remote maintenance tasks are dispatched to database hosts:\n\n- **api** (default): Tasks are signaled via cookies. The dbjobs script checks cookies and reports its jobs via the repman REST API. Nothing is written in the database for the jobs.\n- **sql**: Tasks are inserted into the \`replication_manager_schema.jobs\` table. The dbjobs script polls this table.\n\nConfig: \`scheduler-jobs-mode\``
-  const hJobsCliFetch = `**Jobs Download Their CLI**\n\nThe database jobs reach replication-manager only through \`replication-manager-cli\`, which the init container of a database service brings at each start. When the jobs container has none, or one too old for its script (a service started before the CLI jobs, its script upgraded live), the jobs script downloads it from replication-manager's public static route itself (curl, wget or socat; at most one attempt every 10 minutes, only with 1 GB free on the volume).\n\nOn, an older script that replication-manager can no longer accept (legacy job body) also gets the current script without waiting for its service restart. Off, the CLI comes only with the service start, and such a script waits for it (WARN0325).\n\nConfig: \`scheduler-jobs-cli-fetch\``
   const hExecRemote = `**Force Remote Execution**\n\nComma-separated list of tasks to force remote execution via the dbjobs script instead of running locally in replication-manager.\n\nApplies to tasks that support both modes: \`mysqldump\`, \`optimize\`, \`stop\`, \`start\`, \`restart\`. \`mydumper\`, the logical reseed and the logical flashback always run in replication-manager: listing them has no effect (configuration warning WARN0279).\n\nExample: \`mysqldump,optimize\` — optimize will use \`mysqlcheck\` on the DB host.\n\n**mysqldump**: the logical backup runs the dump client of the DB host (no version mismatch with replication-manager's client) and streams back to replication-manager, which compresses it or splits it (splitdump) as for a local dump, in both job dispatch modes. The DB credentials stay on the DB host. dbjobs must run the script of this release. Timeouts: Backup settings, Remote Dump Pickup / Report Timeout.\n\nConfig: \`scheduler-jobs-exec-remote\``
 
   const sc = (sw, swKey, cronKey, cronSetting, title, hasSwitch = true) => (
@@ -68,17 +67,9 @@ function SchedulerSettings({ selectedCluster, user, openConfirmModal }) {
         ]}
         selectedValue={selectedCluster?.config?.schedulerJobsMode || 'api'}
         confirmTitle="Confirm job dispatch mode: "
-        onChange={(option) => {
-          // the value, or the option itself (Dropdown without a confirmation): only a mode the select
-          // offers, never undefined, which was saved and rendered into the jobs scripts
-          const value = typeof option === 'object' ? option?.value : option
-          if (value === 'api' || value === 'sql') {
-            dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'scheduler-jobs-mode', value: value }))
-          }
-        }}
+        onChange={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'scheduler-jobs-mode', value: value }))}
       />
     )},
-    { clusterSetting: 'scheduler-jobs-cli-fetch', key: 'Jobs Download Their CLI', help: h(hJobsCliFetch, 'Jobs Download Their CLI'), value: (<RMSwitch confirmTitle={'Confirm switch settings for scheduler-jobs-cli-fetch?'} onChange={() => dispatch(switchSetting({ clusterName: selectedCluster?.name, setting: 'scheduler-jobs-cli-fetch' }))} isDisabled={user?.grants['cluster-settings'] == false} isChecked={selectedCluster?.config?.schedulerJobsCliFetch} />) },
     { clusterSetting: 'scheduler-jobs-exec-remote', key: 'Force Remote Execution', help: h(hExecRemote, 'Force Remote Execution'), value: (
       <HStack>
         <Input

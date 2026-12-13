@@ -1996,29 +1996,6 @@ func TestMarkBackupPhysicalDone_NoStreamNoCookieNoCompleted(t *testing.T) {
 	}
 }
 
-// TestAfterJobProcessPhysicalDoneIsNotABackup (#2557): in SQL mode the job's done
-// (AfterJobProcess) used to stamp the backup completed and set its cookie, whatever reached the
-// receiver: a week of empty streams was catalogued completed. The done completes nothing; the
-// cookie follows a backup the end of its receiver completed, as in API mode.
-func TestAfterJobProcessPhysicalDoneIsNotABackup(t *testing.T) {
-	_, server := newTestRuntimeOnlyClusterServer(t, "backup-cluster", "target", "3307")
-	server.LastBackupMeta.Physical = &backupmgr.BackupMetadata{BackupTool: "mariabackup"} // nothing received
-	if err := server.AfterJobProcess(nil, DBTask{task: "mariabackup", id: 1}); err != nil {
-		t.Fatalf("AfterJobProcess: %v", err)
-	}
-	if server.LastBackupMeta.Physical.Completed || server.HasBackupPhysicalCookie() {
-		t.Fatal("a job's done must not complete a backup nor set its cookie")
-	}
-
-	server.LastBackupMeta.Physical.Completed = true // the receiver completed it
-	if err := server.AfterJobProcess(nil, DBTask{task: "mariabackup", id: 1}); err != nil {
-		t.Fatalf("AfterJobProcess: %v", err)
-	}
-	if !server.HasBackupMariabackupCookie() {
-		t.Fatal("a backup its receiver completed gets its cookie at the job's done")
-	}
-}
-
 // TestMarkBackupPhysicalDone_NoopForOtherTasks ensures the shared completion
 // call site in handlerMuxServerJobState (which calls this unconditionally,
 // for every task name) never sets a backup cookie for a reseed/flashback or

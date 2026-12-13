@@ -60,13 +60,6 @@ type Crash struct {
 	DeltaRowEvents        int    `json:"deltaRowEvents"`
 	DeltaDDL              int    `json:"deltaDdl"`
 	DeltaStatementDML     int    `json:"deltaStatementDml"`
-	// DeltaCaptureError is why the capture of the lost events at rejoin failed (the client's
-	// error and stderr, then the replication protocol read's), "" when the last capture of this
-	// crash succeeded or none ran; DeltaCaptureTs is when the last capture ended. Kept in
-	// crash.json: the lost-events view shows "not captured" with the reason, never "0 events",
-	// and WARN0182 stays open while it is set (#2555).
-	DeltaCaptureError string `json:"deltaCaptureError,omitempty"`
-	DeltaCaptureTs    int64  `json:"deltaCaptureTs,omitempty"`
 	// DeltaGTIDs are the MariaDB GTIDs of the lost transactions, read by the analysis: what the
 	// binlog drop of the flashback rejoin checks the binary log against. Not persisted.
 	DeltaGTIDs []gtid.Gtid `json:"-"`
