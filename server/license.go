@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/cluster/pluginsig"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -78,6 +79,9 @@ func (repman *ReplicationManager) licenceFilePath() string {
 // commercial plugins installed. Soft by design (never gates monitoring, F2): a missing file changes
 // nothing, a refused one keeps the licence held before and opens GWARN015.
 func (repman *ReplicationManager) readInstanceLicence() {
+	// the datadir directory of a licence package's detached .sig, read by every plugin check from
+	// the start on (not only after a license-pull): a package upgrade leaves it in place
+	pluginsig.SetLicenceSigDirs(repman.licenceSigDir())
 	repman.readLicenceFile()
 	repman.readLicencePlugin()
 	repman.readCommercialPlugins()

@@ -51,6 +51,19 @@ unchanged, except that the end of a licence no longer turns arbitration off (bel
   file (`license.json` + `license.sig`) of its `-pull` repository by itself at each pull (no setting;
   `cloud18-license-file` stays an override) and the licence plugin.
 
+### Fixed (apps)
+- A monitor-only app (`app-monitor-only`, no image) is no longer marked Failed with APPERR012 while its check
+  passes: it has no service definition to render (backport from 4.0).
+
+### Fixed (air-gapped seats)
+- An air-gapped seat keeps its plugins across a package upgrade. license-pull wrote the detached `.sig` of a
+  licence package into the package's own plugin directory, which the upgrade replaces: every seat plugin built
+  before the embedded signature was refused after it. The `.sig` are now kept in the datadir
+  (`licence-sigs`), read by every plugin check; the package's pre-install step moves the ones an earlier
+  release wrote there, so a seat upgraded from an earlier release loads its plugins with no new license-pull.
+- The licence builder gives every plugin it signs a detached `.sig` over the signed binary too, so a seat
+  built today loads on a release before the embedded signature as on this one.
+
 ### Changed (licence end)
 - A commercial plugin running under a test licence stops by itself when that licence ends (or when no licence
   is held any more), within a minute, without a restart: a replication plugin is stopped with ERR00132 saying

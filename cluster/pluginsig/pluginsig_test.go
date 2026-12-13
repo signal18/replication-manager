@@ -304,3 +304,27 @@ func TestCompareBuildVersions(t *testing.T) {
 		}
 	}
 }
+
+// A detached .sig a licence package brought is read from the datadir directory too (license-pull
+// keeps it there: a package upgrade replaces ShareDir/plugins and removed them).
+func TestLicenceSigDirs(t *testing.T) {
+	defer SetLicenceSigDirs()
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	tmp := t.TempDir()
+	pubPath := filepath.Join(tmp, "pub")
+	os.WriteFile(pubPath, pub, 0o644)
+	share, datadir := filepath.Join(tmp, "share"), filepath.Join(tmp, "licence-sigs")
+	os.MkdirAll(share, 0o755)
+	os.MkdirAll(datadir, 0o755)
+	bin := filepath.Join(tmp, "plugin-seat")
+	os.WriteFile(bin, []byte("a seat plugin built before the embedded signature"), 0o755)
+	os.WriteFile(filepath.Join(datadir, "plugin-seat.sig"), ed25519.Sign(priv, []byte("a seat plugin built before the embedded signature")), 0o644)
+	SetLicenceSigDirs()
+	if err := VerifyFile(bin, pubPath, share); !errors.Is(err, ErrUnsigned) {
+		t.Fatalf("without the datadir directory: %v", err)
+	}
+	SetLicenceSigDirs(datadir)
+	if err := VerifyFile(bin, pubPath, share); err != nil {
+		t.Fatalf("the licence package's .sig in the datadir: %v", err)
+	}
+}

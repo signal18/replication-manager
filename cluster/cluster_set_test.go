@@ -118,9 +118,10 @@ func TestSetActiveStatusRealTransitionStartsAndStopsScheduler(t *testing.T) {
 	before := runtime.NumGoroutine()
 
 	cluster.SetActiveStatus(ConstMonitorActif)
-	afterStart := waitForGoroutineAtLeast(t, before+1, time.Second)
-	if afterStart < before+1 {
-		t.Fatalf("expected scheduler goroutine to start: before=%d after=%d", before, afterStart)
+	// the scheduler's own state, not the goroutine count: another test's goroutine ending at the
+	// same moment made the count flaky in CI
+	if !cluster.scheduler.Running() {
+		t.Fatalf("expected the scheduler to start on activation")
 	}
 
 	cluster.SetActiveStatus(ConstMonitorStandby)
@@ -148,7 +149,6 @@ func newSchedulerOffTestCluster(status string) *Cluster {
 // starts it when the monitor is active.
 func TestSetMonitoringSchedulerOnCreatesScheduler(t *testing.T) {
 	cluster := newSchedulerOffTestCluster(ConstMonitorActif)
-	before := runtime.NumGoroutine()
 
 	cluster.SetMonitoringScheduler(true)
 	if cluster.scheduler == nil {
@@ -161,8 +161,8 @@ func TestSetMonitoringSchedulerOnCreatesScheduler(t *testing.T) {
 	if cluster.GetSchedule("slarotate") == nil {
 		t.Fatal("expected the scheduler's jobs to be registered")
 	}
-	if after := waitForGoroutineAtLeast(t, before+1, time.Second); after < before+1 {
-		t.Fatalf("expected the scheduler to start on an active monitor: before=%d after=%d", before, after)
+	if !cluster.scheduler.Running() {
+		t.Fatal("expected the scheduler to start on an active monitor")
 	}
 }
 
@@ -170,21 +170,21 @@ func TestSetMonitoringSchedulerOnCreatesScheduler(t *testing.T) {
 // created, not started; SetActiveStatus starts it on activation.
 func TestSetMonitoringSchedulerOnStandbyDoesNotStart(t *testing.T) {
 	cluster := newSchedulerOffTestCluster(ConstMonitorStandby)
-	before := runtime.NumGoroutine()
 
 	cluster.SetMonitoringScheduler(true)
 	if cluster.scheduler == nil {
 		t.Fatal("expected a scheduler once monitoring-scheduler is set to true")
 	}
 	t.Cleanup(func() { cluster.scheduler.Stop() })
-	time.Sleep(20 * time.Millisecond)
-	if after := runtime.NumGoroutine(); after > before+goroutineSlack {
-		t.Fatalf("expected no scheduler goroutine on a standby monitor: before=%d after=%d", before, after)
+	// the scheduler's own state, not the goroutine count (flaky in CI: another test's goroutine
+	// starting or ending at the same moment)
+	if cluster.scheduler.Running() {
+		t.Fatal("expected the scheduler not started on a standby monitor")
 	}
 
 	cluster.SetActiveStatus(ConstMonitorActif)
-	if after := waitForGoroutineAtLeast(t, before+1, time.Second); after < before+1 {
-		t.Fatalf("expected the scheduler to start on activation: before=%d after=%d", before, after)
+	if !cluster.scheduler.Running() {
+		t.Fatal("expected the scheduler to start on activation")
 	}
 }
 

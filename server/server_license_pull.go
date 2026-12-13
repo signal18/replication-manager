@@ -16,6 +16,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster/logplugin"
 	"github.com/signal18/replication-manager/cluster/logplugin/plugins/wire"
+	"github.com/signal18/replication-manager/cluster/pluginsig"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -37,13 +38,24 @@ type LicensePullResult struct {
 	Refused   []string `json:"refused"`
 }
 
+// licenceSigDirName is the datadir directory of the detached .sig a licence package brings (an
+// air-gapped seat's plugins built before the embedded signature): never the package's own
+// ShareDir/plugins, which a package upgrade replaces (it removed them, every seat plugin refused).
+const licenceSigDirName = "licence-sigs"
+
+// licenceSigDir is that directory of this instance.
+func (repman *ReplicationManager) licenceSigDir() string {
+	return filepath.Join(repman.Conf.WorkingDir, licenceSigDirName)
+}
+
 // licensePullBaseByKind maps each manifest kind to the directory a pull fills: the plugin
 // binaries and the instance-wide files (cloud18.toml, a cluster's inject.toml, the public key)
-// to the pull dir, the signatures to ShareDir/plugins, where the verify looks.
+// to the pull dir, the signatures to the datadir's licence-sigs, where the verify also looks.
 func (repman *ReplicationManager) licensePullBaseByKind(pullDir string) map[string]string {
+	pluginsig.SetLicenceSigDirs(repman.licenceSigDir())
 	return map[string]string{
 		"plugin":     filepath.Join(pullDir, logplugin.PluginDirName),
-		"plugin-sig": filepath.Join(repman.Conf.ShareDir, "plugins"),
+		"plugin-sig": repman.licenceSigDir(),
 		"config":     pullDir,
 		"pubkey":     pullDir,
 	}
