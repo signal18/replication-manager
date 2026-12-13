@@ -81,10 +81,12 @@ binary log readers), at most twice, 2 seconds apart. It writes what `mariadb-bin
 the binary log header, the format description, the events from the failover position, the fake
 rotate left out, up to the end of that one file, as the client without `--to-last-log`: its
 rotate, or the fake rotate the server sends when it moves to the next file (a file closed by a
-stop event at a restart, or cut by a crash, has no rotate; the next file is not written), or 3
-seconds without an event. The end is checked (`lostEventsCaptureComplete`): the server's binary
-log position is read before the read (`SHOW MASTER STATUS`; under the rejoin's read lock, the end
-of what the old master wrote); a read that stopped on the 3 seconds short of that position, or in
+stop event at a restart, or cut by a crash, has no rotate; the next file is not written). The
+server's binary log position is read before the read (`SHOW MASTER STATUS`; under the rejoin's
+read lock, the end of what the old master wrote): in the file the server writes, the read stops
+there (the replication protocol waits for new events, so a server still written, the read lock
+not taken, would never end it), else after 3 seconds without an event. The end is checked
+(`lostEventsCaptureComplete`): a read that stopped on the 3 seconds short of that position, or in
 a file the server no longer writes before its end, is an error (a slow or stalled link), never a
 capture, so a flashback never runs on part of the lost events. The file is written beside the staging name and
 renamed once whole; the analysis and the archive read it as before. The client keeps its account;
