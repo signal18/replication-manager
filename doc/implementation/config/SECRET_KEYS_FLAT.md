@@ -37,6 +37,30 @@ Listing a key in `SecretKeys` alone breaks it. Each of these keys needs all of t
    at the next save.
 4. **The change log masks it.** The key is in the `****` case of `GetApiChangeLogFormat`.
 
+## Legacy key names of a secret
+
+`config.GetKeyAliasMap` maps the legacy key names to the current ones, and three of them name a
+secret: `rpluser` (`replication-credential`), `api-user` and `api-credential`
+(`api-credentials`). A legacy name is not in `SecretKeys`, so a value kept under it is written
+in clear by every save that iterates a config map. Viper's `AllKeys` lists every registered
+alias, and `Get` resolves it to the current key's value: the load of a cluster section put
+`rpluser = "user:password"` into the immutable map, and `SaveImmutableConfig` wrote it in
+clear to `<cluster>/immutable.toml`, which the config git repo stages (F9).
+
+The rule: a config map keeps a value under its current name only.
+
+- The loads (`InitConfig`, `GetClusterConfig`: the `[default]`, `[saved-default]`, cluster and
+  `[saved-<cluster>]` loops) store each key as `config.CanonicalKey(key)`.
+- `GetImmuableFlag` falls back to the current name for a legacy name.
+- `SaveImmutableConfig`, the server's `SaveImmutable` and `GetImmutableChecksum` skip a legacy
+  name (`config.IsAliasKey`), in case a map still holds one.
+- `ImmuableFlagValues` masks a legacy name of a secret like the secret.
+
+A new legacy name of a secret needs nothing more; `TestLegacySecretAliasesAudited` lists them so
+the review sees it. Tests: `config/key_alias_secret_test.go`,
+`cluster/cluster_legacy_secret_save_test.go` (the save callback's files never hold the value or
+the legacy name), `server/server_legacy_secret_key_test.go` (the load keeps the current name).
+
 ## Alert channel secrets
 
 The alert channels added with the channel registry (#2458) hold three flat secrets, with the
