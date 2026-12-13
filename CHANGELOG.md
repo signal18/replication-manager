@@ -5,9 +5,14 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.0.4] - Unreleased
+## [4.0.4] - 2026-12-14
+
+A fix release of the 4.0 line: the monitor no longer stops on a nil master during a split brain, a physical
+backup is completed only when its tool reports success, plugin delivery and Cloud18 registration. The failover,
+switchover and rejoin decisions are unchanged.
 
 ### Fixed
+- Backups: a physical backup is completed only when the backup tool reports success, as before 3.1.30.
 - Monitoring: the monitor no longer stops on a nil master during a split brain (#2560). In a split where it
   cannot confirm authority, the minority fail-safe detaches the master while the monitoring tick reads it in
   parallel: the variables comparison of the servers (every 30 ticks) read the master again as nil during its scan
