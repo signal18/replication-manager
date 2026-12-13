@@ -22,14 +22,15 @@ import (
 type fakeGitLab struct {
 	mu       sync.Mutex
 	groups   map[string]int
-	members  map[string]int // "group/user" -> access level
-	projects map[string]int // "group/path" -> id
-	tokens   map[string]int // project token -> project id
+	members  map[string]int  // "group/user" -> access level
+	projects map[string]int  // "group/path" -> id
+	tokens   map[string]int  // project token -> project id
+	hidden   map[string]bool // private groups of someone else: 404 to the person, path taken at creation
 	nextID   int
 }
 
 func newFakeGitLab(t *testing.T) (*fakeGitLab, *httptest.Server) {
-	f := &fakeGitLab{groups: map[string]int{}, members: map[string]int{}, projects: map[string]int{}, tokens: map[string]int{}, nextID: 100}
+	f := &fakeGitLab{groups: map[string]int{}, members: map[string]int{}, projects: map[string]int{}, tokens: map[string]int{}, hidden: map[string]bool{}, nextID: 100}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	old := GitLabURL
 	GitLabURL = srv.URL
@@ -63,6 +64,9 @@ func (f *fakeGitLab) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"404 Group Not Found"}`)
+	case path == "/groups" && r.Method == http.MethodPost && bearer && f.hidden[fmt.Sprint(body["path"])]:
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"message":"Failed to save group {:path=>[\"has already been taken\"]}"}`)
 	case path == "/groups" && r.Method == http.MethodPost && bearer:
 		f.groups[body["path"].(string)] = f.nextID
 		f.members[fmt.Sprintf("%d/2", f.nextID)] = 50
@@ -173,5 +177,16 @@ func TestCloud18GitLabRegistration(t *testing.T) {
 	}
 	if _, err := GitLabRotateProjectToken(tok.Token, pid, time.Now()); GitLabStatus(err) != http.StatusUnauthorized {
 		t.Fatalf("the rotated token must be refused: %v", err)
+	}
+}
+
+// A private domain group of someone else is invisible to the person (404 at the lookup) and its
+// creation finds the path taken: the registration is refused as taken, never with GitLab's text
+// (fresh-install test 2026-12-13: state "error", "domain qa18 not created: ... has already been taken").
+func TestCloud18DomainOfSomeoneElseHidden(t *testing.T) {
+	f, _ := newFakeGitLab(t)
+	f.hidden["qa18"] = true
+	if _, err := GitLabEnsureDomainGroup("person", "qa18", 2); !errors.Is(err, ErrNotDomainMember) {
+		t.Fatalf("hidden domain of someone else: want ErrNotDomainMember, got %v", err)
 	}
 }
