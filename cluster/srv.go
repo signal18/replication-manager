@@ -64,6 +64,11 @@ type ServerMonitor struct {
 	jobStreamRefused atomic.Value // jobStreamRefusal: the last stream of this server's jobs refused by a receiver (WARN0277)
 	jobsCheckSST     atomic.Pointer[SST] // the server's open jobs check receiver (SSTRunJobsCheckReceiver): one at a time
 	jobLoginRefused  atomic.Value // jobStreamRefusal: the last one-time job body of this server refused once decrypted (ERR00120)
+	jobLogRefused    atomic.Value // jobStreamRefusal: the last log body of this server's jobs refused (write-log, WARN0158)
+	// unix time the current jobs script was sent to this server while its script posted legacy
+	// job bodies (UpgradeJobsScript); 0 none, or once its jobs called through
+	// replication-manager-cli (JobsCliCalled) or the older script was seen again (ERR00155)
+	jobsLegacyUpgradeAt atomic.Int64
 
 	Id                          string                   `json:"id" groups:"apps"` //Unique name given by cluster & crc64(URL) used by test to provision
 	Name                        string                   `json:"name" groups:"apps"`
