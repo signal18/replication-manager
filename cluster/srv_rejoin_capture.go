@@ -22,7 +22,6 @@ import (
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/s18log"
-	"github.com/signal18/replication-manager/utils/sqlmask"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -244,7 +243,7 @@ func copyLostEvents(w io.Writer, next func() (*replication.BinlogEvent, error), 
 // every tick by assertLostEventsCaptureStates), and no flashback. It returns err.
 func (server *ServerMonitor) lostEventsNotCaptured(crash *Crash, err error) error {
 	cluster := server.ClusterGroup
-	reason := sqlmask.Secrets(err.Error()) // a server error can quote a statement with a password (F10)
+	reason := err.Error()
 	if len(reason) > lostEventsCaptureErrorMax {
 		// cut on a byte count: a character it splits (a localized client message) is dropped
 		reason = strings.ToValidUTF8(reason[:lostEventsCaptureErrorMax], "") + " [cut]"
