@@ -109,14 +109,13 @@ the managed one at the primary" of `JobReseedPhysicalBackup` and `JobReseedPhysi
   primary" compares the link's host with the primary's host name and IP (and its port): a link that
   reaches the primary through a VIP, a proxy or another DNS name is taken as pointing elsewhere and
   left stopped, the safe side (a rejoin, or a START SLAVE by the operator, starts it);
-- the decision on the managed channel is taken when the reseed is requested and kept for the
-  recovery (`physicalRestoreLinkOnSource`, read once): the restored data may lack the channel (a
-  backup of the primary carries no replica position), which read afresh would look like a new
-  replica's and move a link that pointed elsewhere; after a replication-manager restart between
-  the two, the server is read as it is. The decision lives as long as its reseed: stored once the
-  request went through (never by a failed one), dropped when a reseed is armed or released, so an
-  aborted request never leaves it to another restore (the recovery runs before the release, in
-  both jobs modes);
+- the recovery reads the managed channel again after the restore, as the request read it: the
+  restore (`partialRestore`, `dbjobs_new.sh`) imports the user databases into the running server,
+  never the `mysql` schema nor the channel, and restarts nothing, so the channel is the one the
+  request left; only a failover during the restore can have moved it, and a channel it left on
+  the old primary then reads as not on the primary and stays stopped for the rejoin (a decision
+  kept from the request would start it there, or reposition it on the new primary with the old
+  one's coordinates);
 - `RecoverPhysicalRestore` restores the GTID state the backup carries as before, and positions
   (non-GTID MySQL: `applyPhysicalRestorePositional`) and starts the managed channel only on the
   primary; a link elsewhere stays stopped, the warning says so.

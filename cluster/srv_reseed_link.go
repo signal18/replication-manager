@@ -168,37 +168,7 @@ func (server *ServerMonitor) stopLinksForPhysicalRestore(backupfile string) (str
 	}
 	if !onSource {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Reseed of %s: %s; the link is left stopped, a rejoin moves it", server.URL, why)
-		server.physicalReseedLink.Store(&reseedLinkDecision{OnSource: false, Why: why})
 		return "", nil
 	}
-	logs, err := cluster.pointSlaveToMasterAutoDetect(server)
-	if err == nil {
-		// kept for the recovery once the request went through, never for a failed one
-		server.physicalReseedLink.Store(&reseedLinkDecision{OnSource: true})
-	}
-	return logs, err
-}
-
-// reseedLinkDecision is a physical reseed's decision on the managed channel, taken when it was
-// requested (stopLinksForPhysicalRestore): positioned on the primary (OnSource), or left as it is,
-// stopped, and why.
-type reseedLinkDecision struct {
-	OnSource bool
-	Why      string
-}
-
-// physicalRestoreLinkOnSource is the decision the recovery after a physical restore applies to the
-// managed channel: the one taken when the reseed was requested, read once. It lives as long as
-// that reseed: stored once its request went through, dropped when a reseed is armed or released
-// (TrySetInReseedBackup, SetInReseedBackup), so an aborted request never leaves it to another
-// restore (the recovery runs before the release, in both jobs modes). The restored data may
-// lack the channel (a backup of the primary carries no replica position), which read afresh would
-// look like a new replica and position a link that pointed elsewhere on the primary (law T27,
-// #2557 review). Without a recorded decision (replication-manager restarted in between), it is
-// read from the server as it is.
-func (server *ServerMonitor) physicalRestoreLinkOnSource() (bool, string) {
-	if d := server.physicalReseedLink.Swap(nil); d != nil {
-		return d.OnSource, d.Why
-	}
-	return server.reseedLinkPointsToPrimary()
+	return cluster.pointSlaveToMasterAutoDetect(server)
 }

@@ -482,34 +482,3 @@ func TestSaveBinlogAfterFailedCapture(t *testing.T) {
 		t.Fatalf("no archive directory: %v", entries)
 	}
 }
-
-// The recovery after a physical restore applies the decision taken when the reseed was requested,
-// once: a managed channel the restored data lacks is not read as a new replica's (law T27, #2557
-// review). Without a recorded decision, the server is read as it is.
-func TestPhysicalRestoreLinkOnSource(t *testing.T) {
-	cl := &Cluster{Name: "t", StateMachine: new(state.StateMachine), Conf: &config.Config{}}
-	cl.StateMachine.Init()
-	cl.master = &ServerMonitor{URL: "db1:3306", Host: "db1", Port: "3306", ClusterGroup: cl}
-	rep := &ServerMonitor{URL: "db2:3306", ClusterGroup: cl} // no channel after the restore
-	if ok, _ := rep.physicalRestoreLinkOnSource(); !ok {
-		t.Fatal("no decision recorded: a replica without the channel is a new one")
-	}
-	rep.physicalReseedLink.Store(&reseedLinkDecision{OnSource: false, Why: "the link points to db9:3306, not to the primary db1:3306"})
-	if ok, why := rep.physicalRestoreLinkOnSource(); ok || !strings.Contains(why, "db9") {
-		t.Fatalf("the request-time decision is applied: %v %q", ok, why)
-	}
-	if rep.physicalReseedLink.Load() != nil {
-		t.Fatal("read once")
-	}
-	// a decision lives as long as its reseed: armed or released, a reseed drops it, so an aborted
-	// request never leaves it to another restore
-	rep.physicalReseedLink.Store(&reseedLinkDecision{OnSource: true})
-	if ok, _ := rep.TrySetInReseedBackup("reseedmariabackup"); !ok || rep.physicalReseedLink.Load() != nil {
-		t.Fatal("a reseed armed drops the decision of an earlier one")
-	}
-	rep.physicalReseedLink.Store(&reseedLinkDecision{OnSource: false, Why: "elsewhere"})
-	rep.SetInReseedBackup("")
-	if rep.physicalReseedLink.Load() != nil {
-		t.Fatal("a reseed released drops its decision")
-	}
-}
