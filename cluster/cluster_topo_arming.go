@@ -5,7 +5,9 @@
 package cluster
 
 import (
+	"fmt"
 	"net"
+	"strings"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -15,9 +17,10 @@ import (
 // discovery arms the server every replica of the cluster replicates from, read on the replicas;
 // never a server for the binlog dump threads it has (WAL senders and unused replication slots on
 // PostgreSQL): replication-manager's own binlog readers, a CDC, a backup tool or a WAL archiver open
-// such sessions on any server, a standalone one included. The count is logged as a hint. Once a
-// master is armed nothing here changes: it is kept as before (sticky), the split-brain branch
-// included. See doc/implementation/cluster/FIRST_MASTER_ARMING.md.
+// such sessions on any server, a standalone one included. The count is logged as a hint. Replicas
+// that lead to two servers or more arm nothing, and ERR00147 names those servers with their replicas
+// (#2544). Once a master is armed nothing here changes: it is kept as before (sticky), the
+// split-brain branch included. See doc/implementation/cluster/FIRST_MASTER_ARMING.md.
 
 // armsMasterFromReplicas: the targets whose master, when none is known, is the server every replica
 // replicates from: all but active-passive (its master is armed by rule), Galera and group replication
@@ -90,21 +93,28 @@ func (cluster *Cluster) replicaSource(sl *ServerMonitor) *ServerMonitor {
 	return nil
 }
 
+// replicaRoot is a server some replicas of the cluster lead to, with those replicas.
+type replicaRoot struct {
+	server   *ServerMonitor
+	replicas []*ServerMonitor
+}
+
 // masterFromReplicas is the server every replica of the cluster replicates from, directly or through
 // another replica of the cluster (an intermediate replica: a relay tier). nil when a replica
 // replicates from no server of the cluster, when the replicas lead to different servers, or in a
 // ring, where every server replicates from another (a multi-master pair or ring keeps its own
-// election).
-func (cluster *Cluster) masterFromReplicas() *ServerMonitor {
+// election). When the replicas lead to different servers, conflict lists each of them with its
+// replicas, in the order of the replicas (ERR00147 names them, #2544); it is nil otherwise.
+func (cluster *Cluster) masterFromReplicas() (master *ServerMonitor, conflict []replicaRoot) {
 	source := make(map[*ServerMonitor]*ServerMonitor, len(cluster.slaves))
 	for _, sl := range cluster.slaves {
 		src := cluster.replicaSource(sl)
 		if src == nil {
-			return nil
+			return nil, nil
 		}
 		source[sl] = src
 	}
-	var root *ServerMonitor
+	var roots []replicaRoot
 	for _, sl := range cluster.slaves {
 		top := source[sl]
 		for hops := 0; ; hops++ {
@@ -113,16 +123,47 @@ func (cluster *Cluster) masterFromReplicas() *ServerMonitor {
 				break
 			}
 			if hops >= len(cluster.slaves) {
-				return nil
+				return nil, nil
 			}
 			top = next
 		}
-		if root != nil && top != root {
-			return nil
+		known := false
+		for i := range roots {
+			if roots[i].server == top {
+				roots[i].replicas = append(roots[i].replicas, sl)
+				known = true
+				break
+			}
 		}
-		root = top
+		if !known {
+			roots = append(roots, replicaRoot{server: top, replicas: []*ServerMonitor{sl}})
+		}
 	}
-	return root
+	switch len(roots) {
+	case 0:
+		return nil, nil
+	case 1:
+		return roots[0].server, nil
+	}
+	return nil, roots
+}
+
+// replicaRootsText names each server the replicas lead to with its replicas, for ERR00147:
+// "db1:3306 (replicas db2:3306, db3:3306), db4:3306 (replica db5:3306)".
+func replicaRootsText(roots []replicaRoot) string {
+	parts := make([]string, 0, len(roots))
+	for _, r := range roots {
+		urls := make([]string, 0, len(r.replicas))
+		for _, sl := range r.replicas {
+			urls = append(urls, sl.URL)
+		}
+		what := "replica"
+		if len(urls) > 1 {
+			what = "replicas"
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s %s)", r.server.URL, what, strings.Join(urls, ", ")))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // hintDumpThreadsWithoutMaster logs, once per change, the binlog dump threads of a server that no
