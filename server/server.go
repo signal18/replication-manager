@@ -2262,7 +2262,15 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 		repman.Logrus.WithField("clusters", strClusters).Debugf("Clusters discovered: %s", strClusters)
 	}
 	if strClusters == "" {
-		repman.Logrus.Fatal("No clusters discovered. Provide a config file with cluster sections, set REPLICATION_MANAGER_<CLUSTER>_* env vars, or use --cluster.")
+		// No cluster section: the [Default] section is the cluster "default", as before 3.1.17.
+		// It is the one-cluster configuration the documentation describes (database hosts in
+		// [Default]), and on a fresh install (no host yet) it lets the instance start, serve the
+		// GUI and the API (whose logins are checked against the clusters' users) and be registered
+		// before the first database is declared: never a crash loop at the first start.
+		strClusters = "default"
+		if strings.TrimSpace(firstRead.GetString("default.db-servers-hosts")) == "" {
+			repman.Logrus.Info("No cluster configured yet: the instance starts with the empty cluster default; declare your databases in the GUI or in a cluster section")
+		}
 	}
 
 	cfgGroupIndex = 0
