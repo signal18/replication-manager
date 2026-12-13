@@ -2471,6 +2471,8 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 			for _, f := range cf2.AllKeys() {
 				v := cf2.Get(f)
 				if v != nil {
+					// a section setting both names: viper resolves both to one value, so
+					// whichever comes last writes the same value
 					clustImmuableMap[config.CanonicalKey(f)] = v
 				}
 

@@ -62,3 +62,45 @@ func TestClusterSectionLegacySecretNameLoadsUnderCurrentName(t *testing.T) {
 		})
 	}
 }
+
+// A legacy name of a secret set only in the saved section (no /etc value) goes to the dynamic
+// map under its current name, never under the legacy one.
+func TestSavedSectionLegacySecretNameLoadsUnderCurrentName(t *testing.T) {
+	secret := map[string]bool{}
+	for _, k := range config.SecretKeys {
+		secret[k] = true
+	}
+	for alias, key := range config.GetKeyAliasMap() {
+		if !secret[key] {
+			continue
+		}
+		t.Run(alias, func(t *testing.T) {
+			saved := "legacyuser:MARKERSAVED"
+			mainConfigPath := filepath.Join(t.TempDir(), "config.toml")
+			if err := os.WriteFile(mainConfigPath, []byte("[dev2]\ndb-servers-hosts = \"db1\"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			workingDir := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(workingDir, "dev2"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(workingDir, "dev2", "dev2.toml"),
+				[]byte("[saved-dev2]\n"+alias+" = \""+saved+"\"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			repman := newReloadTestRepman(&config.Config{ConfigFile: mainConfigPath, WorkingDir: workingDir, ConfRewrite: true})
+			if _, err := repman.ReconstructLiveClusterConfig("dev2"); err != nil {
+				t.Fatal(err)
+			}
+			dyn := repman.DynamicFlagMaps["dev2"]
+			for k := range dyn {
+				if config.IsAliasKey(k) {
+					t.Errorf("the dynamic map keeps the legacy name %s", k)
+				}
+			}
+			if v, ok := dyn[key]; !ok || v != saved {
+				t.Errorf("the dynamic map does not hold %s from the saved legacy name", key)
+			}
+		})
+	}
+}
