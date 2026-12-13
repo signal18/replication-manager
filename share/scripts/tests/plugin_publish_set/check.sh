@@ -42,7 +42,7 @@ echo "$names" | grep -E '^(replplugin|archiveplugin)-' | while read -r n; do [ -
 victim=$(echo "$names" | grep -m1 '^replplugin-')
 rm -f "$W/$victim"
 if sh "$SCRIPT" check "$B" "$W" > "$T/out" 2>&1; then ko "check passed with $victim missing"
-else grep -q "$victim built and signed but NOT published" "$T/out" && ok "check fails and names $victim when it is missing" || ko "check failed without naming $victim"; fi
+else grep -q "$victim is in .* but NOT published" "$T/out" && ok "check fails and names $victim when it is missing" || ko "check failed without naming $victim"; fi
 echo "bin $victim" > "$W/$victim"
 echo other > "$W/enterprise/repl-fake-cdc"
 sh "$SCRIPT" check "$B" "$W" > /dev/null 2>&1 && ko "check passed with a changed binary" || ok "check fails on a published binary that is not the built one"

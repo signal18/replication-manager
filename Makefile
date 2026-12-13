@@ -373,10 +373,12 @@ plugin-sigs: plugin-keys
 	@# A key that is not the official one is loud (a banner), never silent: the instance would refuse
 	@# every delivered plugin. A dev build goes on; a publishing build refuses it.
 	@$(PLUGIN_SIGNER_BIN) check-key --public-key "$(PLUGIN_SIG_DIR)/plugin-signing.pub"; rc=$$?; \
-	if [ $$rc -eq 3 ] && [ "$(PLUGIN_PUSH)" = "ON" ]; then \
-		echo "ERROR: a publishing build (PLUGIN_PUSH=ON) signs with the official Signal18 key only"; exit 1; \
-	fi; \
-	[ $$rc -ne 1 ] || exit 1
+	case $$rc in \
+		0) ;; \
+		3) if [ "$(PLUGIN_PUSH)" = "ON" ]; then \
+			echo "ERROR: a publishing build (PLUGIN_PUSH=ON) signs with the official Signal18 key only"; exit 1; fi ;; \
+		*) echo "ERROR: plugin-signer check-key failed (rc $$rc): the key this build ships is unchecked"; exit 1 ;; \
+	esac
 
 # The names of the public plugins this build signs, one per line (share/scripts/tests/plugin_publish_set).
 .PHONY: plugin-signed-names

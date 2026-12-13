@@ -163,8 +163,11 @@ type ReplicationManager struct {
 	// pullPluginStateMu.
 	pullPluginStateMu sync.Mutex                    `json:"-"`
 	pullPluginKept    map[string]pullPluginKeptFile `json:"-"`
-	// pluginKeyCheck is the last check of the plugin signing public key (GWARN032)
-	pluginKeyCheck pluginKeyCheck
+	// pluginKeyCheck is the last check of the plugin signing public key (GWARN032), the tick's
+	pluginKeyCheck pluginKeyCheck `json:"-"`
+	// installedCopyChecks caches the signature check of installed plugin copies (GWARN033),
+	// syncPluginsFromPull's
+	installedCopyChecks map[string]installedCopyCheck `json:"-"`
 	// licensePullRefused is why the last license-pull was refused, kept as GWARN023 until
 	// the next license-pull, and licensePullChecksum the checksum of the last package loaded
 	// (#2309); licensePullMu guards both and runs one license-pull at a time.

@@ -6,10 +6,13 @@ package server
 
 import (
 	"fmt"
+	"maps"
 	"os"
-	"sort"
+	"path/filepath"
+	"slices"
 	"time"
 
+	"github.com/signal18/replication-manager/cluster/logplugin"
 	"github.com/signal18/replication-manager/cluster/pluginsig"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
@@ -23,7 +26,8 @@ type pullPluginKeptFile struct {
 }
 
 // pluginKeyCheck caches the check of the plugin signing public key: read again only when its
-// path or its modification time changes, never every tick.
+// path or its modification time changes, never every tick. Read and written by the tick only
+// (ProducePluginKeyStates): no lock.
 type pluginKeyCheck struct {
 	path        string
 	modTime     time.Time
@@ -68,16 +72,56 @@ func (repman *ReplicationManager) ProducePluginKeyStates() {
 			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN032"], key, fp, pluginsig.OfficialKeyFingerprint), ErrFrom: "PLUGIN"})
 	}
 
+	// a copy under the lock, the states set after it: the tick never calls out holding it
 	repman.pullPluginStateMu.Lock()
-	kept := make([]string, 0, len(repman.pullPluginKept))
-	for name := range repman.pullPluginKept {
-		kept = append(kept, name)
-	}
-	sort.Strings(kept)
-	for _, name := range kept {
-		k := repman.pullPluginKept[name]
+	kept := maps.Clone(repman.pullPluginKept)
+	repman.pullPluginStateMu.Unlock()
+	for _, name := range slices.Sorted(maps.Keys(kept)) {
+		k := kept[name]
 		repman.SetState("GWARN033@"+name, state.State{ErrType: "WARNING", ErrKey: "GWARN033",
 			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN033"], k.File, name, k.Reason), ErrFrom: "PLUGIN"})
 	}
-	repman.pullPluginStateMu.Unlock()
+}
+
+// installedCopyCheck is the last signature check of an installed plugin copy, by path, size and
+// modification time: a copy is verified again only when it changed.
+type installedCopyCheck struct {
+	size    int64
+	modTime time.Time
+	valid   bool
+}
+
+// installedPluginValid says whether a valid copy of the plugin is installed where the loaders run
+// it: the shared plugin dir (<WorkingDir>/plugins, every family), else the plugins built next to
+// this binary (a source build, replPluginDirs/archivePluginDirs). Called by syncPluginsFromPull
+// only (one pull at a time): the cache needs no lock, and is bounded by the plugin names (F4).
+func (repman *ReplicationManager) installedPluginValid(name, sharedDir, sigDir string) bool {
+	dirs := []string{sharedDir}
+	if exe, err := os.Executable(); err == nil {
+		if real, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = real
+		}
+		dirs = append(dirs, filepath.Join(filepath.Dir(exe), "..", "plugins"))
+	}
+	if repman.installedCopyChecks == nil {
+		repman.installedCopyChecks = map[string]installedCopyCheck{}
+	}
+	for _, dir := range dirs {
+		path := filepath.Join(dir, name)
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			delete(repman.installedCopyChecks, path)
+			continue
+		}
+		c, ok := repman.installedCopyChecks[path]
+		if !ok || c.size != info.Size() || !c.modTime.Equal(info.ModTime()) {
+			c = installedCopyCheck{size: info.Size(), modTime: info.ModTime(),
+				valid: logplugin.VerifyPluginSignature(path, sigDir, repman.Conf.PluginSigningPublicKey) == nil}
+			repman.installedCopyChecks[path] = c
+		}
+		if c.valid {
+			return true
+		}
+	}
+	return false
 }

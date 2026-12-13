@@ -908,9 +908,6 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 		repman.pullPluginKept = kept
 		repman.pullPluginStateMu.Unlock()
 	}()
-	repman.pullPluginStateMu.Lock()
-	keptBefore := repman.pullPluginKept
-	repman.pullPluginStateMu.Unlock()
 	if info, err := os.Stat(srcDir); err == nil && info.IsDir() {
 		entries, err := os.ReadDir(srcDir)
 		if err != nil {
@@ -937,18 +934,16 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 						sigDir := filepath.Join(repman.Conf.ShareDir, "plugins")
 						refusalKey, keyErr := pullPluginRefusalKey(src, filepath.Join(sigDir, e.Name()+".sig"), repman.Conf.PluginSigningPublicKey)
 						if keyErr == nil && repman.pullPluginRefused[e.Name()] == refusalKey {
+							// the pulled file is the same refusal: not verified again (#2233); the
+							// installed copy is, when it changed (installedPluginValid's cache)
 							refused[e.Name()] = repman.pullPluginRefusedReason[e.Name()]
-							// the installed copy changes only here: a later accepted pull replaces it
-							if k, ok := keptBefore[e.Name()]; ok {
-								if _, err := os.Stat(dst); err == nil {
-									kept[e.Name()] = k
-								}
+							if repman.installedPluginValid(e.Name(), sharedDir, sigDir) {
+								kept[e.Name()] = pullPluginKeptFile{File: src, Reason: refused[e.Name()]}
 							}
 							continue
 						}
 						if err := logplugin.VerifyPluginSignature(src, sigDir, repman.Conf.PluginSigningPublicKey); err != nil {
-							if _, statErr := os.Stat(dst); statErr == nil &&
-								logplugin.VerifyPluginSignature(dst, sigDir, repman.Conf.PluginSigningPublicKey) == nil {
+							if repman.installedPluginValid(e.Name(), sharedDir, sigDir) {
 								kept[e.Name()] = pullPluginKeptFile{File: src, Reason: err.Error()}
 								repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlWarn,
 									"[logplugin] pulled plugin file %s refused, the installed copy is kept: %v", src, err)

@@ -119,8 +119,26 @@ func TestSyncPluginsFromPullStaleFileKeptInstalled(t *testing.T) {
 	if !strings.Contains((*repman.StateMachine.CurState)["GWARN033@plugin-a"].ErrDesc, filepath.Join(pullDir, "plugins", "plugin-a")) {
 		t.Fatal("GWARN033 does not name the pulled file")
 	}
+	// missing -> kept: plugin-b's installed copy arrives later (valid), the cached refusal now kept
+	goodB, _ := pluginsig.Sign(priv, []byte("plugin-b build 1"), "plugin-b", "")
+	os.WriteFile(filepath.Join(repman.Conf.WorkingDir, "plugins", "plugin-b"), goodB, 0755)
+	repman.syncPluginsFromPull(pullDir)
+	if _, ok := repman.pullPluginKept["plugin-b"]; !ok {
+		t.Fatal("plugin-b installed later: its stale pulled file must now be kept")
+	}
+	// kept -> missing: plugin-a's installed copy replaced by an invalid one
+	broken := append([]byte(nil), good...)
+	broken[1] ^= 1
+	os.WriteFile(filepath.Join(repman.Conf.WorkingDir, "plugins", "plugin-a"), append(broken, 'x'), 0755)
+	repman.syncPluginsFromPull(pullDir)
+	if _, ok := repman.pullPluginKept["plugin-a"]; ok {
+		t.Fatal("plugin-a's installed copy is invalid: it is missing, not kept")
+	}
+	os.WriteFile(filepath.Join(repman.Conf.WorkingDir, "plugins", "plugin-a"), good, 0755)
+	repman.syncPluginsFromPull(pullDir)
 	// the pull no longer holds it: the state goes
 	os.Remove(filepath.Join(pullDir, "plugins", "plugin-a"))
+	os.Remove(filepath.Join(pullDir, "plugins", "plugin-b"))
 	repman.syncPluginsFromPull(pullDir)
 	repman.StateMachine.Init()
 	repman.ProducePluginKeyStates()
