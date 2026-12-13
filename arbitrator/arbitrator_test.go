@@ -276,7 +276,7 @@ func TestHandlerArbitratorLogsNoSecret(t *testing.T) {
 	if strings.Contains(out.String(), secret) {
 		t.Fatalf("the arbitrator log carries the secret:\n%s", out.String())
 	}
-	if !strings.Contains(out.String(), `cluster=\"c1\" uid=1`) {
+	if !strings.Contains(out.String(), "cluster=c1 uid=1") {
 		t.Fatalf("the election request is no longer logged:\n%s", out.String())
 	}
 }
