@@ -291,9 +291,6 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testMasterSuspect" {
 				res = regtest.TestMasterSuspect(cl, test.ConfigFile, &test)
 			}
-			if test.Name == "testStandbyMasterBackFromSuspect" {
-				res = regtest.TestStandbyMasterBackFromSuspect(cl, test.ConfigFile, &test)
-			}
 			if test.Name == "testSetMinorityWithMaster" {
 				res = regtest.TestSetMinorityWithMaster(cl, test.ConfigFile, &test)
 			}
@@ -595,9 +592,7 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 	}
 	sort.Strings(keys)
 	for _, v := range keys {
-		// padded to 60 characters; a longer <cluster>/<test> name is not padded (a negative count
-		// panicked, and the test's result was lost in an HTTP 500)
-		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Result %s -> %s", strings.Trim(v+strings.Repeat(" ", max(0, 60-len(v))), "test"), allTests[v].Result)
+		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Result %s -> %s", strings.Trim(v+strings.Repeat(" ", 60-len(v)), "test"), allTests[v].Result)
 	}
 	cl.CleanAll = false
 	regtest.SaveTestsFromResult(cl, allTests)

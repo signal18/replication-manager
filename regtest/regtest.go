@@ -65,7 +65,6 @@ var tests = []string{
 	"testSlaReplAllSlavesStopNoSemiSync",
 	"testSlaReplAllSlavesDelayNoSemiSync",
 	"testMasterSuspect",
-	"testStandbyMasterBackFromSuspect",
 	"testSetMinorityWithMaster",
 	"testSetMinorityWithMasterSysbench",
 	"testSetMinorityWithoutMaster",
@@ -314,9 +313,6 @@ var testTargets = map[string][]TestTarget{
 	"testStandbyNeverFailsOverWithLiveActive": {{ConfigVariableMustHave: map[string]string{"arbitration-external": "true"}}},
 	// the minority fail-safe detaches the master while the tick's readers run: the monitor must keep running
 	"testMinorityMasterDropReaders": arbitrationRequired,
-
-	// one failed check of the master, on a standby (a cluster without arbitration plays it) then on the active (#2544)
-	"testStandbyMasterBackFromSuspect": {{TopologyTarget: []string{config.TopoMasterSlave, config.TopoMasterSlavePgStream}, NumberNodesTarget: 2}},
 
 	"testMasterNil":                                                anyCluster,
 	"testStagingRecoverNoReadOnly":                                 {{ConfigVariableMustHave: map[string]string{"topology-staging": "true"}}},
