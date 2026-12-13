@@ -136,6 +136,20 @@ func TestSyncPluginsFromPullStaleFileKeptInstalled(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(repman.Conf.WorkingDir, "plugins", "plugin-a"), good, 0755)
 	repman.syncPluginsFromPull(pullDir)
+	if _, ok := repman.pullPluginKept["plugin-a"]; !ok {
+		t.Fatal("plugin-a valid again: kept")
+	}
+	// the public key changes, the installed binary does not: verified again, now missing
+	other, _, _ := ed25519.GenerateKey(nil)
+	otherPath := filepath.Join(t.TempDir(), "other.pub")
+	os.WriteFile(otherPath, other, 0644)
+	repman.Conf.PluginSigningPublicKey = otherPath
+	repman.syncPluginsFromPull(pullDir)
+	if _, ok := repman.pullPluginKept["plugin-a"]; ok {
+		t.Fatal("plugin-a's copy does not verify with the new key: it must not stay kept")
+	}
+	repman.Conf.PluginSigningPublicKey = filepath.Join(repman.Conf.ShareDir, "plugins", "plugin-signing.pub")
+	repman.syncPluginsFromPull(pullDir)
 	// the pull no longer holds it: the state goes
 	os.Remove(filepath.Join(pullDir, "plugins", "plugin-a"))
 	os.Remove(filepath.Join(pullDir, "plugins", "plugin-b"))

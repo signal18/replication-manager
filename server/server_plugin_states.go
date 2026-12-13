@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/signal18/replication-manager/cluster/logplugin"
@@ -87,18 +88,28 @@ func (repman *ReplicationManager) ProducePluginKeyStates() {
 // installedCopyCheck is the last signature check of an installed plugin copy, by path, size and
 // modification time: a copy is verified again only when it changed.
 type installedCopyCheck struct {
-	size    int64
-	modTime time.Time
-	valid   bool
+	stamp string // the copy, its legacy .sig and the public key: size and mtime of each
+	valid bool
 }
 
-// installedPluginValid says whether a valid copy of the plugin is installed where the loaders run
-// it: the shared plugin dir (<WorkingDir>/plugins, every family), else the plugins built next to
-// this binary (a source build, replPluginDirs/archivePluginDirs). Called by syncPluginsFromPull
+// fileStamp is a file's size and modification time, "-" when it is absent.
+func fileStamp(path string) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "-"
+	}
+	return fmt.Sprintf("%d@%d", info.Size(), info.ModTime().UnixNano())
+}
+
+// installedPluginValid says whether a valid copy of the plugin is installed where its loader runs
+// it: the shared plugin dir (<WorkingDir>/plugins, every family); for the replication, archive and
+// snapshot families also the plugins built next to this binary (a source build,
+// replPluginDirs/archivePluginDirs), which the log plugin loader (plugin-*) never reads. A copy is
+// verified again when it, its legacy .sig or the public key changes. Called by syncPluginsFromPull
 // only (one pull at a time): the cache needs no lock, and is bounded by the plugin names (F4).
 func (repman *ReplicationManager) installedPluginValid(name, sharedDir, sigDir string) bool {
 	dirs := []string{sharedDir}
-	if exe, err := os.Executable(); err == nil {
+	if exe, err := os.Executable(); err == nil && !strings.HasPrefix(name, "plugin-") {
 		if real, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = real
 		}
@@ -114,10 +125,11 @@ func (repman *ReplicationManager) installedPluginValid(name, sharedDir, sigDir s
 			delete(repman.installedCopyChecks, path)
 			continue
 		}
+		key := repman.Conf.PluginSigningPublicKey
+		stamp := fileStamp(path) + " " + fileStamp(filepath.Join(sigDir, name+".sig")) + " " + key + " " + fileStamp(key)
 		c, ok := repman.installedCopyChecks[path]
-		if !ok || c.size != info.Size() || !c.modTime.Equal(info.ModTime()) {
-			c = installedCopyCheck{size: info.Size(), modTime: info.ModTime(),
-				valid: logplugin.VerifyPluginSignature(path, sigDir, repman.Conf.PluginSigningPublicKey) == nil}
+		if !ok || c.stamp != stamp {
+			c = installedCopyCheck{stamp: stamp, valid: logplugin.VerifyPluginSignature(path, sigDir, key) == nil}
 			repman.installedCopyChecks[path] = c
 		}
 		if c.valid {
