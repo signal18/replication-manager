@@ -242,6 +242,9 @@ DECISIONS had no active gate. The fix is at the decision level only, no primitiv
   role is then to follow the winner (Stéphane 2026-09-29: "the role of the passive is to shoot
   in the head the old master that moved on the winner, but only on split brain"). The
   active's branch is unchanged, it only logs the designation when it changes.
+- The master the standby keeps comes back from Suspect when it answers again after a short
+  failure of its check: the server check sets it back to Master and resets its failure count,
+  since `standbyDesignateMaster` re-arms nothing (#2544, `MASTER_BACK_FROM_SUSPECT.md`).
 - `prx_haproxy.go`: in calm a standby never repoints `service_write/leader`; in split brain,
   or when the leader row is a fenced old master now attached as a replica, it repoints it off
   that node as before.

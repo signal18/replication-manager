@@ -359,7 +359,8 @@ func meetTokenWith(client *http.Client, isLogSupport bool) (string, error) {
 // the caller turns it into a support state (GWARN028).
 type MeetAuthRequiredError struct {
 	User   string // the GitLab account, filled by createMeetUserClient
-	Reason string // MeetAuthConsent or MeetAuthSignIn
+	Reason string // MeetAuthConsent, MeetAuthSignIn or MeetAuthRefused
+	Detail string // MeetAuthRefused: GitLab's reason
 }
 
 const (
@@ -367,12 +368,18 @@ const (
 	MeetAuthConsent = "consent"
 	// MeetAuthSignIn: GitLab has no session for the person and shows its sign-in page.
 	MeetAuthSignIn = "signin"
+	// MeetAuthRefused: GitLab refused the Meet application's request (its OAuth error page): a GitLab
+	// setting of that application, which neither the person nor repman can answer.
+	MeetAuthRefused = "refused"
 )
 
 func (e *MeetAuthRequiredError) Error() string {
 	user := e.User
 	if user == "" {
 		user = "this account"
+	}
+	if e.Reason == MeetAuthRefused {
+		return fmt.Sprintf("GitLab refused Meet's sign-in for %s: %s (a setting of the Meet application in GitLab)", user, e.Detail)
 	}
 	if e.Reason == MeetAuthConsent {
 		return fmt.Sprintf("GitLab asks to authorize Meet for %s; an admin can mark the Meet application trusted in GitLab", user)
@@ -393,6 +400,10 @@ const meetLoginMaxHops = 3
 var meetRedirectLink = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["'][^"']*url=([^"'>]+)`),
 	regexp.MustCompile(`(?i)<a\s+href="([^"]+)"[^>]*>\s*(?:redirected|found|see other|moved permanently|temporary redirect)\s*</a>`),
+	// GitLab 18's "Redirecting" page of a trusted application (the authorization granted, the code
+	// in the link, followed by a script in a browser): "<a href=...>Click here to redirect to ...</a>".
+	// Unmatched, it was taken for the consent page (fresh-install test 2026-12-13).
+	regexp.MustCompile(`(?i)<a\s+href="([^"]+)"[^>]*>\s*Click here to redirect to\b`),
 }
 
 // meetTokenAt walks meet's GitLab login from meetBase: the HTTP client follows the redirects
@@ -422,6 +433,10 @@ func meetTokenAt(client *http.Client, meetBase string, isLogSupport bool) (strin
 			return tok, nil
 		}
 		link := meetRedirectTarget(body)
+		if msg := gitlabOAuthError(final, body); msg != "" {
+			// held like a consent (GWARN028, retried after the hold), never retried at each API login
+			return "", &MeetAuthRequiredError{Reason: MeetAuthRefused, Detail: msg}
+		}
 		if reason := meetLoginPage(final, body, link != ""); reason != "" {
 			return "", &MeetAuthRequiredError{Reason: reason}
 		}
@@ -484,6 +499,28 @@ func meetLoginPage(final *url.URL, body string, redirect bool) string {
 		return MeetAuthConsent
 	case strings.HasSuffix(path, "/users/sign_in"):
 		return MeetAuthSignIn
+	}
+	return ""
+}
+
+// gitlabOAuthErrorText finds the message (GitLab's English text, deliberately: a localized or reworded
+// page falls back to "an OAuth error page" below, or to meetLoginPage as before) of GitLab's OAuth error page ("An error has occurred" then
+// the reason, e.g. "The requested scope is invalid, unknown, or malformed.").
+var gitlabOAuthErrorText = regexp.MustCompile(`(?s)An error has occurred\s*(?:<[^>]+>\s*)*([^<]{1,300})`)
+
+// gitlabOAuthError is the reason of GitLab's OAuth error page, "" for any other page. The error page
+// is served at /oauth/authorize like the consent page but has no form: it was reported as "GitLab asks
+// to authorize Meet" (fresh-install test 2026-12-13), while GitLab had refused the Meet application's
+// request (invalid scope), something no person and no trusted-application setting can answer.
+func gitlabOAuthError(final *url.URL, body string) string {
+	if !strings.HasSuffix(strings.TrimRight(final.Path, "/"), "/oauth/authorize") || strings.Contains(body, `action="/oauth/authorize"`) {
+		return ""
+	}
+	if m := gitlabOAuthErrorText.FindStringSubmatch(body); len(m) == 2 {
+		return strings.TrimSpace(html.UnescapeString(m[1]))
+	}
+	if strings.Contains(body, "An error has occurred") {
+		return "an OAuth error page"
 	}
 	return ""
 }

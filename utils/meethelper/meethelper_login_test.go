@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -138,5 +139,40 @@ func TestMeetAuthRequiredErrorMessage(t *testing.T) {
 	want := "GitLab asks to authorize Meet for ops@example.com; an admin can mark the Meet application trusted in GitLab"
 	if e.Error() != want {
 		t.Fatalf("got %q", e.Error())
+	}
+}
+
+// GitLab refuses the Meet application's request itself (its OAuth error page at /oauth/authorize, no
+// form): a refused error naming GitLab's reason, held like a consent, never taken for a consent.
+func TestMeetTokenAtOAuthErrorPage(t *testing.T) {
+	f := newFakeLogin(t)
+	f.authorize = func(w http.ResponseWriter, r *http.Request, meet string) {
+		// GitLab 18.11's page, as served for the Meet application on 2026-12-13
+		w.Write([]byte("<html><body><header><div><h1 class=\"gl-heading-1\" data-testid=\"page-heading\">\nAn error has occurred\n</h1>\n</div>\n</header>\n" +
+			"<main role=\"main\">\n<pre>The requested scope is invalid, unknown, or malformed.</pre>\n</main></body></html>"))
+	}
+	_, err := meetTokenAt(jarClient(), f.meet.URL, false)
+	var authErr *MeetAuthRequiredError
+	if !errors.As(err, &authErr) || authErr.Reason != MeetAuthRefused {
+		t.Fatalf("err %v; want a refused MeetAuthRequiredError (held like a consent)", err)
+	}
+	if !strings.Contains(err.Error(), "The requested scope is invalid, unknown, or malformed.") {
+		t.Fatalf("err %v; want GitLab's reason", err)
+	}
+}
+
+// GitLab 18 grants a trusted application on its "Redirecting" page (served at /oauth/authorize, the
+// code in a "Click here to redirect to" link, then a script): the link is followed to meet's cookie,
+// never taken for the consent page.
+func TestMeetTokenAtGitLabRedirectingPage(t *testing.T) {
+	f := newFakeLogin(t)
+	f.authorize = func(w http.ResponseWriter, r *http.Request, meet string) {
+		u := meet + "/signup/gitlab/complete?code=c9&amp;state=s"
+		w.Write([]byte("<html><body><header><h1 class=\"gl-heading-1\" data-testid=\"page-heading\">\nRedirecting\n</h1></header>\n<div>\n" +
+			"<a href=\"" + u + "\">Click here to redirect to " + u + "</a></div><script>const redirectUri = \"" + u + "\";</script></body></html>"))
+	}
+	tok, err := meetTokenAt(jarClient(), f.meet.URL, false)
+	if err != nil || tok != "tok-c9" {
+		t.Fatalf("token %q, err %v; want tok-c9", tok, err)
 	}
 }

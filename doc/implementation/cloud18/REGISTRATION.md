@@ -70,6 +70,12 @@ is private and the user is not a member. repman therefore attempts to create it:
   (*"domain already registered to another account; ask its owner to grant you access"*)
   rather than looping on a group it can never see.
 
+  The one-step registration (`githelper.GitLabEnsureDomainGroup`, 3.1.54 and 4.0) had lost this
+  case: the 400 came back as state `error` with GitLab's raw text ("domain X not created: ... has
+  already been taken"; fresh-install test 2026-12-13). The path taken at creation is now
+  `ErrNotDomainMember`, state `taken`, shown by the GUI as *URI not available*. The match is on
+  GitLab's message text, gated on HTTP 400, because GitLab gives no structured code for it.
+
 Forging an email domain is useless here: it can only ever let you create/own a *fresh*
 group named after your own claim, never inject you into an established one. (The BO
 does **not** grant group membership from email — that path was removed; membership is
@@ -122,3 +128,18 @@ as the project default (as it does for any first push into an empty project).
 
 - [Peer Marketplace & Cross-Repman Health](../peer/MARKETPLACE.md) — what registration
   unlocks (the `peer.json` community feed, for-sale listings, delegated access).
+
+## Support chat (Meet) of a registered instance
+
+An instance registered through Cloud18 opens its Meet chat by signing in to GitLab through the realm with
+its kept account (`Config.Cloud18GitLabWeb`), never GitLab's password form (its GitLab user, created by the
+back office, has a password nobody knows). Meet then sends GitLab's OAuth authorize request of its
+application (client 893ad9c7…, redirect `/signup/gitlab/complete`, no scope). On 2026-12-13 GitLab answered
+it with its OAuth error page, "The requested scope is invalid, unknown, or malformed": a setting of that
+GitLab application (its scopes), not of repman. repman reports GitLab's reason as is
+(`gitlabOAuthError`, a `MeetAuthRequiredError` of reason `refused`: held like a consent, GWARN028 names
+GitLab's reason, not retried at each API login); before, the error page was taken for the consent page
+("GitLab asks to authorize Meet"). What an admin checks in GitLab: the Meet application's **Scopes** must
+include the scope GitLab applies to a request that names none (Meet sends no `scope`), or Meet's GitLab
+settings must name a scope the application has; and its redirect URIs must include
+`https://meet.signal18.io/signup/gitlab/complete`.
