@@ -138,11 +138,6 @@ func (server *ServerMonitor) RejoinMaster() (err error) {
 		return nil
 	}
 
-	// Transactions the returning server holds prepared (XA): they keep their locks across its
-	// restart and a replication applying the same rows waits on them. Checked before anything
-	// re-slaves it; a state while they remain (CheckPreparedXA, #2554).
-	server.checkPreparedXA()
-
 	// CRASH SOURCE — the ONLY election-specific step. Local crash first; if none
 	// involves this server and arbitration is on, fetch the peer's verdict on
 	// demand (a single-repman cluster has no peer and just keeps its local crash).
@@ -404,44 +399,35 @@ func (server *ServerMonitor) ReseedMasterSST() error {
 			"Automatic restore refused on %s: not a fresh node, %s", server.URL, fn.Reason)
 		return errRestoreRefused
 	}
-	return server.reseedWithRejoinMethod()
-}
-
-// reseedWithRejoinMethod reseeds the server with the rejoin's armed method: the direct dump from
-// the master (autorejoin-mysqldump), else backup-load-script, the last logical backup
-// (autorejoin-logical-backup) or the last physical one (autorejoin-physical-backup). Its callers
-// decide whether the node may be overwritten: ReseedMasterSST proves it fresh, the reseed of a
-// diverged replica proves it diverged (CheckDivergedReplicas, #2556).
-func (server *ServerMonitor) reseedWithRejoinMethod() error {
 	cluster := server.ClusterGroup
 	server.DelWaitBackupCookie()
 	// a new ColumnStore replica gets its schema from the master, never a dump (#2021)
 	if server.isColumnstoreReplica() {
 		return server.RebootstrapColumnstoreReplica()
 	}
-	// the method rejoinReseedMethod names: one choice for the rejoin and the divergence check
-	switch cluster.rejoinReseedMethod() {
-	case rejoinReseedMysqldump:
+	if cluster.Conf.AutorejoinMysqldump {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoin dump restore %s", server.URL)
 		err := server.RejoinDirectDump()
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "mysqldump restore failed %s", err)
 			return errors.New("Dump from master failed")
 		}
-	case rejoinReseedScript:
-		if err := server.JobReseedBackupScript(); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Reseed backup script for rejoin on %s failed: %s", server.URL, err)
+	} else {
+		if cluster.Conf.BackupLoadScript != "" {
+			if err := server.JobReseedBackupScript(); err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Reseed backup script for rejoin on %s failed: %s", server.URL, err)
+			}
+		} else if cluster.Conf.AutorejoinLogicalBackup {
+			err := server.JobReseedLogicalBackup(context.Background(), "default")
+			if err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Reseed logical for rejoin on %s failed: %s", server.URL, err)
+			}
+		} else if cluster.Conf.AutorejoinPhysicalBackup {
+			server.JobReseedPhysicalBackup("default")
+		} else {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "No SST reseed method found")
+			return errors.New("No SST reseed method found")
 		}
-	case rejoinReseedLogical:
-		err := server.JobReseedLogicalBackup(context.Background(), "default")
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Reseed logical for rejoin on %s failed: %s", server.URL, err)
-		}
-	case rejoinReseedPhysical:
-		server.JobReseedPhysicalBackup("default")
-	default:
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "No SST reseed method found")
-		return errors.New("No SST reseed method found")
 	}
 
 	return nil
@@ -515,14 +501,6 @@ func (cluster *Cluster) rejoinSource() (*ServerMonitor, error) {
 
 func (server *ServerMonitor) rejoinMasterFlashBack(crash *Crash) error {
 	cluster := server.ClusterGroup
-	// The rewind ends on the position the new master received from this server at the
-	// failover: without one (an operator-chosen flashback on a crash that did not record it),
-	// gtid_slave_pos would be emptied or left behind the server's own transactions, which the
-	// new master then sends again (#2554). Refused before anything is changed.
-	if crash.FailoverIOGtid == nil || len(*crash.FailoverIOGtid) == 0 {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Flashback of %s refused: the crash recorded no GTID received from it by the new master, no position to rewind to", server.URL)
-		return errors.New("flashback refused: no failover GTID recorded for the crash")
-	}
 	// Resolved before the flashback: a rewound server with nowhere to replicate from
 	// is worse than one left as it was.
 	realmaster, err := cluster.rejoinSource()
@@ -627,12 +605,10 @@ func (server *ServerMonitor) RejoinDirectDump() error {
 		}
 		return errors.New("No master defined exiting rejoin direct dump ")
 	}
-	// done change master just to set the host and port before dump; on the position that does
-	// not replay the server's own transactions, in case the dump stops before it sets its own
-	// (an old master's replica position is behind what it wrote: #2554)
+	// done change master just to set the host and port before dump
 	if server.MxsHaveGtid || !server.IsMaxscale {
-		logs, err3 = server.SetReplicationGTIDRejoinPosFromServer(realmaster)
-		cluster.LogSQL(logs, err3, server.URL, "Rejoin", config.LvlInfo, "Failed SetReplicationGTIDRejoinPosFromServer on %s: %s", server.URL, err3)
+		logs, err3 = server.SetReplicationGTIDSlavePosFromServer(realmaster)
+		cluster.LogSQL(logs, err3, server.URL, "Rejoin", config.LvlInfo, "Failed SetReplicationGTIDSlavePosFromServer on %s: %s", server.URL, err3)
 
 	} else {
 		opt := cluster.GetChangeMasterBaseOptForMxs(server, realmaster)
@@ -764,11 +740,8 @@ func (server *ServerMonitor) rejoinWithMethod(crash *Crash) {
 		// Discard the divergent tail (operator accepts the data loss): RESET MASTER wipes
 		// this server's own binlog/GTID history, then re-slave with the SAME full-config
 		// CHANGE MASTER the auto path / flashback use (SetReplicationGTIDSlavePosFromServer
-		// carries SSL, delay, channel) — RESET MASTER alone does not re-attach. A server that
-		// wrote as a master past its replica position resumes from what the new master received
-		// from it (resetMasterKeepingReplicaPosition), never from that old replica position:
-		// SLAVE_POS there made the new master send its own transactions again (#2554).
-		logs, e := server.resetMasterKeepingReplicaPosition(crash)
+		// carries SSL, delay, channel) — RESET MASTER alone does not re-attach.
+		logs, e := server.ResetMaster()
 		cluster.LogSQL(logs, e, server.URL, "Rejoin", config.LvlErr, "ignore-delta-force: RESET MASTER on %s failed: %s", server.URL, e)
 		if e == nil {
 			logs, e = server.SetReplicationGTIDSlavePosFromServer(cluster.master)
@@ -784,17 +757,9 @@ func (server *ServerMonitor) rejoinWithMethod(crash *Crash) {
 		// start-slave (node.StartSlave). StartSlave RESUMES the replication already
 		// configured on this server, so multi-source / named channels / MASTER_DELAY are
 		// preserved. Do NOT re-CHANGE MASTER via attachAsReadOnlySlave below — that would
-		// flatten a complex topology to one default channel. End here like the menu. A server
-		// that wrote as a master past its replica position gets the position it resumes from
-		// set after the reset (resetMasterKeepingReplicaPosition): START SLAVE on the old one
-		// replayed its own transactions (#2554). A position it cannot read stops here.
-		logs, rmErr := server.resetMasterKeepingReplicaPosition(crash)
+		// flatten a complex topology to one default channel. End here like the menu.
+		logs, rmErr := server.ResetMaster()
 		cluster.LogSQL(logs, rmErr, server.URL, "Rejoin", config.LvlErr, "reset-master-reslave: RESET MASTER on %s failed: %s", server.URL, rmErr)
-		if rmErr != nil {
-			cluster.finishRejoin(server.URL, RejoinResultFailed)
-			cluster.backendStateChangeProxies()
-			return
-		}
 		logs, ssErr := server.StartSlave()
 		cluster.LogSQL(logs, ssErr, server.URL, "Rejoin", config.LvlErr, "reset-master-reslave: START SLAVE on %s failed: %s", server.URL, ssErr)
 		err = rmErr
@@ -985,9 +950,7 @@ func (server *ServerMonitor) rejoinSlave(ss dbhelper.SlaveStatus) error {
 				logs, err := server.StopSlave()
 				cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to stop slave server %s, stopping slave as a precaution %s", server.URL, err)
 				if err == nil {
-					// a "replica" that wrote as a master past its replica position (an old master
-					// whose link was kept) resumes on its current position (#2554)
-					logs, err := server.SetReplicationGTIDRejoinPosFromServer(realmaster)
+					logs, err := server.SetReplicationGTIDSlavePosFromServer(realmaster)
 					cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to autojoin indirect slave server %s, stopping slave as a precaution %s", server.URL, err)
 					if err == nil {
 						logs, err := server.StartSlave()
@@ -1126,16 +1089,8 @@ func (server *ServerMonitor) saveBinlog(crash *Crash) error {
 		crash.ArchiveDir = backupdir
 	}
 	staging := cluster.Conf.WorkingDir + "/" + cluster.Name + "-server" + strconv.FormatUint(uint64(server.ServerID), 10) + "-" + crash.FailoverMasterLogFile
-	if crash.DeltaCaptureError != "" {
-		// the capture failed (lostEventsNotCaptured, WARN0182): a file left at the staging name is
-		// part of a capture at most, never archived nor decoded beside a crash that says "not
-		// captured"
-		os.Remove(staging)
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rejoin old Master %s: lost events not captured, nothing to archive: %s", crash.URL, crash.DeltaCaptureError)
-		return errors.New("lost events not captured: " + crash.DeltaCaptureError)
-	}
 	if _, err := os.Stat(staging); err != nil {
-		// Nothing was captured (backupBinlog produced no file):
+		// Nothing was captured (backupBinlog failed or produced no file):
 		// do not create an empty archive directory that looks like a backup.
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Rejoin old Master %s: no captured binlog to archive (%s): %s", crash.URL, staging, err)
 		return err
@@ -1258,10 +1213,15 @@ func (server *ServerMonitor) waitBinlogSettle() {
 
 func (server *ServerMonitor) backupBinlog(crash *Crash) error {
 	cluster := server.ClusterGroup
+	if _, err := os.Stat(cluster.GetMysqlBinlogPath()); os.IsNotExist(err) {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "mysqlbinlog does not exist %s check binary path", cluster.GetMysqlBinlogPath())
+		return err
+	}
 	if _, err := os.Stat(cluster.Conf.WorkingDir); os.IsNotExist(err) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "WorkingDir does not exist %s check param working-directory", cluster.Conf.WorkingDir)
-		return server.lostEventsNotCaptured(crash, fmt.Errorf("working directory %s does not exist", cluster.Conf.WorkingDir))
+		return err
 	}
+	var cmdrun *exec.Cmd
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Backup ahead binlog events of previously failed server %s", server.URL)
 	// Clean stale STAGING captures in the working-dir root only. A bootstrap /
 	// RESET MASTER restarts the binlog sequence, so an old-generation staging
@@ -1278,68 +1238,7 @@ func (server *ServerMonitor) backupBinlog(crash *Crash) error {
 			}
 		}
 	}
-	staging := cluster.Conf.WorkingDir + "/" + cluster.Name + "-server" + strconv.FormatUint(uint64(server.ServerID), 10) + "-" + crash.FailoverMasterLogFile
 
-	// The client first, as before; when it fails (a client older than the server refuses it,
-	// #2555), the binary log is read again with the replication protocol, a bounded number of
-	// times. A capture that fails every way is recorded in the crash and keeps WARN0182 open.
-	err := server.captureLostEventsWithClient(crash)
-	if err != nil {
-		// the client writes the staging file itself: what it left is no capture (the protocol
-		// read writes beside it and renames it into place only once whole)
-		os.Remove(staging)
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Lost events capture of %s with %s failed: %s -- reading its binary log with the replication protocol instead", server.URL, cluster.GetMysqlBinlogPath(), err)
-		clientErr := err
-		for attempt := 1; attempt <= lostEventsCaptureReadAttempts; attempt++ {
-			perr := server.captureLostEventsWithProtocol(crash, staging)
-			if perr == nil {
-				err = nil
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Lost events of %s captured with the replication protocol (read %d)", server.URL, attempt)
-				break
-			}
-			err = fmt.Errorf("%s: %v; replication protocol read %d: %v", cluster.GetMysqlBinlogPath(), clientErr, attempt, perr)
-			if attempt < lostEventsCaptureReadAttempts {
-				time.Sleep(lostEventsCaptureRetryDelay)
-			}
-		}
-	}
-	if err != nil {
-		return server.lostEventsNotCaptured(crash, err)
-	}
-	// Validate the artifact by content, not exit code: a capture holding no
-	// events past the headers (format description + Start_encryption) is
-	// ~300 bytes — it means the old master had nothing after the failover
-	// anchor (a legitimate empty delta), whereas a missing file is a failure.
-	const binlogHeadersMaxSize = 512
-	if st, errStat := os.Stat(staging); errStat != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Lost events capture produced no file %s: %s", staging, errStat)
-		return server.lostEventsNotCaptured(crash, fmt.Errorf("the capture produced no file: %w", errStat))
-	} else if st.Size() <= binlogHeadersMaxSize {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Lost events capture of %s is empty — no events after failover position %s:%s (nothing to flash back)", server.URL, crash.FailoverMasterLogFile, crash.FailoverMasterLogPos)
-	}
-	crash.lostEventsCaptured()
-	// The verdict on the capture decides the recovery path (WARN0184/0185,
-	// flashback gate, viewer) — analyze while the staging file is at hand.
-	server.analyzeLostEvents(crash, staging)
-	// The delta verdict is computed HERE, at rejoin — after failover already
-	// wrote failover.<ts>.json without it. Save the crash back to that same
-	// durable record (the latest failover file) so the verdict survives the
-	// purge of the volatile cluster.Crashes copy.
-	if p := GetLastFailoverFile(cluster.WorkingDir); p != "" {
-		crash.Save(p)
-	}
-	return nil
-}
-
-// captureLostEventsWithClient runs mariadb-binlog (mysqlbinlog) --read-from-remote-server --raw on
-// the old master from the failover position into the staging file. Its stderr is logged in the
-// general module and its last lines are in the error: a refusal names its cause there (#2555).
-func (server *ServerMonitor) captureLostEventsWithClient(crash *Crash) error {
-	cluster := server.ClusterGroup
-	if _, err := os.Stat(cluster.GetMysqlBinlogPath()); os.IsNotExist(err) {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "mysqlbinlog does not exist %s check binary path", cluster.GetMysqlBinlogPath())
-		return fmt.Errorf("no client %s", cluster.GetMysqlBinlogPath())
-	}
 	// Replica server-id leased from the pool for the fetch (#1886): the hard-coded 10000
 	// collided with the binlog backup copy and the metadata syncer.
 	fetchID, release, err := cluster.binlogServerIDPool().Acquire("rejoin-fetch")
@@ -1356,37 +1255,62 @@ func (server *ServerMonitor) captureLostEventsWithClient(crash *Crash) error {
 	params = append(params, "--read-from-remote-server", "--raw", "--user="+cluster.GetRplUser(), "--password="+cluster.GetRplPass(), "--host="+misc.Unbracket(server.Host), "--port="+server.Port, "--result-file="+cluster.Conf.WorkingDir+"/"+cluster.Name+"-server"+strconv.FormatUint(uint64(server.ServerID), 10)+"-", "--start-position="+crash.FailoverMasterLogPos)
 	params = append(params, server.GetSSLClientParam("client-binlog")...)
 	params = append(params, crash.FailoverMasterLogFile)
-	cmdrun := exec.Command(cluster.GetMysqlBinlogPath(), misc.RemoveEmptyString(params)...)
+	cmdrun = exec.Command(cluster.GetMysqlBinlogPath(), misc.RemoveEmptyString(params)...)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Backup %s %s", cluster.GetMysqlBinlogPath(), strings.ReplaceAll(strings.Join(cmdrun.Args, " "), cluster.GetRplPass(), "XXXX"))
 
 	cmdErrPipe, _ := cmdrun.StderrPipe()
 	cmdOutPipe, _ := cmdrun.StdoutPipe()
 
 	if err := cmdrun.Start(); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Failed mysqlbinlog command: %s at %s", err, strings.ReplaceAll(cmdrun.String(), cluster.GetRplPass(), "XXXX"))
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Failed mysqlbinlog command: %s at %s", err, strings.ReplaceAll(cmdrun.String(), cluster.GetDbPass(), "XXXX"))
 		return err
 	}
 
 	var wg sync.WaitGroup
 	wg.Add(2)
-	var stderrTail []string
+
 	go func() {
 		defer wg.Done()
-		stderrTail = server.copyLogsTail(cmdErrPipe, config.ConstLogModGeneral, fixedLogLevel(config.LvlErr), 5)
+		server.copyLogs(cmdErrPipe, config.ConstLogModTask, config.LvlErr)
 	}()
+
 	go func() {
 		defer wg.Done()
 		server.copyLogs(cmdOutPipe, config.ConstLogModTask, config.LvlDbg)
 	}()
+
 	wg.Wait()
 
 	if err := cmdrun.Wait(); err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Failed to backup binlogs of %s,%s", server.URL, err.Error())
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "%s %s", cluster.GetMysqlBinlogPath(), strings.ReplaceAll(strings.Join(cmdrun.Args, " "), cluster.GetRplPass(), "XXXX"))
-		if len(stderrTail) > 0 {
-			return fmt.Errorf("%w: %s", err, strings.ReplaceAll(strings.Join(stderrTail, " | "), cluster.GetRplPass(), "XXXX"))
-		}
+		cluster.SetState("WARN0182", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0182"], server.URL, err.Error()), ErrFrom: "REJOIN", ServerUrl: server.URL})
+		cluster.canFlashBack = false
 		return err
+	}
+	// Validate the artifact by content, not exit code: a capture holding no
+	// events past the headers (format description + Start_encryption) is
+	// ~300 bytes — it means the old master had nothing after the failover
+	// anchor (a legitimate empty delta), whereas a missing file is a failure.
+	staging := cluster.Conf.WorkingDir + "/" + cluster.Name + "-server" + strconv.FormatUint(uint64(server.ServerID), 10) + "-" + crash.FailoverMasterLogFile
+	const binlogHeadersMaxSize = 512
+	if st, errStat := os.Stat(staging); errStat != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Lost events capture produced no file %s: %s", staging, errStat)
+		cluster.SetState("WARN0182", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0182"], server.URL, errStat.Error()), ErrFrom: "REJOIN", ServerUrl: server.URL})
+		cluster.canFlashBack = false
+		return errStat
+	} else if st.Size() <= binlogHeadersMaxSize {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Lost events capture of %s is empty — no events after failover position %s:%s (nothing to flash back)", server.URL, crash.FailoverMasterLogFile, crash.FailoverMasterLogPos)
+	}
+	// The verdict on the capture decides the recovery path (WARN0184/0185,
+	// flashback gate, viewer) — analyze while the staging file is at hand.
+	server.analyzeLostEvents(crash, staging)
+	// The delta verdict is computed HERE, at rejoin — after failover already
+	// wrote failover.<ts>.json without it. Save the crash back to that same
+	// durable record (the latest failover file) so the verdict survives the
+	// purge of the volatile cluster.Crashes copy.
+	if p := GetLastFailoverFile(cluster.WorkingDir); p != "" {
+		crash.Save(p)
 	}
 	return nil
 }

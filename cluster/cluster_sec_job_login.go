@@ -37,8 +37,7 @@ import (
 //
 // Legacy format: {"data": <base64>}, the IV derived from the password, no timestamp, no nonce:
 // the same body at every run, replayable. It is accepted for one thing only, fetching the new
-// jobs script (the jobs check and jobs upgrade endpoints, and needs jobs-upgrade, which does not
-// defer that script's upgrade: LegacyJobsUpgradeBody), and only until the new script answers
+// jobs script (the jobs check and jobs upgrade endpoints), and only until the new script answers
 // (a one-time body from that server since start): everything else, secret-login included,
 // refuses it. Not when the script is sent: a send that lands on another listener would leave
 // the server refused everywhere with an old script and no way to upgrade. Each use opens WARN0276 on that server.
@@ -69,12 +68,6 @@ const jobNonceClusterMax = 8192
 
 // legacyJobLoginShown is how long WARN0276 stays open after the last legacy body of a server.
 const legacyJobLoginShown = 10 * time.Minute
-
-// legacyUpgradeTaken is how long after the current script was sent to an older one (legacy job
-// body) that older script may still post: the lines of its last run. A legacy body later than
-// that means the send did not take (it reached another listener): the server is no longer
-// waiting for its CLI (ERR00155), the next jobs upgrade sends the script again.
-const legacyUpgradeTaken = 5 * time.Minute
 
 // jobNonce is a nonce seen, its cluster and when it can be forgotten.
 type jobNonce struct {
@@ -302,9 +295,6 @@ func (server *ServerMonitor) OpenJobBody(raw []byte, now time.Time, legacyAllowe
 	if mode == JobKeyLegacy {
 		// noted once it decrypts: an older script (or its body replayed), never a stranger
 		atomic.StoreInt64(&server.legacyJobLoginAt, now.Unix())
-		if at := server.jobsLegacyUpgradeAt.Load(); at != 0 && now.Sub(time.Unix(at, 0)) > legacyUpgradeTaken {
-			server.jobsLegacyUpgradeAt.CompareAndSwap(at, 0)
-		}
 		// a PostgreSQL sidecar has no script to fetch: its client comes from its init
 		// container, at its start; refused, its backups would stop until then (F12), so it is
 		// accepted, under WARN0278, until its first one-time body
@@ -348,57 +338,6 @@ func (server *ServerMonitor) OpenJobBody(raw []byte, now time.Time, legacyAllowe
 	server.jobStream.Store(jobStreamAuth{Key: mode, Name: fresh.Server})
 	atomic.StoreInt64(&server.jobBodyAt, now.Unix())
 	return data, mode, 200, nil
-}
-
-// LegacyJobsUpgradeBody: raw, posted to needs jobs-upgrade, is a legacy job body of this server's
-// own jobs script (this server's password opens it, its secret is the database password, as the
-// jobs upgrade endpoints check it: openJobRequest, legacyAllowed, noted for WARN0276, refused once
-// this server's jobs posted a one-time body). That script is older than the one-time format:
-// every other call of it is refused, its jobs (backups, log collection, job states) stop until it
-// runs the current script. A one-time body is not opened here (its nonce stays unused), and like
-// a body that does not open it is not one: false.
-func (server *ServerMonitor) LegacyJobsUpgradeBody(raw []byte, now time.Time) bool {
-	var b jobBody
-	if json.Unmarshal(raw, &b) != nil || b.Data == "" || b.IV != "" {
-		return false
-	}
-	_, mode, _, err := server.openJobRequest(raw, now, true)
-	return err == nil && mode == JobKeyLegacy
-}
-
-// postsLegacyJobBodies: this server's jobs script posts legacy job bodies, one decrypted since
-// start and no one-time body since (jobStream).
-func (server *ServerMonitor) postsLegacyJobBodies() bool {
-	auth, _ := server.jobStream.Load().(jobStreamAuth)
-	return auth.Key == "" && atomic.LoadInt64(&server.legacyJobLoginAt) != 0
-}
-
-// JobLogRefused records a log body of this server's jobs that write-log refused, and why:
-// WARN0158 (CheckJobLogRefused).
-func (server *ServerMonitor) JobLogRefused(reason string) {
-	server.jobLogRefused.Store(jobStreamRefusal{At: time.Now(), Reason: reason})
-}
-
-// CheckJobLogRefused runs every tick: WARN0158, a security state (T3: a job body refused, its
-// secret or its key not matching, an older script's legacy body, a replay), per server whose jobs
-// had a log body refused within legacyJobLoginShown, with the last reason. Opened at each tick
-// from the last refusal, not by the refusal itself: it stays open while the refusals go on and
-// closes by itself once they stop (T5). Opened by each refused POST in the HA state machine, it
-// was resolved at the next 30-tick check and opened again by the next POST.
-func (cluster *Cluster) CheckJobLogRefused() {
-	if cluster.SecurityStateMachine == nil {
-		return
-	}
-	now := time.Now()
-	for _, s := range cluster.Servers {
-		if s == nil {
-			continue
-		}
-		if r, ok := s.jobLogRefused.Load().(jobStreamRefusal); ok && now.Sub(r.At) <= legacyJobLoginShown {
-			cluster.SecurityStateMachine.AddState("WARN0158", state.State{ErrType: "WARNING", ErrKey: "WARN0158", ErrFrom: "SECURITY", ServerUrl: s.URL,
-				ErrDesc: fmt.Sprintf(clusterError["WARN0158"], s.URL, r.Reason)})
-		}
-	}
 }
 
 // jobsSilentAfter is how long a server's jobs may stay without a job body before WARN0324: the

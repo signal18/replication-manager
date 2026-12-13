@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
-	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -142,33 +141,4 @@ func (server *ServerMonitor) reseedLinkPointsToPrimary() (bool, string) {
 		return false, fmt.Sprintf("the link points to %s:%s, not to the primary %s", host, port, cluster.master.URL)
 	}
 	return true, ""
-}
-
-// stopLinksForPhysicalRestore prepares the links of a replica for the hot physical restore of
-// backupfile (law T27, #2557). Every channel is stopped, the restore replaces the data all of them
-// apply to, and recorded as the reseed's (WARN0252, until each runs again). The managed channel is
-// positioned on the primary only when it points to it, or when the replica has none yet (a new
-// replica: its link is created there); a link pointing to another source is left as it is,
-// stopped, WARN0252 saying why: moving it is the rejoin's job. No link is removed. Before, the
-// managed channel was pointed at the primary whatever its source, and no state said so.
-func (server *ServerMonitor) stopLinksForPhysicalRestore(backupfile string) (string, error) {
-	cluster := server.ClusterGroup
-	reason := "restore of " + backupfile
-	onSource, why := server.reseedLinkPointsToPrimary()
-	if !onSource {
-		reason += "; " + why + ": the reseed does not move a link, rejoin the server"
-	}
-	channels := server.replicationChannels()
-	if !slices.Contains(channels, cluster.Conf.MasterConn) {
-		channels = append(channels, cluster.Conf.MasterConn) // created below: stopped by the reseed until the restore
-	}
-	server.markReseedStoppedLinks(channels, reason)
-	if logs, err := server.StopAllSlaves(); err != nil {
-		cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed stop slave on server: %s %s", server.URL, err)
-	}
-	if !onSource {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Reseed of %s: %s; the link is left stopped, a rejoin moves it", server.URL, why)
-		return "", nil
-	}
-	return cluster.pointSlaveToMasterAutoDetect(server)
 }
