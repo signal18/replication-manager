@@ -81,7 +81,7 @@ func (repman *ReplicationManager) licenceFilePath() string {
 func (repman *ReplicationManager) readInstanceLicence() {
 	// the datadir directory of a licence package's detached .sig, read by every plugin check from
 	// the start on (not only after a license-pull): a package upgrade leaves it in place
-	pluginsig.SetLicenceSigDirs(repman.licenceSigDir())
+	pluginsig.SetLicenceSigDirs(repman.licenceSigDirs()...)
 	repman.readLicenceFile()
 	repman.readLicencePlugin()
 	repman.readCommercialPlugins()
