@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -34,29 +35,44 @@ const peerElectionAskInterval = 30 * time.Second
 // decides from the answer of the last asks, never from an older one.
 const peerElectionMaxAge = 2 * peerElectionAskInterval
 
-// peerElection is the last election the arbitration peer answered (fetchPeerLastCrash): the crash of its
+// peerElection is the last election the arbitration peer answered (readPeerElection): the crash of its
 // last failover or switchover (the master it replaced, URL, the master it elected, ElectedMasterURL, when,
-// UnixTimestamp) and when this monitor read it.
+// UnixTimestamp), the master the peer monitors now ("" when it knows none) and when this monitor read them.
 type peerElection struct {
-	crash   *Crash
-	fetched time.Time
+	crash      *Crash
+	peerMaster string
+	fetched    time.Time
 }
 
 // askPeerElection asks the arbitration peer for its last election while this monitor is active and knows
-// no master, out of a split brain and not the minority, at most every peerElectionAskInterval, and keeps
-// the answer for the next discovery: nothing else changes here. A peer that does not answer leaves the
-// previous answer, which ages out (peerElectionMaxAge). Called by ArbitratorHandler in calm, out of the
-// cluster lock: the peer's API is called there, never under it.
+// no master, out of a split brain and not the minority, at most every peerElectionAskInterval, one ask at a
+// time and in the background (readPeerElection): the monitoring tick never waits for the peer's API.
+// Called by ArbitratorHandler in calm.
 func (cluster *Cluster) askPeerElection() {
-	if !cluster.IsActive() || cluster.GetMaster() != nil || cluster.IsSplitBrain || cluster.IsFailedArbitrator ||
+	if !cluster.Conf.Arbitration || !cluster.IsActive() || cluster.GetMaster() != nil || cluster.IsSplitBrain || cluster.IsFailedArbitrator ||
 		cluster.Conf.ArbitrationPeerHosts == "" || !cluster.armsMasterFromReplicas() {
 		return
 	}
-	if time.Since(cluster.peerElectionAskedAt) < peerElectionAskInterval {
+	if time.Since(cluster.peerElectionAskedAt) < peerElectionAskInterval || !cluster.peerElectionAsking.CompareAndSwap(false, true) {
 		return
 	}
 	cluster.peerElectionAskedAt = time.Now()
-	last, err := cluster.fetchPeerLastCrash()
+	cluster.trackTickGoroutine(func() {
+		defer cluster.peerElectionAsking.Store(false)
+		cluster.readPeerElection()
+	})
+}
+
+// readPeerElection reads the arbitration peer's last election (peerLastCrash, with its stale guards) and the
+// master the peer monitors now, and keeps them for the next discovery: nothing else changes here. A peer
+// that does not answer leaves the previous answer, which ages out (peerElectionMaxAge).
+func (cluster *Cluster) readPeerElection() {
+	s, err := cluster.peerLogin()
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModArbitration, config.LvlDbg, "No master known: the arbitration peer's last election could not be read: %s", err)
+		return
+	}
+	last, err := cluster.peerLastCrash(s)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModArbitration, config.LvlDbg, "No master known: the arbitration peer's last election could not be read: %s", err)
 		return
@@ -66,7 +82,31 @@ func (cluster *Cluster) askPeerElection() {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModArbitration, config.LvlDbg, "No master known: the arbitration peer has no election to give")
 		return
 	}
-	cluster.peerElection.Store(&peerElection{crash: last, fetched: time.Now()})
+	current, err := cluster.peerCurrentMaster(s)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModArbitration, config.LvlDbg, "No master known: the master the arbitration peer monitors could not be read: %s", err)
+		return
+	}
+	cluster.peerElection.Store(&peerElection{crash: last, peerMaster: current, fetched: time.Now()})
+}
+
+// peerCurrentMaster is the master the arbitration peer monitors now (its topology/master), "" when it
+// knows none.
+func (cluster *Cluster) peerCurrentMaster(s *peerSession) (string, error) {
+	body, err := s.get("/api/clusters/" + cluster.Name + "/topology/master")
+	if err != nil {
+		return "", err
+	}
+	var m *struct {
+		URL string `json:"url"`
+	}
+	if err := json.Unmarshal(body, &m); err != nil {
+		return "", fmt.Errorf("peer topology/master parse: %w", err)
+	}
+	if m == nil {
+		return "", nil
+	}
+	return m.URL, nil
 }
 
 // setMasterFromPeerElection sets the master the arbitration peer elected (masterFromPeerElection), and
@@ -93,7 +133,8 @@ func (cluster *Cluster) setMasterFromPeerElection() bool {
 //     brain and not the minority, on a target whose replicas prove the master (armsMasterFromReplicas),
 //     every server's check of the pass done;
 //   - no replica answers: the replicas prove the master, the peer's word never overrules them;
-//   - the peer's answer is recent (peerElectionMaxAge) and no older than any master change this
+//   - the peer's answer is recent (peerElectionMaxAge), the peer still monitors the master it elected
+//     (its election is not history there), and the election is no older than any master change this
 //     replication-manager recorded itself (its failover history): a later failover or switchover of its
 //     own outdates the peer's election;
 //   - the elected server is a server of the cluster, not ignored, answered its last check and replicates
@@ -127,6 +168,13 @@ func (cluster *Cluster) masterFromPeerElection() (*ServerMonitor, *peerElection)
 // checkPeerElection is the elected server when what the servers show agrees with the peer's election,
 // else why not (masterFromPeerElection).
 func (cluster *Cluster) checkPeerElection(pe *peerElection) (*ServerMonitor, string) {
+	if pe.peerMaster != pe.crash.ElectedMasterURL {
+		now := pe.peerMaster
+		if now == "" {
+			now = "none"
+		}
+		return nil, "the peer monitors another master now (" + now + ")"
+	}
 	for _, cr := range cluster.FailoverHistory {
 		if cr != nil && cr.UnixTimestamp > pe.crash.UnixTimestamp {
 			return nil, fmt.Sprintf("this replication-manager recorded a later master change (%s elected at %s)", cr.ElectedMasterURL, time.Unix(cr.UnixTimestamp, 0).UTC().Format(time.RFC3339))

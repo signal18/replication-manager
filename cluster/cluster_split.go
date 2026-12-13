@@ -257,6 +257,23 @@ func (cl *Cluster) fetchPeerLastCrash() (*Crash, error) {
 	if cl.Conf.ArbitrationPeerHosts == "" {
 		return nil, nil // no peer (single repman) — caller falls back to local
 	}
+	s, err := cl.peerLogin()
+	if err != nil {
+		return nil, err
+	}
+	return cl.peerLastCrash(s)
+}
+
+// peerSession is a sign-in to the arbitration peer (peerLogin): its base URL, a token, the HTTP client.
+type peerSession struct {
+	client *http.Client
+	base   string
+	token  string
+}
+
+// peerLogin signs in to the arbitration peer, the first of arbitration-peer-hosts, with this cluster's
+// cluster-test user (getClusterTestCredentials). Every call of the session is bounded by 5 s.
+func (cl *Cluster) peerLogin() (*peerSession, error) {
 	user, pass, ok := cl.getClusterTestCredentials()
 	if !ok {
 		return nil, errors.New("no local cluster-test grant user to authenticate to peer")
@@ -283,24 +300,37 @@ func (cl *Cluster) fetchPeerLastCrash() (*Crash, error) {
 	if err := json.Unmarshal(body, &tok); err != nil || tok.Token == "" {
 		return nil, errors.New("peer login returned no token")
 	}
+	return &peerSession{client: client, base: peer, token: tok.Token}, nil
+}
 
+// get reads path on the peer, its body when the peer answers 200.
+func (s *peerSession) get(path string) ([]byte, error) {
+	req, err := http.NewRequest("GET", s.base+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("peer %s (%d): %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return body, nil
+}
+
+// peerLastCrash is fetchPeerLastCrash on a session.
+func (cl *Cluster) peerLastCrash(s *peerSession) (*Crash, error) {
 	// Read the peer's DURABLE failoverHistory, not the live crash list: the live
 	// cluster.Crashes/​topology/crashes is purged once the peer thinks the DBs are
 	// up, exactly when a record-less minority needs it, whereas failoverHistory
 	// (StoreLastN) keeps the record with all anchors.
-	req, err := http.NewRequest("GET", peer+"/api/clusters/"+cl.Name, nil)
+	body2, err := s.get("/api/clusters/" + cl.Name)
 	if err != nil {
 		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+tok.Token)
-	resp2, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	body2, _ := io.ReadAll(resp2.Body)
-	resp2.Body.Close()
-	if resp2.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("peer cluster (%d): %s", resp2.StatusCode, strings.TrimSpace(string(body2)))
 	}
 	var payload struct {
 		FailoverHistory []Crash `json:"failoverHistory"`

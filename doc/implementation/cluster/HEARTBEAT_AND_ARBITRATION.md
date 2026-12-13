@@ -252,19 +252,22 @@ master its peer elected, as the design already says for the end of a split ("the
 peer-to-peer at resolve", ARBITRATOR_ROLE.md). A restarted instance never sees that end, and the fetch at the
 end of a split only kept the crash for the old master's rejoin: it designated nothing.
 
-- **The ask** (`askPeerElection`, `cluster/cluster_topo_peer_election.go`, from `ArbitratorHandler` in calm,
-  out of the cluster lock): the active, knowing no master, out of a split brain and not the minority, on a target
-  whose replicas prove the master (`armsMasterFromReplicas`), asks its peer at most every 30 s for its last
-  failover or switchover (`fetchPeerLastCrash`, the read half of `fetchMasterFromPeer`, with its stale guards) and
-  keeps the answer (`peerElection`). Nothing else changes: the peer's crash is not kept here and no server is
-  pinned Failed before the servers agree. A stale election kept here would pin a live master Failed, and its
-  rejoin would put it under the peer's old choice (the active switched over since, its replica down at the
-  restart): `fetchMasterFromPeer` was not called on that path for this reason.
+- **The ask** (`askPeerElection`, `cluster/cluster_topo_peer_election.go`, from `ArbitratorHandler` in calm):
+  the active, arbitration on, knowing no master, out of a split brain and not the minority, on a target whose
+  replicas prove the master (`armsMasterFromReplicas`), asks its peer at most every 30 s, one ask at a time and
+  in the background (`readPeerElection`, a tracked tick goroutine: the tick never waits for the peer's API, whose
+  calls are bounded by 5 s each). It signs in once (`peerLogin`) and reads the peer's last failover or switchover
+  (`peerLastCrash`, the read half of `fetchMasterFromPeer`, with its stale guards) and the master the peer
+  monitors now (`topology/master`), and keeps both (`peerElection`). Nothing else changes: the peer's crash is not
+  kept here and no server is pinned Failed before the servers agree. A stale election kept here would pin a live
+  master Failed, and its rejoin would put it under the peer's old choice (the active switched over since, its
+  replica down at the restart): `fetchMasterFromPeer` is not called on that path for this reason.
 - **The designation** (`setMasterFromPeerElection`, in `TopologyDiscover` after `masterFromReplicas`): the
   elected server is set master only when every condition holds: active, calm, not the minority, every server's
   check of the pass done; no replica answers (the replicas prove the master, the peer's word never overrules
-  them); the peer's answer is less than 60 s old and no older than a master change this instance recorded
-  itself (its failover history); the elected server is a server of the cluster, not ignored, answered its last
+  them); the peer's answer is less than 60 s old, the peer still monitors the master it elected (its election
+  is not history there), and the election is no older than a master change this instance recorded itself (its
+  failover history); the elected server is a server of the cluster, not ignored, answered its last
   check (`answeredLastCheck`, the server check's verdict) and replicates from no server; no other server
   answered its last check. Then the peer's crash is kept here (`materializePeerCrash`, as at the end of a split):
   when the old master comes back, its rejoin (`RejoinMaster`) puts it under the elected master with that crash.
@@ -276,8 +279,9 @@ end of a split only kept the crash for the old master's rejoin: it designated no
   (switchover, bootstrap replication), as before.
 
 Tests: `cluster/cluster_topo_peer_election_test.go` (the conditions one by one, the once-per-change log, the
-answer kept, cleared or left by the ask and nothing else changed, the crash kept once the master is set, the
-gates of the ask); regtest
+answer kept, cleared or left by the ask and nothing else changed, the peer's current master, an election older
+than a master change here, the crash kept once the master is set, `fetchMasterFromPeer` unchanged for its
+callers, the gates of the ask); regtest
 `testActiveRestartAfterPeerFailover`, run by name on the active of an arbitrated pair (two servers): this
 instance stops with its master (monitoring paused, heartbeat dark, arbitrator link cut, master stopped), the
 peer fails over alone, this instance starts again (links back, `ReloadConfig`), and must be active with the

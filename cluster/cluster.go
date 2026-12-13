@@ -447,6 +447,7 @@ type Cluster struct {
 	lastmaster                          *ServerMonitor                `json:"-"`
 	peerElection                        atomic.Pointer[peerElection]  `json:"-"` // the arbitration peer's last election, for a discovery that knows no master (#2538)
 	peerElectionAskedAt                 time.Time                     `json:"-"` // when askPeerElection last asked the peer (ArbitratorHandler only)
+	peerElectionAsking                  atomic.Bool                   `json:"-"` // an ask of askPeerElection is running (one at a time)
 	peerElectionHint                    string                        `json:"-"` // why the peer's election was last not taken, logged once per change
 	benchmarkType                       string                        `json:"-"`
 	HaveDBTLSCert                       bool                          `json:"haveDBTLSCert" groups:"web"`
