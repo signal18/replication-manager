@@ -149,7 +149,7 @@ func (r *jobsCliRun) require() (rc string, client string, out string) {
 	}
 	var b strings.Builder
 	for k, v := range r.vars {
-		fmt.Fprintf(&b, "%s=%s\n", k, shellQuote(v)) // srv_volume_snapshot.go
+		fmt.Fprintf(&b, "%s=%s\n", k, shellSingleQuote(v))
 	}
 	b.WriteString("send_lines_to_api() { echo \"api[$3] $1\"; }\n")
 	b.Write(funcs)
