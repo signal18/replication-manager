@@ -13,12 +13,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dustin/go-humanize"
@@ -1531,11 +1531,12 @@ func (cluster *Cluster) CheckOnPremiseSSHKey() {
 	cluster.HaveSSHKeyChecked = true
 }
 
-// CheckOnPremiseSSHConnect probes SSH reachability of every database and
-// proxy node when on-premise SSH provisioning is enabled — dbjobs and config
-// push depend on it. A TCP dial with timeout guards the probe: the ssh client
-// library has no dial timeout, so an unroutable node must not stall the
-// monitoring tick.
+// CheckOnPremiseSSHConnect checks that every database and proxy host answers the on-premise SSH
+// connection, authentication included, when on-premise SSH is enabled: dbjobs and the config push
+// depend on it (WARN0178). It runs in the monitoring tick, so the hosts are checked together, each
+// within db-servers-connect-timeout (OnPremiseSSHRun bounds the handshake too: a host that accepted
+// the TCP connection and never answered held the tick for good): the tick waits at most that long,
+// whatever the number of hosts.
 func (cluster *Cluster) CheckOnPremiseSSHConnect() {
 	if !cluster.Conf.OnPremiseSSH || cluster.IsInFailover() {
 		return
@@ -1543,42 +1544,32 @@ func (cluster *Cluster) CheckOnPremiseSSHConnect() {
 	if cluster.Conf.ProvOrchestrator != "onpremise" && cluster.Conf.ProvOrchestrator != "local" && cluster.Conf.ProvOrchestrator != "" {
 		return
 	}
-	probe := func(host string) string {
-		addr := misc.Unbracket(host) + ":" + strconv.Itoa(cluster.Conf.OnPremiseSSHPort)
-		conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
-		if err != nil {
-			return err.Error()
-		}
-		conn.Close()
-		return ""
-	}
-	var failed []string
+	type sshTarget struct{ url, host string }
+	var targets []sshTarget
 	for _, srv := range cluster.Servers {
-		if srv == nil {
-			continue
-		}
-		if msg := probe(srv.Host); msg != "" {
-			failed = append(failed, srv.URL+": "+msg)
-			continue
-		}
-		if client, err := cluster.OnPremiseConnect(srv); err != nil {
-			failed = append(failed, srv.URL+": "+err.Error())
-		} else {
-			client.Close()
+		if srv != nil {
+			targets = append(targets, sshTarget{srv.URL, srv.Host})
 		}
 	}
 	for _, prx := range cluster.Proxies {
-		if prx == nil {
-			continue
+		if prx != nil {
+			targets = append(targets, sshTarget{prx.GetURL(), prx.GetHost()})
 		}
-		if msg := probe(prx.GetHost()); msg != "" {
-			failed = append(failed, prx.GetURL()+": "+msg)
-			continue
-		}
-		if client, err := cluster.OnPremiseConnectProxy(prx); err != nil {
-			failed = append(failed, prx.GetURL()+": "+err.Error())
-		} else {
-			client.Close()
+	}
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		go func(i int, host string) {
+			defer wg.Done()
+			_, errs[i] = cluster.OnPremiseSSHRun(host)
+		}(i, t.host)
+	}
+	wg.Wait()
+	var failed []string
+	for i, t := range targets {
+		if errs[i] != nil {
+			failed = append(failed, t.url+": "+errs[i].Error())
 		}
 	}
 	if len(failed) > 0 {

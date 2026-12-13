@@ -68,7 +68,11 @@ result channel.
 Note: `OpenSVCUpdateDatabaseServiceConfig` (the real OpenSVC config *update*)
 does **not** touch `errorChan` — it returns its error directly. So every
 `errorChan` user is a provision/unprovision goroutine paired with one of the
-~10 receivers; there is no orphan cross-op sender.
+~10 receivers. There was one orphan sender, outside provisioning: the on-premise
+node read of the monitor (`OnPremiseGetNodes`) sent its SSH errors here with no
+receiver waiting, blocked for good and left a stale error for the next
+provisioning to read. It returns its error since #2532 (see
+`ONPREMISE_NODES_SSH.md`); the monitor sends nothing on `errorChan`.
 
 ## Phase 1 — `provisioningMutex` (this change)
 
