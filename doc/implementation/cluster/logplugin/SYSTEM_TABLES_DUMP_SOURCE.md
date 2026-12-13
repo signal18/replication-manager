@@ -25,6 +25,15 @@ characters of the error. Asserted every tick in `assertDomainObservabilityStates
 with log plugins off too), so the next logical backup ended OK closes it. Reseeds and
 other jobs do not count.
 
+## WARN0366: a backup run ended without a valid artifact (#2557)
+
+Config domain, server level, warning. `ServerMonitor.LastFailedBackup()` is the last backup run
+of the server, physical or logical, that ended without a valid artifact (nothing received, an
+empty gzip stream, not an xbstream, a run stopped before its end), unless it is a logical one
+ERR00118 already reports (its job ended in error): the tool, when it started, how long it ran,
+why, and the server's last completed backup. The next completed backup of the server, logical
+or physical, closes it ([BACKUP_COMPLETION.md](../BACKUP_COMPLETION.md)).
+
 ## Tests
 
 - `TestSystemTablesPluginReseedSource`: the curepipe reseed message; destination not

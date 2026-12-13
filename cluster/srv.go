@@ -365,6 +365,8 @@ type ServerMonitor struct {
 	rejoinReseedStart           atomic.Int64                       // unix-nanos when the rejoin armed its reseed; drives the generic "rejoin reseed in progress, started T" state (WARN0189) for methods without byte instrumentation
 	reseedFailedAt              atomic.Int64                       // unix-nanos of the last reseed job that reported a failure (#1866): a reseed armed before it is reconciled as FAILED whatever the replica looks like
 	reseedLastError             atomic.Value                       // string: the error of that failure
+	lastReseedFailure           atomic.Pointer[reseedFailure]      // the last reseed or flashback of this server that stopped on an error, and why (#2557): WARN0410 until the next one is armed or the server replicates from the primary again
+	lastFailedBackupRun         atomic.Pointer[config.Task]        // the last backup run of this server that ended without a valid artifact (#2557): WARN0366 with the failed logical jobs, until a backup of the server completes
 	logicalRestorePosition      atomic.Pointer[splitdump.Metadata] // the replication position of the last mysqldump restored (its stream, or the splitdump metadata), read by the reseed to point the replica after the load (pointLogicalReseedReplica)
 	reseedInfo                  atomic.Value                       // *ReseedProgress: the in-flight restore's backup (nil when idle) — for the progress state
 	reseedBytes                 atomic.Int64                       // raw bytes streamed so far (compressed input; no decompression accounting yet)
