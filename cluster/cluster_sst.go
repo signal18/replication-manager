@@ -85,6 +85,22 @@ func (cluster *Cluster) SSTCloseReceiver(destinationPort int) {
 	}
 }
 
+// SSTExpireReceiver ends the wait of the receiver listening on port for its sender now, as its
+// accept deadline does when no sender connects (an hour after it opened): the regtests' way to
+// get a receiver no job ever streamed to without waiting an hour. A no-op for an unknown port.
+func (cluster *Cluster) SSTExpireReceiver(port string) {
+	p, err := strconv.Atoi(port)
+	if err != nil {
+		return
+	}
+	SSTs.Lock()
+	sst := SSTs.SSTconnections[p]
+	SSTs.Unlock()
+	if sst != nil && sst.tcplistener != nil {
+		sst.tcplistener.SetDeadline(time.Now())
+	}
+}
+
 func (cluster *Cluster) SSTWatchRestic(r io.Reader) error {
 	var out []byte
 	buf := make([]byte, 1024)

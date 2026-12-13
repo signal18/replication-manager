@@ -77,22 +77,23 @@ func newFailRunEnv(t *testing.T, encrypted bool) *failRunEnv {
 }
 
 // streamAndWaitPublished streams a backup and waits until the receiver has published it (encrypted)
-// or finished writing it, and waits for the job's terminal state.
+// or finished writing it. The backup is not completed then: the receiver waits for the job's
+// terminal state, and only the job's finished state completes it (#2587).
 func (e *failRunEnv) streamAndWaitPublished(t *testing.T, encrypted bool) {
 	t.Helper()
 	sendToReceiver(t, e.port, physicalReceiverPayload())
 	if encrypted {
 		concWait(t, "the encrypted artifact is published", func() bool {
-			e.server.backupMetaMutex.Lock()
-			defer e.server.backupMetaMutex.Unlock()
-			return e.server.LastBackupMeta.Physical.Completed && fileExists(e.logical+".enc")
+			return fileExists(e.logical + ".enc")
 		})
 	} else {
-		concWait(t, "the stream is written", func() bool {
-			e.server.backupMetaMutex.Lock()
-			defer e.server.backupMetaMutex.Unlock()
-			return e.server.LastBackupMeta.Physical.Completed
-		})
+		waitReceiverGone(t, e.port)
+	}
+	e.server.backupMetaMutex.Lock()
+	completed := e.server.LastBackupMeta.Physical.Completed
+	e.server.backupMetaMutex.Unlock()
+	if completed {
+		t.Error("the end of the stream completed the backup before its job reported its state")
 	}
 }
 
