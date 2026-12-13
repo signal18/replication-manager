@@ -310,7 +310,7 @@ func TestDivergedReplicaReseedNotLooping(t *testing.T) {
 		}
 	}
 	cl := &Cluster{Name: "t", StateMachine: new(state.StateMachine), Status: ConstMonitorActif,
-		Conf: &config.Config{Autorejoin: true, AutorejoinMysqldump: true, AutorejoinDivergedSlaveReseed: true}}
+		Conf: &config.Config{Autorejoin: true, AutorejoinMysqldump: true}}
 	cl.StateMachine.Init()
 	master := &ServerMonitor{URL: "db3:3306", Host: "db3", Port: "3306", ServerID: 3, State: stateMaster, ClusterGroup: cl}
 	rep := &ServerMonitor{URL: "db1:3306", Host: "db1", Port: "3306", ServerID: 1, State: stateSlaveErr, IsSlave: true, ClusterGroup: cl}
@@ -398,10 +398,10 @@ func TestDivergedReplicaReseedNotLooping(t *testing.T) {
 }
 
 // The automatic reseed of a diverged replica needs the operator's arming: autorejoin, a rejoin
-// reseed method and autorejoin-diverged-slave-reseed, on an active monitor with its master up,
+// reseed method, on an active monitor with its master up,
 // a replica in no maintenance, reseed or rejoin (#2556).
 func TestDivergedReplicaReseedArmed(t *testing.T) {
-	cl := &Cluster{Name: "t", StateMachine: new(state.StateMachine), Conf: &config.Config{Autorejoin: true, AutorejoinMysqldump: true, AutorejoinDivergedSlaveReseed: true}, Status: ConstMonitorActif}
+	cl := &Cluster{Name: "t", StateMachine: new(state.StateMachine), Conf: &config.Config{Autorejoin: true, AutorejoinMysqldump: true}, Status: ConstMonitorActif}
 	cl.StateMachine.Init()
 	master := &ServerMonitor{URL: "db3:3306", State: stateMaster, ClusterGroup: cl}
 	rep := &ServerMonitor{URL: "db1:3306", State: stateSlaveErr, ClusterGroup: cl}
@@ -409,7 +409,6 @@ func TestDivergedReplicaReseedArmed(t *testing.T) {
 		t.Fatal("armed: autorejoin, autorejoin-mysqldump and the switch on an active monitor")
 	}
 	for name, change := range map[string]func(){
-		"switch off":          func() { cl.Conf.AutorejoinDivergedSlaveReseed = false },
 		"autorejoin off":      func() { cl.Conf.Autorejoin = false },
 		"no reseed method":    func() { cl.Conf.AutorejoinMysqldump = false },
 		"standby monitor":     func() { cl.Status = ConstMonitorStandby },
@@ -418,7 +417,7 @@ func TestDivergedReplicaReseedArmed(t *testing.T) {
 		"replica maintenance": func() { rep.IsMaintenance = true },
 		"rejoin running":      func() { rep.rejoinInProgress.Store(true) },
 	} {
-		cl.Conf = &config.Config{Autorejoin: true, AutorejoinMysqldump: true, AutorejoinDivergedSlaveReseed: true}
+		cl.Conf = &config.Config{Autorejoin: true, AutorejoinMysqldump: true}
 		cl.Status, cl.IsSplitBrain, master.State, rep.IsMaintenance = ConstMonitorActif, false, stateMaster, false
 		rep.rejoinInProgress.Store(false)
 		change()
