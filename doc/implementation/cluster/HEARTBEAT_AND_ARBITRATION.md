@@ -156,6 +156,36 @@ Preference order:
 
 The loser of the election sets itself Standby during the split (`arbitratorElection`), so a dual-active never forms. Two Active peers that can see each other are deliberately NOT treated as split brain by the peer heartbeat (`HeartbeatPeerSplitBrain`) — an already-latched dual-active (pre-fix versions) is resolved manually via the calm-period active/standby toggle, and the normal aftermath of an incident (Active sitting on the DR) is relocated the same way.
 
+### The SQLite store: one connection, kept when it is busy (#2561)
+
+The SQLite store (`arbitrator-driver = "sqlite"`, `utils/dbhelper/connection.go` `SQLiteConnect`) is a local
+file opened with a single connection (`prepareNewArbitratorConnection`: `SetMaxOpenConns(1)`), so the requests
+take their turn on it. `getArbitratorDB` runs on every request and pings the handle, with the connect timeout
+(`arbitrator-connect-timeout`, 3 s by default), to replace a MySQL connection a partition killed.
+
+Found on a lab pair during the kill -9 of the active (3.1): under the split-brain load (heartbeats and
+elections every tick) and slow disk writes, the ping waited behind the requests using the single connection
+and passed its deadline. The handle was closed under those requests (`sql: database is closed`) and a second
+handle opened next to the old connection, which still held its lock on the file (`SQLITE_BUSY`, no busy
+timeout); each failed reopen started the 2 s cooldown, and the requests in between answered HTTP 500, for
+about 30 s, while the standby needed the arbitrator to fail over.
+
+- A SQLite handle whose connection is in use is returned at once, without a ping: a busy local file is not a
+  lost one. A ping that passes its deadline (the connection taken between the check and the ping) keeps the
+  handle too. Any other ping error (a handle closed, an I/O error) reopens it as before; MySQL is unchanged.
+- The store is opened with `busy_timeout` 2000 ms (a connection that finds the file locked by another, an
+  operator's `sqlite3` or a copy, waits for it instead of failing at once; under the 3 s connect timeout) and
+  in WAL mode (`journal_mode=WAL`, persistent in the file): one synchronous write per transaction instead of
+  the rollback journal's several. `synchronous` keeps its default (FULL): a committed lease survives a crash
+  of the host. The `-wal` and `-shm` files sit next to `arbitrator.db` in the working directory. On a file system
+  without working shared memory (a network mount) SQLite keeps its rollback journal: the arbitrator logs the
+  journal mode of the store when it opens it. The request line logs the cluster, status and master quoted.
+
+Tests: `arbitrator/arbitrator_test.go` `TestGetArbitratorDB_SQLiteBusyIsNotLost` (a request holds the single
+connection in a write longer than the ping timeout: the next request gets the same handle at once and the
+write commits; before the fix the handle was replaced), `TestSQLiteArbitratorStorePragmas`, and the existing
+reconnect test (a closed handle is still reopened).
+
 ## LostArbitration — Failover on Election Loss
 
 When a cluster loses the election AND its current master differs from the winner's master (`r.Master != mst`), `LostArbitration()` is called (`cluster/cluster.go`):
@@ -290,6 +320,56 @@ instance stops with its master (monitoring paused, heartbeat dark, arbitrator li
 peer fails over alone, this instance starts again (links back, `ReloadConfig`), and must be active with the
 elected master and no failover of its own, then rejoin the old master. Failed before the change (no master),
 passes after; the same sequence with real process kills on the lab pair.
+
+## The minority fail-safe detaches the master between the tick's phases (#2560)
+
+Found on a lab pair (3.1), in the failover window of the standby (kill -9 of the active, the arbitrator
+answering HTTP 500, #2561): the standby's process stopped on a nil pointer in `MonitorVariablesDiff`, and no
+failover happened.
+
+In a split brain where it cannot confirm authority, the minority fail-safe (`arbitratorMinorityFailSafe`,
+`cluster/cluster_split.go`) marks the master it knows StandAlone and detaches it from the cluster so the
+topology is rediscovered at resolve. It runs from `ArbitratorHandler`, which the tick starts in its parallel
+Phase 2 next to other readers of the master (`MonitorVariablesDiff` every 30 ticks, `MonitorTableSchemaDiff`,
+the proxies' checks), and from the API (`ForceArbitratorElection`). It wrote `cl.master = nil` there.
+`MonitorVariablesDiff` checked `GetMaster()` once and called it again for each variable of its scan: the master
+detached during the scan, the next call returned nil, and the goroutines of that phase have no recover, so the
+whole monitor stopped (F2). `GetMaster()` itself read `cluster.master` up to three times and could return nil
+after its own check saw a server.
+
+- **The drop is the tick's** (`applyMinorityMasterDrop`, called in `tickBody` right after Phase 2's
+  `wg.Wait()`, before Phase 3 starts): the fail-safe records the master it detaches (`minorityMasterDrop`) and the
+  tick drops the pointer when none of the readers it started in parallel runs, as the discovery (Phase 1) and the
+  failover (the tick's tail) change the master. Phase 3 and the next discovery see the master dropped, as before
+  (Phase 3 used to run after the fail-safe of the same tick). The drop is applied only while it holds: the split,
+  this cluster standby, a master-slave target, and the master still the one the fail-safe detached; otherwise it
+  is forgotten and the next fail-safe asks again (an API election between two ticks, a split that ended). The
+  StandAlone state of the old master is still set at once. In the tick of the fail-safe, the rest of Phase 2 (the
+  proxies' checks among them) still sees the old master, StandAlone and read-only by then; before, it raced to see
+  it or nil. An election forced through the API (`toggleServerActiveStatus`, calm only, so it seldom reaches the
+  fail-safe) has its drop applied at the next tick's point.
+- **`GetMaster()` reads each pointer once.**
+- **The readers read the master once** (`m := GetMaster()` then `m`): the ones the tick runs in parallel or in
+  the background, which a change of the master can meet outside the tick's sequential parts (a late check, an
+  API request, an asynchronous rejoin): `MonitorVariablesDiff`, `CompareSchemaBetweenMasterAndSlave` (Phase 2,
+  `MonitorTableSchemaDiff`), `isPostgresLogical` (its PostgreSQL schema sync), `HasValidBackup` and
+  `GetBackupServer` (Phase 3), `getDumpParameter` (the backups), `isMaxMasterFailedCountReached`, the log plugins'
+  master checks, the arbitrator election, and `SetDbServersMonitoringCredential` (the monitoring
+  credential rotation, off the tick), which also dereferenced a nil master: on the minority of a split, the
+  master is nil for the whole split. The server, proxy and app checks run as subscriptions whose panics are
+  recovered (`LogPanicToFile`): a nil there ends one check, not the process.
+- **Not changed**: when the fail-safe runs, what it decides, the read-only and freeze of the minority master, the
+  rediscovery at resolve, and every replication link (T27: no channel is stopped, repointed or reset).
+
+Tests: `cluster/cluster_split_master_drop_test.go` (the fail-safe leaves the pointer to the tick and the tick
+drops it; the drop forgotten when the split ended, the cluster is active again, another master was set or the
+target is not master-slave; no drop outside the minority; `GetMaster` and its virtual master). Regtest
+`testMinorityMasterDropReaders`, run on the standby of an arbitrated pair (in the all list, SKIP on the active):
+the standby loses its peer both ways and its arbitrator (split-brain simulator), its fail-safe detaches the
+master three times (the arbitrator link back until the master is found again, then cut again) while
+`MonitorVariablesDiff`, `CompareSchemaBetweenMasterAndSlave` and `GetBackupServer` run without a pause; then the
+links back: calm, the master known again, this instance standby, the peer active, no failover. Before the fix the
+process stops during the cycles; after it, the test passes.
 
 ## Known Issues (Current)
 
@@ -426,6 +506,35 @@ The peer heartbeat is `GET <arbitration-peer-hosts entry>/api/heartbeat`. That r
 ## Flow Diagram
 
 See [MONITOR_LOOP_FLOW.md](MONITOR_LOOP_FLOW.md) for the full phased execution diagram of the cluster monitor tick.
+
+## The peer heartbeat and the unlock passed between the instances of a pair
+
+`/api/heartbeat` and the http port's `/heartbeat` give one answer (`heartbeatAnswer`, `server_arbitration_unlock.go`):
+the instance's identity and status, its API URL, and, when arbitration is unlocked on it, the release line
+(`arbitrationUnlocked`). A standby that lost its registration before it could record the unlock takes it from its
+peer (#2528, `takePeerArbitrationUnlock`), only with a proof that the answer comes from the same pair:
+
+- each peer heartbeat (`HeartbeatPeerSplitBrain`) sends a fresh challenge, 128 random bits in hex, as the
+  `nonce` query parameter (the same one for the retry on the other scheme);
+- an unlocked instance answers a challenge of 32 to 128 hex characters with `arbitrationProof`, an HMAC-SHA256
+  keyed by the pair's `arbitration-external-secret` over a domain tag, the challenge and the release line
+  (`arbitrationUnlockProof`);
+- the requester recomputes it from its own challenge and its own line and compares in constant time
+  (`hmac.Equal`): a proof for another challenge (replayed), another line or another pair, or no proof, takes no
+  unlock. A missing input (no randomness, no secret) gives no proof: the unlock fails closed.
+- The challenge is in no log line and no state: `fetchPeerHeartbeat` takes it out of the transport error before
+  it becomes GWARN018.
+
+Both instances of a pair need this version for the unlock to pass between them, either way: an older peer
+answers no proof, and an older requester finds no secret in a newer answer. Monitoring and arbitration are not
+affected, and an instance already unlocked stays unlocked (T34), so a rolling upgrade only delays the unlock of
+a standby that has none until its peer is upgraded. The heartbeat itself is plain http unless the peer is
+written with `https://`: an on-path attacker can relay a challenge to the real peer, so on an untrusted network
+the pair should use https (or a private link) between the instances.
+
+Tests: `server/server_arbitration_unlock_test.go` (`TestPeerArbitrationUnlock`: the proof for its own challenge
+and line, the refusals; the answer of both routes with no, a valid and an invalid challenge),
+`server/server_heartbeat_peer_test.go` (`TestFetchPeerHeartbeatChallenge`).
 
 ## Arbitration once unlocked stays unlocked on its release line (T34, #2529)
 

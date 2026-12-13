@@ -93,12 +93,12 @@ func (cluster *Cluster) HasValidBackup() bool {
 		}
 	}
 
-	// Check master (with nil safety)
-	if cluster.master != nil {
-		if cluster.master.HasBackupLogicalCookie() {
+	// Check master (with nil safety): read once, the tick runs this next to master changes
+	if m := cluster.master; m != nil {
+		if m.HasBackupLogicalCookie() {
 			logical = true
 		}
-		if cluster.master.HasBackupPhysicalCookie() {
+		if m.HasBackupPhysicalCookie() {
 			physical = true
 		}
 	}

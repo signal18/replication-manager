@@ -25,6 +25,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   short failure could declare a live master Failed after a single failed check. The server check now sets
   the master back to Master and its failure count to 0 when it answers again. Nothing is written on the
   database and no master change is recorded; the failover, switchover and election decisions are unchanged.
+- Monitoring: the monitor no longer stops on a nil master during a split brain (#2560). In a split where it
+  cannot confirm authority, the minority fail-safe detaches the master while the monitoring tick reads it in
+  parallel: the variables comparison of the servers (every 30 ticks) read the master again as nil during its scan
+  and the whole process stopped, the standby of a pair in its peer's failover window included, so no failover
+  happened. The tick now drops the detached master between its phases, when none of its parallel readers runs,
+  and the readers read the master once.
+- Arbitrator, SQLite store: a busy store is no longer taken for a lost one (#2561). The check of the store,
+  run on every request, waited behind the requests using its single connection; past its 3 s deadline the store
+  was closed under them and opened again next to the old connection, and the arbitrator answered HTTP 500
+  (`database is closed`, `SQLITE_BUSY`) for about 30 s while the standby needed it to fail over. A busy SQLite
+  store is kept as it is, and it is opened in WAL mode with a busy timeout: `arbitrator.db-wal` and
+  `arbitrator.db-shm` now sit next to `arbitrator.db` in the arbitrator's working directory.
+- Rejoin: a crash record without an election GTID no longer stops replication-manager (backport from 4.0.x). An
+  active started again after its peer failed over alone keeps the peer's crash record (#2538); when the old master
+  came back, the log line of its synchronous rejoin read the missing GTID and the process stopped. The line reads
+  it safely, and a panic in a rejoin is now that rejoin's failure, logged with its stack.
+- Arbitrator request logging: one line with the request's fields. The arbitrator's log level is no longer raised
+  to debug by its first election.
+- Peer heartbeat: one answer for `/api/heartbeat` and the http port's `/heartbeat`. The arbitration unlock passes
+  from one instance of a pair to the other with a proof for the requester's challenge (`arbitrationProof`): both
+  instances need this version for it; an instance already unlocked stays unlocked.
 
 ## [3.1.55] - 2026-12-13
 

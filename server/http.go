@@ -532,15 +532,7 @@ func (repman *ReplicationManager) handlerRepoComp(w http.ResponseWriter, r *http
 
 func (repman *ReplicationManager) handlerHeartbeat(w http.ResponseWriter, r *http.Request) {
 	repman.Lock()
-	var send Heartbeat
-	send.UUID = repman.UUID
-	send.UID = repman.Conf.ArbitrationSasUniqueId
-	send.Secret = repman.Conf.ArbitrationSasSecret
-	send.Status = repman.Status
-	send.APIURL = repman.selfAPIURL()
-	if config.ArbitrationUnlocked() {
-		send.ArbitrationUnlocked = arbitrationReleaseLine()
-	}
+	send := repman.heartbeatAnswer(r)
 	w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 	if err := json.NewEncoder(w).Encode(send); err != nil {
 		http.Error(w, "Encoding error", http.StatusInternalServerError)
