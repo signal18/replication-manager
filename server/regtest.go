@@ -538,6 +538,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testBackupArchiveRemoveOriginal" {
 				res = regtest.TestBackupArchiveRemoveOriginal(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testPhysicalBackupCompletionGate" {
+				res = regtest.TestPhysicalBackupCompletionGate(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testSchemaEventsDrift" {
 				res = regtest.TestSchemaEventsDrift(cl, test.ConfigFile, &test)
 			}
