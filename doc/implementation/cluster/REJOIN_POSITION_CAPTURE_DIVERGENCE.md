@@ -132,7 +132,7 @@ only once the capture was analysed.
 - With `autorejoin`, a rejoin reseed method armed (`autorejoin-mysqldump`, `backup-load-script`,
   `autorejoin-logical-backup`, `autorejoin-physical-backup`, in that order: `rejoinReseedMethod`
   names it and `reseedWithRejoinMethod` dispatches on it, one choice for both) and
-  `autorejoin-diverged-slave-reseed` (default on, API switch and GUI Rejoin settings): one reseed
+  `autorejoin-diverged-slave-reseed` (off by default, API switch and GUI Rejoin settings): one reseed
   with that method (`reseedWithRejoinMethod`, the body of `ReseedMasterSST` without its
   fresh-node proof: the node is a replica of the cluster proven diverged by its own replication
   error, and the operator armed the reseed of a rejoin), started off the tick on an active
@@ -151,8 +151,8 @@ only once the capture was analysed.
   data again and again. The process start re-arms it (in memory).
 - Otherwise, or once that reseed did not repair it, ERR00150 says what to do: reseed it by hand,
   or arm the automatic reseed. It is not retried by itself.
-- Upgrade: a cluster that armed `autorejoin` with a reseed method gets this reseed from this
-  release; `autorejoin-diverged-slave-reseed = false` keeps the state alone.
+- Off by default: the reseed replaces data, rows written on the replica only included, so it is
+  the operator's choice (F1); off, ERR00150 alone tells what to do.
 
 ## Tests
 

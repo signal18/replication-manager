@@ -25,9 +25,9 @@ import (
 // tick it is seen, the same every tick while the SQL thread stays stopped on such an error, and
 // closed by itself once the replica applies again. With autorejoin on, a rejoin reseed method
 // armed (autorejoin-mysqldump, -logical-backup, -physical-backup or backup-load-script) and
-// autorejoin-diverged-slave-reseed on, the replica is reseeded once with that method; otherwise,
-// or when that reseed did not repair it, the state is the blocker shown in the cluster view, with
-// the action to take. A divergence back on a replica reseeded automatically is not reseeded again
+// autorejoin-diverged-slave-reseed on (off by default), the replica is reseeded once with that
+// method; otherwise, or when that reseed did not repair it, the state is the blocker shown in the
+// cluster view, with the action to take. A divergence back on a replica reseeded automatically is not reseeded again
 // by itself until the replica has replicated without one for divergedReplicaReseedRearm: the
 // reseed clears the error it repairs (RESET SLAVE, a restarted server), and a reseed per
 // divergence would replace the replica's data in a loop while their cause stays. The managed
