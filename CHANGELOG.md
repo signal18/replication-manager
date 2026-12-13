@@ -8,24 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [4.0.4] - Unreleased
 
 ### Fixed
-- A master whose check failed for a moment is Master again as soon as it answers, on a standby too (#2544).
-  A failed check of the master (a name lookup timeout, a refused connection) moves it to Suspect until it
-  answers again or `failover-falsepositive-ping-counter` checks have failed. The standby of an arbitrated
-  pair kept it Suspect for good with its failure count, and so did an active whose master had no replica
-  attached: the master looked down while it served, and every later blip added to the count kept, so a
-  short failure could declare a live master Failed after a single failed check. The server check now sets
-  the master back to Master and its failure count to 0 when it answers again. Nothing is written on the
-  database and no master change is recorded; the failover, switchover and election decisions are unchanged.
 - Monitoring: the monitor no longer stops on a nil master during a split brain (#2560). In a split where it
   cannot confirm authority, the minority fail-safe detaches the master while the monitoring tick reads it in
   parallel: the variables comparison of the servers (every 30 ticks) read the master again as nil during its scan
   and the whole process stopped, the standby of a pair in its peer's failover window included, so no failover
   happened. The tick now drops the detached master between its phases, when none of its parallel readers runs,
   and the readers read the master once.
-- Every plugin built is published (#2549). The replication plugins (`replplugin-*`) and the archive plugins
-  (`archiveplugin-pbs`, `archiveplugin-plakar`) were built and signed but left out of the published set of 4.0.3.
-  The publish step now copies every signed family and fails the build when a built plugin is missing from the
-  set or differs from it, so a release can no longer ship a partial set.
 - A licence plugin delivered through the `-pull` git repository is accepted again (#2563). Its detached `.sig`
   is read where the back office delivers it; since 4.0.3 such a licence plugin was refused as unsigned and
   WARN0206 stayed open. The signature is still verified with the key built into the release.
@@ -39,15 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#2563); the in-app chat of a registered instance signs in through the realm, and GitLab's refusal of the chat
   application is held once (GWARN028) instead of being asked again at each login.
 - Configuration: legacy key names are migrated to their current name on save.
-
-### Added
-- ERR00147: while no master is known and the replicas lead to different servers, the state names each of
-  those servers with its replicas (#2544). No master is designated then, as before; ERR00012 alone did not
-  say which servers were in conflict.
-- GWARN032: the plugin signing public key in use is not the official Signal18 key (#2549). A build that
-  publishes plugins fails with such a key; a development build prints a banner.
-- GWARN033: a plugin file delivered by `-pull` was refused while its installed copy still verifies and keeps
-  running; one instance-level warning naming the file replaces a WARN0206 on every cluster (#2549).
 
 ## [4.0.3] - 2026-12-13
 
