@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	neturl "net/url"
 	"strings"
 	"time"
 
@@ -31,22 +30,14 @@ var errPeerSchemeMismatch = errors.New("scheme mismatch")
 // is the default one. Tests set it to trust their TLS server.
 var peerHeartbeatTransport http.RoundTripper
 
-// fetchPeerHeartbeat calls a peer's /api/heartbeat with the challenge nonce (none when empty) and returns
-// its answer, or an error that says why it is not one (unreachable, scheme mismatch, HTTP status, not a
-// heartbeat). The errors name the URL without the challenge: they become GWARN018.
-func fetchPeerHeartbeat(url string, nonce string, timeout time.Duration) (Heartbeat, error) {
+// fetchPeerHeartbeat calls a peer's /api/heartbeat and returns its answer, or
+// an error that says why it is not one (unreachable, scheme mismatch, HTTP
+// status, not a heartbeat).
+func fetchPeerHeartbeat(url string, timeout time.Duration) (Heartbeat, error) {
 	var h Heartbeat
 	client := &http.Client{Timeout: timeout, Transport: peerHeartbeatTransport}
-	target := url
-	if nonce != "" {
-		target += "?" + heartbeatNonceParam + "=" + nonce
-	}
-	resp, err := client.Get(target)
+	resp, err := client.Get(url)
 	if err != nil {
-		var ue *neturl.Error
-		if errors.As(err, &ue) {
-			ue.URL = url
-		}
 		if isSchemeMismatchError(err) {
 			return h, fmt.Errorf("%w: %v", errPeerSchemeMismatch, err)
 		}
