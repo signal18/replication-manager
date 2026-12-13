@@ -5,15 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/helloyi/go-sshclient"
 	sshcli "github.com/helloyi/go-sshclient"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
+	"golang.org/x/crypto/ssh"
 )
 
 func (cluster *Cluster) OnPremiseGetSSHKey() string {
@@ -40,26 +43,123 @@ func (cluster *Cluster) OnPremiseConnect(server *ServerMonitor) (*sshclient.Clie
 	// if cluster.IsInFailover() {
 	// 	return nil, errors.New("OnPremise provisioning cancel during failover")
 	// }
+	return cluster.onPremiseDial(server.Host)
+}
+
+// onPremiseDial opens the on-premise SSH connection to host for a provisioning, a job or a
+// script: the client configuration of onPremiseSSHClientConfig, the TCP connect bounded by
+// db-servers-connect-timeout. The monitor never uses it: onPremiseSSHRun bounds the handshake
+// and the commands too.
+func (cluster *Cluster) onPremiseDial(host string) (*sshclient.Client, error) {
+	cfg, err := cluster.onPremiseSSHClientConfig()
+	if err != nil {
+		return nil, err
+	}
+	client, err := sshcli.Dial("tcp", cluster.onPremiseSSHAddr(host), cfg)
+	if err != nil {
+		return nil, fmt.Errorf("OnPremise Provisioning via SSH %s %s", err.Error(), cluster.OnPremiseGetSSHKey())
+	}
+	return client, nil
+}
+
+// onPremiseSSHAddr is the SSH address of a host: onpremise-ssh-port, an IPv6 address in brackets.
+func (cluster *Cluster) onPremiseSSHAddr(host string) string {
+	return net.JoinHostPort(misc.Unbracket(host), strconv.Itoa(cluster.Conf.OnPremiseSSHPort))
+}
+
+// onPremiseSSHClientConfig is the SSH client configuration of the on-premise orchestrator, the one
+// every on-premise SSH connection uses: the user of onpremise-ssh-credential with its password, or
+// with the private key (onpremise-ssh-private-key, else ~/.ssh/id_rsa of the repman user) when the
+// password is empty; the host key is not checked; the TCP connect is bounded by
+// db-servers-connect-timeout. An error when onpremise-ssh is off or the key cannot be read.
+func (cluster *Cluster) onPremiseSSHClientConfig() (*ssh.ClientConfig, error) {
 	if !cluster.Conf.OnPremiseSSH {
 		return nil, errors.New("onpremise-ssh disable ")
 	}
 	user, password := misc.SplitPair(cluster.Conf.GetDecryptedValue("onpremise-ssh-credential"))
-
-	key := cluster.OnPremiseGetSSHKey()
-	if password != "" {
-		client, err := sshcli.DialWithPasswd(misc.Unbracket(server.Host)+":"+strconv.Itoa(cluster.Conf.OnPremiseSSHPort), user, password)
-		if err != nil {
-			return nil, fmt.Errorf("OnPremise Provisioning via SSH %s %s", err.Error(), key)
-		}
-		return client, nil
-	} else {
-		client, err := sshcli.DialWithKey(misc.Unbracket(server.Host)+":"+strconv.Itoa(cluster.Conf.OnPremiseSSHPort), user, key)
-		if err != nil {
-			return nil, fmt.Errorf("OnPremise Provisioning via SSH %s %s", err.Error(), key)
-		}
-		return client, nil
+	cfg := &ssh.ClientConfig{
+		User:            user,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         cluster.onPremiseSSHConnectTimeout(),
 	}
-	// return nil, errors.New("onpremise-ssh no key no password ")
+	if password != "" {
+		cfg.Auth = []ssh.AuthMethod{ssh.Password(password)}
+		return cfg, nil
+	}
+	key := cluster.OnPremiseGetSSHKey()
+	data, err := os.ReadFile(key)
+	if err != nil {
+		return nil, fmt.Errorf("OnPremise Provisioning via SSH %s %s", err.Error(), key)
+	}
+	signer, err := ssh.ParsePrivateKey(data)
+	if err != nil {
+		return nil, fmt.Errorf("OnPremise Provisioning via SSH %s %s", err.Error(), key)
+	}
+	cfg.Auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
+	return cfg, nil
+}
+
+// onPremiseSSHConnectTimeout bounds an on-premise SSH connection: db-servers-connect-timeout, the
+// connect timeout to the database hosts (5 s when unset).
+func (cluster *Cluster) onPremiseSSHConnectTimeout() time.Duration {
+	if cluster.Conf.Timeout > 0 {
+		return time.Duration(cluster.Conf.Timeout) * time.Second
+	}
+	return 5 * time.Second
+}
+
+// onPremiseSSHExecTimeout bounds one command the monitor runs over on-premise SSH:
+// db-servers-exec-timeout (10 s when unset).
+func (cluster *Cluster) onPremiseSSHExecTimeout() time.Duration {
+	if cluster.Conf.ExecTimeout > 0 {
+		return time.Duration(cluster.Conf.ExecTimeout) * time.Second
+	}
+	return 10 * time.Second
+}
+
+// onPremiseSSHRun runs commands on host over one on-premise SSH connection, for the monitor: the
+// TCP connect, the handshake and the authentication within db-servers-connect-timeout, then each
+// command within db-servers-exec-timeout (deadlines on the connection, so a host that accepts the
+// connection and never answers fails the call too). It returns the standard output of each
+// command. Without commands it checks that the connection and the authentication succeed. Nothing
+// is left running past these bounds (#2532).
+func (cluster *Cluster) onPremiseSSHRun(host string, cmds ...string) ([]string, error) {
+	cfg, err := cluster.onPremiseSSHClientConfig()
+	if err != nil {
+		return nil, err
+	}
+	addr := cluster.onPremiseSSHAddr(host)
+	conn, err := net.DialTimeout("tcp", addr, cfg.Timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(cfg.Timeout)); err != nil {
+		return nil, err
+	}
+	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	if err != nil {
+		return nil, err
+	}
+	client := ssh.NewClient(sshConn, chans, reqs)
+	defer client.Close()
+	outs := make([]string, 0, len(cmds))
+	for _, cmd := range cmds {
+		if err := conn.SetDeadline(time.Now().Add(cluster.onPremiseSSHExecTimeout())); err != nil {
+			return outs, err
+		}
+		session, err := client.NewSession()
+		if err != nil {
+			return outs, err
+		}
+		out, err := session.Output(cmd)
+		session.Close()
+		if err != nil {
+			return outs, fmt.Errorf("%s: %w", cmd, err)
+		}
+		outs = append(outs, string(out))
+	}
+	return outs, nil
 }
 
 func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor) {
@@ -166,74 +266,61 @@ func (cluster *Cluster) OnPremiseUpgradeDatabaseService(server *ServerMonitor) e
 	return nil
 }
 
-func (cluster *Cluster) OnPremiseGetNodes() ([]Agent, error) {
-	//cat proc/cpuinfo | grep "cpu cores" | wc -l
-	//nb de cpu
+// onPremiseNodeCommands read a database host's capacity: cores, kernel, memory (kB) and CPU frequency
+// (MHz), one command each, as before.
+var onPremiseNodeCommands = []string{
+	"cat /proc/cpuinfo | grep 'cpu cores' | wc -l | awk '{print $1}'",
+	"uname -r",
+	"cat /proc/meminfo | grep -i  MemTotal | awk '{print $2}'",
+	"cat /proc/cpuinfo | grep 'cpu MHz' | head -n 1 | awk '{print $4}'",
+}
 
-	var Agents []Agent
+var onPremiseNumber = regexp.MustCompile("[0-9]+")
+
+// onPremiseFirstNumber is the first number in a command output, 0 when it has none (no "cpu MHz"
+// line on an arm64 host): a missing line never panics the monitor.
+func onPremiseFirstNumber(out string) int64 {
+	i, _ := strconv.ParseInt(onPremiseNumber.FindString(out), 10, 64)
+	return i
+}
+
+// OnPremiseGetNodes lists the database hosts of the on-premise orchestrator with their capacity,
+// read over SSH (onPremiseSSHRun: every connection and command bounded). It runs off the monitoring
+// tick (initOrchetratorNodes). A host that cannot be read is left out of the list and named in the
+// returned error, the others are listed. Nothing is sent on errorChan: that channel's receivers are
+// the provisioning operations, and a send from the monitor, with none waiting, blocked its goroutine
+// forever at the first unreachable host, before the topology of a restarted instance was known
+// (#2532).
+func (cluster *Cluster) OnPremiseGetNodes() ([]Agent, error) {
+	var agents []Agent
+	var failed []string
 	for id, server := range cluster.Servers {
-		var agent Agent
-		client, err := cluster.OnPremiseConnect(server)
-		if err != nil {
-			cluster.errorChan <- err
+		if server == nil {
 			continue
 		}
-		defer client.Close()
-
-		agent.Id = strconv.Itoa(id)
-
+		agent := Agent{Id: strconv.Itoa(id), HostName: server.Name}
+		var cmds []string
 		if cluster.Configurator.HaveDBTag("linux") {
-			agent.OsName = "linux"
-			//get cpu core
-			cmd := "cat /proc/cpuinfo | grep 'cpu cores' | wc -l | awk '{print $1}'"
-			out, err := client.Cmd(cmd).SmartOutput()
-			if err != nil {
-				cluster.errorChan <- err
-			}
-			re := regexp.MustCompile("[0-9]+")
-			i, _ := strconv.ParseInt(re.FindAllString(string(out), -1)[0], 10, 64)
-			agent.CpuCores = i
-
-			//uname -m
-			//get arch
-			cmd = "uname -r"
-			out, err = client.Cmd(cmd).SmartOutput()
-			if err != nil {
-				cluster.errorChan <- err
-			}
-			agent.OsKernel = string(out)
-
-			//cat proc/cpuinfo | grep "cache size" | head -n 1
-			//get mem
-			cmd = "cat /proc/meminfo | grep -i  MemTotal | awk '{print $2}'"
-			out, err = client.Cmd(cmd).SmartOutput()
-			if err != nil {
-				cluster.errorChan <- err
-			}
-
-			re = regexp.MustCompile("[0-9]+")
-			i, _ = strconv.ParseInt(re.FindAllString(string(out), -1)[0], 10, 64)
-
-			agent.MemBytes = i / 1024
-
-			//cat proc/cpuinfo | grep 'cpu MHz'
-			//get cpu freq
-			cmd = "cat /proc/cpuinfo | grep 'cpu MHz' | head -n 1 | awk '{print $4}'"
-			out, err = client.Cmd(cmd).SmartOutput()
-			if err != nil {
-				cluster.errorChan <- err
-			}
-			re = regexp.MustCompile("[0-9]+")
-			i, _ = strconv.ParseInt(re.FindAllString(string(out), -1)[0], 10, 64)
-			agent.CpuFreq = int64(i)
+			cmds = onPremiseNodeCommands
 		}
-
-		agent.HostName = server.Name
-		Agents = append(Agents, agent)
-
+		outs, err := cluster.onPremiseSSHRun(server.Host, cmds...)
+		if err != nil {
+			failed = append(failed, server.URL+": "+err.Error())
+			continue
+		}
+		if len(outs) == len(onPremiseNodeCommands) {
+			agent.OsName = "linux"
+			agent.CpuCores = onPremiseFirstNumber(outs[0])
+			agent.OsKernel = strings.TrimSpace(outs[1])
+			agent.MemBytes = onPremiseFirstNumber(outs[2]) / 1024
+			agent.CpuFreq = onPremiseFirstNumber(outs[3])
+		}
+		agents = append(agents, agent)
 	}
-
-	return Agents, nil
+	if len(failed) > 0 {
+		return agents, fmt.Errorf("on-premise SSH could not read %d host(s): %s", len(failed), strings.Join(failed, "; "))
+	}
+	return agents, nil
 }
 
 func (cluster *Cluster) OnPremiseSetEnv(client *sshclient.Client, server *ServerMonitor) error {

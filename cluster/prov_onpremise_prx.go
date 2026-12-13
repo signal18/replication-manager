@@ -8,13 +8,9 @@ package cluster
 
 import (
 	"errors"
-	"fmt"
-	"strconv"
 
 	"github.com/helloyi/go-sshclient"
-	sshcli "github.com/helloyi/go-sshclient"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/utils/misc"
 )
 
 func (cluster *Cluster) OnPremiseProvisionBootsrapProxy(server DatabaseProxy, client *sshclient.Client) error {
@@ -54,26 +50,7 @@ func (cluster *Cluster) OnPremiseConnectProxy(server DatabaseProxy) (*sshclient.
 	if cluster.IsInFailover() {
 		return nil, errors.New("OnPremise Provisioning cancel during connect")
 	}
-	if !cluster.Conf.OnPremiseSSH {
-		return nil, errors.New("onpremise-ssh disable ")
-	}
-
-	user, password := misc.SplitPair(cluster.Conf.GetDecryptedValue("onpremise-ssh-credential"))
-
-	key := cluster.OnPremiseGetSSHKey()
-	if password != "" {
-		client, err := sshcli.DialWithPasswd(misc.Unbracket(server.GetHost())+":"+strconv.Itoa(cluster.Conf.OnPremiseSSHPort), user, password)
-		if err != nil {
-			return nil, fmt.Errorf("OnPremise Provisioning via SSH %s %s", err.Error(), key)
-		}
-		return client, nil
-	} else {
-		client, err := sshcli.DialWithKey(misc.Unbracket(server.GetHost())+":"+strconv.Itoa(cluster.Conf.OnPremiseSSHPort), user, key)
-		if err != nil {
-			return nil, errors.New("OnPremise Provisioning via SSH %s" + err.Error())
-		}
-		return client, nil
-	}
+	return cluster.onPremiseDial(server.GetHost())
 }
 
 func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error {

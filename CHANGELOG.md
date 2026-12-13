@@ -8,9 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [3.1.55] - Unreleased
 
 A plugin delivery and Cloud18 registration release of the 3.1 line. Topology, monitoring and failover are
-unchanged, except that the end of a licence no longer turns arbitration off (below).
+unchanged, except that the end of a licence no longer turns arbitration off and that the on-premise SSH
+checks of the monitor are bounded (below).
 
 ### Fixed
+- The on-premise orchestrator no longer leaves a monitor goroutine blocked, nor the monitoring tick (#2532).
+  The read of the database hosts' capacity over SSH (every 30 ticks) sent its connection error on a channel
+  that only the provisioning operations read: with `onpremise-ssh` off, the default, or a host out of SSH
+  reach, every on-premise instance kept a goroutine blocked from its first tick, the host list was never read
+  again, each configuration reload waited 10 s for it, and a later provisioning could take that error as its
+  own result. The error is now returned and the host left out of the list. The SSH reachability check
+  (WARN0178), which runs in the monitoring tick, waited without limit for a host that accepts the connection
+  and never answers: the tick stopped and nothing was monitored any more. Every SSH connection the monitor
+  opens is now bounded, the connect, the handshake and the authentication by `db-servers-connect-timeout`, each
+  command by `db-servers-exec-timeout`, and the hosts are checked together, so the tick waits at most one
+  connect timeout. A host without a `cpu MHz` line in `/proc/cpuinfo` (arm64) no longer makes the read panic.
 - Arbitration once unlocked on an instance stays unlocked on its release line (#2529). An instance that switched
   arbitration on with a support or partner plan keeps it whatever happens next on the 3.1 line: the end of the
   licence, the plan answered by the back office, a re-registration or an unregistration, a restart, an upgrade
