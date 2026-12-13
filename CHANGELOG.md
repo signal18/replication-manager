@@ -27,8 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run on every request, waited behind the requests using its single connection; past its 3 s deadline the store
   was closed under them and opened again next to the old connection, and the arbitrator answered HTTP 500
   (`database is closed`, `SQLITE_BUSY`) for about 30 s while the standby needed it to fail over. A busy SQLite
-  store is kept as it is, and it is opened in WAL mode with a busy timeout.
-- Arbitrator request logging: one line with the request's fields.
+  store is kept as it is, and it is opened in WAL mode with a busy timeout: `arbitrator.db-wal` and
+  `arbitrator.db-shm` now sit next to `arbitrator.db` in the arbitrator's working directory.
+- Arbitrator request logging: one line with the request's fields. The arbitrator's log level is no longer raised
+  to debug by its first election.
 
 ## [3.1.55] - 2026-12-13
 
