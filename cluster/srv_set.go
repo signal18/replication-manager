@@ -716,6 +716,11 @@ func (server *ServerMonitor) SetInReseedBackup(value string) {
 	if value != "" && value != previous {
 		server.clearReseedFailure() // WARN0410 was about the previous reseed (#2557)
 	}
+	if value != previous {
+		// armed for another task, or released: the link decision of a physical reseed is its
+		// own (its recovery read it before the release), never another restore's (T27)
+		server.physicalReseedLink.Store(nil)
+	}
 	if value == "" {
 		// Physical SST reseed (WaitAndSendSST/WaitAndSendSSTStream) has no
 		// synchronous scope to `defer stopReseedProgress()` from like the
@@ -752,6 +757,7 @@ func (server *ServerMonitor) TrySetInReseedBackup(task string) (bool, string) {
 
 	server.IsReseeding = task
 	server.physicalJobDispatched.Store(false) // a new reseed: its backup is not streamed yet
+	server.physicalReseedLink.Store(nil)      // a link decision is its own reseed's only (T27)
 	server.clearRestoreKeptTables()           // WARN0280 was about the previous restore
 	server.clearReseedFailure()               // WARN0410 was about the previous reseed (#2557)
 	return true, ""
