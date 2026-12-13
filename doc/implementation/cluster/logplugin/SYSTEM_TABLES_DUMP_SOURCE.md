@@ -26,6 +26,11 @@ every tick in `assertDomainObservabilityStates` (scheduler on or off), so the ne
 backup of that server, logical or physical, closes it. Reseeds and other jobs do not count.
 It replaces WARN0366, an error that read as "your backups fail" for one aborted attempt.
 
+Since #2557 it reads `ServerMonitor.LastFailedBackup()`: that job, or the last backup run of
+the server, physical or logical, that ended without a valid artifact (nothing received, an empty
+gzip stream, not an xbstream, a run stopped before its end), whichever ended last
+([BACKUP_COMPLETION.md](../BACKUP_COMPLETION.md)).
+
 ## WARN0367: no restorable backup in the cluster
 
 Config domain, cluster level, warning, asserted every tick whatever the scheduler does.

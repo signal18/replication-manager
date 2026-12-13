@@ -195,6 +195,11 @@ func (server *ServerMonitor) DelBackupTypeCookie(backtype string) error {
 	case "script":
 		server.DelBackupLogicalCookie()
 		return server.DelBackupScriptCookie()
+	case string(config.ConstTaskPgDump):
+		// PostgreSQL: the jobs sidecar's backups set the method's cookie (SetBackupLogicalCookie)
+		return server.DelBackupLogicalCookie()
+	case string(config.ConstTaskPgBaseBackup):
+		return server.DelBackupPhysicalCookie()
 	}
 
 	return fmt.Errorf("No backup type of %s", backtype)

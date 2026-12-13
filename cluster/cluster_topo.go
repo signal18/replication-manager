@@ -200,6 +200,7 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 	// lost events not captured at a rejoin: WARN0182 until a capture of that crash succeeds (#2555)
 	cluster.assertLostEventsCaptureStates()
 	cluster.assertReseedProgressStates()
+	cluster.checkReseedFailureStates() // WARN0410: a reseed that stopped says why (#2557)
 	if cluster.Conf.Arbitration {
 		if !cluster.IsActive() {
 			cluster.SetState("ERR00105", state.State{ErrType: "ERROR", ErrDesc: clusterError["ERR00105"], ErrFrom: "ARB"})
