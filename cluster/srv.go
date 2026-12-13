@@ -67,9 +67,6 @@ type ServerMonitor struct {
 	// the last automatic reseed of this replica for a divergence, nil when none or re-armed: it
 	// outlives the episode, so a divergence back after it is not reseeded again by itself
 	divergenceLastReseed atomic.Pointer[divergenceReseed]
-	// the managed channel's decision of the last physical reseed requested, read once by the
-	// recovery after its restore (physicalRestoreLinkOnSource, law T27)
-	physicalReseedLink atomic.Pointer[reseedLinkDecision]
 
 	legacyJobLoginAt int64               // unix time of the last legacy job body (OpenJobBody), read atomically; 0 never
 	jobBodyAt        int64               // unix time of the last job body accepted from this server's jobs (OpenJobBody), read atomically; 0 never (WARN0324)
