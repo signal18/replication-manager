@@ -77,35 +77,9 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 		if !cluster.waitLongRunningWrites(cluster.master) {
 			return false
 		}
-		var logs string
 
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Flushing tables on master %s", cluster.master.URL)
-		workerFlushTable := make(chan error, 1)
-		if cluster.master.DBVersion.IsMariaDB() && cluster.master.DBVersion.Major > 10 && cluster.master.DBVersion.Minor >= 1 {
-
-			go func() {
-				var err2 error
-				logs, err2 = dbhelper.MariaDBFlushTablesNoLogTimeout(cluster.master.Conn, strconv.FormatInt(cluster.Conf.SwitchWaitTrx+2, 10))
-				cluster.LogSQL(logs, err2, cluster.master.URL, "MasterFailover", config.LvlDbg, "MariaDBFlushTablesNoLogTimeout")
-				workerFlushTable <- err2
-			}()
-		} else {
-			go func() {
-				var err2 error
-				logs, err2 = dbhelper.FlushTablesNoLog(cluster.master.Conn)
-				cluster.LogSQL(logs, err2, cluster.master.URL, "MasterFailover", config.LvlDbg, "FlushTablesNoLog")
-				workerFlushTable <- err2
-			}()
-
-		}
-
-		select {
-		case err = <-workerFlushTable:
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Could not flush tables on master: %v", err)
-			}
-		case <-time.After(time.Second * time.Duration(cluster.Conf.SwitchWaitTrx)):
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Long running trx on master at least %d, can not switchover ", cluster.Conf.SwitchWaitTrx)
+		if !cluster.flushTablesBeforeSwitchover(cluster.master) {
 			return false
 		}
 
@@ -156,8 +130,12 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 	cluster.failoverPreScript(fail)
 
 	// Phase 2: Reject updates and sync slaves on switchover
+	var readLock *lockSession
 	if !fail {
-		cluster.oldMaster.freeze()
+		readLock = cluster.oldMaster.freeze()
+		// The old master's read lock ends with the switchover whatever path leaves it, a panic
+		// included; once phase 4 released it, this is a no-op (#2553).
+		defer readLock.release(cluster.dbExecTimeout())
 	}
 	// Sync candidate depending on the master status.
 	// If it's a switchover, use MASTER_POS_WAIT to sync.
@@ -287,8 +265,13 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 	cluster.failoverEnableEventScheduler()
 	// Insert a bogus transaction in order to have a new GTID pos on master
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Inject fake transaction on new master %s ", cluster.master.URL)
-	logs, err := dbhelper.FlushTables(cluster.master.Conn)
+	// On a session of its own, bounded on both sides: behind a read lock left on the new master it waited
+	// 17 minutes in the monitoring tick (#2553).
+	logs, err := cluster.master.execOnLockSession(cluster.switchoverLockTimeout(), dbhelper.FlushTables)
 	cluster.LogSQL(logs, err, cluster.master.URL, "MasterFailover", config.LvlErr, "Could not flush tables on new master for fake trx %s", err)
+	if lockWaitExpired(err) {
+		cluster.setSwitchoverLockWaitState(cluster.master, "FLUSH TABLES (its first transaction as master)", err, "that transaction is not written: the next write on the new master gives it its first GTID")
+	}
 
 	if !fail {
 		// Get latest GTID pos
@@ -301,8 +284,11 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Killing new connections on old master showing before update route")
 		dbhelper.KillThreads(cluster.oldMaster.Conn, cluster.oldMaster.DBVersion)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Switching old leader to slave")
-		logs, err := dbhelper.UnlockTables(cluster.oldMaster.Conn)
-		cluster.LogSQL(logs, err, cluster.oldMaster.URL, "MasterFailover", config.LvlErr, "Could not unlock tables on old master %s", err)
+		// UNLOCK TABLES on the session that took the read lock, then that session closed: through the pool
+		// it ran on another session and the lock stayed on an idle one (#2553). The KillThreads above
+		// usually ended the session already, and its lock with it: the error is then expected.
+		logs, err := readLock.release(cluster.dbExecTimeout())
+		cluster.LogSQL(logs, err, cluster.oldMaster.URL, "MasterFailover", config.LvlInfo, "UNLOCK TABLES on the read-lock session of old master %s: %s (the session is closed, the lock with it)", cluster.oldMaster.URL, err)
 
 		// Moved in freeze
 		//cluster.oldMaster.StopSlave() // This is helpful in some cases the old master can have an old replication running
@@ -657,6 +643,27 @@ func (cluster *Cluster) waitLongRunningWrites(server *ServerMonitor) bool {
 	waited := int(time.Since(since).Seconds())
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Long updates on master %s completed after %ds, proceeding with switchover", server.URL, waited)
 	setWaitState(fmt.Sprintf("completed after %ds, switchover proceeding", waited))
+	return true
+}
+
+// flushTablesBeforeSwitchover runs FLUSH NO_WRITE_TO_BINLOG TABLES on the master a switchover demotes,
+// before anything is frozen: a query or a transaction that holds its tables stops the switchover there.
+// On a session of its own, the session's lock_wait_timeout and the statement's deadline both
+// switchover-wait-trx: the FLUSH never outlives the switchover's wait, on the server either. It ran on a
+// pooled session from a goroutine the switchover stopped waiting for, and went on waiting on the master,
+// every new query on its tables queued behind it (#2553). Out of time: the switchover is cancelled
+// (WARN0415). Another error: logged, the switchover goes on, as before.
+func (cluster *Cluster) flushTablesBeforeSwitchover(master *ServerMonitor) bool {
+	logs, err := master.execOnLockSession(cluster.switchoverLockTimeout(), dbhelper.FlushTablesNoLog)
+	cluster.LogSQL(logs, err, master.URL, "MasterFailover", config.LvlDbg, "FlushTablesNoLog")
+	if lockWaitExpired(err) {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Long running trx on master at least %d, can not switchover ", cluster.Conf.SwitchWaitTrx)
+		cluster.setSwitchoverLockWaitState(master, "FLUSH TABLES", err, "the switchover is cancelled: a query or a transaction holds tables of the master; switch over again once it ended")
+		return false
+	}
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Could not flush tables on master: %v", err)
+	}
 	return true
 }
 
@@ -1359,25 +1366,9 @@ func (cluster *Cluster) VMasterFailover(fail bool) bool {
 		if !cluster.waitLongRunningWrites(cluster.vmaster) {
 			return false
 		}
-		var logs string
 
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Flushing tables on virtual master %s", cluster.vmaster.URL)
-		workerFlushTable := make(chan error, 1)
-
-		go func() {
-			var err2 error
-			logs, err2 = dbhelper.FlushTablesNoLog(cluster.vmaster.Conn)
-			cluster.LogSQL(logs, err, cluster.vmaster.URL, "MasterFailover", config.LvlDbg, "FlushTablesNoLog")
-
-			workerFlushTable <- err2
-		}()
-		select {
-		case err = <-workerFlushTable:
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Could not flush tables on master: %v", err)
-			}
-		case <-time.After(time.Second * time.Duration(cluster.Conf.SwitchWaitTrx)):
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Long running trx on master at least %d, can not switchover ", cluster.Conf.SwitchWaitTrx)
+		if !cluster.flushTablesBeforeSwitchover(cluster.vmaster) {
 			return false
 		}
 		cluster.master = cluster.vmaster
@@ -1425,9 +1416,12 @@ func (cluster *Cluster) VMasterFailover(fail bool) bool {
 	// group's primary change (group_replication_set_as_primary) waits for the old
 	// PRIMARY's transactions and makes it read-only itself, and a freeze (FTWRL,
 	// max_connections 1) stops that change (#2170); Galera for MDEV-9134.
+	var readLock *lockSession
 	if !fail && cluster.GetTopology() != config.TopoMultiMasterWsrep && !cluster.Conf.MultiMasterGrouprep {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Rejecting updates on %s (old master)", cluster.oldMaster.URL)
-		cluster.oldMaster.freeze()
+		readLock = cluster.oldMaster.freeze()
+		// released in phase 4, and on every other path out of the switchover (#2553)
+		defer readLock.release(cluster.dbExecTimeout())
 	}
 	if !fail && cluster.Conf.MultiMasterGrouprep {
 		logs, errswitch := cluster.slaves[key].SetGroupReplicationPrimary()
@@ -1524,8 +1518,9 @@ func (cluster *Cluster) VMasterFailover(fail bool) bool {
 		// Phase 4: Demote old master to slave
 		// ********
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Switching old master as a slave")
-		logs, err := dbhelper.UnlockTables(cluster.oldMaster.Conn)
-		cluster.LogSQL(logs, err, cluster.oldMaster.URL, "MasterFailover", config.LvlErr, "Could not unlock tables on old master %s", err)
+		// on the session that took the read lock, then closed (#2553); nil when no freeze took it
+		logs, err := readLock.release(cluster.dbExecTimeout())
+		cluster.LogSQL(logs, err, cluster.oldMaster.URL, "MasterFailover", config.LvlInfo, "UNLOCK TABLES on the read-lock session of old master %s: %s (the session is closed, the lock with it)", cluster.oldMaster.URL, err)
 
 		if !cluster.Conf.ActivePassive && cluster.Conf.ReadOnly {
 			logs, err = cluster.oldMaster.SetReadOnly()

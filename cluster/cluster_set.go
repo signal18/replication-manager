@@ -632,7 +632,10 @@ func (cluster *Cluster) SetFailRestartUnsafe(check bool) {
 
 func (cluster *Cluster) SetSlavesReadOnly(check bool) {
 	for _, sl := range cluster.slaves {
-		dbhelper.SetReadOnly(sl.Conn, check)
+		// turning read_only on waits for the running writes: never longer than db-servers-exec-timeout (#2553)
+		ctx, cancel := context.WithTimeout(context.Background(), cluster.dbExecTimeout())
+		dbhelper.SetReadOnly(ctx, sl.Conn, check)
+		cancel()
 	}
 }
 func (cluster *Cluster) SetReadOnly(check bool) {

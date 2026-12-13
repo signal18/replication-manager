@@ -996,7 +996,9 @@ func (server *ServerMonitor) rejoinSlave(ss dbhelper.SlaveStatus) error {
 			cluster.slaves = append(cluster.slaves, server)
 		}
 		if cluster.Conf.ReadOnly {
-			logs, err := dbhelper.SetReadOnly(server.Conn, true)
+			ctx, cancel := context.WithTimeout(context.Background(), cluster.dbExecTimeout())
+			logs, err := dbhelper.SetReadOnly(ctx, server.Conn, true)
+			cancel()
 			cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed to set read only on server %s, %s ", server.URL, err)
 			if err != nil {
 

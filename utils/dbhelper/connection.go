@@ -10,6 +10,8 @@ package dbhelper
 
 import (
 	"context"
+	"database/sql"
+	sqldriver "database/sql/driver"
 	"errors"
 	"log"
 	"net"
@@ -19,6 +21,22 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/utils/version"
 )
+
+// DiscardConn ends the session of conn, a connection taken from a pool (db.Connx): it is closed, never
+// given back to the pool. A session keeps what it holds (a lock, a transaction, a session variable)
+// until it ends; given back, the next statement of the pool would run in it (#1978, #2553). Nil, or a
+// connection already done, is fine.
+func DiscardConn(conn *sqlx.Conn) error {
+	if conn == nil || conn.Conn == nil {
+		return nil
+	}
+	// Raw returning driver.ErrBadConn makes the pool close the connection instead of keeping it
+	_ = conn.Raw(func(any) error { return sqldriver.ErrBadConn })
+	if err := conn.Close(); err != nil && !errors.Is(err, sql.ErrConnDone) {
+		return err
+	}
+	return nil
+}
 
 // MySQLConnect returns a MySQL/MariaDB database connection
 // Parameters can include connection options like "timeout=5s"
