@@ -3836,17 +3836,16 @@ func (repman *ReplicationManager) handlerMuxServersWriteLog(w http.ResponseWrite
 
 		node := mycluster.GetServerFromURL(vars["serverName"] + ":" + vars["serverPort"])
 		if node != nil {
-			// a job body: one-time only (a legacy one may only fetch the new script); a refusal
-			// is WARN0158, kept open by the tick while they go on (CheckJobLogRefused)
+			// a job body: one-time only (a legacy one may only fetch the new script)
 			decrypted, _, code, err := node.OpenJobBody(body, time.Now(), false)
 			if err != nil {
-				node.JobLogRefused(err.Error())
+				node.SetErrState("WARN0158", "WARNING", "JOB", config.ClusterError["WARN0158"], node.URL, err.Error())
 				http.Error(w, err.Error(), code)
 				return
 			}
 
 			if err := node.ParseDecryptedLogs(decrypted, mod, task); err != nil {
-				node.JobLogRefused(err.Error())
+				node.SetErrState("WARN0158", "WARNING", "JOB", config.ClusterError["WARN0158"], node.URL, err.Error())
 				http.Error(w, "Error parsing decrypted data : "+err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -5387,21 +5386,16 @@ func (repman *ReplicationManager) handlerMuxServerNeeds(w http.ResponseWriter, r
 		if node != nil && !node.IsDown() {
 			// the CLI the jobs call with (none for an older script or CLI): the current
 			// dbjobs_new.sh runs only with a CLI that names its version, which a script
-			// upgrade does not bring; its upgrade then waits for the service restart, unless
-			// the older script posts the legacy job body, refused everywhere else: it gets the
-			// current script, which downloads its CLI (DeferJobsUpgradeWithoutCli)
+			// upgrade does not bring; its upgrade then waits for the service restart
 			if cli := jobapi.VersionFromUserAgent(r.UserAgent()); cli != "" {
 				node.JobsCliCalled(cli)
 			} else if checktype == string(config.ConstTaskJobsUpgrade) && !node.IsPostgreSQLHost() {
-				body, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
-				if node.DeferJobsUpgradeWithoutCli(body, time.Now()) {
-					// 500 and "false" on purpose: it is how this route says "not needed", and
-					// what every older script (check_task_needs) and CLI (job needs, exit 1)
-					// read as no
-					w.WriteHeader(http.StatusInternalServerError)
-					w.Write([]byte("false"))
-					return
-				}
+				node.DeferJobsUpgrade("")
+				// 500 and "false" on purpose: it is how this route says "not needed", and what
+				// every older script (check_task_needs) and CLI (job needs, exit 1) read as no
+				w.WriteHeader(http.StatusInternalServerError)
+				w.Write([]byte("false"))
+				return
 			}
 			if ok, err := node.CheckTaskNeeded(checktype); err == nil {
 				if ok {

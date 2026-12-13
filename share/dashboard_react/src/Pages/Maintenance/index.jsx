@@ -300,9 +300,7 @@ function backupTags(row, change, attached) {
       ? { text: 'completed', colorScheme: 'green' }
       : row.discoveryNote
         ? { text: 'not completed', colorScheme: 'red', tooltip: row.discoveryNote }
-        : row.error || (row.endTime && !row.endTime.startsWith('0001'))
-          ? { text: 'failed', colorScheme: 'red', tooltip: row.error || 'Ended without a valid artifact: never used by a restore' }
-          : { text: 'pending', colorScheme: 'yellow' },
+        : { text: 'pending', colorScheme: 'yellow' },
     verify(),
     row.proven && { text: 'proven', colorScheme: 'green', tooltip: 'A test restore loaded its file, unchanged since' },
     row.restoreCandidate && {
@@ -484,7 +482,7 @@ const reseedRefusal = (backup, change, requireProven) => {
   if (backup.backupMethod === 2 || !['mysqldump', 'mydumper'].includes(backup.backupTool)) return 'A reseed from a chosen backup takes a logical backup'
   if (backup.notABackup) return `Not a backup: ${backup.discoveryNote}`
   if (change) return 'Changed since registered: register the change first'
-  if (!backup.completed) return backup.error ? `Failed: ${backup.error}` : 'Not completed'
+  if (!backup.completed) return 'Not completed'
   if (backup.originalRemoved) return 'Kept only in its archive: restore it from its snapshot'
   if (!backup.binLogFileName && !backup.binLogUuid) return 'No replication position: a replica can not be reseeded from it'
   if (registeredVerificationFailed(backup)) return `Its last verification failed (WARN0253): verify it again, register a fixed file or unregister it`

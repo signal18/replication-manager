@@ -74,10 +74,6 @@ type OrchestratorTraits struct {
 	DefinitionReplaces  bool // a change pushed to a live service definition makes the backend's controller replace the running instance (a Kubernetes Deployment): an upgrade's image is pushed after the stop, and the push of its pull pass is the upgrade itself
 	AppResourceSensor   bool // the backend gives an app's service the resource sensor sidecar (prov_opensvc_app.go, with monitoring-system-resources): resource_sensor_state.go appHasResourceSensor
 	MakesDiskFS         bool // the backend makes the database's filesystem from prov-db-disk-fs (zfs datasets, the split path layout under .system): cluster_split_path.go SplitPathAtCreation
-	// JobsInitContainer is the resource of a database service that brings its jobs the CLI and the
-	// script, which runs again on its own without the database container (OpenSVC container#02,
-	// the bootstrap); "" when only the service start does: srv_job.go jobsCliRefreshAction
-	JobsInitContainer string
 }
 
 // ServiceLayout is where a service keeps its data, configuration, binaries and socket, and
