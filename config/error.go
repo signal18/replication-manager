@@ -523,8 +523,6 @@ var GlobalError = map[string]string{
 	"GWARN029": "Plans sold beyond the sellable capacity rest on the room the clusters for sale hold above their floors: a loan from those offers, sell them at their floor or the plans become oversold: %s",
 	"GWARN030": "Regtest results not reported to Cloud18: %s",
 	"GWARN031": "Commercial plugin(s) %s installed but not started: %s. They start with a Cloud18 licence of this instance (a paid licence, valid or expired, or a test licence still running); nothing is deleted",
-	"GWARN032": "The plugin signing public key %s is not the official Signal18 key (sha256 %s, official %s): every plugin signed with the official key, every delivered plugin, is refused. A source build without the signer credentials ships its local key: set plugin-signing-public-key to the official public key, or run an official build",
-	"GWARN033": "Pulled plugin file %s refused, the installed copy of %s is kept and runs: %s",
 	"GWARN022": "Action required: register this replication-manager again through Cloud18 (Cloud18 settings, Register, same URI: it reconnects to its repositories): %s",
 	// GINF: informational operating modes (state-as-tag), never counted as alerts
 	"GINF001": "ReplicationManager has %d cluster(s) in standby pulling config from active peer: %s",
