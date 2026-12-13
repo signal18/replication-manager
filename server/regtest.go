@@ -356,6 +356,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testActiveRestartAfterPeerFailover" {
 				res = regtest.TestActiveRestartAfterPeerFailover(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testMinorityMasterDropReaders" {
+				res = regtest.TestMinorityMasterDropReaders(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testMasterNil" {
 				res = regtest.TestMasterNil(cl, test.ConfigFile, &test)
 			}
