@@ -31,20 +31,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the whole process stopped, the standby of a pair in its peer's failover window included, so no failover
   happened. The tick now drops the detached master between its phases, when none of its parallel readers runs,
   and the readers read the master once.
-- Arbitrator, SQLite store: a busy store is no longer taken for a lost one (#2561). The check of the store,
-  run on every request, waited behind the requests using its single connection; past its 3 s deadline the store
-  was closed under them and opened again next to the old connection, and the arbitrator answered HTTP 500
-  (`database is closed`, `SQLITE_BUSY`) for about 30 s while the standby needed it to fail over. A busy SQLite
-  store is kept as it is, and it is opened in WAL mode with a busy timeout: `arbitrator.db-wal` and
-  `arbitrator.db-shm` now sit next to `arbitrator.db` in the arbitrator's working directory.
-- Rejoin: a crash record without an election GTID no longer stops replication-manager (backport from 4.0.x). An
-  active started again after its peer failed over alone keeps the peer's crash record (#2538); when the old master
-  came back, the log line of its synchronous rejoin read the missing GTID and the process stopped. The line reads
-  it safely, and a panic in a rejoin is now that rejoin's failure, logged with its stack.
-- Arbitrator request logging: one line with the request's fields. The arbitrator's log level is no longer raised
-  to debug by its first election.
-- Peer heartbeat: one answer for `/api/heartbeat` and the http port's `/heartbeat`. Both instances of a pair need
-  this version for the arbitration unlock to pass from one to the other; an instance already unlocked stays unlocked.
 - A table checksum no longer stops the monitor when the table is missing from the master's dictionary (a table
   just recreated, before the next schema refresh) or when no master is known (#2465). The checksum answers NA
   for that table with a log line, the scheduled and repair checksums skip it, and the API `checksum-table` and
