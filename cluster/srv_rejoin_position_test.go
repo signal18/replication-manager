@@ -76,7 +76,7 @@ func TestCopyLostEvents(t *testing.T) {
 			ev(replication.WRITE_ROWS_EVENTv1, 1, 200, "ROWS"),
 			ev(replication.ROTATE_EVENT, 1, 250, "ROT"),
 			ev(replication.FORMAT_DESCRIPTION_EVENT, 1, 0, "NEXTFILE"),
-		}, context.DeadlineExceeded))
+		}, context.DeadlineExceeded), 0, 0)
 		if err != nil || !got.Written || !got.FileEnded || got.LastPos != 250 {
 			t.Fatalf("err %v got %+v", err, got)
 		}
@@ -90,7 +90,7 @@ func TestCopyLostEvents(t *testing.T) {
 		got, err := copyLostEvents(&buf, feed([]*replication.BinlogEvent{
 			ev(replication.FORMAT_DESCRIPTION_EVENT, 1, 0, "FDE"),
 			ev(replication.QUERY_EVENT, 1, 300, "Q"),
-		}, context.DeadlineExceeded))
+		}, context.DeadlineExceeded), 0, 0)
 		if err != nil || !got.Written || got.FileEnded || got.LastPos != 300 || buf.String() != string(replication.BinLogFileHeader)+"FDEQ" {
 			t.Fatalf("err %v got %+v %q", err, got, buf.String())
 		}
@@ -108,7 +108,7 @@ func TestCopyLostEvents(t *testing.T) {
 			ev(replication.ROTATE_EVENT, 0, 0, "NEXTFAKE"),
 			ev(replication.FORMAT_DESCRIPTION_EVENT, 1, 0, "NEXTFDE"),
 			ev(replication.QUERY_EVENT, 1, 300, "NEXTQ"),
-		}, context.DeadlineExceeded))
+		}, context.DeadlineExceeded), 0, 0)
 		if err != nil || !got.Written || !got.FileEnded || got.LastPos != 230 {
 			t.Fatalf("err %v got %+v", err, got)
 		}
@@ -116,13 +116,38 @@ func TestCopyLostEvents(t *testing.T) {
 			t.Fatalf("got %q want %q", buf.String(), want)
 		}
 	})
+	t.Run("to the end read before, on a server still written", func(t *testing.T) {
+		// the events after the position read before the capture are not waited for, nor read
+		var buf bytes.Buffer
+		got, err := copyLostEvents(&buf, feed([]*replication.BinlogEvent{
+			ev(replication.FORMAT_DESCRIPTION_EVENT, 1, 0, "FDE"),
+			ev(replication.MARIADB_GTID_EVENT, 1, 420, "GTID"),
+			ev(replication.WRITE_ROWS_EVENTv1, 1, 500, "ROWS"),
+			ev(replication.MARIADB_GTID_EVENT, 1, 560, "LATER"),
+		}, errors.New("the deadline must not be reached")), 371, 500)
+		if err != nil || got.FileEnded || got.LastPos != 500 || buf.String() != string(replication.BinLogFileHeader)+"FDEGTIDROWS" {
+			t.Fatalf("err %v got %+v %q", err, got, buf.String())
+		}
+		if lostEventsCaptureComplete("binlog.000016", 371, got, dbhelper.MasterStatus{File: "binlog.000016", Position: 500}) != nil {
+			t.Fatal("read to the end read before: whole")
+		}
+	})
+	t.Run("nothing after the failover position", func(t *testing.T) {
+		got, err := copyLostEvents(&bytes.Buffer{}, feed([]*replication.BinlogEvent{
+			ev(replication.ROTATE_EVENT, 0, 0, "FAKE"),
+			ev(replication.FORMAT_DESCRIPTION_EVENT, 1, 0, "FDE"),
+		}, errors.New("the deadline must not be reached")), 605, 605)
+		if err != nil || !got.Written {
+			t.Fatalf("stops after the format description: err %v got %+v", err, got)
+		}
+	})
 	t.Run("an event before any format description is refused", func(t *testing.T) {
-		if _, err := copyLostEvents(&bytes.Buffer{}, feed([]*replication.BinlogEvent{ev(replication.QUERY_EVENT, 1, 300, "Q")}, context.DeadlineExceeded)); err == nil {
+		if _, err := copyLostEvents(&bytes.Buffer{}, feed([]*replication.BinlogEvent{ev(replication.QUERY_EVENT, 1, 300, "Q")}, context.DeadlineExceeded), 0, 0); err == nil {
 			t.Fatal("a capture without its format description is not a binary log")
 		}
 	})
 	t.Run("a read error is returned", func(t *testing.T) {
-		if _, err := copyLostEvents(&bytes.Buffer{}, feed(nil, errors.New("connection reset"))); err == nil {
+		if _, err := copyLostEvents(&bytes.Buffer{}, feed(nil, errors.New("connection reset")), 0, 0); err == nil {
 			t.Fatal("a read error must fail the capture")
 		}
 	})

@@ -114,11 +114,17 @@ func (server *ServerMonitor) captureLostEventsWithProtocol(crash *Crash, staging
 	if err != nil {
 		return err
 	}
+	// in the file the server writes, the read ends at the position read before it: a server still
+	// written (no read lock) never holds the capture
+	var stopAt uint32
+	if end.File == crash.FailoverMasterLogFile {
+		stopAt = uint32(end.Position)
+	}
 	got, err := copyLostEvents(f, func() (*replication.BinlogEvent, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), lostEventsCaptureIdle)
 		defer cancel()
 		return streamer.GetEvent(ctx)
-	})
+	}, uint32(pos), stopAt)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -143,8 +149,8 @@ func (server *ServerMonitor) captureLostEventsWithProtocol(crash *Crash, staging
 // lostEventsCopy is what copyLostEvents read: whether the header and a format description were
 // written, the end position of the last event of the file read (its LogPos, where the next one
 // starts; 0 when no event carried one), and whether the read reached the end of the file (its
-// closing rotate, or the server moving to the next file after a stop event or a crash), else it
-// ended on the read deadline.
+// closing rotate, or the server moving to the next file after a stop event or a crash); else it
+// ended at its stop position or on the read deadline.
 type lostEventsCopy struct {
 	Written   bool
 	LastPos   uint32
@@ -171,13 +177,14 @@ func lostEventsCaptureComplete(file string, start uint32, got lostEventsCopy, en
 }
 
 // copyLostEvents writes the events next returns into w as a raw binary log file, as mariadb-binlog
-// --raw writes the one file it is asked for: the header before the first format description
-// event, every event's raw bytes, the fake rotate the server sends at the start of a dump left
-// out. It stops at the end of the file: its rotate event (written, as it is the file's last event),
-// or the fake rotate the server sends when it moves to the next file (a file closed by a stop
-// event or cut by a crash has no rotate), not written; or when next reaches its deadline. It
-// returns what it read.
-func copyLostEvents(w io.Writer, next func() (*replication.BinlogEvent, error)) (lostEventsCopy, error) {
+// --raw writes the one file it is asked for, read from position start: the header before the first
+// format description event, every event's raw bytes, the fake rotate the server sends at the start
+// of a dump left out. It stops at the end of the file: its rotate event (written, as it is the
+// file's last event), or the fake rotate the server sends when it moves to the next file (a file
+// closed by a stop event or cut by a crash has no rotate), not written; at stopAt when it is not 0
+// (the end of the file the server writes, read before: reached with the event that ends there, or
+// at once when start is already there); or when next reaches its deadline. It returns what it read.
+func copyLostEvents(w io.Writer, next func() (*replication.BinlogEvent, error), start, stopAt uint32) (lostEventsCopy, error) {
 	var got lostEventsCopy
 	for {
 		e, err := next()
@@ -217,6 +224,9 @@ func copyLostEvents(w io.Writer, next func() (*replication.BinlogEvent, error)) 
 		if e.Header.EventType == replication.ROTATE_EVENT {
 			got.FileEnded = true
 			return got, nil // the end of the file: the next one is not part of the capture
+		}
+		if stopAt > 0 && max(start, got.LastPos) >= stopAt {
+			return got, nil // all the server had written when the read began
 		}
 	}
 }
