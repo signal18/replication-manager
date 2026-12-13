@@ -40,6 +40,10 @@ var (
 	// mode it exercises and put it back. Wired by the server package; nil in plain unit tests.
 	GetPeerFailoverMode func(clusterName string) (string, error)
 	SetPeerFailoverMode func(clusterName, mode string) error
+	// GetPeerLastElection reads the peer's last failover or switchover of clusterName through its
+	// API. Not wired in this release (its server side, #2538, is not in it): nil, and the tests that
+	// read it skip that check.
+	GetPeerLastElection func(clusterName string) (oldMaster string, elected string, ts int64, err error)
 )
 
 // Minority tests. A repman is in split brain because its infrastructure lost
