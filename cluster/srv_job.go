@@ -2073,18 +2073,17 @@ func (server *ServerMonitor) DeferJobsUpgradeWithoutCli(body []byte, now time.Ti
 }
 
 // jobsCliRefreshAction is what brings a database's jobs container the CLI and the current
-// script when replication-manager cannot: OpenSVC runs the init container (container#02,
-// the bootstrap downloads both) then the jobs container, the database container untouched;
-// elsewhere the start of the service.
+// script when replication-manager cannot, from its orchestrator's traits (T7): the init container
+// run again then the jobs container restarted, the database container untouched (OpenSVC with
+// docker or podman), else the start of the service (its init container on Kubernetes).
 func (server *ServerMonitor) jobsCliRefreshAction() string {
 	cluster := server.ClusterGroup
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		if (cluster.Conf.ProvType == "docker" || cluster.Conf.ProvType == "podman") && server.ServiceName != "" {
-			return fmt.Sprintf("run its init container then restart its jobs container, the database container keeps running: om %s restart --rid container#02, then om %s restart --rid container#jobs (or restart the database service)", server.ServiceName, server.ServiceName)
-		}
-	case config.ConstOrchestratorKubernetes:
-		return "restart its pod: its init container brings the CLI and the current script"
+	traits := cluster.Orchestrator().Traits()
+	if rid := traits.JobsInitContainer; rid != "" && server.ServiceName != "" && (cluster.Conf.ProvType == "docker" || cluster.Conf.ProvType == "podman") {
+		return fmt.Sprintf("run its init container then restart its jobs container, the database container keeps running: om %s restart --rid %s, then om %s restart --rid %s (or restart the database service)", server.ServiceName, rid, server.ServiceName, RestartRidJobsContainer)
+	}
+	if traits.RunsJobsInContainer {
+		return "restart its database service (its pod on Kubernetes): its init container brings the CLI and the current script"
 	}
 	return "restart its database service: its init brings the CLI and the current script"
 }
