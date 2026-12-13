@@ -48,6 +48,14 @@ import (
 
 // ServerMonitor defines a server to monitor.
 type ServerMonitor struct {
+	// the prepared XA transactions the last check found (checkPreparedXA), nil when none: WARN0400 (#2554)
+	preparedXA        atomic.Pointer[preparedXAFound]
+	preparedXARunning atomic.Bool  // one check at a time per server
+	preparedXAAttempt atomic.Int64 // unix nanoseconds of the last check started: the re-checks are paced on it
+	// the divergence of a replica whose SQL thread stopped on a divergence error, nil when none:
+	// ERR00150 and its one automatic reseed (CheckDivergedReplicas, #2556)
+	divergence atomic.Pointer[replicaDivergence]
+
 	lastCheck        atomic.Int32 // the outcome of the last check that reached a verdict (serverCheck*): answeredLastCheck
 	legacyJobLoginAt int64        // unix time of the last legacy job body (OpenJobBody), read atomically; 0 never
 	jobBodyAt        int64        // unix time of the last job body accepted from this server's jobs (OpenJobBody), read atomically; 0 never (WARN0324)

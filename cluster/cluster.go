@@ -1597,6 +1597,10 @@ func (cluster *Cluster) tickBody() {
 		// Conf.Autorejoin and the Failed->up edge, so a manual rejoin actually
 		// executes even with auto-rejoin off.
 		cluster.ProcessArmedRejoins()
+		// prepared XA transactions found on a rejoined server (#2554)
+		cluster.CheckPreparedXA()
+		// replicas stopped on a data divergence error, and their armed reseed (#2556)
+		cluster.CheckDivergedReplicas()
 		cluster.IsConfigPathChange = cluster.HasConfigPathChanged()
 		cluster.SetStatus()
 		cluster.CheckBackupStates()

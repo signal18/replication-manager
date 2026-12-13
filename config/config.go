@@ -346,6 +346,7 @@ type Config struct {
 	AutorejoinSemisync                       bool                         `mapstructure:"autorejoin-flashback-on-sync" toml:"autorejoin-flashback-on-sync" json:"autorejoinFlashbackOnSync"`
 	AutorejoinNoSemisync                     bool                         `mapstructure:"autorejoin-flashback-on-unsync" toml:"autorejoin-flashback-on-unsync" json:"autorejoinFlashbackOnUnsync"`
 	AutorejoinSlavePositionalHeartbeat       bool                         `mapstructure:"autorejoin-slave-positional-heartbeat" toml:"autorejoin-slave-positional-heartbeat" json:"autorejoinSlavePositionalHeartbeat"`
+	AutorejoinDivergedSlaveReseed            bool                         `mapstructure:"autorejoin-diverged-slave-reseed" toml:"autorejoin-diverged-slave-reseed" json:"autorejoinDivergedSlaveReseed"`
 	CheckType                                string                       `mapstructure:"check-type" toml:"check-type" json:"checkType"`
 	CheckReplFilter                          bool                         `mapstructure:"check-replication-filters" toml:"check-replication-filters" json:"checkReplicationFilters"`
 	CheckBinFilter                           bool                         `mapstructure:"check-binlog-filters" toml:"check-binlog-filters" json:"checkBinlogFilters"`

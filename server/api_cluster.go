@@ -3655,6 +3655,8 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.SwitchRejoinZFSFlashback()
 	case "autorejoin-mysqldump":
 		mycluster.SwitchRejoinDump()
+	case "autorejoin-diverged-slave-reseed":
+		mycluster.SwitchRejoinDivergedSlaveReseed()
 	case "autorejoin-logical-backup":
 		mycluster.SwitchRejoinLogicalBackup()
 	case "autorejoin-physical-backup":
@@ -5937,6 +5939,8 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.AutorejoinZFSFlashback = applyIsActive(mycluster.Conf.AutorejoinZFSFlashback, isactive)
 	case "autorejoin-mysqldump":
 		mycluster.Conf.AutorejoinMysqldump = applyIsActive(mycluster.Conf.AutorejoinMysqldump, isactive)
+	case "autorejoin-diverged-slave-reseed":
+		mycluster.Conf.AutorejoinDivergedSlaveReseed = applyIsActive(mycluster.Conf.AutorejoinDivergedSlaveReseed, isactive)
 	case "autorejoin-logical-backup":
 		mycluster.Conf.AutorejoinLogicalBackup = applyIsActive(mycluster.Conf.AutorejoinLogicalBackup, isactive)
 	case "autorejoin-physical-backup":
