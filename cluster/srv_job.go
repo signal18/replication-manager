@@ -1140,10 +1140,11 @@ func (server *ServerMonitor) JobsCheckErrors(Conn *sqlx.Conn) error {
 			}
 			server.cleanupResticReseedForTask(task.String, "job-error")
 			if server.HasReseedingState(task.String) {
+				server.recordReseedFailure(task.String, "its job ended in error: "+result.String) // WARN0410 (#2557)
 				defer server.SetInReseedBackup("")
 			}
 		case "xtrabackup", "mariabackup":
-			cluster.SetState("WARN0115", state.State{ErrType: "WARNING", ErrDesc: clusterError["WARN0115"], ErrFrom: "JOB", ServerUrl: server.URL})
+			server.openFailedPhysicalBackupState()
 			server.failEncryptedPhysicalBackup(result.String)
 		}
 	}
@@ -1701,6 +1702,8 @@ func (server *ServerMonitor) failPhysicalBackupRun(task, result string, state, d
 	if prior >= JobStateErrorExec {
 		return nil
 	}
+	// the alert of a failed physical backup, as JobsCheckErrors opens it in SQL mode (#2557)
+	server.openFailedPhysicalBackupState()
 	server.backupMetaMutex.Lock()
 	meta := server.LastBackupMeta.Physical // the run this report is about
 	server.backupMetaMutex.Unlock()

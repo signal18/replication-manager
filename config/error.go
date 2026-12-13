@@ -216,6 +216,7 @@ var ClusterError = map[string]string{
 	"WARN0073":  "Running physical backup %s on server %s",
 	"WARN0074":  "Reseeding physical backup %s on server %s",
 	"WARN0075":  "Reseeding logical backup %s on server %s",
+	"WARN0410":  "Reseed %s of %s stopped at %s UTC: %s -- the server is not reseeded: fix the cause, then reseed it again; its next reseed closes this, as its replication from the primary running again does",
 	"WARN0076":  "Flashback physical backup %s on server %s",
 	"WARN0077":  "Flashback logical backup %s on server %s",
 	"WARN0078":  "HAProxy version too old to get statistics",
