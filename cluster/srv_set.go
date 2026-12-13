@@ -243,7 +243,7 @@ func (server *ServerMonitor) UnfreezeReadLock() {
 	}
 	cluster := server.ClusterGroup
 	logs, err := lock.release(cluster.dbExecTimeout())
-	cluster.LogSQL(logs, err, server.URL, "Freeze", config.LvlDbg, "UNLOCK TABLES on the read-lock session of %s: %s (the session is closed, the lock with it)", server.URL, err)
+	cluster.logReadLockRelease(server, "Freeze", logs, err)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Released read-lock freeze on %s", server.URL)
 }
 

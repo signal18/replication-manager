@@ -456,14 +456,45 @@ func TestLockWaitExpired(t *testing.T) {
 		{&mysql.MySQLError{Number: 1205}, true},
 		{&mysql.MySQLError{Number: 1227}, false},
 		{errors.New("other"), false},
+		// a session that could not be opened waited for no lock, even when its opening timed out
+		{fmt.Errorf("%w on db1:3306, no session answered: %w", errLockSessionOpen, context.DeadlineExceeded), false},
 	} {
 		if got := lockWaitExpired(tc.err); got != tc.want {
 			t.Errorf("lockWaitExpired(%v) = %t, want %t", tc.err, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{driver.ErrBadConn, true},
+		{mysql.ErrInvalidConn, true},
+		{sql.ErrConnDone, true},
+		{&mysql.MySQLError{Number: 1927}, true},
+		{&mysql.MySQLError{Number: 1205}, false},
+		{context.DeadlineExceeded, false},
+	} {
+		if got := lockSessionGone(tc.err); got != tc.want {
+			t.Errorf("lockSessionGone(%v) = %t, want %t", tc.err, got, tc.want)
 		}
 	}
 	for d, want := range map[time.Duration]int{0: 1, 300 * time.Millisecond: 1, time.Second: 1, 1500 * time.Millisecond: 2, 10 * time.Second: 10} {
 		if got := lockWaitSeconds(d); got != want {
 			t.Errorf("lockWaitSeconds(%s) = %d, want %d", d, got, want)
 		}
+	}
+}
+
+// A server with no pool gives no lock session: the error says so (errLockSessionOpen), never a lock wait that
+// ran out of time, so the switchover does not report a lock it never waited for.
+func TestLockSessionOpenFailureIsNotALockWait(t *testing.T) {
+	_, server := newLockTestServer(t)
+	server.Conn = nil
+	_, _, err := server.takeReadLock(time.Second)
+	if !errors.Is(err, errLockSessionOpen) || lockWaitExpired(err) {
+		t.Fatalf("no pool: %v (lock wait %t)", err, lockWaitExpired(err))
+	}
+	if _, err := server.execOnLockSession(time.Second, func(ctx context.Context, conn *sqlx.Conn) (string, error) { return "", nil }); !errors.Is(err, errLockSessionOpen) {
+		t.Fatalf("no pool, execOnLockSession: %v", err)
 	}
 }
