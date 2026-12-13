@@ -35,11 +35,15 @@ const usage = `plugin-signer — Ed25519 plugin signing tool for replication-man
 Usage:
   plugin-signer keygen --private-key <path> --public-key <path>
   plugin-signer sign   --private-key <path> <binary> [<binary>...]
+  plugin-signer check-key --public-key <path>
 
 Commands:
   keygen   Generate a new Ed25519 keypair.
   sign     Sign one or more plugin binaries in place: the signature, the plugin's name
            and its wire version are appended to the binary.
+  check-key  Say whether a public key is the official Signal18 plugin signing key (exit 0)
+           or not (exit 3, a loud warning: an instance with that key refuses every plugin
+           the back office delivers).
 `
 
 func main() {
@@ -55,6 +59,8 @@ func main() {
 		runKeygen(os.Args[2:])
 	case "sign":
 		runSign(os.Args[2:])
+	case "check-key":
+		os.Exit(runCheckKey(os.Args[2:]))
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", os.Args[1], usage)
 		os.Exit(1)
@@ -87,6 +93,47 @@ func runKeygen(args []string) {
 	fmt.Println()
 	fmt.Println("Add to config.toml on every repman server:")
 	fmt.Printf("  plugin-signing-public-key = %q\n", *pubPath)
+}
+
+// runCheckKey prints the fingerprint of a public key and whether it is the official one; never
+// the key itself. Exit 0 official, 3 not official, 1 unreadable.
+func runCheckKey(args []string) int {
+	fs := flag.NewFlagSet("check-key", flag.ExitOnError)
+	pubPath := fs.String("public-key", "", "Path to the Ed25519 public key")
+	_ = fs.Parse(args)
+	if *pubPath == "" {
+		log.Print("check-key: --public-key is required")
+		return 1
+	}
+	pub, err := pluginsig.ReadPublicKey(*pubPath)
+	if err != nil {
+		log.Printf("check-key: %v", err)
+		return 1
+	}
+	fp := pluginsig.KeyFingerprint(pub)
+	if pluginsig.IsOfficialKey(pub) {
+		fmt.Printf("Plugin signing key %s: the official Signal18 key (sha256 %s)\n", *pubPath, fp)
+		return 0
+	}
+	fmt.Print(localKeyBanner(*pubPath, fp))
+	return 3
+}
+
+// localKeyBanner is the warning a build prints when it signs with, and ships, a key that is not
+// the official one.
+func localKeyBanner(pubPath, fp string) string {
+	line := "################################################################################\n"
+	return line +
+		"# WARNING: LOCAL PLUGIN SIGNING KEY -- NOT THE OFFICIAL SIGNAL18 KEY\n" +
+		"#   key " + pubPath + " (sha256 " + fp + ")\n" +
+		"#   official sha256 " + pluginsig.OfficialKeyFingerprint + "\n" +
+		"# The plugins of this build are signed with it and share/plugins/plugin-signing.pub\n" +
+		"# is this key: an instance running this build REFUSES every plugin the back office\n" +
+		"# delivers (signed with the official key), and opens GWARN032 at start.\n" +
+		"# Fine for a dev build. For an instance that receives plugins, build with\n" +
+		"# PLUGIN_SIGNER_USER + PLUGIN_SIGNER_TOKEN, or set plugin-signing-public-key to the\n" +
+		"# official public key.\n" +
+		line
 }
 
 func runSign(args []string) {
