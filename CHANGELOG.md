@@ -8,6 +8,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [4.0.4] - Unreleased
 
 ### Fixed
+- Rejoin: an old master is never re-slaved on a replica position older than its own writes (#2554). A server
+  that was a replica, became master by a switchover and wrote has its own transactions only in its binary log;
+  re-slaved on its old `gtid_slave_pos` (the RESET MASTER rejoin methods `ignore-delta-force` and
+  `reset-master-reslave`, the rejoin of a replica pointing to the wrong source, the CHANGE MASTER before a direct
+  dump), its new master sent them again and it applied them a second time (errors 1396, 1062, 1032). The position
+  is read on the server at the re-slave: its current position (`MASTER_DEMOTE_TO_SLAVE` from MariaDB 10.10) when its
+  binary log ends on its own transactions past its replica position; after the RESET MASTER of those two methods,
+  `gtid_slave_pos` is set to what the new master received from it at the failover. An operator flashback on a crash
+  that recorded no failover GTID is refused. The rejoin also lists the transactions the returning server holds
+  prepared (XA RECOVER, pg_prepared_xacts): WARN0400 while some remain.
+- Rejoin: the capture of an old master's lost events no longer fails silently (#2555). A `mariadb-binlog` older than
+  the server refused it (`Master reported unrecognized MariaDB version`); the rejoin ended `success`, WARN0182 closed
+  at the next tick and the lost-events view showed nothing, as for no lost event. The client's stderr is now in the
+  log and in the error; when the client fails, the binary log is read again with the replication protocol; a capture
+  that fails every way is kept in the crash record (`deltaCaptureError`), keeps WARN0182 open until a capture of that
+  crash succeeds, and the lost-events view shows "not captured" with the reason.
+- Replication: a replica stopped on a data divergence error (duplicate key, missing row, an account or object that
+  exists or is missing) is a state, ERR00150, alerting, with the action to take (#2556). It sat for two months with
+  only "skip slave in election". With `autorejoin`, a rejoin reseed method armed and the new switch
+  `autorejoin-diverged-slave-reseed` (default on), it is reseeded once per divergence with that method.
+- API: `GET /api/clusters/{clusterName}/servers/{serverName}/jobs` was denied to every user, admin included: it has
+  its database ACL rule (cluster-process or cluster-show-jobs), which never grants the jobs upgrade action (#2559).
 - Active/passive: the active that starts again after its standby failed over alone monitors the master the
   standby elected (#2538). When the active instance stopped together with its master, the standby, alone, won the
   arbitration and failed over; the old active, started again while its old master was still down, took Active
