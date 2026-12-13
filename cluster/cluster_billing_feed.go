@@ -17,19 +17,11 @@ import (
 // prices it and keeps the month statement (resource_manager_billing.go).
 
 // BillingUsage is the plan and the billable units of the five families at this tick: the
-// database plan against what the servers hold (config DBU when provisioned, plan +
-// borrowed never less), and the four unit objects the cluster already maintains.
+// database plan against what the servers really use (databaseBillable), and the four unit
+// objects the cluster already maintains.
 func (cluster *Cluster) BillingUsage() []UnitUsage {
-	// Billable = what the servers really hold: the config DBU per node (the pivot of
-	// the allocated axes), which the dynamic resize moves above the plan (borrow) or
-	// below it (shrink). An unprovisioned cluster holds nothing: it is billed its plan.
 	plan := float64(cluster.GetPlanDbu())
-	billable := plan
-	if cluster.IsProvision && len(cluster.Servers) > 0 {
-		if cfg := cluster.GetConfigDBUPerNode().Dbu; cfg > 0 {
-			billable = cfg * float64(len(cluster.Servers))
-		}
-	}
+	billable := cluster.databaseBillable(plan)
 	// Prices: the ResourceManager's price list, the instance's one, the same its unit
 	// readings price with (never the cluster's copy of a server-scope setting).
 	c := cluster.Conf
@@ -75,6 +67,40 @@ func (cluster *Cluster) BillingUsage() []UnitUsage {
 		out = append(out, gw)
 	}
 	return out
+}
+
+// databaseBillable is the database family's billable DBU at this tick, by the rule the
+// compute (APU) and stateful (DBU) families already follow (computeUnitBilling): each
+// running server counts max(1, ceil(measured DBU)), a server that is down counts 0, and an
+// unprovisioned cluster holds nothing, so 0. The ledger then credits the plan left unused at
+// the under-commit rate and bills what passes the plan at the over-commit rate.
+//
+// The measured DBU is the server's last sensor reading (peak of the four axes over its
+// window). A running server without a fresh reading (no sensor push, or one older than the
+// freshness window) is not measured: it counts its share of the plan (plan / servers), so a
+// silent sensor neither credits the client nor bills it over the plan (F5: no reading is
+// never read as "idle"). The configured size (prov-db-*) is never billed: the dynamic resize
+// keeps it at or above the plan (it never shrinks under it, #1903), so billing it could never
+// credit an idle cluster and billed a grown but idle configuration as over-commit.
+func (cluster *Cluster) databaseBillable(plan float64) float64 {
+	if !cluster.IsProvision || len(cluster.Servers) == 0 {
+		return 0
+	}
+	share := plan / float64(len(cluster.Servers))
+	unmeasured := 0
+	units := make([]apuBillingUnit, 0, len(cluster.Servers))
+	for _, srv := range cluster.Servers {
+		if srv == nil || srv.IsDown() {
+			continue
+		}
+		r := srv.DBUConsumed
+		if r == nil || srv.ResourceReadingStale() {
+			unmeasured++
+			continue
+		}
+		units = append(units, apuBillingUnit{Name: srv.URL, Floor: 1, Measured: r.Dbu})
+	}
+	return float64(computeUnitBilling(units, 0, 0, 0, 0).Billable) + float64(unmeasured)*share
 }
 
 // BillingIdentity is who pays whom: the infrastructure's Cloud18 identity and the
