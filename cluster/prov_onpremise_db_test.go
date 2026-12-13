@@ -272,3 +272,35 @@ func TestOnPremiseSSHRunBoundsACommand(t *testing.T) {
 		t.Fatalf("the command must end within the exec timeout (1 s), took %s", d)
 	}
 }
+
+// The node list reads the hosts together: six silent hosts cost one connect timeout, not six.
+func TestOnPremiseGetNodesReadsHostsTogether(t *testing.T) {
+	hosts := []string{"127.0.0.1", "127.0.0.1", "127.0.0.1", "127.0.0.1", "127.0.0.1", "127.0.0.1"}
+	c := onPremiseTestCluster(t, silentListener(t), true, hosts...)
+	start := time.Now()
+	var agents []Agent
+	var err error
+	within(t, 10*time.Second, "OnPremiseGetNodes of six silent hosts", func() { agents, err = c.OnPremiseGetNodes() })
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("six silent hosts must cost one connect timeout (1 s), took %s", d)
+	}
+	if err == nil || len(agents) != 0 || strings.Count(err.Error(), "127.0.0.1:3306") != len(hosts) {
+		t.Fatalf("every silent host is left out and named, got %v %v", agents, err)
+	}
+}
+
+// A command whose output exceeds onPremiseSSHOutputMax fails the read: the monitor never buffers
+// what a host sends without limit (F4).
+func TestOnPremiseSSHRunCapsTheOutput(t *testing.T) {
+	big := strings.Repeat("9", onPremiseSSHOutputMax+10)
+	c := onPremiseTestCluster(t, testSSHServer(t, map[string]string{"big": big, "small": "42\n"}, nil), true, "127.0.0.1")
+	outs, err := c.OnPremiseSSHRun("127.0.0.1", "small")
+	if err != nil || len(outs) != 1 || outs[0] != "42\n" {
+		t.Fatalf("a small output is read whole, got %q %v", outs, err)
+	}
+	var big1 []string
+	within(t, 5*time.Second, "OnPremiseSSHRun of a large output", func() { big1, err = c.OnPremiseSSHRun("127.0.0.1", "big") })
+	if err == nil || !strings.Contains(err.Error(), "output above") {
+		t.Fatalf("an output above the cap must fail the read, got %d outputs, %v", len(big1), err)
+	}
+}

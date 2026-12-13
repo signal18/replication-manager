@@ -44,9 +44,15 @@ nothing was monitored any more (F2).
 - `OnPremiseSSHRun(host, cmds...)` is the monitor's SSH: `net.DialTimeout`, then a deadline on the
   connection, so the TCP connect, the handshake and the authentication complete within
   `db-servers-connect-timeout` (5 s when unset); then each command within `db-servers-exec-timeout`
-  (10 s when unset), again a deadline on the connection. A host that stops answering fails the call
-  and nothing is left running: the SSH client's reader ends on the deadline error, the connection
-  is closed on return. Without commands it checks the connection and the authentication.
+  (10 s when unset), again a deadline on the connection: a command that stays silent longer is cut,
+  which is intended for these reads. A host that stops answering fails the call and nothing is left
+  running: the SSH client's reader ends on the deadline error, the connection is closed on return.
+  The first command that fails ends the call, so a host costs at most one connect timeout plus one
+  exec timeout. A command's standard output is read up to 64 KiB (`onPremiseSSHOutputMax`): a host
+  that prints more fails the read, it never fills the monitor's memory (F4). Without commands it
+  checks the connection and the authentication.
+- `OnPremiseGetNodes` reads the hosts together, like the check of the tick: the read lasts one
+  host's bounds, so silent hosts do not keep `inInitNodes` (and `tickWG`) for the sum of theirs.
 - `CheckOnPremiseSSHConnect` opens one bounded connection per database and proxy host, all hosts
   at once: the tick waits at most one `db-servers-connect-timeout`, whatever the number of hosts.
   `WARN0178` (config domain) names the hosts that fail, with the reason, as before.
@@ -89,3 +95,7 @@ in the arbitration and topology code and is not addressed here.
   kernel, memory are read, a missing `cpu MHz` reads 0.
 - `TestOnPremiseSSHRunBoundsACommand`: a command the host never answers fails within the exec
   timeout.
+- `TestOnPremiseGetNodesReadsHostsTogether`: six silent hosts cost one connect timeout, every one
+  named in the error.
+- `TestOnPremiseSSHRunCapsTheOutput`: an output above 64 KiB fails the read, a small one is read
+  whole.

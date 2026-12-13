@@ -21,8 +21,9 @@ checks of the monitor are bounded (below).
   (WARN0178), which runs in the monitoring tick, waited without limit for a host that accepts the connection
   and never answers: the tick stopped and nothing was monitored any more. Every SSH connection the monitor
   opens is now bounded, the connect, the handshake and the authentication by `db-servers-connect-timeout`, each
-  command by `db-servers-exec-timeout`, and the hosts are checked together, so the tick waits at most one
-  connect timeout. A host without a `cpu MHz` line in `/proc/cpuinfo` (arm64) no longer makes the read panic.
+  command by `db-servers-exec-timeout` and its output to 64 KiB, and the hosts are checked and read together,
+  so the tick waits at most one connect timeout. A host without a `cpu MHz` line in `/proc/cpuinfo` (arm64) no
+  longer makes the read panic.
 - Arbitration once unlocked on an instance stays unlocked on its release line (#2529). An instance that switched
   arbitration on with a support or partner plan keeps it whatever happens next on the 4.0 line: the end of the
   licence, the plan answered by the back office, a re-registration or an unregistration, a restart, an upgrade
