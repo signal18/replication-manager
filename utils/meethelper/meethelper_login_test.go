@@ -143,7 +143,7 @@ func TestMeetAuthRequiredErrorMessage(t *testing.T) {
 }
 
 // GitLab refuses the Meet application's request itself (its OAuth error page at /oauth/authorize, no
-// form): a plain error naming GitLab's reason, never a consent or sign-in error.
+// form): a refused error naming GitLab's reason, held like a consent, never taken for a consent.
 func TestMeetTokenAtOAuthErrorPage(t *testing.T) {
 	f := newFakeLogin(t)
 	f.authorize = func(w http.ResponseWriter, r *http.Request, meet string) {
@@ -153,8 +153,8 @@ func TestMeetTokenAtOAuthErrorPage(t *testing.T) {
 	}
 	_, err := meetTokenAt(jarClient(), f.meet.URL, false)
 	var authErr *MeetAuthRequiredError
-	if err == nil || errors.As(err, &authErr) {
-		t.Fatalf("err %v; want a plain error, not a MeetAuthRequiredError", err)
+	if !errors.As(err, &authErr) || authErr.Reason != MeetAuthRefused {
+		t.Fatalf("err %v; want a refused MeetAuthRequiredError (held like a consent)", err)
 	}
 	if !strings.Contains(err.Error(), "The requested scope is invalid, unknown, or malformed.") {
 		t.Fatalf("err %v; want GitLab's reason", err)

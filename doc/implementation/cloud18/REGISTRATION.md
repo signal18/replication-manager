@@ -137,4 +137,9 @@ back office, has a password nobody knows). Meet then sends GitLab's OAuth author
 application (client 893ad9c7…, redirect `/signup/gitlab/complete`, no scope). On 2026-12-13 GitLab answered
 it with its OAuth error page, "The requested scope is invalid, unknown, or malformed": a setting of that
 GitLab application (its scopes), not of repman. repman reports GitLab's reason as is
-(`gitlabOAuthError`); before, the error page was taken for the consent page ("GitLab asks to authorize Meet").
+(`gitlabOAuthError`, a `MeetAuthRequiredError` of reason `refused`: held like a consent, GWARN028 names
+GitLab's reason, not retried at each API login); before, the error page was taken for the consent page
+("GitLab asks to authorize Meet"). What an admin checks in GitLab: the Meet application's **Scopes** must
+include the scope GitLab applies to a request that names none (Meet sends no `scope`), or Meet's GitLab
+settings must name a scope the application has; and its redirect URIs must include
+`https://meet.signal18.io/signup/gitlab/complete`.

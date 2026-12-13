@@ -359,7 +359,8 @@ func meetTokenWith(client *http.Client, isLogSupport bool) (string, error) {
 // the caller turns it into a support state (GWARN028).
 type MeetAuthRequiredError struct {
 	User   string // the GitLab account, filled by createMeetUserClient
-	Reason string // MeetAuthConsent or MeetAuthSignIn
+	Reason string // MeetAuthConsent, MeetAuthSignIn or MeetAuthRefused
+	Detail string // MeetAuthRefused: GitLab's reason
 }
 
 const (
@@ -367,12 +368,18 @@ const (
 	MeetAuthConsent = "consent"
 	// MeetAuthSignIn: GitLab has no session for the person and shows its sign-in page.
 	MeetAuthSignIn = "signin"
+	// MeetAuthRefused: GitLab refused the Meet application's request (its OAuth error page): a GitLab
+	// setting of that application, which neither the person nor repman can answer.
+	MeetAuthRefused = "refused"
 )
 
 func (e *MeetAuthRequiredError) Error() string {
 	user := e.User
 	if user == "" {
 		user = "this account"
+	}
+	if e.Reason == MeetAuthRefused {
+		return fmt.Sprintf("GitLab refused Meet's sign-in for %s: %s (a setting of the Meet application in GitLab)", user, e.Detail)
 	}
 	if e.Reason == MeetAuthConsent {
 		return fmt.Sprintf("GitLab asks to authorize Meet for %s; an admin can mark the Meet application trusted in GitLab", user)
@@ -423,7 +430,8 @@ func meetTokenAt(client *http.Client, meetBase string, isLogSupport bool) (strin
 		}
 		link := meetRedirectTarget(body)
 		if msg := gitlabOAuthError(final, body); msg != "" {
-			return "", fmt.Errorf("GitLab refused Meet's sign-in: %s", msg)
+			// held like a consent (GWARN028, retried after the hold), never retried at each API login
+			return "", &MeetAuthRequiredError{Reason: MeetAuthRefused, Detail: msg}
 		}
 		if reason := meetLoginPage(final, body, link != ""); reason != "" {
 			return "", &MeetAuthRequiredError{Reason: reason}
@@ -491,7 +499,8 @@ func meetLoginPage(final *url.URL, body string, redirect bool) string {
 	return ""
 }
 
-// gitlabOAuthErrorText finds the message of GitLab's OAuth error page ("An error has occurred" then
+// gitlabOAuthErrorText finds the message (GitLab's English text, deliberately: a localized or reworded
+// page falls back to "an OAuth error page" below, or to meetLoginPage as before) of GitLab's OAuth error page ("An error has occurred" then
 // the reason, e.g. "The requested scope is invalid, unknown, or malformed.").
 var gitlabOAuthErrorText = regexp.MustCompile(`(?s)An error has occurred\s*(?:<[^>]+>\s*)*([^<]{1,300})`)
 
