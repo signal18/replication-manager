@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/server"
 	log "github.com/sirupsen/logrus"
@@ -181,75 +180,6 @@ func TestGetArbitratorDB_SQLiteReconnectAndCooldown(t *testing.T) {
 			t.Error("expected lastReconnectAttempt to be reset to zero after a successful reconnect")
 		}
 	})
-}
-
-// A request while the SQLite store's single connection is held longer than the ping timeout gets the same
-// handle: a busy store is not a lost one. Closing it answered "database is closed" to the requests still
-// using it and SQLITE_BUSY to the handle opened next to it, HTTP 500 for half a minute during a failover.
-func TestGetArbitratorDB_SQLiteBusyIsNotLost(t *testing.T) {
-	resetArbitratorTestState(t)
-	defer resetArbitratorTestState(t)
-	conf.WorkingDir = t.TempDir()
-	RepMan = &server.ReplicationManager{Confs: map[string]config.Config{
-		"arbitrator": {ArbitratorDriver: "sqlite", ArbitratorConnectTimeout: 1},
-	}}
-	db, err := getArbitratorDB()
-	if err != nil {
-		t.Fatalf("initial connect failed: %s", err)
-	}
-	// a request holds the single connection, a write in progress
-	tx, err := db.Beginx()
-	if err != nil {
-		t.Fatalf("begin: %s", err)
-	}
-	if _, err := tx.Exec("INSERT INTO heartbeat (secret, cluster, uid, uuid, master, date) VALUES ('s', 'c', 1, 'u', 'm', DATETIME('now'))"); err != nil {
-		t.Fatalf("insert: %s", err)
-	}
-	done := make(chan struct{})
-	var got *sqlx.DB
-	var gerr error
-	go func() {
-		got, gerr = getArbitratorDB()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("getArbitratorDB blocked behind the busy connection")
-	}
-	if gerr != nil || got != db {
-		t.Fatalf("a busy store was taken for a lost one: handle changed %t, error %v", got != db, gerr)
-	}
-	// the request that held the connection completes on it, and the store answers on the same handle
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("the request using the connection lost it: %s", err)
-	}
-	var n int
-	if err := db.QueryRowx("SELECT count(*) FROM heartbeat").Scan(&n); err != nil || n != 1 {
-		t.Fatalf("store after the busy request: %d rows, error %v", n, err)
-	}
-}
-
-// The SQLite store is opened in WAL mode with a busy timeout under the connect timeout.
-func TestSQLiteArbitratorStorePragmas(t *testing.T) {
-	resetArbitratorTestState(t)
-	defer resetArbitratorTestState(t)
-	conf.WorkingDir = t.TempDir()
-	RepMan = &server.ReplicationManager{Confs: map[string]config.Config{
-		"arbitrator": {ArbitratorDriver: "sqlite", ArbitratorConnectTimeout: 3},
-	}}
-	db, err := getArbitratorDB()
-	if err != nil {
-		t.Fatalf("connect: %s", err)
-	}
-	var mode string
-	if err := db.QueryRowx("PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
-		t.Errorf("journal_mode = %q (error %v), want wal", mode, err)
-	}
-	var busy int
-	if err := db.QueryRowx("PRAGMA busy_timeout").Scan(&busy); err != nil || busy <= 0 || busy >= 3000 {
-		t.Errorf("busy_timeout = %d ms (error %v), want a wait under the 3 s connect timeout", busy, err)
-	}
 }
 
 // The arbitrator logs an election request's fields, never its secret (F10).

@@ -31,16 +31,9 @@ func MySQLConnect(user string, password string, address string, parameters ...st
 	return db, err
 }
 
-// sqliteArbitratorParams opens the arbitrator's SQLite store with a busy timeout, so that a connection
-// that finds the file locked by another one waits for it instead of failing at once (SQLITE_BUSY), and in
-// WAL mode, one synchronous write per transaction instead of the rollback journal's several: a slow disk
-// held the arbitrator's single connection long enough to fail the requests queued behind it. The busy
-// timeout stays under the arbitrator's connect timeout (3 s by default).
-const sqliteArbitratorParams = "?_pragma=busy_timeout(2000)&_pragma=journal_mode(WAL)"
-
 // SQLiteConnect returns a SQLite connection for the arbitrator
 func SQLiteConnect(path string) (*sqlx.DB, error) {
-	db, err := sqlx.Connect("sqlite", path+"/arbitrator.db"+sqliteArbitratorParams)
+	db, err := sqlx.Connect("sqlite", path+"/arbitrator.db")
 	return db, err
 }
 
