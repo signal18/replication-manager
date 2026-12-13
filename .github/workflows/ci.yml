@@ -41,6 +41,11 @@ jobs:
           go build -tags clients -o /tmp/replication-manager-cli .
           go build -tags arbitrator -o /tmp/replication-manager-arb .
 
+      - name: Published plugin set = built plugin set
+        # every plugin family the build signs (log, replication, archive, enterprise) lands in the set
+        # plugin-push publishes, and the check fails when a built plugin is missing from it
+        run: bash share/scripts/tests/plugin_publish_set/check.sh
+
       - name: Tools the tests call
         # utils/backupmgr drives the restic binary: the release the images ship (Debian bookworm's
         # 0.14.0), not the runner's newer one (0.16 refuses a forget that keeps by tag only)
