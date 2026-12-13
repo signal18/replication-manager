@@ -86,3 +86,25 @@ func TestPaidLicenceKeptOverLaterTest(t *testing.T) {
 		t.Fatalf("a renewed paid licence replaces the expired one: %+v", l)
 	}
 }
+
+// The verdict is evaluated again at each change of the licences held, otherwise at most once per
+// LicenceCheckInterval: a test licence that ends is seen within the interval, never at every tick.
+func TestCommercialVerdictInterval(t *testing.T) {
+	defer resetInstanceLicence()
+	resetInstanceLicence()
+	now := time.Now()
+	SetLicenceFile(&HeldLicence{URI: "a.b.c", Kind: "test", End: now.Add(10 * time.Second)})
+	if CommercialPluginsLicensed(now) != nil {
+		t.Fatal("running test licence")
+	}
+	if CommercialPluginsLicensed(now.Add(20*time.Second)) != nil {
+		t.Fatal("within the interval the last verdict is kept")
+	}
+	if CommercialPluginsLicensed(now.Add(LicenceCheckInterval+time.Second)) == nil {
+		t.Fatal("after the interval the ended test licence stops the commercial plugins")
+	}
+	SetLicenceFile(&HeldLicence{URI: "a.b.c", Kind: "support", End: now.Add(-time.Hour)})
+	if CommercialPluginsLicensed(now.Add(LicenceCheckInterval+2*time.Second)) != nil {
+		t.Fatal("a licence change is evaluated at once: a paid licence lets them start")
+	}
+}
