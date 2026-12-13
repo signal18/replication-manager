@@ -3898,17 +3898,30 @@ func (repo *ResticManager) RunCommandWithContext(ctx context.Context, args []str
 // runRestic is the one way restic is run (RunCommand, RunCommandWithContext, runBackupCommand):
 // under ctx, both pipes read to EOF, each stdout line logged at debug and handed to onStdoutLine
 // when set (cut at resticMaxLoggedLine), stdout captured whole when captureOutput.
-func (repo *ResticManager) runRestic(ctx context.Context, args []string, loglevel logrus.Level, captureOutput bool, onStdoutLine func(line string)) ([]byte, []byte, error) {
+func (repo *ResticManager) runRestic(ctx context.Context, args []string, loglevel logrus.Level, captureOutput bool, onStdoutLine func(line string, truncated bool)) ([]byte, []byte, error) {
+	// Every run ends: a context without a deadline gets the operation timeout.
+	timeout := repo.GetOperationTimeout()
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = time.Until(deadline)
+	} else {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	cmd := exec.CommandContext(ctx, repo.BinaryPath, args...)
 	cmd.Env = repo.getEnvCopy()
-	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	// restic runs in its own process group: at the deadline the group gets SIGINT (restic
+	// removes its lock), and after the run whatever is left of it (the ssh of an sftp
+	// repository) is killed, never left as an orphan holding the repository.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGINT) }
 	cmd.WaitDelay = resticWaitDelay
 
 	var stdoutBuf, stderrBuf bytes.Buffer
-	logLines := func(prefix string, onLine func(string)) *misc.LineWriter {
+	logLines := func(prefix string, onLine func(string, bool)) *misc.LineWriter {
 		return &misc.LineWriter{Max: resticMaxLoggedLine, Fn: func(line string, truncated bool) {
 			if onLine != nil {
-				onLine(line)
+				onLine(line, truncated)
 			}
 			if truncated {
 				line += " [line cut for the log]"
@@ -3924,13 +3937,17 @@ func (repo *ResticManager) runRestic(ctx context.Context, args []string, logleve
 	}
 	cmd.Stderr = io.MultiWriter(&stderrBuf, errLog)
 
-	repo.Printf(loglevel, "Starting command: %s %v", repo.BinaryPath, args)
+	repo.Printf(loglevel, "Starting command: %s %v (timeout %v)", repo.BinaryPath, args, timeout.Round(time.Second))
 	start := time.Now()
 
 	// Run copies both pipes to EOF before it returns (WaitDelay bounds that once ctx is done).
 	err := cmd.Run()
 	outLog.Flush()
 	errLog.Flush()
+	if cmd.Process != nil && ctx.Err() != nil {
+		// Stopped at the deadline: kill what is left of its process group (ESRCH when none).
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	if err != nil {
 		if cmd.Process == nil { // never started
 			return nil, nil, fmt.Errorf("error starting command: %w", err)
@@ -5252,7 +5269,10 @@ func (repo *ResticManager) runBackupCommand(args []string) ([]byte, []byte, erro
 	ctx, cancel := context.WithTimeout(context.Background(), repo.GetOperationTimeout())
 	defer cancel()
 	var lastLine []byte
-	_, stderr, err := repo.runRestic(ctx, args, logrus.InfoLevel, false, func(line string) {
+	_, stderr, err := repo.runRestic(ctx, args, logrus.InfoLevel, false, func(line string, truncated bool) {
+		if truncated {
+			return // a cut JSON line is neither progress nor the summary
+		}
 		// Restic JSON progress output is emitted on stdout.
 		repo.UpdateCurrentTaskFromJSON([]byte(line))
 		// Only keep the last non-empty line (the summary)
