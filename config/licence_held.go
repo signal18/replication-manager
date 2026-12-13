@@ -59,9 +59,9 @@ var instanceLicence struct {
 	verdictAt      time.Time
 	verdictVersion uint64
 	verdictSet     bool
-	file    *HeldLicence // the licence file accepted last (kept when the file disappears)
-	plugin  *HeldLicence // the licence plugin installed
-	refused string       // why the last licence file read was refused
+	file           *HeldLicence // the licence file accepted last (kept when the file disappears)
+	plugin         *HeldLicence // the licence plugin installed
+	refused        string       // why the last licence file read was refused
 }
 
 // SetLicenceFile records the licence file the instance holds; nil keeps the one held (a licence once
