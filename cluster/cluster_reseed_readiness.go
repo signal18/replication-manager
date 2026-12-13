@@ -141,3 +141,29 @@ func (r ReseedReadiness) IssueTexts() []string {
 	}
 	return out
 }
+
+// describeCompletedBackup names a completed backup for an operator: its tool, its server
+// and when it ended.
+func describeCompletedBackup(b *backupmgr.BackupMetadata) string {
+	return fmt.Sprintf("the %s of %s that ended %s UTC", b.BackupTool, b.Source, b.EndTime.UTC().Format("2006-01-02 15:04"))
+}
+
+// failedBackupText is WARN0366 for the failed backup attempt t of srv (a run whose artifact is
+// no backup, LastFailedBackup): what stopped, when, after how long, why, and the server's last
+// completed backup.
+func failedBackupText(srv *ServerMonitor, t *config.Task) string {
+	// the head says what failed, the tail carries the tool's last words
+	reason := boundedBackupReason(t.Result)
+	if reason == "" {
+		reason = "no reason reported"
+	}
+	started, ran := t.End, time.Duration(0)
+	if t.Start > 0 && t.Start <= t.End {
+		started, ran = t.Start, time.Duration(t.End-t.Start)*time.Second
+	}
+	last := "it has no completed backup in the catalogue"
+	if b := srv.LastCompletedBackup(); b != nil {
+		last = "its last completed backup is " + describeCompletedBackup(b)
+	}
+	return fmt.Sprintf(clusterError["WARN0366"], srv.URL, t.Task, time.Unix(started, 0).UTC().Format("2006-01-02 15:04:05"), ran, reason, last)
+}

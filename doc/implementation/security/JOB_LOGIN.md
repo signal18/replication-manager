@@ -128,9 +128,20 @@ memory (`OpenJobBody`, `legacyAllowed`):
 - **Accepted for one thing only, fetching the new script:** the jobs check and jobs upgrade
   endpoints (`receive-jobs-check`, `send-jobs-upgrade`, through `SecretLoginCheckJobsUpgrade`).
   A replay of it can only make replication-manager send that server the new script.
+- **`needs jobs-upgrade` (#2558):** that read-only route opens no body, except a legacy one
+  asked without a CLI version: opened by the same check (`LegacyJobsUpgradeBody`, `openJobRequest`),
+  it tells replication-manager that this server's script is refused everywhere, so its upgrade is
+  not deferred to the service restart (`doc/implementation/share/scripts/DBJOBS_CLI.md`, "An older
+  script that posts the legacy job body"). The answer stays the task's, and a replay changes
+  nothing more than the upgrade endpoints allow.
 - **Refused everywhere else**, `secret-login` included: an older script gets no token at all,
   so no token outlives `api-secret-login-token-timeout` (15 min) any more; its job states,
   tasks and logs are refused until the new script runs.
+- **WARN0158 (security domain, per server):** every log body `write-log` refuses (a legacy body,
+  a secret or key that does not match, a replay, a body that does not parse) is recorded with its
+  reason (`JobLogRefused`); `CheckJobLogRefused` opens the state every tick within 10 minutes of
+  the last refusal. It used to be opened in the HA state machine by each refused POST and resolved
+  at the next 30-tick check, so it flapped every 30 to 60 seconds while an older script posted.
 - **Refused everywhere once the new script answers:** its first one-time body since start
   closes the legacy body of that server (`jobStream`). Not when the script is sent: a send that
   lands on another listener (an older script's reseed receiver) would leave the server refused

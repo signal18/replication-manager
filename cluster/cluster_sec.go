@@ -652,23 +652,34 @@ func (cluster *Cluster) secretLoginCheck(vars map[string]string, rbody io.ReadCl
 	if node == nil {
 		return nil, "", 500, fmt.Errorf("No server")
 	}
-	data, mode, code, err := node.OpenJobBody(body, time.Now(), legacyAllowed)
+	payload, _, code, err := node.openJobRequest(body, time.Now(), legacyAllowed)
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Job body of %s refused: %s", node.URL, err.Error())
 		return nil, "", code, err
 	}
-	secret, payload, err := node.DecodeSecret(data)
+	return node, payload, 200, nil
+}
+
+// openJobRequest opens the job body of a request to this server's job endpoints: OpenJobBody,
+// then its secret. It returns the decrypted payload, the key the body was encrypted with
+// (JobKeyJobs, JobKeyDB, JobKeyLegacy) and the HTTP code of a refusal.
+func (server *ServerMonitor) openJobRequest(body []byte, now time.Time, legacyAllowed bool) (string, string, int, error) {
+	cluster := server.ClusterGroup
+	data, mode, code, err := server.OpenJobBody(body, now, legacyAllowed)
 	if err != nil {
-		return nil, "", 500, fmt.Errorf("Error decrypting data : %s", err.Error())
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Job body of %s refused: %s", server.URL, err.Error())
+		return "", mode, code, err
+	}
+	secret, payload, err := server.DecodeSecret(data)
+	if err != nil {
+		return "", mode, 500, fmt.Errorf("Error decrypting data : %s", err.Error())
 	}
 
 	// a body under the jobs key proved itself by decrypting (OpenJobBody checked its server);
 	// under the server's password, it carries the database password
 	if mode != JobKeyJobs && secret != cluster.GetDbPass() {
-		return nil, "", 401, fmt.Errorf("Invalid secret")
+		return "", mode, 401, fmt.Errorf("Invalid secret")
 	}
-
-	return node, payload, 200, nil
+	return payload, mode, 200, nil
 }
 
 // GetSystemAPIKey derives the `system` service account's API key from the PERSISTENT

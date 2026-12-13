@@ -69,12 +69,15 @@ var tests = []string{
 	"testSlaReplAllSlavesStopNoSemiSync",
 	"testSlaReplAllSlavesDelayNoSemiSync",
 	"testMasterSuspect",
+	"testStandbyMasterBackFromSuspect",
 	"testSetMinorityWithMaster",
 	"testSetMinorityWithMasterSysbench",
 	"testSetMinorityWithoutMaster",
 	"testSetDualActive",
 	"testSplitBrainNoWinner",
 	"testStandbyNeverFailsOverWithLiveActive",
+	// on the standby of an arbitrated pair, SKIP on the active
+	"testMinorityMasterDropReaders",
 	"testMasterNil",
 	// skipped on a cluster without topology-staging (its config-variable target)
 	"testStagingRecoverNoReadOnly",
@@ -170,6 +173,9 @@ var tests = []string{
 	"testResticReseedMariabackup",
 	"testOpenSVCUpgradeWarnRecovery",
 	"testRejoinStaleCrashKeepsMaster",
+	"testRejoinOldMasterReplicaPosition",
+	"testRejoinCaptureWithoutClient",
+	"testDivergedReplicaReseed",
 	"testMisplacedReplicaNotRelay",
 	"testRollingRestart",
 	"testRollingUpgrade",
@@ -314,6 +320,11 @@ var testTargets = map[string][]TestTarget{
 
 	// the active detects the master loss later than its standby (higher failcount): #2040
 	"testStandbyNeverFailsOverWithLiveActive": {{ConfigVariableMustHave: map[string]string{"arbitration-external": "true"}}},
+	// the minority fail-safe detaches the master while the tick's readers run: the monitor must keep running
+	"testMinorityMasterDropReaders": arbitrationRequired,
+
+	// one failed check of the master, on a standby (a cluster without arbitration plays it) then on the active (#2544)
+	"testStandbyMasterBackFromSuspect": {{TopologyTarget: []string{config.TopoMasterSlave, config.TopoMasterSlavePgStream}, NumberNodesTarget: 2}},
 
 	"testMasterNil":                                                anyCluster,
 	"testStagingRecoverNoReadOnly":                                 {{ConfigVariableMustHave: map[string]string{"topology-staging": "true"}}},
@@ -343,6 +354,9 @@ var testTargets = map[string][]TestTarget{
 	"testResticReseedMariabackup":                                  anyCluster,
 	"testOpenSVCUpgradeWarnRecovery":                               {{OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC}, NumberNodesTarget: 2, ConfigVariableMustHave: map[string]string{"prov-db-start-fetch-config": "true"}}},
 	"testRejoinStaleCrashKeepsMaster":                              anyCluster,
+	"testRejoinOldMasterReplicaPosition":                           anyCluster,
+	"testRejoinCaptureWithoutClient":                               anyCluster,
+	"testDivergedReplicaReseed":                                    anyCluster,
 	"testMisplacedReplicaNotRelay":                                 anyCluster,
 	"testRollingRestart":                                           anyCluster,
 	"testRollingUpgrade":                                           anyCluster,
