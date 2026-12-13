@@ -214,6 +214,10 @@ func (c *Cron) run() {
 	}
 }
 
+// Running reports whether Start was called and Stop was not since (read by the goroutine that
+// starts and stops it, as Stop does).
+func (c *Cron) Running() bool { return c.running }
+
 // Stop the cron scheduler. Safe to call even if Start() was never called.
 func (c *Cron) Stop() {
 	if !c.running {

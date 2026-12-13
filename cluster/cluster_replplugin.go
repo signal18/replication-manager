@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -160,10 +161,23 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 			if !c.Enabled {
 				continue
 			}
-			// a plugin missing, or that the plan does not grant, never runs (ERR00132)
+			// a plugin missing, or that the licence does not let start, never runs (ERR00132); a
+			// commercial plugin running when the licence stops letting it (a test licence that
+			// ended) is stopped below at this tick, its link, state and position kept (T27, T34),
+			// and started again by itself once a licence lets it
 			err := cluster.replPluginAllowed(c.Plugin)
 			if err != nil {
-				cluster.SetState("ERR00132", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00132"], c.Plugin, cluster.Name, err), ErrFrom: "REPL"})
+				reason := err.Error()
+				if errors.Is(err, config.ErrNoCommercialLicence) {
+					cluster.replPluginsMu.Lock()
+					_, running := cluster.replPlugins[path]
+					cluster.replPluginsMu.Unlock()
+					reason = "stopped by the licence: " + reason + "; its link, its state and its position are kept, it starts again by itself with a licence of this instance"
+					if running {
+						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Replication plugin %s of %s (%s): stopping, %s", c.Plugin, cluster.Name, path, reason)
+					}
+				}
+				cluster.SetState("ERR00132", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00132"], c.Plugin, cluster.Name, reason), ErrFrom: "REPL"})
 			}
 			if err != nil || !cluster.followReplPluginSource(path, &c) {
 				c.Enabled = false
@@ -421,7 +435,7 @@ func (cluster *Cluster) replPluginAllowed(plugin string) error {
 	}
 	if m.Tier == config.ConstArchiveTierEnterprise {
 		if err := config.CommercialPluginsLicensed(time.Now()); err != nil {
-			return fmt.Errorf("commercial plugin %s not started: %v", plugin, err)
+			return fmt.Errorf("commercial plugin %s not started: %w", plugin, err)
 		}
 	}
 	return nil

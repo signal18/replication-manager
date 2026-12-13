@@ -36,6 +36,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	archivewire "github.com/signal18/replication-manager/cluster/archiveplugin/wire"
 	logwire "github.com/signal18/replication-manager/cluster/logplugin/plugins/wire"
@@ -395,28 +396,54 @@ func VerifyFile(binPath, pubKeyPath, legacySigDir string) error {
 	return verifyLegacy(pub, binPath, name, legacySigDir)
 }
 
-// verifyLegacy is the transition: the detached .sig of the release over the whole binary
-// (pure Ed25519 needs the whole message: the binary is read, as before this package).
+// licenceSigDirs are the other directories a detached .sig is read from: the datadir's, where
+// license-pull keeps the .sig of a licence package (an air-gapped seat built before the embedded
+// signature). The package's own plugin directory is replaced at each upgrade; these are not.
+var licenceSigDirs struct {
+	sync.RWMutex
+	dirs []string
+}
+
+// SetLicenceSigDirs sets the datadir directories a detached .sig is also read from.
+func SetLicenceSigDirs(dirs ...string) {
+	licenceSigDirs.Lock()
+	licenceSigDirs.dirs = append([]string(nil), dirs...)
+	licenceSigDirs.Unlock()
+}
+
+// verifyLegacy is the transition: a detached .sig over the whole binary (pure Ed25519 needs the
+// whole message: the binary is read, as before this package), the one the release shipped
+// (legacySigDir) or the one a licence package brought (SetLicenceSigDirs).
 func verifyLegacy(pub ed25519.PublicKey, binPath, name, legacySigDir string) error {
-	if legacySigDir == "" {
+	licenceSigDirs.RLock()
+	dirs := append([]string{legacySigDir}, licenceSigDirs.dirs...)
+	licenceSigDirs.RUnlock()
+	var sigs [][]byte
+	for _, d := range dirs {
+		if d == "" {
+			continue
+		}
+		if sig, err := os.ReadFile(filepath.Join(d, name+".sig")); err == nil {
+			sigs = append(sigs, sig)
+		}
+	}
+	if len(sigs) == 0 {
 		return ErrUnsigned
 	}
 	// a detached .sig carries no build version: refused once the family has a minimum
 	if family, _, err := FamilyOf(name); err == nil && MinBuildVersion[family] != "" {
 		return fmt.Errorf("%w: a plugin with a detached .sig carries no build version, this replication-manager runs %s plugins from build %s on", ErrTooOld, family, MinBuildVersion[family])
 	}
-	sig, err := os.ReadFile(filepath.Join(legacySigDir, name+".sig"))
-	if err != nil {
-		return ErrUnsigned
-	}
 	data, err := os.ReadFile(binPath) // #nosec G304
 	if err != nil {
 		return fmt.Errorf("cannot read plugin binary %s: %w", binPath, err)
 	}
-	if !ed25519.Verify(pub, data, sig) {
-		return fmt.Errorf("%w (the detached %s.sig of this release does not match it either)", ErrUnsigned, name)
+	for _, sig := range sigs {
+		if ed25519.Verify(pub, data, sig) {
+			return nil
+		}
 	}
-	return nil
+	return fmt.Errorf("%w (no detached %s.sig, of this release or of a licence package, matches it either)", ErrUnsigned, name)
 }
 
 // ReadPrivateKey reads a raw 64-byte Ed25519 private key file (the build machine's only).

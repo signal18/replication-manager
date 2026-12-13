@@ -30,4 +30,5 @@ overrides:
       - replication-manager-client >= ${version}
 
 scripts:
+  preinstall: ./scripts/pre_install.sh
   postinstall: ./scripts/post_install.sh
