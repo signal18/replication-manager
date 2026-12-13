@@ -1,7 +1,11 @@
 package backupmgr
 
 import (
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,8 +22,10 @@ func TestRunCommandKilledAtTimeout(t *testing.T) {
 	resticWaitDelay = time.Second
 	t.Cleanup(func() { resticWaitDelay = saved })
 
+	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
 	repo := fakeRestic(t, `trap '' INT
 sleep 30 &
+echo $! > `+pidFile+`
 sleep 30`)
 	repo.SetOperationTimeout(time.Second)
 	var err error
@@ -32,6 +38,26 @@ sleep 30`)
 	}
 	if d := time.Since(start); d > 10*time.Second {
 		t.Fatalf("returned after %v, want about timeout + wait delay", d)
+	}
+	// The grandchild was in restic's process group: it is killed, not left an orphan.
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("grandchild pid: %v", err)
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if syscall.Kill(pid, 0) != nil {
+			break // gone
+		}
+		if st, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil && strings.Contains(string(st), ") Z ") {
+			break // dead, waiting for its new parent to reap it
+		}
+		if time.Now().After(deadline) {
+			syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("grandchild %d still running after the timeout", pid)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

@@ -43,10 +43,13 @@ Now `RunCommand`, `RunCommandWithContext` and `runBackupCommand` share one runne
 
 - stdout and stderr are `exec.Cmd` writers (`misc.LineWriter`): `exec` reads both pipes to EOF,
   lines of any length; a line is cut only for the log (64 KB), captured output stays whole.
-- every run has a deadline: the caller's context, else `backup-restic-timeout`
-  (`GetOperationTimeout`). At the deadline restic gets SIGINT (`cmd.Cancel`, it removes its
-  lock), is killed `resticWaitDelay` (30 s) later, and `WaitDelay` closes the pipes even when a
-  grandchild (the ssh of an sftp repository) keeps them open.
+- every run has a deadline: the caller's context deadline, else `backup-restic-timeout`
+  (`GetOperationTimeout`, also added inside `runRestic` when a caller's context has none); the
+  start log line gives it. restic runs in its own process group: at the deadline the group gets
+  SIGINT (`cmd.Cancel`, restic removes its lock), restic is killed `resticWaitDelay` (30 s)
+  later, `WaitDelay` closes the pipes even when a grandchild (the ssh of an sftp repository)
+  keeps them open, and the rest of the group is killed, never left an orphan.
+- a line cut for the log is not handed to the archive push's progress parser.
 - the task then fails with a timeout error, which raises its archive state (WARN0093 for a
   fetch) like any other failure; the next task runs.
 

@@ -5866,9 +5866,12 @@ func (server *ServerMonitor) copyLogsHook(r io.Reader, module int, level string,
 	cluster := server.ClusterGroup
 	// ReadLines reads r to its end, lines of any length: a bufio.Scanner stopped at a line over
 	// 64 KB and left the child blocked on a pipe nobody read (#2537).
-	misc.ReadLines(r, 0, func(line string, _ bool) {
+	misc.ReadLines(r, 0, func(line string, truncated bool) {
 		//Remove empty lines
 		if strings.TrimSpace(line) != "" {
+			if truncated {
+				line += " [line cut]"
+			}
 			if observe != nil {
 				observe(line)
 			}
@@ -5958,7 +5961,10 @@ func (server *ServerMonitor) copyLogsTail(r io.Reader, module int, levelOf func(
 func (server *ServerMonitor) copyLogsPrefix(r io.Reader, module int, level string, prefix ...string) {
 	cluster := server.ClusterGroup
 	// ReadLines reads r to its end, lines of any length (#2537).
-	misc.ReadLines(r, 0, func(line string, _ bool) {
+	misc.ReadLines(r, 0, func(line string, truncated bool) {
+		if truncated {
+			line += " [line cut]"
+		}
 		found := false
 		for _, p := range prefix {
 			if strings.HasPrefix(line, p) {
@@ -5977,9 +5983,12 @@ func (server *ServerMonitor) copyLogsPrefix(r io.Reader, module int, level strin
 func (server *ServerMonitor) copyTaskDebugLogs(r io.Reader, module int, task string) {
 	cluster := server.ClusterGroup
 	// ReadLines reads r to its end, lines of any length (#2537).
-	misc.ReadLines(r, 0, func(line string, _ bool) {
+	misc.ReadLines(r, 0, func(line string, truncated bool) {
 		//Remove empty lines
 		if strings.TrimSpace(line) != "" {
+			if truncated {
+				line += " [line cut]"
+			}
 			cluster.LogTaskPrintDebug(cluster.Conf.Verbose, module, server.Name+task, "[%s] %s", server.Name, line)
 		}
 	})
@@ -5989,7 +5998,10 @@ func (server *ServerMonitor) myDumperCopyLogs(r io.Reader, module int, level str
 	cluster := server.ClusterGroup
 	valid := true
 	// ReadLines reads r to its end, lines of any length (#2537).
-	misc.ReadLines(r, 0, func(stream string, _ bool) {
+	misc.ReadLines(r, 0, func(stream string, truncated bool) {
+		if truncated {
+			stream += " [line cut]"
+		}
 		if strings.Contains(stream, "Error") {
 			if !strings.Contains(stream, "#mysql50#") {
 				valid = false
