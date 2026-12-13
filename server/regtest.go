@@ -238,6 +238,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testSwitchover2TimesReplicationOkSemiSyncNoRplCheck" {
 				res = regtest.TestSwitchover2TimesReplicationOkSemiSyncNoRplCheck(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testSwitchoverReadLockReleased" {
+				res = regtest.TestSwitchoverReadLockReleased(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testSwitchoverBackPreferedMasterNoRplCheckSemiSync" {
 				res = regtest.TestSwitchoverBackPreferedMasterNoRplCheckSemiSync(cl, test.ConfigFile, &test)
 			}
