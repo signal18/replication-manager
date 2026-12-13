@@ -903,10 +903,11 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 				missing[name] = reason
 			}
 		}
-		cluster.SetPluginRefusals(cluster.PluginRefusalPull, missing)
+		// kept first: a tick between the two never shows a refused plugin as neither state
 		repman.pullPluginStateMu.Lock()
-		repman.pullPluginKept = kept
+		repman.pullPluginKept = kept // replaced whole, never mutated after: the tick reads a copy
 		repman.pullPluginStateMu.Unlock()
+		cluster.SetPluginRefusals(cluster.PluginRefusalPull, missing)
 	}()
 	if info, err := os.Stat(srcDir); err == nil && info.IsDir() {
 		entries, err := os.ReadDir(srcDir)

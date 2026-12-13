@@ -26,10 +26,11 @@ type pullPluginKeptFile struct {
 }
 
 // pluginKeyCheck caches the check of the plugin signing public key: read again only when its
-// path or its modification time changes, never every tick. Read and written by the tick only
+// path, size or modification time changes, never every tick. Read and written by the tick only
 // (ProducePluginKeyStates): no lock.
 type pluginKeyCheck struct {
 	path        string
+	size        int64
 	modTime     time.Time
 	fingerprint string // empty: unreadable or the official key
 }
@@ -45,10 +46,10 @@ func (repman *ReplicationManager) localPluginKeyFingerprint(path string) string 
 		return ""
 	}
 	c := &repman.pluginKeyCheck
-	if c.path == path && c.modTime.Equal(info.ModTime()) {
+	if c.path == path && c.size == info.Size() && c.modTime.Equal(info.ModTime()) {
 		return c.fingerprint
 	}
-	c.path, c.modTime, c.fingerprint = path, info.ModTime(), ""
+	c.path, c.size, c.modTime, c.fingerprint = path, info.Size(), info.ModTime(), ""
 	pub, err := pluginsig.ReadPublicKey(path)
 	if err != nil || pluginsig.IsOfficialKey(pub) {
 		return ""

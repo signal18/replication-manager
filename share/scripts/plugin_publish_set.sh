@@ -47,6 +47,12 @@ check() { # check <bindir> <wiredir>
 		is_plugin_binary "$c_name" || continue
 		[ -f "$c_bin/$c_name" ] || { echo "ERROR: published $c_name is not a plugin of this build"; c_bad=1; }
 	done
+	for c_f in "$c_bin"/*.manifest.json; do # an enterprise plugin's manifest goes with it
+		[ -f "$c_f" ] || continue
+		c_name=$(basename "$c_f" .manifest.json)
+		[ -f "$c_wire/enterprise/$c_name" ] || continue
+		cmp -s "$c_f" "$c_wire/enterprise/$c_name.manifest.json" || { echo "ERROR: the manifest of $c_name is not published with it"; c_bad=1; }
+	done
 	[ "$c_n" -gt 0 ] || { echo "ERROR: no plugin binary in $c_bin"; c_bad=1; }
 	if [ "$c_bad" = 0 ]; then echo "Published set = built set ($c_n plugins)"; fi
 	return $c_bad
@@ -61,7 +67,7 @@ publish() { # publish <bindir> <wiredir> <enterprise-list> <enterprise-src-dir> 
 	case "$wiredir" in ''|/|.|..) echo "ERROR: refusing to empty the publish directory '$wiredir'"; return 1;; esac
 	rm -rf "$wiredir" && mkdir -p "$wiredir" || return 1
 	for name in "$@"; do
-		is_plugin_binary "$name" || continue
+		case "$name" in plugin-licence) continue;; *.*) echo "ERROR: plugin name $name has a dot: it would never be published"; return 1;; esac
 		is_enterprise "$name" && continue
 		[ -f "$bindir/$name" ] || { echo "ERROR: plugin $name was signed by this build but is not in $bindir"; return 1; }
 		cp "$bindir/$name" "$wiredir/$name" || return 1
