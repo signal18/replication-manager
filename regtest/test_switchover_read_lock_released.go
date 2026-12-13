@@ -79,6 +79,8 @@ func (regtest *RegTest) TestSwitchoverReadLockReleased(cl *cluster.Cluster, conf
 	home := cl.GetMaster()
 	logf("TEST", "master %s, %d round trips, %d busy sessions on the pool of each server, %d goroutines opening short sessions on each", home.URL, readLockRounds, readLockPoolNoise, readLockChurn)
 
+	// the probe table dropped last, once the load stopped (deferred calls run last registered first)
+	defer readLockProbeCleanup(cl)
 	noise := readLockPoolNoiseStart(cl)
 	stopNoise := noise.stop
 	reported := false
@@ -89,7 +91,6 @@ func (regtest *RegTest) TestSwitchoverReadLockReleased(cl *cluster.Cluster, conf
 			noise.report(logf)
 		}
 	}()
-	defer readLockProbeCleanup(cl)
 
 	waitTrx := time.Duration(cl.Conf.SwitchWaitTrx) * time.Second
 	if waitTrx <= 0 {
@@ -248,6 +249,9 @@ func (n *readLockNoise) report(logf func(level, format string, args ...interface
 // next one opens another.
 func readLockPoolNoiseStart(cl *cluster.Cluster) *readLockNoise {
 	n := &readLockNoise{counts: map[string]*[4]int{}}
+	for _, s := range cl.GetServers() {
+		n.counts[s.URL] = new([4]int) // a server whose load never counted anything is reported, and fails
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	for _, s := range cl.GetServers() {
