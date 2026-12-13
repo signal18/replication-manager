@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the whole process stopped, the standby of a pair in its peer's failover window included, so no failover
   happened. The tick now drops the detached master between its phases, when none of its parallel readers runs,
   and the readers read the master once.
+- Every plugin built is published (#2549). The replication plugins (`replplugin-*`) and the archive plugins
+  (`archiveplugin-pbs`, `archiveplugin-plakar`) were built and signed but left out of the published set of 4.0.3.
+  The publish step now copies every signed family and fails the build when a built plugin is missing from the
+  set or differs from it, so a release can no longer ship a partial set.
 - A licence plugin delivered through the `-pull` git repository is accepted again (#2563). Its detached `.sig`
   is read where the back office delivers it; since 4.0.3 such a licence plugin was refused as unsigned and
   WARN0206 stayed open. The signature is still verified with the key built into the release.
@@ -27,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#2563); the in-app chat of a registered instance signs in through the realm, and GitLab's refusal of the chat
   application is held once (GWARN028) instead of being asked again at each login.
 - Configuration: legacy key names are migrated to their current name on save.
+
+### Added
+- GWARN032: the plugin signing public key in use is not the official Signal18 key (#2549). A build that
+  publishes plugins fails with such a key; a development build prints a banner.
+- GWARN033: a plugin file delivered by `-pull` was refused while its installed copy still verifies and keeps
+  running; one instance-level warning naming the file replaces a WARN0206 on every cluster (#2549).
 
 ## [4.0.3] - 2026-12-13
 
