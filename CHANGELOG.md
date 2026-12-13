@@ -51,6 +51,12 @@ unchanged, except that the end of a licence no longer turns arbitration off (bel
   file (`license.json` + `license.sig`) of its `-pull` repository by itself at each pull (no setting;
   `cloud18-license-file` stays an override) and the licence plugin.
 
+### Changed (licence end)
+- A commercial plugin running under a test licence stops by itself when that licence ends (or when no licence
+  is held any more), within a minute, without a restart: a replication plugin is stopped with ERR00132 saying
+  why, its link, state and position kept; the built-in `enterprise-*` log plugins are no longer run; they start
+  again by themselves when a licence is delivered. A paid licence, valid or expired, never stops anything.
+
 ### Upgrade notes
 - A standby restarted before 3.1.55 may have lost its registration: register it again once under the same URI
   (a reconnect), it keeps it from then on.
