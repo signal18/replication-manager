@@ -53,7 +53,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_localhost_proxysql.go": 2,
 	"cluster/prov_onpremise_db.go":       6,
 	"cluster/prov_onpremise_haproxy.go":  4,
-	"cluster/prov_onpremise_prx.go":      12,
+	"cluster/prov_onpremise_prx.go":      11,
 	"cluster/prov_onpremise_proxysql.go": 4,
 	"cluster/prov_opensvc.go":            7,
 	"cluster/prov_opensvc_app.go":        48, // +2: the app maps marker (openSVCMarkAppMaps, OpenSVCAppConfigCurrent); +1: openSVCResizeAppDisk, moved from app_resize_disk.go (the app's live disk move is OpenSVC backend code)
@@ -68,7 +68,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/bootstrap_dr.go":              2,
 	"cluster/cluster.go":                   12,
 	"cluster/cluster_app.go":               1,
-	"cluster/cluster_chk.go":               9,
+	"cluster/cluster_chk.go":               8,
 	"cluster/cluster_compute_sensor.go":    2,
 	"cluster/cluster_del.go":               1,
 	"cluster/cluster_get.go":               6,
