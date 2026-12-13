@@ -779,7 +779,7 @@ func TestLegacyJobsUpgradeWaitsForCli(t *testing.T) {
 	}
 
 	c.Conf.ProvOrchestrator = config.ConstOrchestratorKubernetes
-	if a := s.jobsCliRefreshAction(); !strings.Contains(a, "restart its pod") {
+	if a := s.jobsCliRefreshAction(); !strings.Contains(a, "its pod on Kubernetes") {
 		t.Fatalf("Kubernetes: %q", a)
 	}
 	c.Conf.ProvOrchestrator = config.ConstOrchestratorOnPremise
