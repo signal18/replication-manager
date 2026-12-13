@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"runtime/pprof"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,7 +81,14 @@ func (regtest *RegTest) TestSwitchoverReadLockReleased(cl *cluster.Cluster, conf
 
 	noise := readLockPoolNoiseStart(cl)
 	stopNoise := noise.stop
-	defer stopNoise()
+	reported := false
+	defer func() {
+		// a failed run logs its load too: it tells what the pool went through
+		stopNoise()
+		if !reported {
+			noise.report(logf)
+		}
+	}()
 	defer readLockProbeCleanup(cl)
 
 	waitTrx := time.Duration(cl.Conf.SwitchWaitTrx) * time.Second
@@ -148,6 +156,7 @@ func (regtest *RegTest) TestSwitchoverReadLockReleased(cl *cluster.Cluster, conf
 	}
 	// a run whose pool noise or short sessions did nothing proves nothing about the pool (review of #2575)
 	stopNoise()
+	reported = true
 	if !noise.report(logf) {
 		return false
 	}
@@ -207,22 +216,30 @@ func (n *readLockNoise) count(url string, i int) {
 	c[i]++
 }
 
-// report logs what the load did on each server, and is false when the pool noise or the short sessions
-// ran nothing at all: such a run does not exercise the pool the bug lived in.
+// report logs what the load did on each server, and is false when the pool noise or the short sessions ran
+// nothing on a server: a lock left there would go unprobed, the run does not exercise the pool the bug
+// lived in.
 func (n *readLockNoise) report(logf func(level, format string, args ...interface{})) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	var pool, short int
-	for url, c := range n.counts {
+	urls := make([]string, 0, len(n.counts))
+	for url := range n.counts {
+		urls = append(urls, url)
+	}
+	sort.Strings(urls)
+	ok := len(urls) > 0
+	for _, url := range urls {
+		c := n.counts[url]
 		logf("TEST", "load on %s: %d statements on the pool (%d failed), %d short sessions (%d failed)", url, c[0], c[1], c[2], c[3])
-		pool += c[0]
-		short += c[2]
+		if c[0] == 0 || c[2] == 0 {
+			logf(config.LvlErr, "the load did nothing on %s (%d statements on its pool, %d short sessions): the run proves nothing there", url, c[0], c[2])
+			ok = false
+		}
 	}
-	if pool == 0 || short == 0 {
-		logf(config.LvlErr, "the load did nothing (%d statements on the pools, %d short sessions): the run proves nothing", pool, short)
-		return false
+	if len(urls) == 0 {
+		logf(config.LvlErr, "the load did nothing: the run proves nothing")
 	}
-	return true
+	return ok
 }
 
 // readLockPoolNoiseStart keeps readLockPoolNoise sessions of replication-manager's pool of each server busy
@@ -275,6 +292,7 @@ func readLockPoolNoiseStart(cl *cluster.Cluster) *readLockNoise {
 							n.count(s.URL, 0)
 						} else {
 							n.count(s.URL, 1)
+							time.Sleep(10 * time.Millisecond) // a server that refuses at once is not hammered
 						}
 					}
 				}
