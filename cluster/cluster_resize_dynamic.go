@@ -708,6 +708,21 @@ func (cluster *Cluster) resizeServers() []*ServerMonitor {
 	return cluster.ownServers()
 }
 
+// restoreInFlight names a server of this cluster being restored or reseeded (a reseed, a
+// flashback, a restore of a backup: its stream or its load), "" when none: no resource shrink
+// while it runs (#2557).
+func (cluster *Cluster) restoreInFlight() string {
+	for _, s := range cluster.resizeServers() {
+		if s == nil {
+			continue
+		}
+		if info, _ := s.reseedInfo.Load().(*ReseedProgress); s.HasAnyReseedingState() || info != nil {
+			return s.URL
+		}
+	}
+	return ""
+}
+
 // anyServerRunningJobs reports whether a dbjob (backup, optimize, reseed, ...) is executing on
 // any monitored server — the gate that keeps a live resize from colliding with a job.
 func (cluster *Cluster) anyServerRunningJobs() bool {
@@ -1110,8 +1125,9 @@ func (cluster *Cluster) DriveDailyDynamicResize() {
 	}
 	// A resize is due. Gated by jobs execution: wait for any running dbjob (a backup often
 	// runs at this same off-peak hour) to finish before applying -- do NOT mark the day done,
-	// so we retry on the next tick within the window and land at the first idle moment.
-	if cluster.anyServerRunningJobs() {
+	// so we retry on the next tick within the window and land at the first idle moment. A
+	// shrink also waits for a restore or a reseed of a server of the cluster (#2557).
+	if cluster.anyServerRunningJobs() || (!grow && cluster.restoreInFlight() != "") {
 		return
 	}
 	cluster.LastDynamicResizeDay = today
@@ -1286,6 +1302,14 @@ func (cluster *Cluster) driveDynamicShrink() {
 		return // one move per scale-down window, up or down
 	}
 	if cluster.raiseCPUToPlan() {
+		return
+	}
+	// Never down while a server of the cluster is restored or reseeded (#2557): the restore's
+	// own consumption is not the load to size for, and a cap lowered under it slows it down or
+	// stops it. The next scale-down window decides again once it is over.
+	if url := cluster.restoreInFlight(); url != "" {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlDbg,
+			"Dynamic resource shrink deferred: a restore runs on %s", url)
 		return
 	}
 	cpuUnder, memUnder, diskUnder, ioUnder := true, true, true, true

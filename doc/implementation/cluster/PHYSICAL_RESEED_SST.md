@@ -87,8 +87,11 @@ path.
    and is told which **SST port** to open a receiver on and which monitor address to
    reach back to. (`…WithPayload` variant threads a JSON payload — backup path,
    type, PITR flag — for path-driven and restic-driven restores.)
-8. **Re-point replication.** Stop slave and `CHANGE MASTER … SLAVE_POS` to the
-   current master (skipped in PITR).
+8. **Stop the links.** `stopLinksForPhysicalRestore`: every channel stopped and recorded as the
+   reseed's (WARN0252); the managed one positioned on the current master (`CHANGE MASTER …
+   SLAVE_POS`, auto-position or positional by vendor) only when it points to it or does not
+   exist yet; a link pointing to another source is left stopped, never moved (law T27,
+   [BACKUP_COMPLETION.md](BACKUP_COMPLETION.md)). Skipped in PITR.
 
 At this point the monitor has *armed* the reseed; the stream itself happens next.
 
@@ -294,6 +297,11 @@ receiver per backup, and the backup owns it.
   previous backup, so a handler running after the state could withdraw or rewrite that previous
   backup. The handler does not write the metadata; the receiver does.
 
-Limits: a stream cut by the sender that still ends with a clean EOF is not detected. In SQL mode
-`AfterJobProcess` (`srv_job_backup.go`) still sets `Completed` and the cookie when the job row is
-done, as before: the "a done is not a backup" rule above holds for API mode only.
+Limits: a stream cut by the sender that still ends with a clean EOF is not detected. A done is not
+a backup in SQL mode too (#2557): `AfterJobProcess` calls `MarkBackupPhysicalDone`, and a stream
+that ended cleanly completes only when its artifact validates (holds data, an xbstream for
+mariabackup and xtrabackup, a tar for pg_basebackup); otherwise the run ends failed, with an end
+time and its reason, WARN0366 and WARN0115 ([BACKUP_COMPLETION.md](BACKUP_COMPLETION.md)).
+
+A reseed that gives up waiting for its jobs (they never report ready to receive), whose stream is
+cut, or whose recovery fails, opens WARN0410 with why until the next reseed of the server.
