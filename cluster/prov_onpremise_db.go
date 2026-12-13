@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/helloyi/go-sshclient"
@@ -118,12 +119,17 @@ func (cluster *Cluster) onPremiseSSHExecTimeout() time.Duration {
 	return 10 * time.Second
 }
 
+// onPremiseSSHOutputMax caps the standard output the monitor reads from one command (F4): the node
+// commands print a few bytes; a host that prints more fails the read instead of filling memory.
+const onPremiseSSHOutputMax = 64 << 10
+
 // OnPremiseSSHRun runs commands on host over one on-premise SSH connection, for the monitor: the
 // TCP connect, the handshake and the authentication within db-servers-connect-timeout, then each
 // command within db-servers-exec-timeout (deadlines on the connection, so a host that accepts the
-// connection and never answers fails the call too). It returns the standard output of each
-// command. Without commands it checks that the connection and the authentication succeed. Nothing
-// is left running past these bounds (#2532).
+// connection and never answers fails the call too, and so does a command silent for longer). It
+// returns the standard output of each command, at most onPremiseSSHOutputMax bytes. Without
+// commands it checks that the connection and the authentication succeed. Nothing is left running
+// past these bounds (#2532).
 func (cluster *Cluster) OnPremiseSSHRun(host string, cmds ...string) ([]string, error) {
 	cfg, _, err := cluster.onPremiseSSHClientConfig()
 	if err != nil {
@@ -149,18 +155,41 @@ func (cluster *Cluster) OnPremiseSSHRun(host string, cmds ...string) ([]string, 
 		if err := conn.SetDeadline(time.Now().Add(cluster.onPremiseSSHExecTimeout())); err != nil {
 			return outs, err
 		}
-		session, err := client.NewSession()
-		if err != nil {
-			return outs, err
-		}
-		out, err := session.Output(cmd)
-		session.Close()
+		out, err := onPremiseSSHOutput(client, cmd)
 		if err != nil {
 			return outs, fmt.Errorf("%s: %w", cmd, err)
 		}
-		outs = append(outs, string(out))
+		outs = append(outs, out)
 	}
 	return outs, nil
+}
+
+// onPremiseSSHOutput runs cmd in a new session of client and returns its standard output, at most
+// onPremiseSSHOutputMax bytes (an error above). The caller's deadline on the connection bounds it.
+func onPremiseSSHOutput(client *ssh.Client, cmd string) (string, error) {
+	session, err := client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer session.Close()
+	stdout, err := session.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	if err := session.Start(cmd); err != nil {
+		return "", err
+	}
+	out, err := io.ReadAll(io.LimitReader(stdout, onPremiseSSHOutputMax+1))
+	if err != nil {
+		return "", err
+	}
+	if len(out) > onPremiseSSHOutputMax {
+		return "", fmt.Errorf("output above %d bytes", onPremiseSSHOutputMax)
+	}
+	if err := session.Wait(); err != nil {
+		return "", err
+	}
+	return string(out), nil
 }
 
 func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor) {
@@ -293,29 +322,50 @@ func onPremiseFirstNumber(out string) int64 {
 // for good at the first host it could not read, on every on-premise instance with onpremise-ssh off
 // (#2532).
 func (cluster *Cluster) OnPremiseGetNodes() ([]Agent, error) {
-	var agents []Agent
-	var failed []string
-	for id, server := range cluster.Servers {
+	servers := cluster.Servers
+	var cmds []string
+	if cluster.Configurator.HaveDBTag("linux") {
+		cmds = onPremiseNodeCommands
+	}
+	// the hosts are read together, like the check of the tick: the read lasts one host's bounds,
+	// not their sum, so a few silent hosts do not hold inInitNodes (and tickWG) for minutes
+	type nodeRead struct {
+		outs []string
+		err  error
+	}
+	reads := make([]*nodeRead, len(servers))
+	var wg sync.WaitGroup
+	for id, server := range servers {
 		if server == nil {
 			continue
 		}
-		agent := Agent{Id: strconv.Itoa(id), HostName: server.Name}
-		var cmds []string
-		if cluster.Configurator.HaveDBTag("linux") {
-			cmds = onPremiseNodeCommands
-		}
-		outs, err := cluster.OnPremiseSSHRun(server.Host, cmds...)
-		if err != nil {
-			failed = append(failed, server.URL+": "+err.Error())
+		reads[id] = &nodeRead{}
+		wg.Add(1)
+		go func(r *nodeRead, host string) {
+			defer wg.Done()
+			r.outs, r.err = cluster.OnPremiseSSHRun(host, cmds...)
+		}(reads[id], server.Host)
+	}
+	wg.Wait()
+	var agents []Agent
+	var failed []string
+	for id, server := range servers {
+		r := reads[id]
+		if r == nil {
 			continue
 		}
+		if r.err != nil {
+			failed = append(failed, server.URL+": "+r.err.Error())
+			continue
+		}
+		agent := Agent{Id: strconv.Itoa(id), HostName: server.Name}
 		// without the linux tag no command runs (outs is empty): the host is listed by its name
-		if len(outs) == len(onPremiseNodeCommands) {
+		if len(r.outs) == len(onPremiseNodeCommands) {
 			agent.OsName = "linux"
-			agent.CpuCores = onPremiseFirstNumber(outs[0])
-			agent.OsKernel = strings.TrimSpace(outs[1])
-			agent.MemBytes = onPremiseFirstNumber(outs[2]) / 1024
-			agent.CpuFreq = onPremiseFirstNumber(outs[3])
+			agent.CpuCores = onPremiseFirstNumber(r.outs[0])
+			agent.OsKernel = strings.TrimSpace(r.outs[1])
+			agent.MemBytes = onPremiseFirstNumber(r.outs[2]) / 1024
+			agent.CpuFreq = onPremiseFirstNumber(r.outs[3])
 		}
 		agents = append(agents, agent)
 	}
