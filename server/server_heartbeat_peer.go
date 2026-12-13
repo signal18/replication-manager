@@ -43,6 +43,8 @@ func fetchPeerHeartbeat(url string, nonce string, timeout time.Duration) (Heartb
 	}
 	resp, err := client.Get(target)
 	if err != nil {
+		// http.Client returns its transport errors as a *url.Error naming the request URL: the challenge
+		// is taken out of it here, before any wrapping, so it never reaches a log line or GWARN018
 		var ue *neturl.Error
 		if errors.As(err, &ue) {
 			ue.URL = url
