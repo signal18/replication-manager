@@ -23,11 +23,11 @@ import (
 // and the replica sat for two months with only ERR00042 ("skip slave in election"). It is now a
 // divergence (ERR00150, HA domain, error, in the default alert triggers): tracked from the first
 // tick it is seen, the same every tick while the SQL thread stays stopped on such an error, and
-// closed by itself once the replica applies again. With autorejoin on, a rejoin reseed method
-// armed (autorejoin-mysqldump, -logical-backup, -physical-backup or backup-load-script) and
-// autorejoin-diverged-slave-reseed on (off by default), the replica is reseeded once with that
-// method; otherwise, or when that reseed did not repair it, the state is the blocker shown in the
-// cluster view, with the action to take. A divergence back on a replica reseeded automatically is not reseeded again
+// closed by itself once the replica applies again. With autorejoin on and a rejoin reseed method
+// armed (autorejoin-mysqldump, -logical-backup, -physical-backup or backup-load-script), the
+// replica is reseeded once with that method, as the rejoin reseeds a server; otherwise, or when
+// that reseed did not repair it, the state is the blocker shown in the cluster view, with the
+// action to take. A divergence back on a replica reseeded automatically is not reseeded again
 // by itself until the replica has replicated without one for divergedReplicaReseedRearm: the
 // reseed clears the error it repairs (RESET SLAVE, a restarted server), and a reseed per
 // divergence would replace the replica's data in a loop while their cause stays. The managed
@@ -201,12 +201,12 @@ func (cluster *Cluster) trackDivergedReplicaRearm(s *ServerMonitor, replicating 
 }
 
 // divergedReplicaReseedArmed tells whether a diverged replica may be reseeded now, automatically:
-// the operator armed it (autorejoin, a rejoin reseed method, autorejoin-diverged-slave-reseed),
+// the operator armed it (autorejoin and a rejoin reseed method),
 // this monitor acts (active, no failover, no split brain, no bootstrap), the master is up, the
 // replica runs no reseed, rejoin or maintenance already, and no automatic reseed of it waits its
 // re-arming (divergedReplicaReseedRearm).
 func (cluster *Cluster) divergedReplicaReseedArmed(s *ServerMonitor, master *ServerMonitor) bool {
-	if !cluster.Conf.Autorejoin || !cluster.Conf.AutorejoinDivergedSlaveReseed || cluster.rejoinReseedMethod() == "" {
+	if !cluster.Conf.Autorejoin || cluster.rejoinReseedMethod() == "" {
 		return false
 	}
 	if !cluster.IsActive() || cluster.IsSplitBrain || cluster.StateMachine.IsInFailover() || cluster.inBootstrapReplication.Load() != 0 {
@@ -233,7 +233,7 @@ func (cluster *Cluster) reseedDivergedReplica(s *ServerMonitor, d *replicaDiverg
 	s.divergence.Store(&next)
 	s.divergenceLastReseed.Store(&divergenceReseed{At: next.ReseedAt, With: next.ReseedWith, Errno: next.Errno})
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-		"Replica %s diverged on error %s: reseeded with %s (autorejoin-diverged-slave-reseed); its data is replaced with the master's", s.URL, d.Errno, next.ReseedWith)
+		"Replica %s diverged on error %s: reseeded with %s (autorejoin); its data is replaced with the master's", s.URL, d.Errno, next.ReseedWith)
 	// a reseed can run for hours: off the tick and outside its drain (tickWG), its panic recovered
 	// (panic.log) and recorded as the reseed's error, never the monitor's end (F2)
 	go func() {
@@ -264,8 +264,8 @@ func (cluster *Cluster) divergenceAction(s *ServerMonitor, d *replicaDivergence)
 		return fmt.Sprintf("reseed with %s running since %s", d.ReseedWith, d.ReseedAt.UTC().Format(time.RFC3339))
 	case !d.ReseedAt.IsZero():
 		return fmt.Sprintf("the automatic reseed with %s at %s did not repair it: reseed it by hand (server menu, Reseed); it is not retried by itself", d.ReseedWith, d.ReseedAt.UTC().Format(time.RFC3339))
-	case !cluster.Conf.Autorejoin || !cluster.Conf.AutorejoinDivergedSlaveReseed || cluster.rejoinReseedMethod() == "":
-		return "reseed it (server menu, Reseed), or arm the automatic reseed: autorejoin, a rejoin reseed method and autorejoin-diverged-slave-reseed"
+	case !cluster.Conf.Autorejoin || cluster.rejoinReseedMethod() == "":
+		return "reseed it (server menu, Reseed), or arm the automatic reseed: autorejoin and a rejoin reseed method"
 	}
 	if last := s.divergenceLastReseed.Load(); last != nil {
 		return fmt.Sprintf("its automatic reseed with %s at %s (error %s) did not remove the cause, it diverged again before replicating %s without one: not retried by itself, find what writes to the replica, then reseed it by hand (server menu, Reseed)", last.With, last.At.UTC().Format(time.RFC3339), last.Errno, divergedReplicaReseedRearm)

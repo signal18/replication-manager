@@ -129,11 +129,10 @@ only once the capture was analysed.
   and the action. The same every tick while the SQL thread stays stopped on such an error; closed
   by itself once it applies again or stops on another error.
 - One episode from the first tick it is seen (a new error number is a new episode).
-- With `autorejoin`, a rejoin reseed method armed (`autorejoin-mysqldump`, `backup-load-script`,
+- With `autorejoin` and a rejoin reseed method armed (`autorejoin-mysqldump`, `backup-load-script`,
   `autorejoin-logical-backup`, `autorejoin-physical-backup`, in that order: `rejoinReseedMethod`
-  names it and `reseedWithRejoinMethod` dispatches on it, one choice for both) and
-  `autorejoin-diverged-slave-reseed` (off by default, API switch and GUI Rejoin settings): one reseed
-  with that method (`reseedWithRejoinMethod`, the body of `ReseedMasterSST` without its
+  names it and `reseedWithRejoinMethod` dispatches on it, one choice for both), as for the other
+  reseeds of a rejoin, with no switch of its own: one reseed with that method (`reseedWithRejoinMethod`, the body of `ReseedMasterSST` without its
   fresh-node proof: the node is a replica of the cluster proven diverged by its own replication
   error, and the operator armed the reseed of a rejoin), started off the tick on an active
   monitor, the master up, the replica in no maintenance, reseed or rejoin, in a goroutine whose
@@ -151,8 +150,8 @@ only once the capture was analysed.
   data again and again. The process start re-arms it (in memory).
 - Otherwise, or once that reseed did not repair it, ERR00150 says what to do: reseed it by hand,
   or arm the automatic reseed. It is not retried by itself.
-- Off by default: the reseed replaces data, rows written on the replica only included, so it is
-  the operator's choice (F1); off, ERR00150 alone tells what to do.
+- `autorejoin` is the operator's consent to it, as for the other rejoin reseeds (F1): without it,
+  or without a reseed method, ERR00150 alone tells what to do.
 
 ## Tests
 
