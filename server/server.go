@@ -156,17 +156,6 @@ type ReplicationManager struct {
 	// pullPluginRefusedReason is why each of them was refused, shown as WARN0206 on every
 	// cluster (cluster.SetPluginRefusals) while the pull holds the refused binary.
 	pullPluginRefusedReason map[string]string `json:"-"`
-	// pullPluginKept names the refused pulled plugin files whose installed copy verifies: the
-	// plugin runs from it, so the refusal is one instance-level GWARN033, not a WARN0206 on every
-	// cluster. Written by syncPluginsFromPull, read by the tick (ProducePluginKeyStates) under
-	// pullPluginStateMu.
-	pullPluginStateMu sync.Mutex                    `json:"-"`
-	pullPluginKept    map[string]pullPluginKeptFile `json:"-"`
-	// pluginKeyCheck is the last check of the plugin signing public key (GWARN032), the tick's
-	pluginKeyCheck pluginKeyCheck `json:"-"`
-	// installedCopyChecks caches the signature check of installed plugin copies (GWARN033),
-	// syncPluginsFromPull's
-	installedCopyChecks map[string]installedCopyCheck `json:"-"`
 	// licensePullRefused is why the last license-pull was refused, kept as GWARN023 until
 	// the next license-pull, and licensePullChecksum the checksum of the last package loaded
 	// (#2309); licensePullMu guards both and runs one license-pull at a time.
@@ -3501,7 +3490,6 @@ func (repman *ReplicationManager) Run() error {
 		repman.ProduceClusterAggregateStates()
 		repman.ProduceContractedCapacityState()
 		repman.ProduceLicensePullState()
-		repman.ProducePluginKeyStates()
 		repman.ProduceLicenceState()
 		if counter%60 == 0 {
 			repman.ProduceCloud18ConnectivityStates()
