@@ -148,12 +148,14 @@ func describeCompletedBackup(b *backupmgr.BackupMetadata) string {
 	return fmt.Sprintf("the %s of %s that ended %s UTC", b.BackupTool, b.Source, b.EndTime.UTC().Format("2006-01-02 15:04"))
 }
 
-// failedBackupText is WARN0366 for the failed backup attempt t of srv (a logical job, or a run
-// whose artifact is no backup, LastFailedBackup): what stopped, when, after how long, why, and
-// the server's last completed backup.
+// failedBackupText is WARN0366 for the failed logical backup job t of srv: what stopped,
+// when, after how long, why, and the server's last completed backup.
 func failedBackupText(srv *ServerMonitor, t *config.Task) string {
 	// the head says what failed, the tail carries the tool's last words
-	reason := boundedBackupReason(t.Result)
+	reason := strings.TrimSpace(t.Result)
+	if len(reason) > 400 {
+		reason = reason[:200] + " ... " + reason[len(reason)-200:]
+	}
 	if reason == "" {
 		reason = "no reason reported"
 	}

@@ -630,16 +630,15 @@ func (cluster *Cluster) assertDomainObservabilityStates() {
 			cluster.ConfigStateMachine.AddState("WARN0177", state.State{ErrType: "WARNING", ErrKey: "WARN0177", ErrDesc: fmt.Sprintf(clusterError["WARN0177"], len(pending), strings.Join(pending, ", ")), ErrFrom: "CONFIG"})
 		}
 	}
-	// Config domain, warnings (never a blocker): a server whose last backup attempt failed (a
-	// logical job in error, or a run, physical or logical, whose artifact is no backup, #2557),
-	// and a cluster with no restorable backup. Asserted every tick, scheduler on or off, so the
-	// next completed backup closes them.
+	// Config domain, warnings (never a blocker): a server whose last logical backup attempt
+	// failed, and a cluster with no restorable backup. Asserted every tick, scheduler on or
+	// off, so the next completed backup closes them.
 	if cluster.ConfigStateMachine != nil {
 		for _, srv := range cluster.Servers {
 			if srv == nil {
 				continue
 			}
-			if t := srv.LastFailedBackup(); t != nil {
+			if t := srv.LastFailedLogicalBackup(); t != nil {
 				cluster.ConfigStateMachine.AddState(state.BuildStateKey("WARN0366", srv.URL), state.State{ErrType: "WARNING", ErrKey: "WARN0366",
 					ErrDesc: failedBackupText(srv, t), ErrFrom: "CONFIG", ServerUrl: srv.URL})
 			}

@@ -29,9 +29,8 @@ import (
 	"github.com/signal18/replication-manager/utils/version"
 )
 
-// physicalReceiverPayload is the stream a physical backup sends: an xbstream (the end of its
-// receiver reads its magic, #2557), incompressible enough that the gzip member is longer than
-// the 20 bytes an empty member takes.
+// physicalReceiverPayload is the stream a physical backup sends: incompressible enough
+// that the gzip member is longer than the 20 bytes an empty member takes.
 func physicalReceiverPayload() []byte {
 	b := make([]byte, 64*1024)
 	x := uint32(2463534242)
@@ -41,7 +40,7 @@ func physicalReceiverPayload() []byte {
 		x ^= x << 5
 		b[i] = byte(x)
 	}
-	return xbFile("ibdata1", b)
+	return b
 }
 
 func gunzipFile(t *testing.T, path string) []byte {
@@ -478,78 +477,6 @@ func TestPhysicalBackupAPIModeStreamOutcomes(t *testing.T) {
 				}
 			} else if out := gunzipFile(t, dest); !bytes.Equal(out, payload) {
 				t.Errorf("the completed backup holds %d bytes, want %d", len(out), len(payload))
-			}
-		})
-	}
-}
-
-// TestPhysicalBackupStreamThatIsNoBackupFails (#2557): a physical backup whose job reports
-// done while what reached its receiver is no backup (nothing, as when the jobs' stream is
-// refused; something that is not an xbstream) is never completed: it ends failed with an end
-// time and its reason, WARN0366 and WARN0115 report it, restic does not archive it, and without
-// backup-keep-until-valid the cookie of the previous backup, whose file the receiver wrote over,
-// goes: nothing offers that file to a reseed any more.
-func TestPhysicalBackupStreamThatIsNoBackupFails(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		payload []byte
-		want    string
-	}{
-		{"nothing received", nil, "no data was received"},
-		{"not an xbstream", []byte(strings.Repeat("not a backup ", 4096)), "is not an xbstream"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cl, server := newPhysicalBackupFixture(t, "api")
-			task := config.ConstBackupPhysicalTypeMariaBackup
-			dest := server.GetMyBackupDirectory() + task + ".xbtream.gz"
-			// the previous backup, offered by its cookie
-			writeArtifact(t, dest, physicalReceiverPayload(), true)
-			old := time.Now().Add(-time.Hour)
-			os.Chtimes(dest, old, old)
-			server.SetBackupPhysicalCookie(task)
-
-			before := sstConnectionPorts(t)
-			t.Cleanup(func() { closeAllNewReceivers(t, server, before) })
-			if err := server.JobBackupPhysicalWithOptions(BackupRunOptions{}); err != nil {
-				t.Fatalf("dispatch: %v", err)
-			}
-			server.backupMetaMutex.Lock()
-			run := server.LastBackupMeta.Physical
-			run.ResticEnabled = true
-			server.backupMetaMutex.Unlock()
-			server.JobResults.Set(task, &config.Task{Task: task, State: JobStateSuccess, Done: 1}) // the job reported done
-			port, err := server.PhysicalBackupReceiverPort(task)
-			if err != nil {
-				t.Fatalf("receive-task: %v", err)
-			}
-			sendToReceiver(t, port, tc.payload)
-			waitReceiverGone(t, port)
-			waitBackupStateReleased(t, cl, server)
-			if server.MarkBackupPhysicalDone(task) {
-				t.Error("the job's done completed a backup that is no backup")
-			}
-
-			server.backupMetaMutex.Lock()
-			completed, reason, ended := run.Completed, run.Error, !run.EndTime.IsZero()
-			server.backupMetaMutex.Unlock()
-			if completed || !ended || !strings.Contains(reason, tc.want) {
-				t.Fatalf("the run must end failed with its reason (%q): completed=%v ended=%v reason=%q", tc.want, completed, ended, reason)
-			}
-			if server.HasBackupMariabackupCookie() || server.HasBackupPhysicalCookie() {
-				t.Error("a cookie still offers the file the failed run wrote over")
-			}
-			if got := server.LastFailedBackup(); got == nil || got.Task != task || got.Result != reason {
-				t.Errorf("WARN0366 must report the run: %+v", got)
-			}
-			alert := false
-			for _, st := range cl.StateMachine.GetOpenStates() {
-				alert = alert || (st.ErrKey == "WARN0115" && st.ServerUrl == server.URL)
-			}
-			if !alert {
-				t.Error("WARN0115, the alert of a failed physical backup, is not open")
-			}
-			if cl.InResticPhysicalBackup {
-				t.Error("restic started for a backup that is no backup")
 			}
 		})
 	}

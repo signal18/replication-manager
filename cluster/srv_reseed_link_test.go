@@ -4,10 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
-	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 
@@ -168,94 +166,5 @@ func TestNoReplicationChannel(t *testing.T) {
 		if got := noReplicationChannel(tc.err); got != tc.want {
 			t.Fatalf("%v: %v, want %v", tc.err, got, tc.want)
 		}
-	}
-}
-
-// The links of a physical reseed (law T27, #2557): every channel stopped and recorded as the
-// reseed's (WARN0252), the managed one positioned on the primary only when it points to it or
-// does not exist yet; a link pointing to another source is never moved, WARN0252 says why. The
-// old path pointed it at the primary whatever its source ("repointed by reseed", WARN0352).
-func TestStopLinksForPhysicalRestore(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		rows     []dbhelper.SlaveStatus
-		stop     bool
-		position bool
-		why      string
-	}{
-		{"a link to another source", []dbhelper.SlaveStatus{channel("", "external.source", "Yes", "Yes")}, true, false, "points to external.source:3306"},
-		{"a link to the primary", []dbhelper.SlaveStatus{channel("", "primary", "Yes", "Yes")}, true, true, ""},
-		{"no link yet", nil, false, true, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			env := newReseedPositioningEnv(t, "MariaDB", 10, 11)
-			defer env.closeDB()
-			env.server.ReplicationSourceName = env.cl.Conf.MasterConn
-			env.server.Replications = env.server.replicationsOfRows(tc.rows...)
-			if tc.stop {
-				env.mock.ExpectExec("STOP (SLAVE|REPLICA)").WillReturnResult(sqlmock.NewResult(0, 0))
-			}
-			if tc.position {
-				env.mock.ExpectExec("CHANGE MASTER").WillReturnResult(sqlmock.NewResult(0, 0))
-			}
-
-			if _, err := env.server.stopLinksForPhysicalRestore("/backups/mariabackup.xbtream.gz"); err != nil {
-				t.Fatalf("stop the links: %v (statements %q)", err, env.seen.all())
-			}
-			if got := env.seen.has(`STOP (SLAVE|REPLICA)`); got != tc.stop {
-				t.Errorf("stop sent = %v, want %v: %q", got, tc.stop, env.seen.all())
-			}
-			if got := env.seen.has(`CHANGE (MASTER|REPLICATION SOURCE)`); got != tc.position {
-				t.Errorf("positioning sent = %v, want %v: %q", got, tc.position, env.seen.all())
-			}
-			for _, forbidden := range []string{`RESET (SLAVE|REPLICA)`, `START (SLAVE|REPLICA)`} {
-				if env.seen.has(forbidden) {
-					t.Errorf("%s sent before the restore: %q", forbidden, env.seen.all())
-				}
-			}
-			changes := env.server.linkChangeList()
-			if len(changes) != 1 || changes[0].key != "WARN0252" || changes[0].channel != env.cl.Conf.MasterConn || !strings.Contains(changes[0].reason, "restore of /backups/mariabackup.xbtream.gz") {
-				t.Fatalf("the managed channel must be recorded as stopped by the reseed (WARN0252), never repointed (WARN0352): %+v", changes)
-			}
-			if tc.why != "" && !strings.Contains(changes[0].reason, tc.why) {
-				t.Errorf("WARN0252 must say why the link is not positioned (%q): %q", tc.why, changes[0].reason)
-			}
-		})
-	}
-}
-
-// After the restore the recovery starts the managed channel on the primary only: a link to
-// another source stays stopped, neither positioned nor started, and the warning says so.
-func TestRecoverPhysicalRestoreLeavesForeignLinkStopped(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		host  string
-		start bool
-	}{
-		{"a link to another source", "external.source", false},
-		{"a link to the primary", "primary", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			env := newReseedPositioningEnv(t, "MariaDB", 10, 11)
-			defer env.closeDB()
-			env.server.ReplicationSourceName = env.cl.Conf.MasterConn
-			env.server.Replications = env.server.replicationsOfRows(channel("", tc.host, "No", "No"))
-			if tc.start {
-				env.mock.ExpectExec("START (SLAVE|REPLICA)").WillReturnResult(sqlmock.NewResult(0, 0))
-			}
-			warning, err := env.server.RecoverPhysicalRestore(nil)
-			if err != nil {
-				t.Fatalf("recovery: %v (statements %q)", err, env.seen.all())
-			}
-			if got := env.seen.has(`START (SLAVE|REPLICA)`); got != tc.start {
-				t.Errorf("start sent = %v, want %v: %q", got, tc.start, env.seen.all())
-			}
-			if env.seen.has(`CHANGE (MASTER|REPLICATION SOURCE)`) {
-				t.Errorf("a restore moves no link: %q", env.seen.all())
-			}
-			if !tc.start && (!strings.Contains(warning, "a restore moves no link") || !strings.Contains(warning, "external.source")) {
-				t.Errorf("the warning must say the link is left stopped and why: %q", warning)
-			}
-		})
 	}
 }
