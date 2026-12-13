@@ -156,6 +156,17 @@ type ReplicationManager struct {
 	// pullPluginRefusedReason is why each of them was refused, shown as WARN0206 on every
 	// cluster (cluster.SetPluginRefusals) while the pull holds the refused binary.
 	pullPluginRefusedReason map[string]string `json:"-"`
+	// pullPluginKept names the refused pulled plugin files whose installed copy verifies: the
+	// plugin runs from it, so the refusal is one instance-level GWARN033, not a WARN0206 on every
+	// cluster. Written by syncPluginsFromPull, read by the tick (ProducePluginKeyStates) under
+	// pullPluginStateMu.
+	pullPluginStateMu sync.Mutex                    `json:"-"`
+	pullPluginKept    map[string]pullPluginKeptFile `json:"-"`
+	// pluginKeyCheck is the last check of the plugin signing public key (GWARN032), the tick's
+	pluginKeyCheck pluginKeyCheck `json:"-"`
+	// installedCopyChecks caches the signature check of installed plugin copies (GWARN033),
+	// syncPluginsFromPull's
+	installedCopyChecks map[string]installedCopyCheck `json:"-"`
 	// licensePullRefused is why the last license-pull was refused, kept as GWARN023 until
 	// the next license-pull, and licensePullChecksum the checksum of the last package loaded
 	// (#2309); licensePullMu guards both and runs one license-pull at a time.
@@ -3473,6 +3484,7 @@ func (repman *ReplicationManager) Run() error {
 		repman.ProduceClusterAggregateStates()
 		repman.ProduceContractedCapacityState()
 		repman.ProduceLicensePullState()
+		repman.ProducePluginKeyStates()
 		repman.ProduceLicenceState()
 		if counter%60 == 0 {
 			repman.ProduceCloud18ConnectivityStates()
@@ -4271,6 +4283,27 @@ type peerClusterView struct {
 	Config              struct {
 		FailMode string `json:"failoverMode"`
 	} `json:"config"`
+	// FailoverHistory: the peer's failovers and switchovers of the cluster, oldest first (#2538)
+	FailoverHistory []struct {
+		URL              string
+		ElectedMasterURL string
+		UnixTimestamp    int64
+	} `json:"failoverHistory"`
+}
+
+// PeerLastElection returns the last failover or switchover of clusterName on the arbitration peer:
+// the master it replaced, the master it elected and when (unix seconds); empty when the peer has
+// none. The regtest of a restart after a failover by the peer reads it (#2538).
+func (repman *ReplicationManager) PeerLastElection(clusterName string) (string, string, int64, error) {
+	status, err := repman.peerClusterStatus(clusterName)
+	if err != nil {
+		return "", "", 0, err
+	}
+	if n := len(status.FailoverHistory); n > 0 {
+		last := status.FailoverHistory[n-1]
+		return last.URL, last.ElectedMasterURL, last.UnixTimestamp, nil
+	}
+	return "", "", 0, nil
 }
 
 // peerClusterStatus reads clusterName's status on the arbitration peer.
