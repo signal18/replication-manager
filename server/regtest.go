@@ -359,11 +359,23 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testActiveRestartAfterPeerFailover" {
 				res = regtest.TestActiveRestartAfterPeerFailover(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testMinorityMasterDropReaders" {
+				res = regtest.TestMinorityMasterDropReaders(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testMasterNil" {
 				res = regtest.TestMasterNil(cl, test.ConfigFile, &test)
 			}
 			if test.Name == "testRejoinStaleCrashKeepsMaster" {
 				res = regtest.TestRejoinStaleCrashKeepsMaster(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testRejoinOldMasterReplicaPosition" {
+				res = regtest.TestRejoinOldMasterReplicaPosition(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testRejoinCaptureWithoutClient" {
+				res = regtest.TestRejoinCaptureWithoutClient(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testDivergedReplicaReseed" {
+				res = regtest.TestDivergedReplicaReseed(cl, test.ConfigFile, &test)
 			}
 			if test.Name == "testMisplacedReplicaNotRelay" {
 				res = regtest.TestMisplacedReplicaNotRelay(cl, test.ConfigFile, &test)

@@ -216,7 +216,7 @@ func (cluster *Cluster) isMasterFailed() bool {
 func (cluster *Cluster) isMaxMasterFailedCountReached() bool {
 	// no illimited failed count
 
-	if cluster.GetMaster() != nil && cluster.GetMaster().FailCount >= cluster.Conf.MaxFail {
+	if m := cluster.GetMaster(); m != nil && m.FailCount >= cluster.Conf.MaxFail {
 		cluster.SetState("WARN0023", state.State{ErrType: "WARNING", ErrDesc: clusterError["WARN0023"], ErrFrom: "CHECK"})
 		return true
 	}
@@ -1647,6 +1647,19 @@ func (cluster *Cluster) CheckJobsExecRemoteIgnored() {
 	ignored, allowed := cluster.Conf.JobsExecRemoteIgnored()
 	if len(ignored) > 0 {
 		cluster.ConfigStateMachine.AddState("WARN0279", state.State{ErrType: "WARNING", ErrKey: "WARN0279", ErrDesc: fmt.Sprintf(clusterError["WARN0279"], strings.Join(ignored, ","), strings.Join(allowed, ",")), ErrFrom: "CONF"})
+	}
+}
+
+// CheckSchedulerJobsMode runs every tick: WARN0405 (config domain) while scheduler-jobs-mode is
+// neither api nor sql. The settings API refuses such a value (config.ValidateSchedulerJobsMode); one
+// saved before it did, or set in a configuration file, runs the jobs in sql mode, which nobody
+// chose, and is written into every jobs script rendered meanwhile.
+func (cluster *Cluster) CheckSchedulerJobsMode() {
+	if cluster.ConfigStateMachine == nil {
+		return
+	}
+	if err := config.ValidateSchedulerJobsMode(cluster.Conf.SchedulerJobsMode); err != nil {
+		cluster.ConfigStateMachine.AddState("WARN0405", state.State{ErrType: "WARNING", ErrKey: "WARN0405", ErrDesc: fmt.Sprintf(clusterError["WARN0405"], cluster.Conf.SchedulerJobsMode), ErrFrom: "CONF"})
 	}
 }
 

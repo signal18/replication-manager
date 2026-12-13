@@ -147,10 +147,32 @@ readonly TMP_DIR="%%ENV:SVC_CONF_ENV_JOBS_DATADIR%%"
 # OpenSVC bootstrap and the Kubernetes init container put it there), else in the jobs directory
 # (replication-manager copies it there before an on-premise run over SSH, where this script is
 # piped into a shell and has no directory of its own), else on the PATH (installed by hand).
+# require_repman_client takes the first that runs this script, or downloads one.
 REPMAN_CLIENT="$SCRIPT_DIR/replication-manager-cli"
 [[ -x "$REPMAN_CLIENT" ]] || REPMAN_CLIENT="$TMP_DIR/replication-manager-cli"
 [[ -x "$REPMAN_CLIENT" ]] || REPMAN_CLIENT="$(command -v replication-manager-cli 2>/dev/null || echo "$SCRIPT_DIR/replication-manager-cli")"
-readonly REPMAN_CLIENT
+# The job subcommands this script calls: a CLI without one of them is too old to run it
+# (repman_client_usable). Keep it in step with job_cli's callers.
+readonly JOBS_CLI_SUBCOMMANDS="needs receiver state usage log check upgrade config-refresh config-receiver config-dummy"
+# The CLI download (fetch_repman_client): scheduler-jobs-cli-fetch ("false" turns it off), the
+# public static route the OpenSVC bootstrap and the Kubernetes init container download it from,
+# one attempt every JOBS_CLI_FETCH_RETRY seconds of JOBS_CLI_FETCH_TIMEOUT seconds at most, only
+# where JOBS_CLI_FETCH_MIN_FREE_KB are free (the CLI is about 150 MB, the directory is on the
+# database volume: never fill it)
+readonly JOBS_CLI_FETCH="%%ENV:SVC_CONF_ENV_JOBS_CLI_FETCH%%"
+# The SHA-256 of the CLI replication-manager serves, written here by replication-manager when it
+# renders this script: a download is installed and run only with it. The download's TLS has no
+# certificate check (a self-signed certificate, as the bootstrap), so the digest is what proves
+# it is replication-manager's CLI, as much as this script itself. Empty when replication-manager
+# has no CLI on its host: then nothing is downloaded.
+readonly JOBS_CLI_SHA256="%%ENV:SVC_CONF_ENV_JOBS_CLI_SHA256%%"
+# this script's file, empty when it is piped into a shell (on-premise over SSH: replication-manager
+# copies the CLI before each run there); read here, a function sees "main" instead
+readonly JOBS_SCRIPT_FILE="${BASH_SOURCE[0]:-}"
+readonly JOBS_CLI_PATH="/static/configurator/bin/replication-manager-cli"
+readonly JOBS_CLI_FETCH_RETRY=600
+readonly JOBS_CLI_FETCH_TIMEOUT=300
+readonly JOBS_CLI_FETCH_MIN_FREE_KB=1048576
 readonly LOG_DIR="${TMP_DIR}"
 readonly CHECKPOINT_DIR="${TMP_DIR}/checkpoints"
 readonly LOCK_DIR="${TMP_DIR}/locks"
@@ -297,17 +319,236 @@ stream_cli() {
     "$REPMAN_CLIENT" stream --job "${JOBS_IDENTITY[@]}" "$@"
 }
 
-# require_repman_client: the jobs run only with the CLI. Without it nothing reaches
-# replication-manager: one clear error on stderr and in $TMP_DIR/jobs-status (the bootstrap's
-# "no CLI" status), and the run stops. There is no fallback to another implementation.
+# with_timeout SECONDS COMMAND...: COMMAND bounded by timeout (coreutils), as it is in an image
+# without it.
+with_timeout() {
+    local t="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$t" "$@"
+    else
+        "$@"
+    fi
+}
+
+# repman_client_usable CLI: CLI runs and has every job subcommand this script calls
+# (JOBS_CLI_SUBCOMMANDS, in the list its job --help prints). A jobs container whose service
+# started before the CLI jobs has none, or the one its init brought then (job needs, receiver,
+# state, usage and config only), when replication-manager upgrades its older script live.
+# NOTE: cluster/srv_job_cli_fetch_test.go extracts the functions from with_timeout to
+# require_repman_client with sed ('/^name() {/,/^}/'): keep each closing brace alone at the start
+# of a line.
+repman_client_usable() {
+    local help sub
+    [[ -n "$1" && -f "$1" && -x "$1" ]] || return 1
+    help=$(with_timeout 30 "$1" job --help 2>/dev/null) || return 1
+    for sub in $JOBS_CLI_SUBCOMMANDS; do
+        grep -Eq "^[[:space:]]+${sub}([[:space:]]|\$)" <<<"$help" || return 1
+    done
+}
+
+# http_body_to FILE: reads an HTTP/1.x answer on stdin, prints its status line and copies its
+# body to FILE as it is: bash reads the header lines from a pipe a byte at a time, so the binary
+# body that follows stays whole for cat. Exit 0 for a 200 whose body is all there (its
+# Content-Length, when given).
+http_body_to() {
+    local status line len=""
+    IFS= read -r status || return 1
+    status="${status%$'\r'}"
+    printf '%s\n' "$status"
+    while IFS= read -r line; do
+        line="${line%$'\r'}"
+        [[ -z "$line" ]] && break
+        if [[ "${line,,}" == content-length:* ]]; then
+            len="${line#*:}"
+            len="${len//[[:space:]]/}"
+        fi
+    done
+    [[ "$status" =~ ^HTTP/1\.[01]\ 200 ]] || return 1
+    cat >"$1" || return 1
+    [[ -z "$len" || "$(wc -c <"$1" | tr -d '[:space:]')" == "$len" ]]
+}
+
+# download_repman_client FILE: the CLI replication-manager serves ($JOBS_API_URL$JOBS_CLI_PATH,
+# public, no login) into FILE, with curl, else wget, else socat (an older script talked only
+# through socat: a container that ran one has it), an HTTP/1.0 GET whose header lines are read off
+# the stream (http_body_to). TLS without a certificate check, as the bootstrap: replication-manager
+# serves a self-signed certificate without monitoring-ssl-cert. JOBS_CLI_FETCH_TIMEOUT seconds at
+# most. Exit 0 when FILE holds the whole CLI, else the reason in CLI_FETCH_ERROR.
+download_repman_client() {
+    local file="$1" t="$JOBS_CLI_FETCH_TIMEOUT" url="$JOBS_API_URL$JOBS_CLI_PATH" out rc target status err
+    if command -v curl >/dev/null 2>&1; then
+        out=$(curl -fsSk --max-time "$t" -o "$file" "$url" 2>&1)
+        rc=$?
+        [[ $rc -eq 0 ]] && return 0
+        CLI_FETCH_ERROR="curl $url exit $rc${out:+: $out}"
+        return 1
+    fi
+    if command -v wget >/dev/null 2>&1; then
+        out=$(with_timeout "$t" wget -q --no-check-certificate -T 60 -O "$file" "$url" 2>&1)
+        rc=$?
+        [[ $rc -eq 0 ]] && return 0
+        CLI_FETCH_ERROR="wget $url exit $rc${out:+: $out}"
+        return 1
+    fi
+    if command -v socat >/dev/null 2>&1; then
+        # shut-none: the request's end does not close the TLS session (or the socket's write half)
+        # under the answer; -t lets the answer come for the whole timeout once the request is sent
+        if [[ "$JOBS_API_URL" == https://* ]]; then
+            target="OPENSSL:$REPLICATION_MANAGER_HOST:$REPLICATION_MANAGER_PORT,verify=0,shut-none"
+        else
+            target="TCP:$REPLICATION_MANAGER_HOST:$REPLICATION_MANAGER_PORT,shut-none"
+        fi
+        status=$(printf 'GET %s HTTP/1.0\r\nHost: %s:%s\r\nAccept: application/octet-stream\r\nConnection: close\r\n\r\n' "$JOBS_CLI_PATH" "$REPLICATION_MANAGER_HOST" "$REPLICATION_MANAGER_PORT" \
+            | with_timeout "$t" socat -T 60 -t "$t" - "$target" 2>"$file.err" | http_body_to "$file")
+        rc=$?
+        err=$(grep -v "refusing to set empty SNI host name" "$file.err" 2>/dev/null | tail -n 1)
+        rm -f "$file.err"
+        [[ $rc -eq 0 ]] && return 0
+        case "$status" in
+        "") CLI_FETCH_ERROR="socat $url: no answer${err:+ ($err)}" ;;
+        *" 200"*) CLI_FETCH_ERROR="socat $url: the download was cut short" ;;
+        *) CLI_FETCH_ERROR="socat $url: $status" ;;
+        esac
+        return 1
+    fi
+    CLI_FETCH_ERROR="no curl, wget or socat in the jobs container to download it with"
+    return 1
+}
+
+# repman_client_sha256 FILE: its SHA-256 in hexadecimal, with sha256sum, else openssl, else
+# shasum. Exit 1 when the jobs container has none of them.
+repman_client_sha256() {
+    local sum
+    if command -v sha256sum >/dev/null 2>&1; then
+        sum=$(sha256sum "$1" 2>/dev/null) || return 1
+    elif command -v openssl >/dev/null 2>&1; then
+        sum=$(openssl dgst -sha256 -r "$1" 2>/dev/null) || return 1
+    elif command -v shasum >/dev/null 2>&1; then
+        sum=$(shasum -a 256 "$1" 2>/dev/null) || return 1
+    else
+        return 1
+    fi
+    printf '%s\n' "${sum%% *}"
+}
+
+# fetch_repman_client: downloads the CLI, as the OpenSVC bootstrap and the Kubernetes init
+# container do at each start, when no candidate runs this script (require_repman_client): a jobs
+# container keeps the CLI of its last start, so an older script replication-manager upgraded live
+# finds none, or one too old. Into this script's directory (where the init puts it), else the jobs
+# directory, where JOBS_CLI_FETCH_MIN_FREE_KB are free: a temporary file there, checked against
+# the SHA-256 replication-manager wrote in this script (JOBS_CLI_SHA256), made executable, run
+# (version) and checked (repman_client_usable), then renamed over replication-manager-cli, so a
+# run never takes a half-written CLI, nor one that is not replication-manager's. One attempt every
+# JOBS_CLI_FETCH_RETRY seconds (the last failed one and why in $TMP_DIR/.cli_fetch_failed); none
+# over SSH, none with scheduler-jobs-cli-fetch off, none without the digest. Sets REPMAN_CLIENT,
+# else returns 1 with the reason in CLI_FETCH_ERROR.
+fetch_repman_client() {
+    local mark="$TMP_DIR/.cli_fetch_failed" now last why dir tmp free sum reasons=""
+    CLI_FETCH_ERROR=""
+    if [[ "$JOBS_CLI_FETCH" == "false" ]]; then
+        CLI_FETCH_ERROR="its download is off (scheduler-jobs-cli-fetch)"
+        return 1
+    fi
+    if [[ ! "$JOBS_CLI_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+        CLI_FETCH_ERROR="replication-manager wrote no digest of its CLI in this script to check a download against (no CLI on its host)"
+        return 1
+    fi
+    if [[ -z "$JOBS_SCRIPT_FILE" ]]; then
+        CLI_FETCH_ERROR="over SSH replication-manager copies it before each run"
+        return 1
+    fi
+    now=$(date +%s)
+    if read -r last why <"$mark" 2>/dev/null && [[ "$last" =~ ^[0-9]+$ ]] && ((now - last < JOBS_CLI_FETCH_RETRY)); then
+        CLI_FETCH_ERROR="its last download failed $((now - last)) s ago ($why), the next one in $((JOBS_CLI_FETCH_RETRY - now + last)) s"
+        return 1
+    fi
+    for dir in "$SCRIPT_DIR" "$TMP_DIR"; do
+        if [[ ! -d "$dir" || ! -w "$dir" ]]; then
+            reasons+="$dir is not writable; "
+            continue
+        fi
+        free=$(df -Pk "$dir" 2>/dev/null | awk 'NR==2 {print $4}')
+        if [[ ! "$free" =~ ^[0-9]+$ ]] || ((free < JOBS_CLI_FETCH_MIN_FREE_KB)); then
+            reasons+="$dir has ${free:-an unknown number of} KB free, $JOBS_CLI_FETCH_MIN_FREE_KB needed; "
+            continue
+        fi
+        tmp="$dir/replication-manager-cli.download"
+        rm -f "$tmp"
+        if ! download_repman_client "$tmp"; then
+            rm -f "$tmp"
+            reasons+="$CLI_FETCH_ERROR; "
+            break # the same source, from the other directory, fails the same way
+        fi
+        if ! sum=$(repman_client_sha256 "$tmp"); then
+            rm -f "$tmp"
+            reasons+="no sha256sum, openssl or shasum in the jobs container to check the download with; "
+            break
+        fi
+        if [[ "$sum" != "$JOBS_CLI_SHA256" ]]; then
+            rm -f "$tmp"
+            reasons+="the download is not the CLI replication-manager serves (SHA-256 $sum, $JOBS_CLI_SHA256 expected), never run; "
+            break
+        fi
+        chmod 755 "$tmp"
+        if ! with_timeout 30 "$tmp" version >/dev/null 2>&1; then
+            rm -f "$tmp"
+            reasons+="the download does not run in $dir (a noexec mount, another architecture); "
+            continue
+        fi
+        if ! repman_client_usable "$tmp"; then
+            rm -f "$tmp"
+            reasons+="the CLI replication-manager serves lacks job subcommands of this script; "
+            break
+        fi
+        if mv -f "$tmp" "$dir/replication-manager-cli"; then
+            REPMAN_CLIENT="$dir/replication-manager-cli"
+            rm -f "$mark"
+            return 0
+        fi
+        rm -f "$tmp"
+        reasons+="the download could not be renamed in $dir; "
+    done
+    CLI_FETCH_ERROR="${reasons%; }"
+    echo "$now $CLI_FETCH_ERROR" >"$mark" 2>/dev/null
+    return 1
+}
+
+# require_repman_client: the jobs run only with the CLI. It takes the first candidate (beside this
+# script, in the jobs directory, on the PATH) that runs this script (repman_client_usable), else
+# downloads one (fetch_repman_client) and says so in the job log. When none can be had, a CLI too
+# old is kept, as before (the run goes on, its newer calls fail), and without any CLI the run
+# stops: nothing reaches replication-manager. Both say why in one line on stderr and in
+# $TMP_DIR/jobs-status ("<unix time> failed <why>", the bootstrap's format). There is no fallback
+# to another implementation.
 require_repman_client() {
-    if [[ -x "$REPMAN_CLIENT" ]]; then
+    local c old="" why msg
+    for c in "$SCRIPT_DIR/replication-manager-cli" "$TMP_DIR/replication-manager-cli" "$(command -v replication-manager-cli 2>/dev/null)"; do
+        [[ -n "$c" && -f "$c" && -x "$c" ]] || continue
+        if repman_client_usable "$c"; then
+            REPMAN_CLIENT="$c"
+            rm -f "$TMP_DIR/jobs-status"
+            return 0
+        fi
+        [[ -n "$old" ]] || old="$c"
+    done
+    why="no replication-manager-cli in $SCRIPT_DIR, in $TMP_DIR nor on the PATH"
+    [[ -n "$old" ]] && why="replication-manager-cli $old is too old for this script (job subcommands missing)"
+    if fetch_repman_client; then
         rm -f "$TMP_DIR/jobs-status"
+        send_lines_to_api "replication-manager-cli downloaded from $JOBS_API_URL$JOBS_CLI_PATH into $REPMAN_CLIENT: $why" "main" "$LVL_INFO"
         return 0
     fi
-    local msg="failed no replication-manager-cli in $SCRIPT_DIR, in $TMP_DIR nor on the PATH: the jobs reach replication-manager only through it"
+    msg="$why, and none could be downloaded: $CLI_FETCH_ERROR"
+    if [[ -n "$old" ]]; then
+        REPMAN_CLIENT="$old"
+        echo "WARN: $msg" >&2
+        [[ -d "$TMP_DIR" ]] && echo "$(date +%s) failed $msg" >"$TMP_DIR/jobs-status"
+        return 0
+    fi
+    msg="$msg: the jobs reach replication-manager only through it"
     echo "ERROR: $msg" >&2
-    [[ -d "$TMP_DIR" ]] && echo "$(date +%s) $msg" >"$TMP_DIR/jobs-status"
+    [[ -d "$TMP_DIR" ]] && echo "$(date +%s) failed $msg" >"$TMP_DIR/jobs-status"
     return 1
 }
 
@@ -3164,6 +3405,7 @@ validate_environment || exit 1
 ensure_directories || exit 1
 
 require_repman_client || exit 1
+readonly REPMAN_CLIENT
 
 select_database_binaries || exit 1
 

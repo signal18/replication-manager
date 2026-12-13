@@ -385,7 +385,7 @@ type HeartbeatResponse struct {
 type Heartbeat struct {
 	UUID      string    `json:"uuid"`
 	StartTime time.Time `json:"startTime"`
-	Secret    string    `json:"secret"`
+	Secret    string    `json:"secret,omitempty"`
 	Cluster   string    `json:"cluster"`
 	Master    string    `json:"master"`
 	UID       int       `json:"id"`
@@ -397,11 +397,28 @@ type Heartbeat struct {
 	// fallback (REPLICATION_MANAGER_URL_DR).
 	APIURL string `json:"apiUrl,omitempty"`
 	// ArbitrationUnlocked is the release line on which arbitration is unlocked on the answering
-	// instance (T34): a peer of the same pair (same arbitration secret) on that line records the
-	// unlock too, so a standby that lost its registration before it could record one (#2528) is
-	// never locked out of the pair's arbitration.
+	// instance (T34): a peer of the same pair on that line records the unlock too, with
+	// ArbitrationProof, so a standby that lost its registration before it could record one (#2528)
+	// is never locked out of the pair's arbitration.
 	ArbitrationUnlocked string `json:"arbitrationUnlocked,omitempty"`
+	// ArbitrationProof comes with ArbitrationUnlocked when the requester sent a challenge: the answering
+	// instance's proof that it belongs to the pair (arbitrationUnlockProof).
+	ArbitrationProof string `json:"arbitrationProof,omitempty"`
 }
+
+// String formats a heartbeat for a log line: every field, the secret masked (F10). fmt uses it for %v,
+// %+v and %s, GoString for %#v.
+func (h Heartbeat) String() string {
+	type fields Heartbeat // the same fields, without these methods
+	f := fields(h)
+	if f.Secret != "" {
+		f.Secret = "<redacted>"
+	}
+	return fmt.Sprintf("%+v", f)
+}
+
+// GoString is String for %#v.
+func (h Heartbeat) GoString() string { return h.String() }
 
 var confs = make(map[string]config.Config)
 
@@ -578,7 +595,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.BoolVar(&conf.MonitorCapture, "monitoring-capture", true, "Enable capture on error for 5 monitor loops")
 	flags.StringVar(&conf.MonitorCaptureTrigger, "monitoring-capture-trigger", "ERR00076,ERR00041", "List of errno triggering capture mode")
 	flags.IntVar(&conf.MonitorCaptureFileKeep, "monitoring-capture-file-keep", 5, "Purge capture file keep that number of them")
-	flags.StringVar(&conf.MonitoringAlertTrigger, "monitoring-alert-trigger", "ERR00027,ERR00042,ERR00087,ERR00002,WARN0023,WARN0100,WARN0115,WARN0116,WARN0139,WARN0140,WARN0141,WARN0172,WARN0173", "List of errno triggering an alert to be send")
+	flags.StringVar(&conf.MonitoringAlertTrigger, "monitoring-alert-trigger", "ERR00027,ERR00042,ERR00087,ERR00002,ERR00150,WARN0023,WARN0100,WARN0115,WARN0116,WARN0139,WARN0140,WARN0141,WARN0172,WARN0173", "List of errno triggering an alert to be send")
 
 	flags.BoolVar(&conf.LogSQLInMonitoring, "log-sql-in-monitoring", false, "Log SQL queries send to servers in monitoring")
 	flags.IntVar(&conf.LogSQLLevel, "log-level-sql", 2, "Log SQL Level")
@@ -818,6 +835,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.AutorejoinBackupSelectorLogical, "autorejoin-backup-selector-logical", "", "JSON RestoreSelector choosing WHICH logical backup an automatic rejoin restores from (empty = newest, any origin/repo/location). Build and validate it with a manual rejoin, then set it here to promote that choice to automatic.")
 	flags.StringVar(&conf.AutorejoinBackupSelectorPhysical, "autorejoin-backup-selector-physical", "", "JSON RestoreSelector choosing WHICH physical backup an automatic rejoin restores from (empty = newest, any origin/repo/location). Build and validate it with a manual rejoin, then set it here to promote that choice to automatic.")
 	flags.BoolVar(&conf.AutorejoinSlavePositionalHeartbeat, "autorejoin-slave-positional-heartbeat", false, "Automatic rejoin extra slaves via pseudo gtid heartbeat for positional replication")
+	flags.BoolVar(&conf.AutorejoinDivergedSlaveReseed, "autorejoin-diverged-slave-reseed", true, "Reseed, once per divergence, a replica whose replication stopped on a data divergence error (duplicate key, missing row, an object or account that exists or is missing), with the armed rejoin reseed method (autorejoin-mysqldump, backup-load-script, autorejoin-logical-backup, autorejoin-physical-backup) when autorejoin is on; off, the divergence state ERR00150 only")
 	flags.BoolVar(&conf.AutorejoinForceRestore, "autorejoin-force-restore", false, "Automatic rejoin ahead force full new leader backup restore")
 
 	flags.StringVar(&conf.AlertScript, "alert-script", "", "Path for alerting script server status change")
@@ -1082,6 +1100,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.SchedulerJobsSSHCron, "scheduler-jobs-ssh-cron", "0 * * * * *", "Remote execution of dbjobs via ssh ")
 	flags.StringVar(&conf.SchedulerJobsMode, "scheduler-jobs-mode", "api", "Job dispatch mode: api (dbjobs checks its tasks and reports through the API, nothing written in the database) or sql (dbjobs polls the replication_manager_schema.jobs table)")
 	flags.StringVar(&conf.SchedulerJobsExecRemote, "scheduler-jobs-exec-remote", "", "Comma-separated list of tasks to force remote execution via dbjobs (e.g. mysqldump,optimize). Tasks not listed use their default mode.")
+	flags.BoolVar(&conf.SchedulerJobsCliFetch, "scheduler-jobs-cli-fetch", true, "The jobs script downloads replication-manager-cli from replication-manager's public static route when the jobs container has none or one too old to run it (a container whose service started before the CLI jobs), and an older script that posts the legacy job body gets the current script without waiting for its service restart. Off: the CLI comes only with the service start, such a script waits for it")
 	flags.BoolVar(&conf.SchedulerAlertDisable, "scheduler-alert-disable", false, "Schedule to disable alerting")
 	flags.StringVar(&conf.SchedulerAlertDisableCron, "scheduler-alert-disable-cron", "0 0 0 * * 0-4", "Disabling alert cron expression represents a set of times, using 6 space-separated fields.")
 	flags.IntVar(&conf.SchedulerAlertDisableTime, "scheduler-alert-disable-time", 3600, "Time in seconds to disable alerting")
@@ -4123,11 +4142,13 @@ func (repman *ReplicationManager) HeartbeatPeerSplitBrain(peer string, bcksplitb
 		scheme = repman.peerHeartbeatScheme(peer)
 	}
 	url := scheme + peer + "/api/heartbeat"
+	// the challenge the peer answers with its proof for the arbitration unlock (takePeerArbitrationUnlock)
+	nonce := newHeartbeatNonce()
 	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModHeartBeat, config.LvlDbg, "Sending peer request to node %s", url)
-	h, err := fetchPeerHeartbeat(url, timeout)
+	h, err := fetchPeerHeartbeat(url, nonce, timeout)
 	if err != nil && !explicit && errors.Is(err, errPeerSchemeMismatch) {
 		other := otherHeartbeatScheme(scheme)
-		if h2, err2 := fetchPeerHeartbeat(other+peer+"/api/heartbeat", timeout); err2 == nil {
+		if h2, err2 := fetchPeerHeartbeat(other+peer+"/api/heartbeat", nonce, timeout); err2 == nil {
 			repman.arbPeerScheme.Store(peer, other)
 			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModHeartBeat, config.LvlWarn, "Peer %s answers on %s only: set arbitration-peer-hosts to %s%s", peer, other, other, peer)
 			h, err, url = h2, nil, other+peer+"/api/heartbeat"
@@ -4152,7 +4173,7 @@ func (repman *ReplicationManager) HeartbeatPeerSplitBrain(peer string, bcksplitb
 		return true
 	}
 	delete(repman.peerHeartbeatFailures, peer)
-	repman.takePeerArbitrationUnlock(peer, h)
+	repman.takePeerArbitrationUnlock(peer, h, nonce)
 	if h.UID == repman.Conf.ArbitrationSasUniqueId {
 		repman.peerHeartbeatSameUID = true
 	}

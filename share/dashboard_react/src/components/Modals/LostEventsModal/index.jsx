@@ -218,7 +218,9 @@ function LostEventsModal({ isOpen, closeModal, clusterName, server }) {
           ) : crash ? (
             <>
               <HStack mb={3} spacing={2} flexWrap='wrap'>
-                {crash.deltaAnalyzed ? (
+                {crash.deltaCaptureError ? (
+                  <Badge variant={badgeVariant} colorScheme='red'>Not captured</Badge>
+                ) : crash.deltaAnalyzed ? (
                   crash.deltaFlashable ? (
                     <Badge variant={badgeVariant} colorScheme='green'>Flashback-able</Badge>
                   ) : (
@@ -236,11 +238,20 @@ function LostEventsModal({ isOpen, closeModal, clusterName, server }) {
                     {REJOIN_LABEL[crash.rejoinResult] || crash.rejoinResult}
                   </Badge>
                 )}
-                <Badge variant={badgeVariant}>{crash.deltaTransactions} transactions</Badge>
-                <Badge variant={badgeVariant}>{crash.deltaRowEvents} row events</Badge>
+                {crash.deltaAnalyzed && <Badge variant={badgeVariant}>{crash.deltaTransactions} transactions</Badge>}
+                {crash.deltaAnalyzed && <Badge variant={badgeVariant}>{crash.deltaRowEvents} row events</Badge>}
                 {crash.deltaDdl > 0 && <Badge variant={badgeVariant} colorScheme='red'>{crash.deltaDdl} DDL</Badge>}
                 {crash.deltaStatementDml > 0 && <Badge variant={badgeVariant} colorScheme='red'>{crash.deltaStatementDml} statement DML</Badge>}
               </HStack>
+              {crash.deltaCaptureError && (
+                <Alert status='error' borderRadius='md' mb={3}>
+                  <AlertIcon />
+                  <Text fontSize='sm'>
+                    The lost events of this server were not captured at its rejoin: what it held past the failover position is unknown,
+                    not zero. Reason: {crash.deltaCaptureError}. Re-arm its rejoin to capture them again while its binary log still holds them.
+                  </Text>
+                </Alert>
+              )}
               {crash.deltaAnalyzed && !crash.deltaFlashable && (
                 <Alert status='warning' borderRadius='md' mb={3}>
                   <AlertIcon />

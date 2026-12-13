@@ -126,6 +126,7 @@ type Cluster struct {
 	IsFailedArbitrator            bool                           `json:"isFailedArbitrator" groups:"web"`
 	arbLoserStreak                int                            // consecutive looser verdicts, see arbitrationLossAccepted (#1929)
 	arbUnreachableStreak          int                            // consecutive unreachable arbitrator answers (#1929)
+	minorityMasterDrop            atomic.Pointer[ServerMonitor]  // the master the minority fail-safe detaches, dropped by the tick between its phases (applyMinorityMasterDrop)
 	IsLostMajority                bool                           `json:"isLostMajority" groups:"web"`
 	IsDown                        bool                           `json:"isDown" groups:"web"`
 	IsClusterDown                 bool                           `json:"isClusterDown" groups:"web"`
@@ -252,7 +253,7 @@ type Cluster struct {
 	clusterOrder   []string                   `json:"-"` // ClusterList order; index = ownership priority
 	deprecatedKeys map[string]map[string]bool `json:"-"`
 	slaves         serverList                 `json:"slaves" groups:"apps"`
-	master         *ServerMonitor             `json:"master" groups:"apps"`
+	master         *ServerMonitor             `json:"master" groups:"apps"` // never written by the tick's parallel phases; read once (GetMaster, #2560)
 	oldMaster      *ServerMonitor             `json:"oldmaster" groups:"web"`
 	vmaster        *ServerMonitor             `json:"vmaster" `
 	StagingServer  *ServerMonitor             `json:"-" groups:"web"`
@@ -1285,7 +1286,6 @@ var pstates30 = []string{
 	"WARN0101", "WARN0111", "WARN0112", // Backup related
 	"WARN0141", "WARN0142", "WARN0143", "WARN0150", "WARN0151", // Tresholds
 	"WARN0153",             // Job related
-	"WARN0158",             // Job secrets mismatch
 	"WARN0161", "WARN0162", // Service agents (CheckClusterServiceAgents runs %30)
 	"WARN0169",             // On-premise SSH key (CheckOnPremiseSSHKey runs %30)
 	"WARN0170",             // Configurator prerequisites (CheckConfiguratorPrerequisites runs %30)
@@ -1572,6 +1572,9 @@ func (cluster *Cluster) tickBody() {
 					goRun(cluster.RefreshBackupUnits) // BKU: local backup disk vs prov-db-bku (WARN0225, preserved via pstates30) + BAU: remote restic archive, no plan
 				}
 				wg.Wait()
+				// The master the minority fail-safe detached in Phase 2 is dropped here, once
+				// Phase 2's readers are done and before Phase 3's start (cluster_split.go).
+				cluster.applyMinorityMasterDrop()
 
 				// Phase 3: parallel — depends on Phase 2, independent of each other
 				if heartbeats%30 == 0 {
@@ -1726,6 +1729,8 @@ func (cluster *Cluster) tickBody() {
 		cluster.CheckJobLoginRefused()
 		cluster.CheckJobsSilent(time.Now())
 		cluster.CheckJobsCli()
+		cluster.CheckJobLogRefused()
+		cluster.CheckSchedulerJobsMode()
 		// the credential store entries: full passes, stores behind, queue drops (#2227)
 		cluster.CheckSecretKvStores()
 		// a skipped scheduled password rotation (#2269)
@@ -1749,6 +1754,10 @@ func (cluster *Cluster) tickBody() {
 		// Conf.Autorejoin and the Failed->up edge, so a manual rejoin actually
 		// executes even with auto-rejoin off.
 		cluster.ProcessArmedRejoins()
+		// prepared XA transactions found on a rejoined server (#2554)
+		cluster.CheckPreparedXA()
+		// replicas stopped on a data divergence error, and their armed reseed (#2556)
+		cluster.CheckDivergedReplicas()
 		cluster.IsConfigPathChange = cluster.HasConfigPathChanged()
 		cluster.SetStatus()
 		cluster.CheckBackupStates()
@@ -1985,6 +1994,9 @@ func (cluster *Cluster) dispatchPhysicalJob(server *ServerMonitor, task string, 
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Fail of processing %s for %s: %s", what, server.URL, err)
 		if !flashback {
 			server.MarkReseedFailed(err)
+		}
+		if !errors.Is(err, errServerNotReseeding) {
+			server.recordReseedFailure(task, err.Error()) // WARN0410 (#2557)
 		}
 	})
 }
@@ -3396,17 +3408,24 @@ var variableExceptions = map[string]bool{
 }
 
 func (cluster *Cluster) MonitorVariablesDiff() {
-	if !cluster.Conf.MonitorVariableDiff || cluster.GetMaster() == nil {
+	if !cluster.Conf.MonitorVariableDiff {
 		return
 	}
-	masterVariables := cluster.GetMaster().Variables.ToNewMap()
+	// The master is read once: the tick runs this next to other work that changes the master (the
+	// minority fail-safe of a split brain detached it during the scan, and the next GetMaster() of the
+	// loop was nil: the monitor process stopped).
+	master := cluster.GetMaster()
+	if master == nil {
+		return
+	}
+	masterVariables := master.Variables.ToNewMap()
 	exceptVariables := variableExceptions
 	hasDiff := false
 	var alldiff []VariableDiff
 	for k, v := range masterVariables {
 		var myvardiff VariableDiff
 		var myvalues []Diff
-		myvalues = append(myvalues, Diff{Server: cluster.GetMaster().URL, Role: "leader", VariableValue: v})
+		myvalues = append(myvalues, Diff{Server: master.URL, Role: "leader", VariableValue: v})
 		for _, s := range cluster.slaves {
 			slaveVariables := s.Variables.ToNewMap()
 			if slaveVariables[k] != v && !exceptVariables[k] {
@@ -3447,7 +3466,7 @@ func (cluster *Cluster) MonitorVariablesDiff() {
 			ErrType:   "WARNING",
 			ErrDesc:   fmt.Sprintf(clusterError["WARN0084"], cluster.FormatVariableDiffTable(alldiff)),
 			ErrFrom:   "MON",
-			ServerUrl: cluster.GetMaster().URL,
+			ServerUrl: master.URL,
 		})
 	} else {
 		cluster.DiffVariables = nil
@@ -3765,11 +3784,12 @@ func (cluster *Cluster) CompareSchemaBetweenMasterAndSlave(sl *ServerMonitor) ([
 	diffs := make([]string, 0)
 	ignored := make([]string, 0)
 
-	if cluster.GetMaster() == nil || sl == nil {
+	master := cluster.GetMaster() // read once, as MonitorVariablesDiff: the tick runs this next to master changes
+	if master == nil || sl == nil {
 		return diffs, ignored
 	}
 
-	masterTables := cluster.GetMaster().DictTables.ToNewMap()
+	masterTables := master.DictTables.ToNewMap()
 	slTables := sl.DictTables.ToNewMap()
 
 	masterKeys := make([]string, 0, len(masterTables))

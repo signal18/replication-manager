@@ -44,14 +44,14 @@ func (cluster *Cluster) GetCrcTable() *crc64.Table {
 
 func (cluster *Cluster) getDumpParameter() string {
 	dump_param := cluster.Conf.BackupMysqldumpOptions
-	if cluster.master != nil {
-		if !cluster.master.IsMariaDB() {
+	if m := cluster.master; m != nil { // read once: the backups run next to master changes
+		if !m.IsMariaDB() {
 			re, err := regexp.Compile("--system=all")
 			if err != nil {
 				return dump_param
 			}
 			dump_param = re.ReplaceAllString(dump_param, "")
-			if cluster.master.HasMySQLGTID() {
+			if m.HasMySQLGTID() {
 				dump_param = strings.ReplaceAll(dump_param, "--master-data=1", "")
 				dump_param = strings.ReplaceAll(dump_param, "--source-data=1", "")
 			}
@@ -461,15 +461,16 @@ func (cluster *Cluster) GetPersistentState() error {
 	return nil
 }
 
+// GetMaster returns the master, the virtual master when no master is set, nil when neither is.
+// Each pointer is read once: the discovery, a failover or the minority fail-safe change them while
+// other goroutines read them, and a second read could return nil after the first saw a server.
+// A caller that uses the master more than once keeps the returned pointer (m := GetMaster()) and
+// checks it, never calls GetMaster again and assumes the same answer.
 func (cluster *Cluster) GetMaster() *ServerMonitor {
-	if cluster.master == nil && cluster.vmaster == nil {
-		return nil
+	if m := cluster.master; m != nil {
+		return m
 	}
-	if cluster.master == nil {
-		return cluster.vmaster
-	} else {
-		return cluster.master
-	}
+	return cluster.vmaster
 }
 
 func (cluster *Cluster) GetErrorList() map[string]string {
@@ -622,7 +623,10 @@ func (cluster *Cluster) GetAppStateMachine() *state.StateMachine {
 }
 
 func (cluster *Cluster) GetMasterFailCount() int {
-	return cluster.master.FailCount
+	if m := cluster.master; m != nil {
+		return m.FailCount
+	}
+	return 0
 }
 
 func (cluster *Cluster) GetFailoverCtr() int {
@@ -1101,10 +1105,8 @@ func (cluster *Cluster) GetBackupServer() *ServerMonitor {
 			return server
 		}
 	}
-	if cluster.master != nil {
-		return cluster.master
-	}
-	return nil
+	// read once: a second read could return nil after the check saw a server (GetMaster)
+	return cluster.master
 }
 
 func (cluster *Cluster) GetFirstWorkingSlave() *ServerMonitor {
