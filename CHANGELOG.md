@@ -5,7 +5,7 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.0.3] - Unreleased
+## [4.0.3] - 2026-12-13
 
 A plugin delivery and Cloud18 registration release of the 4.0 line. Topology, monitoring and failover are
 unchanged, except that the end of a licence no longer turns arbitration off and that the on-premise SSH
