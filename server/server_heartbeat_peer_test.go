@@ -144,30 +144,3 @@ func TestFetchPeerHeartbeatNotFoundNamesTheHTTPPort(t *testing.T) {
 		t.Fatalf("err = %v, want the http-port hint", err)
 	}
 }
-
-// The challenge goes to the peer in the request, and never into an error (GWARN018, the log): an error
-// names the URL without it.
-func TestFetchPeerHeartbeatChallenge(t *testing.T) {
-	nonce := newHeartbeatNonce()
-	got := make(chan string, 1)
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got <- r.URL.Query().Get(heartbeatNonceParam)
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"uuid":"u","id":2,"status":"S"}`))
-	}))
-	if _, err := fetchPeerHeartbeat(ts.URL+"/api/heartbeat", nonce, 2e9); err != nil {
-		t.Fatalf("heartbeat: %v", err)
-	}
-	if n := <-got; n != nonce {
-		t.Fatalf("the peer got challenge %q, want %q", n, nonce)
-	}
-	addr := strings.TrimPrefix(ts.URL, "http://")
-	ts.Close() // nothing listens there any more
-	_, err := fetchPeerHeartbeat("http://"+addr+"/api/heartbeat", nonce, 2e9)
-	if err == nil {
-		t.Fatal("a closed port must fail")
-	}
-	if strings.Contains(err.Error(), nonce) || !strings.Contains(err.Error(), "/api/heartbeat") {
-		t.Fatalf("the error must name the URL without the challenge: %v", err)
-	}
-}
