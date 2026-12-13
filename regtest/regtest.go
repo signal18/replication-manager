@@ -74,6 +74,8 @@ var tests = []string{
 	"testSetDualActive",
 	"testSplitBrainNoWinner",
 	"testStandbyNeverFailsOverWithLiveActive",
+	// on the standby of an arbitrated pair, SKIP on the active
+	"testMinorityMasterDropReaders",
 	"testMasterNil",
 	// skipped on a cluster without topology-staging (its config-variable target)
 	"testStagingRecoverNoReadOnly",
@@ -312,6 +314,8 @@ var testTargets = map[string][]TestTarget{
 
 	// the active detects the master loss later than its standby (higher failcount): #2040
 	"testStandbyNeverFailsOverWithLiveActive": {{ConfigVariableMustHave: map[string]string{"arbitration-external": "true"}}},
+	// the minority fail-safe detaches the master while the tick's readers run: the monitor must keep running
+	"testMinorityMasterDropReaders": arbitrationRequired,
 
 	"testMasterNil":                                                anyCluster,
 	"testStagingRecoverNoReadOnly":                                 {{ConfigVariableMustHave: map[string]string{"topology-staging": "true"}}},
