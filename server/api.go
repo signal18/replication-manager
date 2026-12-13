@@ -3006,6 +3006,8 @@ func (repman *ReplicationManager) instanceMeetUser() string {
 		// GitLab user the back office created has none anyone knows), so GitLab's sign-in page came
 		// back (GWARN028, fresh-install test 2026-12-13). The meet login goes through the realm's
 		// sign-in instead, as a person's Cloud18 login does (ssoMeetUser).
+		// the chat already open: skip the realm and GitLab sign-in walk (createMeetUserClient checks
+		// the same, but only after the walk)
 		if meethelper.IsMeetUserExist(repman.Conf.Cloud18GitUser) && meethelper.IsMeetClientExist(meethelper.GetUserID(repman.Conf.Cloud18GitUser)) {
 			return meethelper.GetUserID(repman.Conf.Cloud18GitUser)
 		}

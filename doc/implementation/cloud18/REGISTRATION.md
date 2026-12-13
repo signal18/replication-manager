@@ -128,3 +128,11 @@ as the project default (as it does for any first push into an empty project).
 
 - [Peer Marketplace & Cross-Repman Health](../peer/MARKETPLACE.md) — what registration
   unlocks (the `peer.json` community feed, for-sale listings, delegated access).
+
+## Support chat (Meet) of a registered instance
+
+An instance registered through Cloud18 opens its Meet chat by signing in to GitLab through the realm with
+its kept account (`Config.Cloud18GitLabWeb`), never GitLab's password form (its GitLab user, created by the
+back office, has a password nobody knows). GitLab then shows its OAuth consent page unless the **Meet
+application is marked trusted** in GitLab (Admin, Applications, Meet, Trusted): a GitLab admin setting,
+needed once, or every new account's chat stops on GWARN028 ("GitLab asks to authorize Meet").
