@@ -45,6 +45,9 @@ const licenceSigDirName = "licence-sigs"
 
 // licenceSigDir is that directory of this instance.
 func (repman *ReplicationManager) licenceSigDir() string {
+	if repman.Conf.WorkingDir == "" {
+		return "" // never a path relative to the process's directory
+	}
 	return filepath.Join(repman.Conf.WorkingDir, licenceSigDirName)
 }
 
