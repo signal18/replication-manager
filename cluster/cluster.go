@@ -253,7 +253,7 @@ type Cluster struct {
 	clusterOrder   []string                   `json:"-"` // ClusterList order; index = ownership priority
 	deprecatedKeys map[string]map[string]bool `json:"-"`
 	slaves         serverList                 `json:"slaves" groups:"apps"`
-	master         *ServerMonitor             `json:"master" groups:"apps"`
+	master         *ServerMonitor             `json:"master" groups:"apps"` // never written by the tick's parallel phases; read once (GetMaster, #2560)
 	oldMaster      *ServerMonitor             `json:"oldmaster" groups:"web"`
 	vmaster        *ServerMonitor             `json:"vmaster" `
 	StagingServer  *ServerMonitor             `json:"-" groups:"web"`
