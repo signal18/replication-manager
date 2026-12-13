@@ -259,6 +259,7 @@ func RequestArbitration(db *sqlx.DB, uuid string, secret string, cluster string,
 // RequestArbitrationErr runs the election transaction and returns the verdict, or the
 // store error when the transaction could not run.
 func RequestArbitrationErr(db *sqlx.DB, uuid string, secret string, cluster string, master string, uid int, hosts int, failed int) (bool, error) {
+	log.SetLevel(log.DebugLevel)
 	var count int
 	tx, err := db.Beginx()
 	if err != nil {
