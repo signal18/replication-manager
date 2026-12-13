@@ -83,9 +83,9 @@ func (server *ServerMonitor) RunLogPlugins(spikeCache map[string]*logplugin.Spik
 
 	commercialAllowed := cluster.Conf.CommercialPluginsAllowed()
 	for _, p := range cluster.pluginRegistry.All() {
-		// the built-in enterprise-* plugins are commercial: run only with a licence of the instance
-		// (T34); not run otherwise, GWARN031 says why
-		if logplugin.IsCommercialBuiltin(p.Name()) && !commercialAllowed {
+		// the built-in enterprise-* plugins and the external ones of enterprise tier are commercial:
+		// run only with a licence of the instance (T34); not run otherwise, GWARN031 says why
+		if !logplugin.Runnable(p, commercialAllowed) {
 			continue
 		}
 		cacheKey := spikeCacheKey(server.URL, p.Name())
