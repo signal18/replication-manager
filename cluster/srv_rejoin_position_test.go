@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -349,8 +350,16 @@ func TestDivergedReplicaReseedNotLooping(t *testing.T) {
 		t.Fatalf("the episode and its reseed are kept during the reseed: %+v", d)
 	}
 
-	// the reseed ends, the error is cleared, the SQL thread is not started yet: the episode ends
+	// the reseed ends while a rejoin still hides the error: the episode and its state are kept
+	// (never closed and reopened)
 	reseeding("")
+	rep.rejoinInProgress.Store(true)
+	if open := tick(); len(open) != 1 || open[0].ErrKey != "ERR00150" || rep.divergence.Load() == nil {
+		t.Fatalf("ERR00150 kept during a rejoin: %+v", open)
+	}
+	rep.rejoinInProgress.Store(false)
+
+	// the error is cleared, the SQL thread is not started yet: the episode ends
 	rep.Replications = link("Yes", "No", "0")
 	tick()
 	if rep.divergence.Load() != nil {
@@ -444,5 +453,32 @@ func TestCheckPreparedXAState(t *testing.T) {
 	cl.CheckPreparedXA()
 	if len(cl.StateMachine.GetOpenStates()) != 0 {
 		t.Fatal("none left, the state closes")
+	}
+}
+
+// A capture that failed (DeltaCaptureError) is never archived, even when a file is left at the
+// staging name (the client writes it itself and may die mid-stream): the file is removed, no
+// archive directory is made, and the crash keeps "not captured" (#2555 review).
+func TestSaveBinlogAfterFailedCapture(t *testing.T) {
+	dir := t.TempDir()
+	cl := &Cluster{Name: "t", StateMachine: new(state.StateMachine), Conf: &config.Config{WorkingDir: dir}}
+	cl.StateMachine.Init()
+	srv := &ServerMonitor{URL: "db2:3306", ServerID: 7, ClusterGroup: cl}
+	crash := &Crash{URL: srv.URL, FailoverMasterLogFile: "binlog.000015", DeltaCaptureError: "mariadb-binlog: exit status 1; replication protocol read 2: connection reset"}
+	staging := dir + "/t-server7-binlog.000015"
+	if err := os.WriteFile(staging, []byte("a partial capture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.saveBinlog(crash); err == nil {
+		t.Fatal("a failed capture is not archived")
+	}
+	if _, err := os.Stat(staging); !os.IsNotExist(err) {
+		t.Fatalf("the partial file is removed: %v", err)
+	}
+	if crash.DeltaArchive != "" {
+		t.Fatalf("no archive: %q", crash.DeltaArchive)
+	}
+	if entries, _ := os.ReadDir(dir + "/t"); len(entries) != 0 {
+		t.Fatalf("no archive directory: %v", entries)
 	}
 }
