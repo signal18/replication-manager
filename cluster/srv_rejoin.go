@@ -1112,14 +1112,17 @@ func (server *ServerMonitor) saveBinlog(crash *Crash) error {
 		crash.ArchiveDir = backupdir
 	}
 	staging := cluster.Conf.WorkingDir + "/" + cluster.Name + "-server" + strconv.FormatUint(uint64(server.ServerID), 10) + "-" + crash.FailoverMasterLogFile
+	if crash.DeltaCaptureError != "" {
+		// the capture failed (lostEventsNotCaptured, WARN0182): a file left at the staging name is
+		// part of a capture at most, never archived nor decoded beside a crash that says "not
+		// captured"
+		os.Remove(staging)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rejoin old Master %s: lost events not captured, nothing to archive: %s", crash.URL, crash.DeltaCaptureError)
+		return errors.New("lost events not captured: " + crash.DeltaCaptureError)
+	}
 	if _, err := os.Stat(staging); err != nil {
-		// Nothing was captured (backupBinlog failed or produced no file):
+		// Nothing was captured (backupBinlog produced no file):
 		// do not create an empty archive directory that looks like a backup.
-		if crash.DeltaCaptureError != "" {
-			// the failure is already recorded in the crash and WARN0182 (lostEventsNotCaptured)
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Rejoin old Master %s: lost events not captured, nothing to archive: %s", crash.URL, crash.DeltaCaptureError)
-			return err
-		}
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Rejoin old Master %s: no captured binlog to archive (%s): %s", crash.URL, staging, err)
 		return err
 	}
@@ -1268,6 +1271,9 @@ func (server *ServerMonitor) backupBinlog(crash *Crash) error {
 	// times. A capture that fails every way is recorded in the crash and keeps WARN0182 open.
 	err := server.captureLostEventsWithClient(crash)
 	if err != nil {
+		// the client writes the staging file itself: what it left is no capture (the protocol
+		// read writes beside it and renames it into place only once whole)
+		os.Remove(staging)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Lost events capture of %s with %s failed: %s -- reading its binary log with the replication protocol instead", server.URL, cluster.GetMysqlBinlogPath(), err)
 		clientErr := err
 		for attempt := 1; attempt <= lostEventsCaptureReadAttempts; attempt++ {

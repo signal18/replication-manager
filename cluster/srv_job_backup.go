@@ -133,7 +133,7 @@ func (server *ServerMonitor) RecoverPhysicalRestore(restoreMeta *PhysicalRestore
 	// link pointing to another source than the primary is left stopped, neither positioned nor
 	// started (WARN0252 says why, recorded when the reseed was requested); moving it is the
 	// rejoin's job. A replica without the link yet (a new one) was given it on the primary.
-	onSource, notOnSource := server.reseedLinkPointsToPrimary()
+	onSource, notOnSource := server.physicalRestoreLinkOnSource()
 
 	// Relay topology stays fully blocked: a relay's risk is a downstream
 	// dependent's continuity, a different problem from a multi-source

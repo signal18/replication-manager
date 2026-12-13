@@ -155,6 +155,7 @@ func (server *ServerMonitor) stopLinksForPhysicalRestore(backupfile string) (str
 	cluster := server.ClusterGroup
 	reason := "restore of " + backupfile
 	onSource, why := server.reseedLinkPointsToPrimary()
+	server.physicalReseedLink.Store(&reseedLinkDecision{OnSource: onSource, Why: why})
 	if !onSource {
 		reason += "; " + why + ": the reseed does not move a link, rejoin the server"
 	}
@@ -171,4 +172,25 @@ func (server *ServerMonitor) stopLinksForPhysicalRestore(backupfile string) (str
 		return "", nil
 	}
 	return cluster.pointSlaveToMasterAutoDetect(server)
+}
+
+// reseedLinkDecision is a physical reseed's decision on the managed channel, taken when it was
+// requested (stopLinksForPhysicalRestore): positioned on the primary (OnSource), or left as it is,
+// stopped, and why.
+type reseedLinkDecision struct {
+	OnSource bool
+	Why      string
+}
+
+// physicalRestoreLinkOnSource is the decision the recovery after a physical restore applies to the
+// managed channel: the one taken when the reseed was requested, read once. The restored data may
+// lack the channel (a backup of the primary carries no replica position), which read afresh would
+// look like a new replica and position a link that pointed elsewhere on the primary (law T27,
+// #2557 review). Without a recorded decision (replication-manager restarted in between), it is
+// read from the server as it is.
+func (server *ServerMonitor) physicalRestoreLinkOnSource() (bool, string) {
+	if d := server.physicalReseedLink.Swap(nil); d != nil {
+		return d.OnSource, d.Why
+	}
+	return server.reseedLinkPointsToPrimary()
 }
