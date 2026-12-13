@@ -144,10 +144,11 @@ func (cluster *Cluster) CheckDivergedReplicas() {
 		cluster.trackDivergedReplicaRearm(s, replicating && found == nil && !busy, now)
 		if found == nil {
 			if d := s.divergence.Load(); d != nil && busy {
-				// the reseed (RESET SLAVE, a restore restarting the server), a rejoin or a restart
-				// hides the error: the episode, the reseed it got and its state go on until the
-				// replica is seen again (never closed and reopened by the restart: T5)
-				cluster.setDivergenceState(s, d)
+				// the reseed (RESET SLAVE, a restore restarting the server) or a rejoin hides the
+				// error: the episode, and the reseed it got, go on until the replica is seen again
+				if s.HasAnyReseedingState() {
+					cluster.setDivergenceState(s, d)
+				}
 				continue
 			}
 			if prev := s.divergence.Swap(nil); prev != nil {

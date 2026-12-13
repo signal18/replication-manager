@@ -98,11 +98,6 @@ its stderr is in the general module at error level (it was in the job module), a
 client that does not start masks the replication password it carries (it masked the database
 one).
 
-The client writes the staging file itself: when it fails, what it left there is removed before
-the protocol read (which writes beside it and renames it into place only once whole), and
-`saveBinlog` archives nothing for a crash whose capture failed (`deltaCaptureError`), whatever
-file is found: a partial capture is never decoded next to "not captured".
-
 A capture that fails every way (`lostEventsNotCaptured`): the reason (600 bytes at most, cut on a
 character boundary) and
 the time in the crash (`deltaCaptureError`, `deltaCaptureTs`), written to its `crash.json`;
@@ -139,8 +134,6 @@ only once the capture was analysed.
   monitor, the master up, the replica in no maintenance, reseed or rejoin, in a goroutine whose
   panic is recovered (`LogPanicToFile`, panic.log) and recorded as the reseed's error. Its data
   is replaced with the master's, rows written on the replica only included.
-- While the replica is reseeded, rejoined or restarted, ERR00150 stays (its text says the reseed
-  runs): it is never closed and reopened by the action (T5).
 - Not in a loop: the reseed clears the error it is meant to repair (its RESET SLAVE, a physical
   restore restarting the server), so the episode goes on while the replica is reseeded, rejoined
   or restarted, and the server's last automatic reseed (`divergenceLastReseed`: when, with what,
