@@ -117,7 +117,7 @@ func TestDatabaseBillingUnmeasuredAndDownServers(t *testing.T) {
 	dbuServer(c, "db2", stateSlave, 5, 10*time.Minute)   // stale: plan share 2
 	dbuServer(c, "db3", stateFailed, 5, 0)               // down: 0
 	dbuServer(c, "db4", stateSlave, 0.3, 30*time.Second) // fresh: max(1, ceil) = 1
-	if got := c.databaseBillable(8); got != 5 {
+	if got := c.databaseBillable(float64(c.GetPlanDbu())); got != 5 {
 		t.Fatalf("2 + 2 + 0 + 1 = 5, got %v", got)
 	}
 	// a cluster whose sensors are all silent bills exactly its plan
@@ -126,5 +126,13 @@ func TestDatabaseBillingUnmeasuredAndDownServers(t *testing.T) {
 	dbuServer(c2, "db2", stateSlave, -1, 0)
 	if row := databaseRow(t, c2, m2); row.Billable != 6 || row.UnderCredit != 0 || row.OverCost != 0 {
 		t.Fatalf("unmeasured cluster bills its plan, no credit, no over: %+v", row)
+	}
+	// a plan that does not divide by the servers: the shares still add up to the plan
+	c3, m3 := dbuBillingCluster(t, 5, true)
+	for _, n := range []string{"db1", "db2", "db3"} {
+		dbuServer(c3, n, stateSlave, -1, 0)
+	}
+	if row := databaseRow(t, c3, m3); !near(row.Billable, 5) || row.UnderCredit != 0 || row.OverCost != 0 {
+		t.Fatalf("plan 5 on 3 unmeasured servers bills 5: %+v", row)
 	}
 }
