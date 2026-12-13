@@ -77,6 +77,12 @@ When the check reads the cluster's master again (connected, `Refresh` done, no c
   (status S, the standby's code path), then runs the same blip as active. Skipped when
   `failover-falsepositive-ping-counter` is under 3 (one or two failed checks must stay below it), or when
   the cluster is not calm or has no healthy master at the start.
-- Dev instance, MariaDB 11.8, master-slave of three servers, 2026-12-13: before the fix FAIL (the
-  standby's master still Suspect, count 1, 15 s after it answered); after, PASS (standby: Master again,
-  count 0, 2.1 s after it answered, master change time unchanged; active: 2.2 s).
+- Results, 2026-12-13:
+  - a real arbitrated pair in the lab (MariaDB 10.11 primary and replica, two replication-manager
+    instances, an arbitrator), the regtest run on the standby, on the 4.0 and on the 3.1 line: before the
+    fix FAIL (the standby's master still Suspect, count 1, 15 s after it answered; the active showed it
+    Master, count 0: the picture of the bug), after the fix PASS (Master again, count 0, 2 s after it
+    answered, master change time unchanged);
+  - a dev instance, MariaDB 11.8, master-slave of three servers, no arbitration (plays the standby, then
+    the active), on the 4.0 line: before FAIL (still Suspect, count 1, 15 s after it answered), after PASS
+    (standby: 2.1 s, master change time unchanged; active: 2.1 to 3.6 s).
