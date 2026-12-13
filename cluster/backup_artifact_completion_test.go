@@ -283,6 +283,7 @@ func TestRemoveOverwrittenBackupCookie(t *testing.T) {
 func TestWriteBackupMetadataEndsRunWithoutArtifact(t *testing.T) {
 	cl, server := newTestClusterServer(t)
 	cl.DiskStatManager = misc.NewDiskStatManager()
+	cl.VersionsMap = config.NewVersionsMap() // the end of the run checks the tool's version
 	server.Datadir = t.TempDir()
 	server.JobResults = config.NewTasksMap()
 	server.JobResults.Set("mysqldump", &config.Task{Task: "mysqldump", State: JobStateErrorExec, Done: 1, Result: "mysqldump: Got error: 2013: Lost connection"})
