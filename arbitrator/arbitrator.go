@@ -557,8 +557,8 @@ func handlerArbitrator(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(500)
 		return
 	}
-	log.Info("Arbitration request received: ", string(body))
 	if err := json.Unmarshal(body, &h); err != nil {
+		log.Infof("Arbitration request received: not a JSON request (%d bytes)", len(body))
 		w.Header().Set("Content-Type", "application/json; charset=UTF-8")
 		w.WriteHeader(422) // unprocessable entity
 		if err = json.NewEncoder(w).Encode(err); err != nil {
@@ -568,6 +568,8 @@ func handlerArbitrator(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// the request's fields, not its raw body
+	log.Infof("Arbitration request received: cluster=%s uid=%d status=%s hosts=%d failed=%d master=%s", h.Cluster, h.UID, h.Status, h.Hosts, h.Failed, h.Master)
 	var send response
 
 	db, err := getArbitratorDB()
