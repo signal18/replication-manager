@@ -317,14 +317,15 @@ func TestJobsCliFetchSlowSocat(t *testing.T) {
 	if _, err := exec.LookPath("socat"); err != nil {
 		t.Skip("no socat on this host")
 	}
-	// the fake CLI followed by 4 MiB of shell comments, sent in 16 parts 150 ms apart
+	// the fake CLI followed by 4 MiB of shell comments, sent in 5 parts 700 ms apart: longer than
+	// socat's default half second, which loses the whole download (checked: 0 bytes)
 	cli := fakeCli(jobHelp(t, jobSubcommandUses(t)), 0)
 	cli = append(cli, bytes.Repeat([]byte(strings.Repeat("#", 1023)+"\n"), 4096)...)
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Length", fmt.Sprint(len(cli)))
 		w.WriteHeader(http.StatusOK)
-		part := len(cli)/16 + 1
+		part := len(cli)/5 + 1
 		for i := 0; i < len(cli); i += part {
 			end := i + part
 			if end > len(cli) {
@@ -332,7 +333,7 @@ func TestJobsCliFetchSlowSocat(t *testing.T) {
 			}
 			w.Write(cli[i:end])
 			w.(http.Flusher).Flush()
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(700 * time.Millisecond)
 		}
 	})
 	for _, tls := range []bool{false, true} {
@@ -350,7 +351,7 @@ func TestJobsCliFetchSlowSocat(t *testing.T) {
 			start := time.Now()
 			rc, client, out := r.require()
 			got, _ := os.ReadFile(filepath.Join(r.scripts, "replication-manager-cli"))
-			if rc != "0" || client == "" || !bytes.Equal(got, cli) || time.Since(start) < time.Second {
+			if rc != "0" || client == "" || !bytes.Equal(got, cli) || time.Since(start) < 2*time.Second {
 				t.Fatalf("rc %q, client %q, %d of %d bytes in %s, jobs-status %q, %s", rc, client, len(got), len(cli), time.Since(start), r.status(), out)
 			}
 		})
