@@ -229,6 +229,61 @@ DECISIONS had no active gate. The fix is at the decision level only, no primitiv
   through the proxies must not add an own-origin GTID on the demoted master and every replica
   keeps its SQL thread.
 
+## A restart of the active after its peer failed over alone (#2538)
+
+Found in a lab pair (two VMs, MariaDB primary and replica, an on-premise replication-manager pair with an
+arbitrator), 3.1 and 4.0 alike:
+
+1. The active instance A stops together with its master M (repman killed, MariaDB stopped).
+2. The standby B loses its peer (split brain), wins the arbitration and fails over: the replica R is promoted.
+3. A starts again while M is still down. Both are standby at the server level (B's split win is a cluster
+   status, never rolled up to `repman.Status`), so A, the main instance (lower
+   `arbitration-external-unique-id`), claims Active in calm and B yields (`HeartbeatPeerSplitBrain`, the calm
+   reinforcement of `Heartbeat`, commits f64458775 and 7e61674e8 of 2026-07-13).
+4. A's fresh discovery found no master: R is no replica (the promotion ended its link) and has no replica (M is
+   down), so no replica proves it (the discovery infers the master from the replicas), and it has no binlog dump
+   thread (no replica attached), so the last-non-slave rule does not arm it either. ERR00012 and ERR00021: the cluster was not monitored until M
+   came back, when the rejoin of M asked B for its crash and adopted R.
+
+Who gets Active is not changed: in calm the server level decides, and the main instance takes Active back
+after a restart; changing that is a product decision (it would need B's split win rolled up to its server
+status, the rollup removed on 2026-07-13). What changes is that the instance that drives the cluster learns the
+master its peer elected, as the design already says for the end of a split ("the winner is relearned
+peer-to-peer at resolve", ARBITRATOR_ROLE.md). A restarted instance never sees that end, and the fetch at the
+end of a split only kept the crash for the old master's rejoin: it designated nothing.
+
+- **The ask** (`askPeerElection`, `cluster/cluster_topo_peer_election.go`, from `ArbitratorHandler` in calm,
+  out of the cluster lock): the active, knowing no master, out of a split brain and not the minority, on a
+  master-slave or columnstore target, asks its peer at most every 30 s for its last
+  failover or switchover (`fetchPeerLastCrash`, the read half of `fetchMasterFromPeer`, with its stale guards) and
+  keeps the answer (`peerElection`). Nothing else changes: the peer's crash is not kept here and no server is
+  pinned Failed before the servers agree. A stale election kept here would pin a live master Failed, and its
+  rejoin would put it under the peer's old choice (the active switched over since, its replica down at the
+  restart): `fetchMasterFromPeer` was not called on that path for this reason.
+- **The designation** (`setMasterFromPeerElection`, in `TopologyDiscover` after the inference from the
+  replicas): the elected server is set master only when every condition holds: active, calm, not the minority;
+  no replica answers (the replicas prove the master, the peer's word never overrules
+  them); the peer's answer is less than 60 s old and no older than a master change this instance recorded
+  itself (its failover history); the elected server is a server of the cluster, not ignored, answered its last
+  check (`answeredLastCheck`, the server check's verdict) and replicates from no server; no other server
+  answered its last check. Then the peer's crash is kept here (`materializePeerCrash`, as at the end of a split):
+  when the old master comes back, its rejoin (`RejoinMaster`) puts it under the elected master with that crash.
+  Why the election is not taken is logged once per change.
+- **Nothing is written and no link changes** (T27): the active opens its master at the next pass as for any
+  master it keeps (it was opened by the failover that elected it); a standby never asks and never designates.
+- **Another server answering** (the old master back on its own, a server reset by hand): two writable servers
+  are not told apart by the peer's word, so nothing is designated and nothing is kept: the operator chooses
+  (switchover, bootstrap replication), as before.
+
+Tests: `cluster/cluster_topo_peer_election_test.go` (the conditions one by one, the once-per-change log, the
+answer kept, cleared or left by the ask and nothing else changed, the crash kept once the master is set, the
+gates of the ask); regtest
+`testActiveRestartAfterPeerFailover`, run by name on the active of an arbitrated pair (two servers): this
+instance stops with its master (monitoring paused, heartbeat dark, arbitrator link cut, master stopped), the
+peer fails over alone, this instance starts again (links back, `ReloadConfig`), and must be active with the
+elected master and no failover of its own, then rejoin the old master. Failed before the change (no master),
+passes after; the same sequence with real process kills on the lab pair.
+
 ## Known Issues (Current)
 
 ### INSERT OR REPLACE Destroys Election Status

@@ -48,6 +48,7 @@ import (
 
 // ServerMonitor defines a server to monitor.
 type ServerMonitor struct {
+	lastCheck        atomic.Int32 // the outcome of the last check that reached a verdict (serverCheck*): answeredLastCheck
 	legacyJobLoginAt int64        // unix time of the last legacy job body (OpenJobBody), read atomically; 0 never
 	jobBodyAt        int64        // unix time of the last job body accepted from this server's jobs (OpenJobBody), read atomically; 0 never (WARN0324)
 	jobsRunningSince time.Time    // when CheckJobsSilent first saw this server running on the active monitor (zero: not running); the tick only
@@ -836,6 +837,14 @@ func (cluster *Cluster) IsActiveStagingServer(server *ServerMonitor) bool {
 func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 	cluster := server.ClusterGroup
 	defer wg.Done()
+	// the verdict of this check (serverCheck*), stored before wg.Done (defers run in reverse); none when
+	// the check only opened the pool or was skipped: the last verdict stays
+	verdict := serverCheckNone
+	defer func() {
+		if verdict != serverCheckNone {
+			server.lastCheck.Store(verdict)
+		}
+	}()
 
 	if cluster.vmaster != nil {
 		if cluster.vmaster.ServerID == server.ServerID {
@@ -888,6 +897,7 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 	//server.SetCredential(server.URL, server.User, server.Pass)
 	// Handle failure cases here
 	if err != nil {
+		verdict = serverCheckFailed
 		// Copy the last known server states or they will be cleared at next monitoring loop
 		if server.State != stateFailed {
 			cluster.StateMachine.CopyOldStateFromUnknowServer(server.URL)
@@ -1032,8 +1042,10 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 		server.Conn = conn
 		server.poolPort = connPort
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Server refresh failed but ping connect %s", err)
+		verdict = serverCheckFailed
 		return
 	}
+	verdict = serverCheckRead
 
 	if !movedPool {
 		defer conn.Close()
