@@ -31,12 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the database one).
 - Replication: a replica stopped on a data divergence error (duplicate key, missing row, an account or object that
   exists or is missing) is a state, ERR00150, alerting, with the action to take (#2556). It sat for two months with
-  only "skip slave in election". With `autorejoin`, a rejoin reseed method armed and the new switch
-  `autorejoin-diverged-slave-reseed` (default on), it is reseeded once with that method; a divergence that comes
-  back before the replica replicated an hour without one is not reseeded again by itself (the state says why).
-  Upgrade note: a cluster with `autorejoin` and `autorejoin-mysqldump`, `-logical-backup`, `-physical-backup` or
-  `backup-load-script` armed now gets this reseed, which replaces the replica's data with the master's, rows written
-  on the replica only included; `autorejoin-diverged-slave-reseed = false` keeps the state alone, as before.
+  only "skip slave in election". The automatic reseed of a diverged replica is available, off by default
+  (`autorejoin-diverged-slave-reseed`): switched on, with `autorejoin` and a rejoin reseed method armed, the replica
+  is reseeded once with that method (its data replaced with the master's, rows written on the replica only
+  included); a divergence that comes back before the replica replicated an hour without one is not reseeded again
+  by itself (the state says why).
 - Backups: a backup is completed only when its file holds a backup of its tool (#2557). Physical backups of a
   server whose jobs could not reach replication-manager were catalogued completed at 25 bytes (an empty gzip
   stream) every day, and a dump could stay running forever with no file. The artifact is checked (an xbstream with
