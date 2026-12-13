@@ -43,9 +43,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it safely, and a panic in a rejoin is now that rejoin's failure, logged with its stack.
 - Arbitrator request logging: one line with the request's fields. The arbitrator's log level is no longer raised
   to debug by its first election.
-- Peer heartbeat: one answer for `/api/heartbeat` and the http port's `/heartbeat`. The arbitration unlock passes
-  from one instance of a pair to the other with a proof for the requester's challenge (`arbitrationProof`): both
-  instances need this version for it; an instance already unlocked stays unlocked.
+- Peer heartbeat: one answer for `/api/heartbeat` and the http port's `/heartbeat`. Both instances of a pair need
+  this version for the arbitration unlock to pass from one to the other; an instance already unlocked stays unlocked.
+- A table checksum no longer stops the monitor when the table is missing from the master's dictionary (a table
+  just recreated, before the next schema refresh) or when no master is known (#2465). The checksum answers NA
+  for that table with a log line, the scheduled and repair checksums skip it, and the API `checksum-table` and
+  `checksum-repair-table` answer 404 (schema refresh requested, retry) or 503 (no master).
+- Every plugin built is published (#2549). The replication plugins (`replplugin-*`) and the archive plugins
+  (`archiveplugin-pbs`, `archiveplugin-plakar`) were built and signed but left out of the published set of
+  3.1.55. The publish step now copies every signed family and fails the build when a built plugin is missing
+  from the set or differs from it, so a release can no longer ship a partial set.
+- A licence plugin delivered through the `-pull` git repository is accepted again (#2563). Its detached `.sig`
+  is read where the back office delivers it; since 3.1.55 such a licence plugin was refused as unsigned and
+  WARN0206 stayed open. The signature is still verified with the key built into the release.
+- A fresh package starts without a cluster section (#2563): the `[Default]` section is the cluster `default`
+  again, as the one-cluster configuration of the documentation expects, instead of a fatal error and a restart
+  loop. It serves the GUI and the API and can be registered before the first database is declared.
+- Cloud18 registration under a domain that belongs to someone else says that the URI is not available, instead
+  of GitLab's raw error (#2563).
+- No more one warning per unset credential at every start; an empty credential is a debug line (#2563).
+- Cloud18 login: an account whose realm token carries no subject takes it from the ID token of the same sign-in
+  (#2563); the in-app chat of a registered instance signs in through the realm, and GitLab's refusal of the chat
+  application is held once (GWARN028) instead of being asked again at each login.
+- Configuration: legacy key names are migrated to their current name on save.
+
+### Added
+- GWARN032: the plugin signing public key in use is not the official Signal18 key (#2549). A build that
+  publishes plugins fails with such a key; a development build prints a banner.
+- GWARN033: a plugin file delivered by `-pull` was refused while its installed copy still verifies and keeps
+  running; one instance-level warning naming the file replaces a WARN0206 on every cluster (#2549).
 
 ## [3.1.55] - 2026-12-13
 
