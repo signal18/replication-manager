@@ -48,9 +48,7 @@ func (cluster *Cluster) swapTableCopy(db *sqlx.DB, master *ServerMonitor, schema
 	if err != nil {
 		return err
 	}
-	// the session that holds the table lock is closed at the end, never given back to the pool: an
-	// UNLOCK TABLES that failed would leave the lock on an idle session of it (#2553)
-	defer dbhelper.DiscardConn(lockConn)
+	defer lockConn.Close()
 	copyConn, err := db.Connx(ctx)
 	if err != nil {
 		return err

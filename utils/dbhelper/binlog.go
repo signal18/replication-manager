@@ -9,7 +9,6 @@
 package dbhelper
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -300,17 +299,9 @@ func FlushBinaryLogsLocal(db *sqlx.DB) (string, error) {
 	return "FLUSH LOCAL BINARY LOGS", err
 }
 
-// FlushBinaryLogs closes the current binary log and opens the next one, within ctx. db is a pool or one
-// session: under a global read lock, the session that holds it (FLUSH TABLES WITH READ LOCK then FLUSH
-// BINARY LOGS on the same session, as a consistent dump does), so the rotation never waits behind the
-// lock it runs under (#2553). PostgreSQL: the next write-ahead log segment (pg_switch_wal).
-func FlushBinaryLogs(ctx context.Context, db sqlx.ExecerContext, myver *version.Version) (string, error) {
-	query := "FLUSH BINARY LOGS"
-	if myver != nil && myver.IsPostgreSQL() {
-		query = "SELECT pg_switch_wal()"
-	}
-	_, err := db.ExecContext(ctx, query)
-	return query, err
+func FlushBinaryLogs(db *sqlx.DB) (string, error) {
+	_, err := db.Exec("FLUSH  BINARY LOGS")
+	return "FLUSH BINARY LOGS", err
 }
 
 func PurgeBinlogTo(db *sqlx.DB, filename string) (string, error) {

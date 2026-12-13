@@ -4697,9 +4697,16 @@ func (server *ServerMonitor) JobBackupMysqldump(ctx context.Context, task, filen
 			return fmt.Errorf("cannot open the DDL lock connection on %s: %w", server.URL, err)
 		}
 		defer bckConn.Close()
-		// the stages on one session of the backup's pool, closed (the block with it) when the backup ends
-		ddlBlock := server.blockDDLForBackup(bckConn)
-		defer ddlBlock.close()
+
+		_, err = bckConn.Exec("BACKUP STAGE START")
+		if err != nil {
+			cluster.LogSQL("BACKUP STAGE START", err, server.URL, "JobBackupLogical", config.LvlWarn, "Failed SQL for server %s: %s ", server.URL, err)
+		}
+		_, err = bckConn.Exec("BACKUP STAGE BLOCK_DDL")
+		if err != nil {
+			cluster.LogSQL("BACKUP BLOCK_DDL", err, server.URL, "JobBackupLogical", config.LvlWarn, "Failed SQL for server %s: %s ", server.URL, err)
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Blocking DDL via BACKUP STAGE")
 	}
 
 	// Prepare regex patterns
@@ -5155,9 +5162,16 @@ func (server *ServerMonitor) JobBackupMyDumper(ctx context.Context, outputdir st
 			return fmt.Errorf("cannot open the DDL lock connection on %s: %w", server.URL, err)
 		}
 		defer bckConn.Close()
-		// the stages on one session of the backup's pool, closed (the block with it) when the backup ends
-		ddlBlock := server.blockDDLForBackup(bckConn)
-		defer ddlBlock.close()
+
+		_, err = bckConn.Exec("BACKUP STAGE START")
+		if err != nil {
+			cluster.LogSQL("BACKUP STAGE START", err, server.URL, "JobBackupLogical", config.LvlWarn, "Failed SQL for server %s: %s ", server.URL, err)
+		}
+		_, err = bckConn.Exec("BACKUP STAGE BLOCK_DDL")
+		if err != nil {
+			cluster.LogSQL("BACKUP BLOCK_DDL", err, server.URL, "JobBackupLogical", config.LvlWarn, "Failed SQL for server %s: %s ", server.URL, err)
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Blocking DDL via BACKUP STAGE")
 	}
 
 	threads := strconv.Itoa(cluster.Conf.BackupLogicalDumpThreads)

@@ -170,21 +170,19 @@ func LockTableForRead(ctx context.Context, conn *sqlx.Conn, myver *version.Versi
 	if err != nil {
 		return "", err
 	}
-	if q, err := SetSessionLockWaitTimeout(ctx, conn, lockWaitSeconds); err != nil {
-		return q, err
+	if lockWaitSeconds > 0 {
+		q := "SET SESSION lock_wait_timeout = " + strconv.Itoa(lockWaitSeconds)
+		if _, err := conn.ExecContext(ctx, q); err != nil {
+			return q, err
+		}
 	}
 	query := "FLUSH NO_WRITE_TO_BINLOG TABLES " + quoted + " WITH READ LOCK"
 	_, err = conn.ExecContext(ctx, query)
 	return query, err
 }
 
-// UnlockTablesConn releases the table locks and the global read lock of a pinned connection: only the
-// session that took them can, never another session of its pool (#2553). PostgreSQL holds none of them:
-// nothing to release, nil.
+// UnlockTablesConn releases the table locks of a pinned connection (UnlockTables: any connection of a pool).
 func UnlockTablesConn(ctx context.Context, conn *sqlx.Conn) (string, error) {
-	if IsPostgresConn(conn) {
-		return "", nil
-	}
 	query := "UNLOCK TABLES"
 	_, err := conn.ExecContext(ctx, query)
 	return query, err

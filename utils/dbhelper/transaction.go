@@ -9,8 +9,6 @@
 package dbhelper
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"strconv"
 
@@ -89,66 +87,37 @@ func SetSyncInnodb(db *sqlx.DB) (string, error) {
 	return query, nil
 }
 
-// errNoFlushTablesPostgreSQL: PostgreSQL has no FLUSH TABLES, no table cache to flush and no global read
-// lock (its freeze is default_transaction_read_only): the lock helpers answer it on a PostgreSQL session
-// instead of sending MariaDB SQL there (T23).
-var errNoFlushTablesPostgreSQL = errors.New("FLUSH TABLES and FLUSH TABLES WITH READ LOCK are MariaDB and MySQL statements: PostgreSQL has neither")
+func FlushTables(db *sqlx.DB) (string, error) {
+	_, err := db.Exec("FLUSH TABLES")
+	return "FLUSH TABLES", err
+}
 
-// SetSessionLockWaitTimeout sets how long the server lets a statement of conn's session wait for a lock
-// before it gives up: lock_wait_timeout (seconds) on MariaDB and MySQL, lock_timeout on PostgreSQL. A
-// statement that waits for a lock (FLUSH TABLES, FLUSH TABLES WITH READ LOCK, BACKUP STAGE, LOCK TABLES)
-// runs on a session of its own with it, under a client deadline a little longer: the client deadline
-// alone ends replication-manager's wait, not the server's, and a FLUSH TABLES left waiting on the server
-// makes every new query on the tables it flushes wait behind it (#2553). seconds <= 0 changes nothing.
-func SetSessionLockWaitTimeout(ctx context.Context, conn *sqlx.Conn, seconds int) (string, error) {
-	if seconds <= 0 {
-		return "", nil
+func FlushTablesNoLog(db *sqlx.DB) (string, error) {
+	_, err := db.Exec("FLUSH NO_WRITE_TO_BINLOG TABLES")
+	return "FLUSH NO_WRITE_TO_BINLOG TABLES", err
+}
+
+func MariaDBFlushTablesNoLogTimeout(db *sqlx.DB, timeout string) (string, error) {
+	// Validate numeric value before using
+	if err := ValidateNumeric(timeout); err != nil {
+		return "", fmt.Errorf("invalid timeout value: %w", err)
 	}
-	query := "SET SESSION lock_wait_timeout = " + strconv.Itoa(seconds)
-	if IsPostgresConn(conn) {
-		query = "SET lock_timeout = '" + strconv.Itoa(seconds) + "s'"
-	}
-	_, err := conn.ExecContext(ctx, query)
+	// NOTE: SET STATEMENT cannot use parameterized queries, but value is validated as numeric
+	query := "SET STATEMENT max_statement_time=" + timeout + " FOR FLUSH NO_WRITE_TO_BINLOG TABLES"
+	_, err := db.Exec(query)
+	//MySQL does not support DML timeout only SELECT
 	return query, err
 }
 
-// FlushTables runs FLUSH TABLES on conn, one session (a pool runs each statement on any of its sessions).
-// Written to the binary log, it is the transaction that gives a new master its first GTID. It waits for
-// the tables in use and for a global read lock another session holds: bound it with ctx and the session's
-// lock_wait_timeout (SetSessionLockWaitTimeout), never through a pool without a deadline (a switchover
-// waited 17 minutes on it, #2553). PostgreSQL has no FLUSH TABLES: an error.
-func FlushTables(ctx context.Context, conn *sqlx.Conn) (string, error) {
-	query := "FLUSH TABLES"
-	if IsPostgresConn(conn) {
-		return query, errNoFlushTablesPostgreSQL
-	}
-	_, err := conn.ExecContext(ctx, query)
-	return query, err
-}
-
-// FlushTablesNoLog is FlushTables kept out of the binary log (NO_WRITE_TO_BINLOG): the switchover's check
-// that no query holds the master's tables before it freezes it. Bounded the same way; PostgreSQL: an error.
-func FlushTablesNoLog(ctx context.Context, conn *sqlx.Conn) (string, error) {
-	query := "FLUSH NO_WRITE_TO_BINLOG TABLES"
-	if IsPostgresConn(conn) {
-		return query, errNoFlushTablesPostgreSQL
-	}
-	_, err := conn.ExecContext(ctx, query)
-	return query, err
-}
-
-// FlushTablesWithReadLock takes the global read lock on conn: every write and every commit of the server
-// waits until UNLOCK TABLES on that same session (UnlockTablesConn) or the end of the session. The lock is
-// the session's: taken or released through a pool, UNLOCK TABLES could run on another session of it and
-// the lock stayed on an idle one, every write of the server waiting on it (#2553). Taking it waits for the
-// running statements and commits: bound it with ctx and the session's lock_wait_timeout. PostgreSQL has no
-// global read lock: an error.
-func FlushTablesWithReadLock(ctx context.Context, conn *sqlx.Conn) (string, error) {
+func FlushTablesWithReadLock(db *sqlx.DB, myver *version.Version) (string, error) {
 	query := "FLUSH NO_WRITE_TO_BINLOG TABLES WITH READ LOCK"
-	if IsPostgresConn(conn) {
-		return query, errNoFlushTablesPostgreSQL
-	}
-	_, err := conn.ExecContext(ctx, query)
+	_, err := db.Exec(query)
+	return query, err
+}
+
+func UnlockTables(db *sqlx.DB) (string, error) {
+	query := "UNLOCK TABLES"
+	_, err := db.Exec(query)
 	return query, err
 }
 
@@ -164,32 +133,24 @@ func SetMaxConnections(db *sqlx.DB, connections string, myver *version.Version) 
 	return query, err
 }
 
-// SetReadOnly turns read_only on or off within ctx. Turning it on waits, as the global read lock it takes
-// for a moment, for the running writes and commits: a monitor that sets it without a deadline waits as
-// long as they do (#2553). PostgreSQL: its read-only default (PostgresSetDefaultReadOnly), which waits for
-// no lock.
-func SetReadOnly(ctx context.Context, db *sqlx.DB, flag bool) (string, error) {
-	if IsPostgresConn(db) {
-		return PostgresSetDefaultReadOnly(db, flag)
+func SetReadOnly(db *sqlx.DB, flag bool) (string, error) {
+	if flag == true {
+		query := "SET GLOBAL read_only=1"
+		_, err := db.Exec(query)
+		return query, err
+	} else {
+		query := "SET GLOBAL read_only=0"
+		_, err := db.Exec(query)
+		return query, err
 	}
-	query := "SET GLOBAL read_only=0"
-	if flag {
-		query = "SET GLOBAL read_only=1"
-	}
-	_, err := db.ExecContext(ctx, query)
-	return query, err
 }
 
-// SetSuperReadOnly turns super_read_only (MySQL, Percona) on or off within ctx, as SetReadOnly.
-// PostgreSQL has none: an error.
-func SetSuperReadOnly(ctx context.Context, db *sqlx.DB, flag bool) (string, error) {
-	query := "SET GLOBAL super_read_only=0"
-	if flag {
-		query = "SET GLOBAL super_read_only=1"
+func SetSuperReadOnly(db *sqlx.DB, flag bool) (string, error) {
+	if flag == true {
+		_, err := db.Exec("SET GLOBAL super_read_only=1")
+		return "SET GLOBAL super_read_only=1", err
+	} else {
+		_, err := db.Exec("SET GLOBAL super_read_only=0")
+		return "SET GLOBAL super_read_only=0", err
 	}
-	if IsPostgresConn(db) {
-		return query, errors.New("super_read_only is MySQL's: PostgreSQL has none, its read-only default is set by SetReadOnly")
-	}
-	_, err := db.ExecContext(ctx, query)
-	return query, err
 }
