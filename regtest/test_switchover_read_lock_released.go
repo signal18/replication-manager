@@ -78,7 +78,8 @@ func (regtest *RegTest) TestSwitchoverReadLockReleased(cl *cluster.Cluster, conf
 	home := cl.GetMaster()
 	logf("TEST", "master %s, %d round trips, %d busy sessions on the pool of each server, %d goroutines opening short sessions on each", home.URL, readLockRounds, readLockPoolNoise, readLockChurn)
 
-	stopNoise := readLockPoolNoiseStart(cl)
+	noise := readLockPoolNoiseStart(cl)
+	stopNoise := noise.stop
 	defer stopNoise()
 	defer readLockProbeCleanup(cl)
 
@@ -145,6 +146,11 @@ func (regtest *RegTest) TestSwitchoverReadLockReleased(cl *cluster.Cluster, conf
 		logf(config.LvlErr, "a read lock was left on %s", staleOn)
 		return false
 	}
+	// a run whose pool noise or short sessions did nothing proves nothing about the pool (review of #2575)
+	stopNoise()
+	if !noise.report(logf) {
+		return false
+	}
 	// the monitor sees the new topology a tick or two after the last switchover
 	return readLockWait(30*time.Second, cl.CheckSlavesRunning)
 }
@@ -184,28 +190,73 @@ func readLockWait(d time.Duration, ok func() bool) bool {
 	return ok()
 }
 
+// readLockNoise is the load of readLockPoolNoiseStart: its stop, and what it did on each server.
+type readLockNoise struct {
+	stop   func()
+	mu     sync.Mutex
+	counts map[string]*[4]int // per server: pool statements run, failed; short sessions run, failed
+}
+
+func (n *readLockNoise) count(url string, i int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	c := n.counts[url]
+	if c == nil {
+		c = new([4]int)
+		n.counts[url] = c
+	}
+	c[i]++
+}
+
+// report logs what the load did on each server, and is false when the pool noise or the short sessions
+// ran nothing at all: such a run does not exercise the pool the bug lived in.
+func (n *readLockNoise) report(logf func(level, format string, args ...interface{})) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var pool, short int
+	for url, c := range n.counts {
+		logf("TEST", "load on %s: %d statements on the pool (%d failed), %d short sessions (%d failed)", url, c[0], c[1], c[2], c[3])
+		pool += c[0]
+		short += c[2]
+	}
+	if pool == 0 || short == 0 {
+		logf(config.LvlErr, "the load did nothing (%d statements on the pools, %d short sessions): the run proves nothing", pool, short)
+		return false
+	}
+	return true
+}
+
 // readLockPoolNoiseStart keeps readLockPoolNoise sessions of replication-manager's pool of each server busy
 // with short statements, and readLockChurn goroutines per server opening short sessions of their own, until
-// the returned stop.
-func readLockPoolNoiseStart(cl *cluster.Cluster) func() {
+// stop; what they ran is counted per server (report). The switchover kills some of them now and then: the
+// next one opens another.
+func readLockPoolNoiseStart(cl *cluster.Cluster) *readLockNoise {
+	n := &readLockNoise{counts: map[string]*[4]int{}}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	for _, s := range cl.GetServers() {
 		for i := 0; i < readLockChurn; i++ {
 			wg.Add(1)
-			go func(dsn string) {
+			go func(url, dsn string) {
 				defer wg.Done()
 				for ctx.Err() == nil {
 					db, err := sqlx.Open("mysql", dsn)
 					if err == nil {
 						qctx, qcancel := context.WithTimeout(ctx, 5*time.Second)
-						db.ExecContext(qctx, "DO SLEEP(0.03)")
+						_, err = db.ExecContext(qctx, "DO SLEEP(0.03)")
 						qcancel()
 						db.Close()
 					}
+					if ctx.Err() == nil {
+						if err == nil {
+							n.count(url, 2)
+						} else {
+							n.count(url, 3)
+						}
+					}
 					time.Sleep(10 * time.Millisecond)
 				}
-			}(s.DSN)
+			}(s.URL, s.DSN)
 		}
 		for i := 0; i < readLockPoolNoise; i++ {
 			wg.Add(1)
@@ -218,20 +269,27 @@ func readLockPoolNoiseStart(cl *cluster.Cluster) func() {
 						continue
 					}
 					qctx, qcancel := context.WithTimeout(ctx, 5*time.Second)
-					// killed by the switchover's KillThreads now and then: the next one opens another
-					db.ExecContext(qctx, "DO SLEEP(0.02)")
+					_, err := db.ExecContext(qctx, "DO SLEEP(0.02)")
 					qcancel()
+					if ctx.Err() == nil {
+						if err == nil {
+							n.count(s.URL, 0)
+						} else {
+							n.count(s.URL, 1)
+						}
+					}
 				}
 			}(s)
 		}
 	}
 	var once sync.Once
-	return func() {
+	n.stop = func() {
 		once.Do(func() {
 			cancel()
 			wg.Wait()
 		})
 	}
+	return n
 }
 
 // readLockProbe writes a row on master and waits until old applies it: a read lock left on old blocks its
