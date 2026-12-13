@@ -119,7 +119,7 @@ func GetProcesslist(db *sqlx.DB, version *version.Version) ([]Processlist, strin
 	if err != nil {
 		return nil, query, fmt.Errorf("ERROR: Could not get processlist: %s", err)
 	}
-	maskProcesslist(pl)
+	MaskProcesslist(pl)
 	return pl, query, nil
 }
 
@@ -471,9 +471,9 @@ func KillQuery(db *sqlx.DB, id string, myver *version.Version) (string, error) {
 	return query + " (" + id + ")", err
 }
 
-// maskProcesslist masks the password literals of the running statements (#2025): the
+// MaskProcesslist masks the password literals of the running statements (#2025): the
 // processlist is stored and served (GUI, plugins)
-func maskProcesslist(pl []Processlist) {
+func MaskProcesslist(pl []Processlist) {
 	for i := range pl {
 		if pl[i].Info.Valid {
 			pl[i].Info.String = sqlmask.Secrets(pl[i].Info.String)

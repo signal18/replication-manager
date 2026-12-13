@@ -449,6 +449,11 @@ type LoadOptions struct {
 	// binaries built before the embedded signature (transition only).
 	// Defaults to pluginDir when empty. In production <ShareDir>/plugins/.
 	SigDir string
+
+	// CommercialAllowed: the instance holds a licence that lets a commercial plugin start
+	// (config.CommercialPluginsAllowed, law T34). Without it, a plugin whose manifest says
+	// enterprise tier is not loaded (the licence plugin excepted).
+	CommercialAllowed bool
 }
 
 // LoadPluginsFromDir scans pluginDir for executable files, creates an
@@ -458,6 +463,11 @@ type LoadOptions struct {
 //
 // Rules:
 //   - Non-executable files and dotfiles are silently skipped.
+//   - A binary whose <binary>.manifest.json names another kind than a log plugin (an action
+//     tool a job runs) is skipped: it is never executed as a log plugin. A binary without a
+//     manifest, or with a manifest without a kind, is a log plugin.
+//   - A binary whose manifest says enterprise tier is skipped while opts.CommercialAllowed is
+//     false (law T34), the licence plugin excepted.
 //   - A plugin whose name already exists in reg is hot-replaced in place.
 //   - When opts.PubKeyPath is set AND the key file exists, every plugin must
 //     pass VerifyPluginSignature; plugins that fail are rejected.
@@ -512,6 +522,13 @@ func LoadPluginsFromDir(pluginDir string, reg *Registry, opts LoadOptions) (load
 		binPath := filepath.Join(pluginDir, e.Name())
 
 		name := pluginNameFromBinary(e.Name())
+		manifest := loadManifestSidecar(binPath + ".manifest.json")
+		if !manifest.IsLogPlugin() {
+			continue // an action tool a job runs, not a log plugin
+		}
+		if IsCommercialExternal(name, manifest) && !opts.CommercialAllowed {
+			continue // a commercial plugin starts only with a licence of the instance (T34)
+		}
 		// Skip external plugins that duplicate a built-in enterprise plugin.
 		// The built-in versions have additional protections (free plan warnings,
 		// error handling, correct severity routing).
