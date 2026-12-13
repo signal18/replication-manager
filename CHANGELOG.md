@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stream) every day, and a dump could stay running forever with no file. The artifact is checked (an xbstream with
   data, a tar, a dump with data); a failed run ends with an end time and its reason, is never a restore source and
   opens WARN0366. A reseed that stops says why (WARN0410). A restore moves no replication link: the physical reseed
-  pointed the managed channel at the primary whatever its source (WARN0352 "repointed by reseed"). No dynamic shrink
+  pointed the managed channel at the primary whatever its source, with no state saying it. No dynamic shrink
   while a server of the cluster is restored.
 - Jobs: a database jobs container whose script predates the one-time job login is upgraded live (#2558). Its calls
   were all refused while its upgrade waited for a service restart (WARN0325 said its jobs went on): backups and log
