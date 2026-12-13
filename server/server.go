@@ -395,9 +395,9 @@ type Heartbeat struct {
 	// fallback (REPLICATION_MANAGER_URL_DR).
 	APIURL string `json:"apiUrl,omitempty"`
 	// ArbitrationUnlocked is the release line on which arbitration is unlocked on the answering
-	// instance (T34): a peer of the same pair (same arbitration secret) on that line records the
-	// unlock too, so a standby that lost its registration before it could record one (#2528) is
-	// never locked out of the pair's arbitration.
+	// instance (T34): a peer of the same pair on that line records the unlock too, with
+	// ArbitrationProof, so a standby that lost its registration before it could record one (#2528)
+	// is never locked out of the pair's arbitration.
 	ArbitrationUnlocked string `json:"arbitrationUnlocked,omitempty"`
 	// ArbitrationProof comes with ArbitrationUnlocked when the requester sent a challenge: the answering
 	// instance's proof that it belongs to the pair (arbitrationUnlockProof).
