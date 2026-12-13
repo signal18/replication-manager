@@ -445,6 +445,9 @@ type Cluster struct {
 	testSaved                           testSavedConf                 `json:"-"` // the configuration a regression test restores (SaveTestConf/RestoreConf)
 	testStartCluster                    bool                          `json:"-"`
 	lastmaster                          *ServerMonitor                `json:"-"`
+	peerElection                        atomic.Pointer[peerElection]  `json:"-"` // the arbitration peer's last election, for a discovery that knows no master (#2538)
+	peerElectionAskedAt                 time.Time                     `json:"-"` // when askPeerElection last asked the peer (ArbitratorHandler only)
+	peerElectionHint                    string                        `json:"-"` // why the peer's election was last not taken, logged once per change
 	benchmarkType                       string                        `json:"-"`
 	HaveDBTLSCert                       bool                          `json:"haveDBTLSCert" groups:"web"`
 	HaveDBTLSOldCert                    bool                          `json:"haveDBTLSOldCert" groups:"web"`
