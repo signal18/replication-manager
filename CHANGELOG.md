@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `arbitrator.db-shm` now sit next to `arbitrator.db` in the arbitrator's working directory.
 - Arbitrator request logging: one line with the request's fields. The arbitrator's log level is no longer raised
   to debug by its first election.
+- Peer heartbeat: one answer for `/api/heartbeat` and the http port's `/heartbeat`. The arbitration unlock passes
+  from one instance of a pair to the other with a proof for the requester's challenge (`arbitrationProof`): both
+  instances need this version for it; an instance already unlocked stays unlocked.
 
 ## [4.0.3] - 2026-12-13
 
