@@ -8,13 +8,15 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 // The cluster's master, Suspect after failed checks and read again, goes back to Master (#2544): on
 // a standby as on the active, whatever its replicas. Not another server, not a Failed master (its
 // own path), not a Galera or group replication member, not while no master is known.
 func TestIsMasterBackFromSuspect(t *testing.T) {
-	cl := &Cluster{Topology: config.TopoMasterSlave, Status: ConstMonitorStandby}
+	cl := &Cluster{Topology: config.TopoMasterSlave, Status: ConstMonitorStandby, StateMachine: &state.StateMachine{}}
+	cl.StateMachine.Init()
 	m := &ServerMonitor{Id: "m", ClusterGroup: cl, State: stateSuspect, FailCount: 1}
 	r := &ServerMonitor{Id: "r", ClusterGroup: cl, State: stateSuspect, FailCount: 1}
 
@@ -55,6 +57,12 @@ func TestIsMasterBackFromSuspect(t *testing.T) {
 		t.Fatal("a group replication member: must be false")
 	}
 	m.IsGroupReplicationSlave = false
+
+	cl.StateMachine.SetFailoverState()
+	if m.isMasterBackFromSuspect() {
+		t.Fatal("during a failover: must be false, the failover decides the master's state")
+	}
+	cl.StateMachine.RemoveFailoverState()
 
 	// the master is told by its id, as the other branches of the check do
 	cl.master = &ServerMonitor{Id: "m", ClusterGroup: cl, State: stateMaster}

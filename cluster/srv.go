@@ -1282,14 +1282,15 @@ func (server *ServerMonitor) isDesignatedMasterShownUnconnected() bool {
 // (fewer than failover-falsepositive-ping-counter: a Failed master keeps its own path), and the
 // check calling it read the server again with no channel of replication-source-name (#2544).
 // Galera and group replication members are left out: their own checks and topology pass set
-// their states.
+// their states. Never during a failover: the check skips its refresh then, and a failover
+// started meanwhile (from the API) decides the states of the old and the new master itself.
 func (server *ServerMonitor) isMasterBackFromSuspect() bool {
 	cluster := server.ClusterGroup
 	if cluster == nil || server.State != stateSuspect || server.HaveWsrep || server.IsGroupReplicationMaster || server.IsGroupReplicationSlave {
 		return false
 	}
 	m := cluster.GetMaster()
-	return m != nil && m.Id == server.Id
+	return m != nil && m.Id == server.Id && !cluster.IsInFailover()
 }
 
 func (server *ServerMonitor) ProcessFailedSlave() {
