@@ -204,8 +204,10 @@ bootstrap does:
   only when its SHA-256 (`repman_client_sha256`: sha256sum, else openssl, else shasum) is the one
   replication-manager wrote in the script when it rendered it (`JOBS_CLI_SHA256`,
   `SVC_CONF_ENV_JOBS_CLI_SHA256`: `jobsCliServedSHA256`, the hash of the CLI it serves, computed
-  once per file by `localJobsCli`, as for the SSH copy). Whoever could swap the download on the
-  link would have to swap the script too, which already runs in the container. No digest (no CLI
+  once per file by `localJobsCli`, as for the SSH copy). The digest is as trustworthy as the
+  script's own delivery, no more: it removes the download as an exposure of its own, and whoever
+  could change the script on its way could change the digest with it (the script already runs in
+  the container); it is no end-to-end authentication. No digest (no CLI
   on replication-manager's host), no hash tool, or another digest: nothing is installed, the
   reason is in `jobs-status`. A CLI replaced on replication-manager's host changes the script,
   which the jobs upgrade then brings, with the new digest. The static route serves the monitor's
