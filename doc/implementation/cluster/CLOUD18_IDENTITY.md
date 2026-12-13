@@ -79,6 +79,27 @@ share it), and its `sub` is returned. A refresh token the realm rotates is writt
   registration changes (its fingerprint, never the password): state `refused` with the realm's reason,
   and the server raises `GWARN022` ("register this replication-manager again").
 
+### The subject: GitLab id, or Keycloak id (rule of 2026-12-13)
+
+The identity an instance presents is the `sub` of its registered account:
+- **an account imported from GitLab** carries the realm attribute `gitlab_id`, mapped to the access
+  token's `sub`: its identity is its GitLab id, as before (folders, vault entity unchanged);
+- **an account created by the Cloud18 sign-up** has no `gitlab_id`: its access token carries **no**
+  `sub`, and its identity is its **Keycloak id**, the `sub` of the ID token of the same grant.
+
+`cloud18TokenAnswer.subject` reads the access token's `sub` when present, else the ID token's (same
+issuer, client and session, the same rules as `TokenSubject`); the password and refresh grants ask
+`openid` for it, and a refresh answered without an ID token keeps the login's subject.
+`Config.Cloud18IdentityJWT` gives a service that reads `sub` (the vault's jwt login) the access token
+when it carries `sub`, else that ID token. The back office applies the same rule
+(`dbaas-portal scripts/vault_spaces.py`: entity `repman-<sub>` and its jwt alias). Before, every new
+sign-up's registration failed with "the token names no user", kept no login, and its vault and Meet
+failed (fresh-install test 2026-12-13).
+
+Open for such accounts: the S3 SSO storages take the **access token** (audience
+`cloud18-storage`) and name the folder `${jwt:sub}`: without a `sub` in the access token they cannot
+serve them; a realm mapper giving the access token the same subject is needed there.
+
 ## Refused or transient
 
 `config.ErrCloud18Refused` marks a definitive answer: a 4xx of the realm or of the CRM (except 408 and
