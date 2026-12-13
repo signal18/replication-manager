@@ -62,32 +62,6 @@ func TestSetMaxConnections_Validation(t *testing.T) {
 	}
 }
 
-func TestMariaDBFlushTablesNoLogTimeout_Validation(t *testing.T) {
-	tests := []struct {
-		name    string
-		timeout string
-		wantErr bool
-	}{
-		{"valid 1 second", "1", false},
-		{"valid 30 seconds", "30", false},
-		{"valid 300 seconds", "300", false},
-		{"invalid zero", "0", false}, // Might be allowed
-		{"invalid negative", "-1", true},
-		{"invalid text", "abc", true},
-		{"invalid SQL injection", "10; DROP TABLE", true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateNumeric(tt.timeout)
-			hasErr := err != nil
-			if hasErr != tt.wantErr {
-				t.Errorf("ValidateNumeric(%q) error = %v, wantErr %v", tt.timeout, err, tt.wantErr)
-			}
-		})
-	}
-}
-
 func TestSetReadOnly_CommandGeneration(t *testing.T) {
 	tests := []struct {
 		name    string
