@@ -133,6 +133,8 @@ as the project default (as it does for any first push into an empty project).
 
 An instance registered through Cloud18 opens its Meet chat by signing in to GitLab through the realm with
 its kept account (`Config.Cloud18GitLabWeb`), never GitLab's password form (its GitLab user, created by the
-back office, has a password nobody knows). GitLab then shows its OAuth consent page unless the **Meet
-application is marked trusted** in GitLab (Admin, Applications, Meet, Trusted): a GitLab admin setting,
-needed once, or every new account's chat stops on GWARN028 ("GitLab asks to authorize Meet").
+back office, has a password nobody knows). Meet then sends GitLab's OAuth authorize request of its
+application (client 893ad9c7…, redirect `/signup/gitlab/complete`, no scope). On 2026-12-13 GitLab answered
+it with its OAuth error page, "The requested scope is invalid, unknown, or malformed": a setting of that
+GitLab application (its scopes), not of repman. repman reports GitLab's reason as is
+(`gitlabOAuthError`); before, the error page was taken for the consent page ("GitLab asks to authorize Meet").
