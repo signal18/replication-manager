@@ -181,12 +181,12 @@ func (cl *Cluster) arbitratorMinorityFailSafe(reason string) {
 	// on a HEALTHY cluster when the arbitrator is momentarily unreachable and wrongly
 	// reset it. The minority cannot trust its own view: keep the master it KNOWS marked
 	// as the frozen OLD master (StandAlone), enforce Suspect on every OTHER reachable
-	// node (it cannot confirm their real role while isolated), then nil the master
-	// pointer so the cluster REDISCOVERS the real topology at resolve (the peer-fetch
+	// node (it cannot confirm their real role while isolated), then detach the master
+	// so the cluster REDISCOVERS the real topology at resolve (the peer-fetch
 	// relearns the winner). Suspect is a state srv.go already demotes (Suspect ->
 	// StandAlone once a master is re-established), so no state-machine change is needed.
 	// Idempotent: SetState is a no-op when already in the target state.
-	if cl.IsSplitBrain && cl.Status == ConstMonitorStandby && cl.IsTopologyTargetMasterSlave(cl.GetTopologyFromConf()) {
+	if cl.minorityFailSafeDetachesMaster() {
 		if master := cl.GetMaster(); master != nil {
 			if master.State != stateUnconn {
 				master.SetState(stateUnconn)
@@ -200,9 +200,35 @@ func (cl *Cluster) arbitratorMinorityFailSafe(reason string) {
 			// minority is already prevented from inferring/promoting mid-split by the
 			// !IsFailedArbitrator gates on that block; the slaves' live states and
 			// replication config are needed intact for the reconciliation at resolve.
-			cl.master = nil
+			//
+			// The pointer itself is dropped by the tick, between its phases
+			// (applyMinorityMasterDrop), never here: this runs in the tick's parallel phase
+			// (ArbitratorHandler) or in an API request (ForceArbitratorElection), next to the
+			// readers of the master (MonitorVariablesDiff, the proxies, the schema checks), and
+			// a reader that had just seen the master read it again as nil: the monitor process
+			// stopped on a nil pointer.
+			cl.minorityMasterDrop.Store(master)
 		}
 	}
+}
+
+// minorityFailSafeDetachesMaster reports whether the minority fail-safe detaches the master: a
+// split brain, this cluster yielded to standby, a master-slave target.
+func (cl *Cluster) minorityFailSafeDetachesMaster() bool {
+	return cl.IsSplitBrain && cl.Status == ConstMonitorStandby && cl.IsTopologyTargetMasterSlave(cl.GetTopologyFromConf())
+}
+
+// applyMinorityMasterDrop drops the master the minority fail-safe detached (arbitratorMinorityFailSafe).
+// The tick calls it between its phases, when none of the readers it started in parallel runs: the master
+// changes there, as the discovery and the failover change it. The drop is kept only while it still
+// holds: the fail-safe would detach the master again (split brain, standby, master-slave), and the
+// master is the one it detached; otherwise nothing changes, and the next fail-safe asks again.
+func (cl *Cluster) applyMinorityMasterDrop() {
+	detached := cl.minorityMasterDrop.Swap(nil)
+	if detached == nil || cl.master != detached || !cl.minorityFailSafeDetachesMaster() {
+		return
+	}
+	cl.master = nil
 }
 
 // getClusterTestCredentials returns a local user holding the cluster-test grant,
@@ -412,8 +438,8 @@ func (cl *Cluster) arbitratorElection() error {
 
 	url := cl.arbitratorURL("/arbitrator")
 	var mst string
-	if cl.GetMaster() != nil {
-		mst = cl.GetMaster().URL
+	if m := cl.GetMaster(); m != nil {
+		mst = m.URL
 	}
 
 	hosts := len(cl.GetServers())
@@ -508,8 +534,8 @@ func (cl *Cluster) arbitratorElection() error {
 		}
 		cl.SetActiveStatus(ConstMonitorStandby)
 		cl.SetState("ERR00068", state.State{ErrType: "ERROR", ErrDesc: clusterError["ERR00068"], ErrFrom: "ARB"})
-		if cl.GetMaster() != nil {
-			mst = cl.GetMaster().URL
+		if m := cl.GetMaster(); m != nil {
+			mst = m.URL
 			if r.Master != mst {
 				cl.LostArbitration(r.Master)
 				cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Election lost - current master %s differs from winner master %s, %s is split brain victim", mst, r.Master, mst)
