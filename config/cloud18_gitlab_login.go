@@ -220,6 +220,18 @@ func (conf *Config) Cloud18GitLabLogin(email, password string) (string, error) {
 	return token, err
 }
 
+// Cloud18GitLabWeb signs in to GitLab through the Cloud18 realm with the account's email and
+// password (the realm's own sign-in, never GitLab's password form) and returns that GitLab session:
+// the other GitLab sign-ins (meet) reuse it. An account the back office created in GitLab has a
+// password nobody knows: the realm is its only way in.
+func (conf *Config) Cloud18GitLabWeb(email, password string) (*http.Client, error) {
+	_, w, err := conf.cloud18GitLabWalk(email, password)
+	if err != nil {
+		return nil, err
+	}
+	return w.client, nil
+}
+
 // cloud18GitLabWalk logs the person in to GitLab with Cloud18 and returns the GitLab token and
 // the walk, whose cookies hold the person's GitLab and realm sessions (Cloud18Login goes on with
 // them, no second password post).

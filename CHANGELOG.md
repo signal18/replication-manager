@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   last failover or switchover, and takes the elected master when the servers agree: it answers, it replicates
   from no server, no other server answers, and no replica proves another master. Nothing is written on a server
   and no replication link changes; the old master rejoins under the elected master when it comes back, as before.
+- A master whose check failed for a moment is Master again as soon as it answers, on a standby too (#2544).
+  A failed check of the master (a name lookup timeout, a refused connection) moves it to Suspect until it
+  answers again or `failover-falsepositive-ping-counter` checks have failed. The standby of an arbitrated
+  pair kept it Suspect for good with its failure count, and so did an active whose master had no replica
+  attached: the master looked down while it served, and every later blip added to the count kept, so a
+  short failure could declare a live master Failed after a single failed check. The server check now sets
+  the master back to Master and its failure count to 0 when it answers again. Nothing is written on the
+  database and no master change is recorded; the failover, switchover and election decisions are unchanged.
 - Monitoring: the monitor no longer stops on a nil master during a split brain (#2560). In a split where it
   cannot confirm authority, the minority fail-safe detaches the master while the monitoring tick reads it in
   parallel: the variables comparison of the servers (every 30 ticks) read the master again as nil during its scan
