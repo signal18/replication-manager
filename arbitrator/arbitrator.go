@@ -12,6 +12,7 @@ package arbitrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -369,6 +370,16 @@ func getArbitratorDB() (*sqlx.DB, error) {
 	defer arbitratorDBMu.Unlock()
 
 	if arbitratorDB != nil {
+		// SQLite: a local file and a single connection (prepareNewArbitratorConnection).
+		// A connection in use is the store working, never a lost one: the ping would
+		// wait behind that request, and closing the handle on a ping past its
+		// deadline answered "database is closed" to the requests still using it and
+		// SQLITE_BUSY to the handle opened next to it (the old connection still held
+		// the file), HTTP 500 for half a minute during a failover.
+		sqlite := RepMan.Confs["arbitrator"].ArbitratorDriver == "sqlite"
+		if sqlite && arbitratorDB.Stats().InUse > 0 {
+			return arbitratorDB, nil
+		}
 		// Bounded: a plain Ping() has no deadline and can block on the OS-level
 		// TCP timeout (minutes) against a backend that silently drops packets
 		// (network partition) instead of refusing the connection. Since this
@@ -381,6 +392,10 @@ func getArbitratorDB() (*sqlx.DB, error) {
 		err := arbitratorDB.PingContext(ctx)
 		cancel()
 		if err == nil {
+			return arbitratorDB, nil
+		}
+		if sqlite && errors.Is(err, context.DeadlineExceeded) {
+			// the single connection was taken by a request between the check and the ping: busy, not lost
 			return arbitratorDB, nil
 		}
 		log.WithError(err).Warn("Arbitrator database connection lost, attempting to reconnect")
