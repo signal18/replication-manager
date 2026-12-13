@@ -7,6 +7,7 @@
 package cluster
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -104,9 +105,17 @@ func (cluster *Cluster) jobsCliServedSHA256() string {
 	return c.hash
 }
 
-// jobsCliVersion is the "Full Version" the CLI prints, "unknown" when it does not run.
+// jobsCliVersionTimeout bounds the run of the CLI that reads its version: it runs under
+// jobsCliLocalMu, which the jobs script's rendering also waits on (jobsCliServedSHA256), so a CLI
+// that hangs never holds them longer (F2).
+const jobsCliVersionTimeout = 10 * time.Second
+
+// jobsCliVersion is the "Full Version" the CLI prints, "unknown" when it does not run, or not
+// within jobsCliVersionTimeout.
 func jobsCliVersion(path string) string {
-	out, err := exec.Command(path, "version").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), jobsCliVersionTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, path, "version").Output()
 	if err != nil {
 		return "unknown"
 	}

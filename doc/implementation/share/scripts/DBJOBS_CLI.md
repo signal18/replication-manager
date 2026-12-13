@@ -208,7 +208,13 @@ bootstrap does:
   link would have to swap the script too, which already runs in the container. No digest (no CLI
   on replication-manager's host), no hash tool, or another digest: nothing is installed, the
   reason is in `jobs-status`. A CLI replaced on replication-manager's host changes the script,
-  which the jobs upgrade then brings, with the new digest.
+  which the jobs upgrade then brings, with the new digest. The static route serves the monitor's
+  own binary, of its own architecture: a jobs container of another architecture gets it, its
+  digest matches and it does not run (`version`): the reason says so, the CLI is then installed
+  in the container by hand (the SSH copy refuses another architecture for the same reason).
+- **The digest's source:** `localJobsCli` hashes the CLI once per file and runs it once
+  (`version`, bounded to 10 seconds, `jobsCliVersionTimeout`): the script's rendering waits on
+  that cache, never on a CLI that hangs.
 - **Where:** beside the script (where the init puts it), else in the jobs directory, as
   `replication-manager-cli.download`: checked against the digest, made executable, run
   (`version`), checked (`repman_client_usable`), then renamed over `replication-manager-cli`. A run
