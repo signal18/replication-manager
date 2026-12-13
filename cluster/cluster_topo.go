@@ -455,6 +455,10 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 			cluster.master.SetMaster()
 		}
 	}
+	// No master known and no replica to prove one: the master the arbitration peer elected in its last
+	// failover or switchover, once the servers agree (a restart after the peer failed over alone, #2538,
+	// cluster_topo_peer_election.go).
+	cluster.setMasterFromPeerElection()
 
 	hasRelay := false
 	hasCycling := false

@@ -4313,6 +4313,27 @@ type peerClusterView struct {
 	Config              struct {
 		FailMode string `json:"failoverMode"`
 	} `json:"config"`
+	// FailoverHistory: the peer's failovers and switchovers of the cluster, oldest first (#2538)
+	FailoverHistory []struct {
+		URL              string
+		ElectedMasterURL string
+		UnixTimestamp    int64
+	} `json:"failoverHistory"`
+}
+
+// PeerLastElection returns the last failover or switchover of clusterName on the arbitration peer:
+// the master it replaced, the master it elected and when (unix seconds); empty when the peer has
+// none. The regtest of a restart after a failover by the peer reads it (#2538).
+func (repman *ReplicationManager) PeerLastElection(clusterName string) (string, string, int64, error) {
+	status, err := repman.peerClusterStatus(clusterName)
+	if err != nil {
+		return "", "", 0, err
+	}
+	if n := len(status.FailoverHistory); n > 0 {
+		last := status.FailoverHistory[n-1]
+		return last.URL, last.ElectedMasterURL, last.UnixTimestamp, nil
+	}
+	return "", "", 0, nil
 }
 
 // peerClusterStatus reads clusterName's status on the arbitration peer.
