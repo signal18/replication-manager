@@ -5,11 +5,6 @@
 package server
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
-	"net/http"
 	"sync/atomic"
 
 	"github.com/signal18/replication-manager/config"
@@ -69,71 +64,15 @@ func (repman *ReplicationManager) trackArbitrationUnlock() {
 	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Arbitration unlocked on this instance for release line %s: it stays unlocked on this line", line)
 }
 
-// heartbeatNonceParam is the query parameter of a peer heartbeat that carries the requester's challenge:
-// the answering instance proves with it that it belongs to the pair (Heartbeat.ArbitrationProof).
-const heartbeatNonceParam = "nonce"
-
-// newHeartbeatNonce is a fresh random challenge for one peer heartbeat, "" if the system has no randomness.
-func newHeartbeatNonce() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return ""
-	}
-	return hex.EncodeToString(b)
-}
-
-// validHeartbeatNonce: 32 to 128 hexadecimal characters.
-func validHeartbeatNonce(n string) bool {
-	if len(n) < 32 || len(n) > 128 {
-		return false
-	}
-	_, err := hex.DecodeString(n)
-	return err == nil
-}
-
-// arbitrationUnlockProof is the proof an instance gives with the arbitration unlock of its release line:
-// an HMAC-SHA256, keyed by the pair's arbitration secret, of the requester's challenge and the line.
-// "" when any is missing.
-func arbitrationUnlockProof(secret, nonce, line string) string {
-	if secret == "" || nonce == "" || line == "" {
-		return ""
-	}
-	m := hmac.New(sha256.New, []byte(secret))
-	m.Write([]byte("replication-manager arbitration unlock v1\x00" + nonce + "\x00" + line))
-	return hex.EncodeToString(m.Sum(nil))
-}
-
-// heartbeatAnswer is this instance's answer to a peer heartbeat (/api/heartbeat, and /heartbeat on the
-// http port): its identity and status, its API URL, and, when arbitration is unlocked here, the release
-// line with the proof for the request's challenge (takePeerArbitrationUnlock).
-func (repman *ReplicationManager) heartbeatAnswer(r *http.Request) Heartbeat {
-	h := Heartbeat{
-		UUID:      repman.UUID,
-		StartTime: repman.StartTime,
-		UID:       repman.Conf.ArbitrationSasUniqueId,
-		Status:    repman.Status,
-		APIURL:    repman.selfAPIURL(),
-	}
-	if config.ArbitrationUnlocked() {
-		h.ArbitrationUnlocked = arbitrationReleaseLine()
-		if n := r.URL.Query().Get(heartbeatNonceParam); validHeartbeatNonce(n) {
-			h.ArbitrationProof = arbitrationUnlockProof(repman.Conf.ArbitrationSasSecret, n, h.ArbitrationUnlocked)
-		}
-	}
-	return h
-}
-
 // takePeerArbitrationUnlock records the unlock the peer of the pair reports for this instance's
 // release line (Heartbeat.ArbitrationUnlocked): the pair is unlocked together. Only a peer of the
-// same pair counts: its answer carries the proof for this request's challenge (nonce), keyed by the
-// pair's arbitration secret (arbitrationUnlockProof).
-func (repman *ReplicationManager) takePeerArbitrationUnlock(peer string, h Heartbeat, nonce string) {
+// same pair (the same arbitration secret) counts.
+func (repman *ReplicationManager) takePeerArbitrationUnlock(peer string, h Heartbeat) {
 	line := arbitrationReleaseLine()
 	if h.ArbitrationUnlocked == "" || h.ArbitrationUnlocked != line || config.ArbitrationUnlocked() {
 		return
 	}
-	want := arbitrationUnlockProof(repman.Conf.ArbitrationSasSecret, nonce, line)
-	if want == "" || !hmac.Equal([]byte(h.ArbitrationProof), []byte(want)) {
+	if h.Secret == "" || h.Secret != repman.Conf.ArbitrationSasSecret {
 		return
 	}
 	if err := config.MarkArbitrationUnlocked(repman.Conf.WorkingDir, line); err != nil {

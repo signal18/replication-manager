@@ -129,7 +129,7 @@ func TestPeerHeartbeatSameUniqueIDFlagged(t *testing.T) {
 func TestFetchPeerHeartbeatHTTPSToHTTPIsSchemeMismatch(t *testing.T) {
 	ts := httptest.NewServer(peerHeartbeatHandler(2, ConstMonitorActif))
 	defer ts.Close()
-	_, err := fetchPeerHeartbeat("https://"+strings.TrimPrefix(ts.URL, "http://")+"/api/heartbeat", "", 2e9)
+	_, err := fetchPeerHeartbeat("https://"+strings.TrimPrefix(ts.URL, "http://")+"/api/heartbeat", 2e9)
 	if !errors.Is(err, errPeerSchemeMismatch) {
 		t.Fatalf("err = %v, want a scheme mismatch", err)
 	}
@@ -139,7 +139,7 @@ func TestFetchPeerHeartbeatHTTPSToHTTPIsSchemeMismatch(t *testing.T) {
 func TestFetchPeerHeartbeatNotFoundNamesTheHTTPPort(t *testing.T) {
 	ts := httptest.NewServer(http.NotFoundHandler())
 	defer ts.Close()
-	_, err := fetchPeerHeartbeat(ts.URL+"/api/heartbeat", "", 2e9)
+	_, err := fetchPeerHeartbeat(ts.URL+"/api/heartbeat", 2e9)
 	if err == nil || !strings.Contains(err.Error(), "http-port") {
 		t.Fatalf("err = %v, want the http-port hint", err)
 	}
