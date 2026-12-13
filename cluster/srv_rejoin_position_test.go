@@ -501,4 +501,15 @@ func TestPhysicalRestoreLinkOnSource(t *testing.T) {
 	if rep.physicalReseedLink.Load() != nil {
 		t.Fatal("read once")
 	}
+	// a decision lives as long as its reseed: armed or released, a reseed drops it, so an aborted
+	// request never leaves it to another restore
+	rep.physicalReseedLink.Store(&reseedLinkDecision{OnSource: true})
+	if ok, _ := rep.TrySetInReseedBackup("reseedmariabackup"); !ok || rep.physicalReseedLink.Load() != nil {
+		t.Fatal("a reseed armed drops the decision of an earlier one")
+	}
+	rep.physicalReseedLink.Store(&reseedLinkDecision{OnSource: false, Why: "elsewhere"})
+	rep.SetInReseedBackup("")
+	if rep.physicalReseedLink.Load() != nil {
+		t.Fatal("a reseed released drops its decision")
+	}
 }

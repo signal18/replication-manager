@@ -111,7 +111,10 @@ the managed one at the primary" of `JobReseedPhysicalBackup` and `JobReseedPhysi
   recovery (`physicalRestoreLinkOnSource`, read once): the restored data may lack the channel (a
   backup of the primary carries no replica position), which read afresh would look like a new
   replica's and move a link that pointed elsewhere; after a replication-manager restart between
-  the two, the server is read as it is;
+  the two, the server is read as it is. The decision lives as long as its reseed: stored once the
+  request went through (never by a failed one), dropped when a reseed is armed or released, so an
+  aborted request never leaves it to another restore (the recovery runs before the release, in
+  both jobs modes);
 - `RecoverPhysicalRestore` restores the GTID state the backup carries as before, and positions
   (non-GTID MySQL: `applyPhysicalRestorePositional`) and starts the managed channel only on the
   primary; a link elsewhere stays stopped, the warning says so.
