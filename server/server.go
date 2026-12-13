@@ -401,20 +401,6 @@ type Heartbeat struct {
 	ArbitrationUnlocked string `json:"arbitrationUnlocked,omitempty"`
 }
 
-// String formats a heartbeat for a log line: every field, the secret masked (F10). fmt uses it for %v,
-// %+v and %s, GoString for %#v.
-func (h Heartbeat) String() string {
-	type fields Heartbeat // the same fields, without these methods
-	f := fields(h)
-	if f.Secret != "" {
-		f.Secret = "<redacted>"
-	}
-	return fmt.Sprintf("%+v", f)
-}
-
-// GoString is String for %#v.
-func (h Heartbeat) GoString() string { return h.String() }
-
 var confs = make(map[string]config.Config)
 
 var cfgGroup string

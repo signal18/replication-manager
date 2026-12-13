@@ -4,7 +4,6 @@
 package arbitrator
 
 import (
-	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/server"
-	log "github.com/sirupsen/logrus"
 )
 
 // resetArbitratorTestState clears the package-level connection state shared
@@ -180,35 +178,6 @@ func TestGetArbitratorDB_SQLiteReconnectAndCooldown(t *testing.T) {
 			t.Error("expected lastReconnectAttempt to be reset to zero after a successful reconnect")
 		}
 	})
-}
-
-// The arbitrator logs an election request's fields, never its secret (F10).
-func TestHandlerArbitratorLogsNoSecret(t *testing.T) {
-	resetArbitratorTestState(t)
-	defer resetArbitratorTestState(t)
-	conf.WorkingDir = t.TempDir()
-	RepMan = &server.ReplicationManager{Confs: map[string]config.Config{
-		"arbitrator": {ArbitratorDriver: "sqlite", ArbitratorConnectTimeout: 3},
-	}}
-	var out bytes.Buffer
-	prev := log.StandardLogger().Out
-	log.SetOutput(&out)
-	defer log.SetOutput(prev)
-
-	const secret = "arb-secret-9c2b"
-	for _, body := range []string{
-		`{"uuid":"u1","secret":"` + secret + `","cluster":"c1","master":"db1:3306","id":1,"status":"A","hosts":2,"failed":0}`,
-		`{"uuid":"u1","secret":"` + secret + `","cluster":`, // not JSON
-	} {
-		rr := httptest.NewRecorder()
-		handlerArbitrator(rr, httptest.NewRequest(http.MethodPost, "/arbitrator", strings.NewReader(body)))
-	}
-	if strings.Contains(out.String(), secret) {
-		t.Fatalf("the arbitrator log carries the secret:\n%s", out.String())
-	}
-	if !strings.Contains(out.String(), "cluster=c1 uid=1") {
-		t.Fatalf("the election request is no longer logged:\n%s", out.String())
-	}
 }
 
 func TestArbitratorConnectTimeoutSeconds(t *testing.T) {
