@@ -50,7 +50,6 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 	regtest.GetPeerIsActive = repman.PeerIsActive
 	regtest.GetPeerFailoverMode = repman.PeerFailoverMode
 	regtest.SetPeerFailoverMode = repman.SetPeerFailoverMode
-	regtest.GetPeerLastElection = repman.PeerLastElection
 	regtest.APIToken = repman.regtestAPIToken
 	regtest.APITokenOf = repman.regtestAPITokenOf
 	regtest.APIRequest = repman.regtestAPIRequest
@@ -352,9 +351,6 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			}
 			if test.Name == "testStandbyNeverFailsOverWithLiveActive" {
 				res = regtest.TestStandbyNeverFailsOverWithLiveActive(cl, test.ConfigFile, &test)
-			}
-			if test.Name == "testActiveRestartAfterPeerFailover" {
-				res = regtest.TestActiveRestartAfterPeerFailover(cl, test.ConfigFile, &test)
 			}
 			if test.Name == "testMinorityMasterDropReaders" {
 				res = regtest.TestMinorityMasterDropReaders(cl, test.ConfigFile, &test)

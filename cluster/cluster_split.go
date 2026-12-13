@@ -103,10 +103,6 @@ func (cluster *Cluster) ArbitratorHandler() {
 			if _, err := cluster.fetchMasterFromPeer(); err != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModArbitration, config.LvlDbg, "No peer elected master to prefetch at split resolve: %s", err)
 			}
-		} else {
-			// Calm and no master known (a restart after the peer failed over alone, #2538): the
-			// peer's last election, for the next discovery (cluster_topo_peer_election.go).
-			cluster.askPeerElection()
 		}
 		// Recovery / fleet-unlatch: IsFailedArbitrator (-> ERR00055 "Arbitrator
 		// unreachable", which also fails the ArbitratorAlive failover check and makes
@@ -268,41 +264,12 @@ func (cl *Cluster) getClusterTestCredentials() (string, string, bool) {
 // after) — but once the split resolves its peer link is back and the peer holds
 // the authoritative election result.
 func (cl *Cluster) fetchMasterFromPeer() (string, error) {
-	last, err := cl.fetchPeerLastCrash()
-	if err != nil || last == nil {
-		return "", err
-	}
-	cl.materializePeerCrash(last)
-	return last.ElectedMasterURL, nil
-}
-
-// fetchPeerLastCrash reads the last failover or switchover of the arbitration peer (its failover
-// history), the stale guards of fetchMasterFromPeer applied: nil when the peer has none usable, or no
-// peer is configured. It changes nothing here (#2538: askPeerElection reads it before the servers agree).
-func (cl *Cluster) fetchPeerLastCrash() (*Crash, error) {
 	if cl.Conf.ArbitrationPeerHosts == "" {
-		return nil, nil // no peer (single repman) — caller falls back to local
+		return "", nil // no peer (single repman) — caller falls back to local
 	}
-	s, err := cl.peerLogin()
-	if err != nil {
-		return nil, err
-	}
-	return cl.peerLastCrash(s)
-}
-
-// peerSession is a sign-in to the arbitration peer (peerLogin): its base URL, a token, the HTTP client.
-type peerSession struct {
-	client *http.Client
-	base   string
-	token  string
-}
-
-// peerLogin signs in to the arbitration peer, the first of arbitration-peer-hosts, with this cluster's
-// cluster-test user (getClusterTestCredentials). Every call of the session is bounded by 5 s.
-func (cl *Cluster) peerLogin() (*peerSession, error) {
 	user, pass, ok := cl.getClusterTestCredentials()
 	if !ok {
-		return nil, errors.New("no local cluster-test grant user to authenticate to peer")
+		return "", errors.New("no local cluster-test grant user to authenticate to peer")
 	}
 	peer := ensureScheme(strings.TrimSpace(strings.Split(cl.Conf.ArbitrationPeerHosts, ",")[0]))
 	client := &http.Client{Timeout: 5 * time.Second}
@@ -313,69 +280,56 @@ func (cl *Cluster) peerLogin() (*peerSession, error) {
 	}{user, pass})
 	resp, err := client.Post(peer+"/api/login", "application/json", bytes.NewBuffer(loginBody))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("peer login rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("peer login rejected (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var tok struct {
 		Token string `json:"token"`
 	}
 	if err := json.Unmarshal(body, &tok); err != nil || tok.Token == "" {
-		return nil, errors.New("peer login returned no token")
+		return "", errors.New("peer login returned no token")
 	}
-	return &peerSession{client: client, base: peer, token: tok.Token}, nil
-}
 
-// get reads path on the peer, its body when the peer answers 200.
-func (s *peerSession) get(path string) ([]byte, error) {
-	req, err := http.NewRequest("GET", s.base+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+s.token)
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("peer %s (%d): %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	return body, nil
-}
-
-// peerLastCrash is fetchPeerLastCrash on a session.
-func (cl *Cluster) peerLastCrash(s *peerSession) (*Crash, error) {
 	// Read the peer's DURABLE failoverHistory, not the live crash list: the live
 	// cluster.Crashes/​topology/crashes is purged once the peer thinks the DBs are
 	// up, exactly when a record-less minority needs it, whereas failoverHistory
 	// (StoreLastN) keeps the record with all anchors.
-	body2, err := s.get("/api/clusters/" + cl.Name)
+	req, err := http.NewRequest("GET", peer+"/api/clusters/"+cl.Name, nil)
 	if err != nil {
-		return nil, err
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok.Token)
+	resp2, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	body2, _ := io.ReadAll(resp2.Body)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("peer cluster (%d): %s", resp2.StatusCode, strings.TrimSpace(string(body2)))
 	}
 	var payload struct {
 		FailoverHistory []Crash `json:"failoverHistory"`
 	}
 	if err := json.Unmarshal(body2, &payload); err != nil {
-		return nil, fmt.Errorf("peer failoverHistory parse: %w", err)
+		return "", fmt.Errorf("peer failoverHistory parse: %w", err)
 	}
 	if len(payload.FailoverHistory) == 0 {
-		return nil, nil // no crash on peer — caller falls back to local
+		return "", nil // no crash on peer — caller falls back to local
 	}
 	last := payload.FailoverHistory[len(payload.FailoverHistory)-1]
 	// GUARD: only accept a crash produced by THIS split brain, never a stale
 	// failoverHistory entry from a previous run.
 	if cl.SplitBrainStartTs > 0 && last.UnixTimestamp < cl.SplitBrainStartTs {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Peer last crash ts %d predates this split brain (started %d) — ignoring as stale", last.UnixTimestamp, cl.SplitBrainStartTs)
-		return nil, nil
+		return "", nil
 	}
 	if last.ElectedMasterURL == "" {
-		return nil, nil
+		return "", nil
 	}
 	// Outside a split brain there is no SplitBrainStartTs to anchor on: anchor on the
 	// LAST MASTER CHANGE instead. A peer entry that predates our current master's
@@ -384,19 +338,13 @@ func (cl *Cluster) peerLastCrash(s *peerSession) (*Crash, error) {
 	// nine seconds earlier).
 	if reason := cl.peerCrashStaleReason(&last); reason != "" {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Peer last crash for %s (elected %s, ts %d) ignored: %s", last.URL, last.ElectedMasterURL, last.UnixTimestamp, reason)
-		return nil, nil
+		return "", nil
 	}
-	return &last, nil
-}
-
-// materializePeerCrash keeps the crash of the peer's last election here (fetchPeerLastCrash), unless a
-// crash of the same old master is already here: its old master's rejoin takes it (RejoinMaster).
-func (cl *Cluster) materializePeerCrash(last *Crash) {
 	// Materialize the peer's crash locally so getCrashFromJoiner returns it and
 	// the diverged old master's rejoin has the anchor. Drop the peer-local delta
 	// paths and dir — THIS node captures its own delta and owns its own archive.
 	if cl.getCrashFromJoiner(last.URL) == nil {
-		mat := *last
+		mat := last
 		mat.DeltaArchive, mat.DeltaDecoded, mat.DeltaFlashbackDecoded, mat.ArchiveDir = "", "", "", ""
 		mat.RejoinResult, mat.RejoinResultTs = "", 0
 		cl.Crashes = append(cl.Crashes, &mat)
@@ -421,6 +369,7 @@ func (cl *Cluster) materializePeerCrash(last *Crash) {
 			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Pinned %s to Failed on crash materialization so its rejoin edge fires on this (active) node", mat.URL)
 		}
 	}
+	return last.ElectedMasterURL, nil
 }
 
 func (cl *Cluster) arbitratorElection() error {

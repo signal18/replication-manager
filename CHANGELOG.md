@@ -8,15 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [4.0.4] - Unreleased
 
 ### Fixed
-- Active/passive: the active that starts again after its standby failed over alone monitors the master the
-  standby elected (#2538). When the active instance stopped together with its master, the standby, alone, won the
-  arbitration and failed over; the old active, started again while its old master was still down, took Active
-  back (the main instance does, as designed) but found no master: the elected server had no replica to prove it,
-  its only replica being the old master. The cluster stayed without a master (ERR00012, ERR00021), not monitored,
-  until the old master came back. An active that knows no master now asks its peer, at most every 30 s, for its
-  last failover or switchover, and takes the elected master when the servers agree: it answers, it replicates
-  from no server, no other server answers, and no replica proves another master. Nothing is written on a server
-  and no replication link changes; the old master rejoins under the elected master when it comes back, as before.
 - A master whose check failed for a moment is Master again as soon as it answers, on a standby too (#2544).
   A failed check of the master (a name lookup timeout, a refused connection) moves it to Suspect until it
   answers again or `failover-falsepositive-ping-counter` checks have failed. The standby of an arbitrated

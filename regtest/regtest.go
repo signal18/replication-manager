@@ -82,9 +82,6 @@ var tests = []string{
 	// check the proof that arms a master when none is known (a binlog dump thread or WAL sender count alone arms nothing, the replicas
 	// arm their master): they rotate the binary logs of a standalone server, stop replicas (a PostgreSQL standby included) and restart
 	// the cluster's monitoring. Run them by name.
-	// testActiveRestartAfterPeerFailover (#2538) is not in this list either: on the active of an arbitrated pair, it stops
-	// its own monitoring with the master, lets the peer fail over, starts the cluster's monitoring again and stops and starts
-	// the old master. Run it by name.
 	"testSlaReplAllSlavesStopNoSemiSync",
 	"testSlaReplAllSlavesDelayNoSemiSync",
 	"testMasterSuspect",
