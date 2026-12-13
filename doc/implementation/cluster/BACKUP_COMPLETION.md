@@ -105,7 +105,10 @@ the managed one at the primary" of `JobReseedPhysicalBackup` and `JobReseedPhysi
 - the managed channel is positioned on the primary (`pointSlaveToMasterAutoDetect`) only when it
   points to it or does not exist yet (a new replica), the rule of the logical reseed
   (`reseedLinkPointsToPrimary`, #2093);
-- a link pointing to another source is left as it is, stopped, WARN0252 saying why;
+- a link pointing to another source is left as it is, stopped, WARN0252 saying why. "Points to the
+  primary" compares the link's host with the primary's host name and IP (and its port): a link that
+  reaches the primary through a VIP, a proxy or another DNS name is taken as pointing elsewhere and
+  left stopped, the safe side (a rejoin, or a START SLAVE by the operator, starts it);
 - `RecoverPhysicalRestore` restores the GTID state the backup carries as before, and positions
   (non-GTID MySQL: `applyPhysicalRestorePositional`) and starts the managed channel only on the
   primary; a link elsewhere stays stopped, the warning says so.

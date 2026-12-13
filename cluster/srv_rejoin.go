@@ -405,29 +405,29 @@ func (server *ServerMonitor) reseedWithRejoinMethod() error {
 	if server.isColumnstoreReplica() {
 		return server.RebootstrapColumnstoreReplica()
 	}
-	if cluster.Conf.AutorejoinMysqldump {
+	// the method rejoinReseedMethod names: one choice for the rejoin and the divergence check
+	switch cluster.rejoinReseedMethod() {
+	case rejoinReseedMysqldump:
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Rejoin dump restore %s", server.URL)
 		err := server.RejoinDirectDump()
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "mysqldump restore failed %s", err)
 			return errors.New("Dump from master failed")
 		}
-	} else {
-		if cluster.Conf.BackupLoadScript != "" {
-			if err := server.JobReseedBackupScript(); err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Reseed backup script for rejoin on %s failed: %s", server.URL, err)
-			}
-		} else if cluster.Conf.AutorejoinLogicalBackup {
-			err := server.JobReseedLogicalBackup(context.Background(), "default")
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Reseed logical for rejoin on %s failed: %s", server.URL, err)
-			}
-		} else if cluster.Conf.AutorejoinPhysicalBackup {
-			server.JobReseedPhysicalBackup("default")
-		} else {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "No SST reseed method found")
-			return errors.New("No SST reseed method found")
+	case rejoinReseedScript:
+		if err := server.JobReseedBackupScript(); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Reseed backup script for rejoin on %s failed: %s", server.URL, err)
 		}
+	case rejoinReseedLogical:
+		err := server.JobReseedLogicalBackup(context.Background(), "default")
+		if err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "ERROR", "Reseed logical for rejoin on %s failed: %s", server.URL, err)
+		}
+	case rejoinReseedPhysical:
+		server.JobReseedPhysicalBackup("default")
+	default:
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "No SST reseed method found")
+		return errors.New("No SST reseed method found")
 	}
 
 	return nil

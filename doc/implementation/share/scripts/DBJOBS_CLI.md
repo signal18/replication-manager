@@ -200,11 +200,20 @@ bootstrap does:
   - the body must match its `Content-Length`.
   TLS is not verified, as in the bootstrap: without `monitoring-ssl-cert` the certificate is
   self-signed.
+- **Integrity:** the TLS proves nothing about the source, so the download is installed and run
+  only when its SHA-256 (`repman_client_sha256`: sha256sum, else openssl, else shasum) is the one
+  replication-manager wrote in the script when it rendered it (`JOBS_CLI_SHA256`,
+  `SVC_CONF_ENV_JOBS_CLI_SHA256`: `jobsCliServedSHA256`, the hash of the CLI it serves, computed
+  once per file by `localJobsCli`, as for the SSH copy). Whoever could swap the download on the
+  link would have to swap the script too, which already runs in the container. No digest (no CLI
+  on replication-manager's host), no hash tool, or another digest: nothing is installed, the
+  reason is in `jobs-status`. A CLI replaced on replication-manager's host changes the script,
+  which the jobs upgrade then brings, with the new digest.
 - **Where:** beside the script (where the init puts it), else in the jobs directory, as
-  `replication-manager-cli.download`: made executable, run (`version`), checked
-  (`repman_client_usable`), then renamed over `replication-manager-cli`. A run never takes a
-  half-written CLI; a download cut short, one that does not run (a `noexec` mount, another
-  architecture) or one too old is removed.
+  `replication-manager-cli.download`: checked against the digest, made executable, run
+  (`version`), checked (`repman_client_usable`), then renamed over `replication-manager-cli`. A run
+  never takes a half-written CLI; a download cut short, another file, one that does not run (a
+  `noexec` mount, another architecture) or one too old is removed.
 - **Bounds (F3, F2):**
   - only where 1 GiB is free (the CLI is about 150 MB, and the directory is on the database
     volume);
@@ -289,7 +298,8 @@ The bundle (`prov-db-docker-xtrabackup-img`) still copies `socat` for one releas
     in bash against a local server: a usable CLI is taken as it is; a missing or too old one is
     downloaded with curl, wget and socat, over HTTP and TLS, renamed into place, logged; a 404
     keeps a too old CLI and then waits 10 minutes, and stops a run without any; a download cut
-    short, one that does not run, too little space, the setting off and SSH write no CLI. The
+    short, another file than the digest names, no digest, one that does not run, too little
+    space, the setting off and SSH write no CLI. The
     subcommand list is checked against the CLI's and the script's calls. Cases whose tool the
     host lacks are skipped.
   - `server/api_database_needs_upgrade_test.go`: the legacy body of the server's own script is

@@ -20,6 +20,7 @@ import (
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/replication"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/s18log"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -50,10 +51,14 @@ const (
 // captureLostEventsWithProtocol writes to staging the old master's binary log
 // crash.FailoverMasterLogFile from crash.FailoverMasterLogPos to its end, as mariadb-binlog --raw
 // writes it: the binary log header, the format description the server sends first, then the
-// events, up to the rotate that ends the file (included) or the end of what the server has
-// (lostEventsCaptureIdle without an event). Read with the replication protocol under a replica
-// server id leased from the pool, with the monitoring account and TLS of the other binary log
-// readers. The file is written beside staging and renamed into place once whole.
+// events, up to the end of that one file (copyLostEvents) or of what the server has
+// (lostEventsCaptureIdle without an event). The end is checked: the server's binary log position
+// is read before the read (under the rejoin's read lock, the end of what it wrote), and a read
+// that stops on the idle deadline short of it, or in a file the server no longer writes without
+// its closing rotate, is an error, never a capture (lostEventsCaptureComplete). Read with the
+// replication protocol under a replica server id leased from the pool, with the replication
+// account of the client capture and the TLS of the other binary log readers. The file is written
+// beside staging and renamed into place once whole.
 func (server *ServerMonitor) captureLostEventsWithProtocol(crash *Crash, staging string) error {
 	cluster := server.ClusterGroup
 	pos, err := strconv.ParseUint(strings.TrimSpace(crash.FailoverMasterLogPos), 10, 32)
@@ -63,6 +68,14 @@ func (server *ServerMonitor) captureLostEventsWithProtocol(crash *Crash, staging
 	port, err := strconv.Atoi(server.Port)
 	if err != nil {
 		return fmt.Errorf("port %q: %w", server.Port, err)
+	}
+	if server.Conn == nil {
+		return fmt.Errorf("no database connection pool to %s to read the end of its binary log", server.URL)
+	}
+	end, logs, err := dbhelper.GetMasterStatus(server.Conn, server.DBVersion)
+	cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Could not read the binary log position of %s: %s", server.URL, err)
+	if err != nil {
+		return fmt.Errorf("the end of its binary log not read: %w", err)
 	}
 	serverID, release, err := cluster.binlogServerIDPool().Acquire("rejoin-fetch")
 	if err != nil {
@@ -81,8 +94,8 @@ func (server *ServerMonitor) captureLostEventsWithProtocol(crash *Crash, staging
 		Flavor:         flavor,
 		Host:           server.Host,
 		Port:           uint16(port),
-		User:           server.User,
-		Password:       server.Pass,
+		User:           cluster.GetRplUser(), // the account of the client capture, which reads the binary log
+		Password:       cluster.GetRplPass(),
 		RawModeEnabled: true,
 		Logger:         s18log.NewBinlogSyncerLogger(cluster, server.URL, "rejoin-fetch", config.ConstLogModGeneral),
 	}
@@ -101,38 +114,78 @@ func (server *ServerMonitor) captureLostEventsWithProtocol(crash *Crash, staging
 	if err != nil {
 		return err
 	}
-	written := false
-	err = copyLostEvents(f, func() (*replication.BinlogEvent, error) {
+	got, err := copyLostEvents(f, func() (*replication.BinlogEvent, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), lostEventsCaptureIdle)
 		defer cancel()
 		return streamer.GetEvent(ctx)
-	}, &written)
+	})
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil && !written {
+	if err == nil && !got.Written {
 		err = errors.New("the server sent no format description event")
+	}
+	if err == nil {
+		err = lostEventsCaptureComplete(crash.FailoverMasterLogFile, uint32(pos), got, end)
 	}
 	if err != nil {
 		os.Remove(part)
 		return err
 	}
+	how := "the end of the file"
+	if !got.FileEnded {
+		how = fmt.Sprintf("the server's end %s:%d, read before the capture", end.File, end.Position)
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Lost events of %s read with the replication protocol from %s:%d to position %d, %s", server.URL, crash.FailoverMasterLogFile, pos, max(uint32(pos), got.LastPos), how)
 	return os.Rename(part, staging)
 }
 
-// copyLostEvents writes the events next returns into w as a raw binary log file: the header before
-// the first format description event, every event's raw bytes, the fake rotate the server sends
-// at the start of a dump left out. It stops at the rotate event that ends the file (written, as it
-// is the file's last event) or when next reaches its deadline; written tells whether the header
-// and a format description were written.
-func copyLostEvents(w io.Writer, next func() (*replication.BinlogEvent, error), written *bool) error {
+// lostEventsCopy is what copyLostEvents read: whether the header and a format description were
+// written, the end position of the last event of the file read (its LogPos, where the next one
+// starts; 0 when no event carried one), and whether the read reached the end of the file (its
+// closing rotate, or the server moving to the next file after a stop event or a crash), else it
+// ended on the read deadline.
+type lostEventsCopy struct {
+	Written   bool
+	LastPos   uint32
+	FileEnded bool
+}
+
+// lostEventsCaptureComplete tells whether the read of file from start holds all the server had
+// written when the read began (end, its binary log position read before it): a file read to its
+// end is whole; a read that stopped on the deadline must be in the file the server writes and have
+// reached that position. A read short of it (a slow or stalled link) is an error: a truncated
+// capture taken for whole would let a flashback run on part of the lost events.
+func lostEventsCaptureComplete(file string, start uint32, got lostEventsCopy, end dbhelper.MasterStatus) error {
+	if got.FileEnded {
+		return nil
+	}
+	reached := max(start, got.LastPos)
+	if end.File != file {
+		return fmt.Errorf("the read of %s stopped at position %d, %s without an event and before the end of the file, while the server writes %s: the capture is not whole", file, reached, lostEventsCaptureIdle, end.File)
+	}
+	if uint(reached) < end.Position {
+		return fmt.Errorf("the read of %s stopped at position %d, %s without an event, while the server had written it up to %d: the capture is not whole", file, reached, lostEventsCaptureIdle, end.Position)
+	}
+	return nil
+}
+
+// copyLostEvents writes the events next returns into w as a raw binary log file, as mariadb-binlog
+// --raw writes the one file it is asked for: the header before the first format description
+// event, every event's raw bytes, the fake rotate the server sends at the start of a dump left
+// out. It stops at the end of the file: its rotate event (written, as it is the file's last event),
+// or the fake rotate the server sends when it moves to the next file (a file closed by a stop
+// event or cut by a crash has no rotate), not written; or when next reaches its deadline. It
+// returns what it read.
+func copyLostEvents(w io.Writer, next func() (*replication.BinlogEvent, error)) (lostEventsCopy, error) {
+	var got lostEventsCopy
 	for {
 		e, err := next()
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil
+			return got, nil
 		}
 		if err != nil {
-			return err
+			return got, err
 		}
 		if e == nil || e.Header == nil {
 			continue
@@ -140,24 +193,30 @@ func copyLostEvents(w io.Writer, next func() (*replication.BinlogEvent, error), 
 		switch e.Header.EventType {
 		case replication.ROTATE_EVENT:
 			if e.Header.Timestamp == 0 || e.Header.LogPos == 0 {
-				continue // the fake rotate that names the file at the start of the dump
+				if !got.Written {
+					continue // the fake rotate that names the file at the start of the dump
+				}
+				got.FileEnded = true
+				return got, nil // the server moves to the next file: not part of the capture
 			}
 		case replication.FORMAT_DESCRIPTION_EVENT:
-			if !*written {
+			if !got.Written {
 				if _, err := w.Write(replication.BinLogFileHeader); err != nil {
-					return err
+					return got, err
 				}
-				*written = true
+				got.Written = true
 			}
 		}
-		if !*written {
-			return fmt.Errorf("event %s before any format description event", e.Header.EventType)
+		if !got.Written {
+			return got, fmt.Errorf("event %s before any format description event", e.Header.EventType)
 		}
 		if _, err := w.Write(e.RawData); err != nil {
-			return err
+			return got, err
 		}
+		got.LastPos = max(got.LastPos, e.Header.LogPos)
 		if e.Header.EventType == replication.ROTATE_EVENT {
-			return nil // the end of the file: the next one is not part of the capture
+			got.FileEnded = true
+			return got, nil // the end of the file: the next one is not part of the capture
 		}
 	}
 }
@@ -169,7 +228,8 @@ func (server *ServerMonitor) lostEventsNotCaptured(crash *Crash, err error) erro
 	cluster := server.ClusterGroup
 	reason := err.Error()
 	if len(reason) > lostEventsCaptureErrorMax {
-		reason = reason[:lostEventsCaptureErrorMax] + " [cut]"
+		// cut on a byte count: a character it splits (a localized client message) is dropped
+		reason = strings.ToValidUTF8(reason[:lostEventsCaptureErrorMax], "") + " [cut]"
 	}
 	crash.DeltaCaptureError = reason
 	crash.DeltaCaptureTs = time.Now().Unix()
