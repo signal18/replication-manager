@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func peerElectionCluster() (*Cluster, *ServerMonitor, *ServerMonitor) {
 	cl.StateMachine.Init()
 	a.ClusterGroup, b.ClusterGroup = cl, cl
 	cl.Servers = []*ServerMonitor{a, b}
-	cl.peerElection.Store(&peerElection{crash: &Crash{URL: a.URL, ElectedMasterURL: b.URL, UnixTimestamp: time.Now().Unix()}, fetched: time.Now()})
+	cl.peerElection.Store(&peerElection{crash: &Crash{URL: a.URL, ElectedMasterURL: b.URL, UnixTimestamp: time.Now().Unix()}, peerMaster: b.URL, fetched: time.Now()})
 	return cl, a, b
 }
 
@@ -54,6 +55,16 @@ func TestMasterFromPeerElection(t *testing.T) {
 		{"the peer has no election", func(cl *Cluster, a, b *ServerMonitor) {
 			cl.peerElection.Store(&peerElection{crash: &Crash{URL: a.URL}, fetched: time.Now()})
 		}},
+		{"the peer monitors another master now", func(cl *Cluster, a, b *ServerMonitor) {
+			pe := *cl.peerElection.Load()
+			pe.peerMaster = a.URL
+			cl.peerElection.Store(&pe)
+		}},
+		{"the peer monitors no master now", func(cl *Cluster, a, b *ServerMonitor) {
+			pe := *cl.peerElection.Load()
+			pe.peerMaster = ""
+			cl.peerElection.Store(&pe)
+		}},
 		{"an old answer", func(cl *Cluster, a, b *ServerMonitor) {
 			pe := *cl.peerElection.Load()
 			pe.fetched = time.Now().Add(-peerElectionMaxAge - time.Second)
@@ -63,7 +74,7 @@ func TestMasterFromPeerElection(t *testing.T) {
 			cl.FailoverHistory = crashList{{URL: b.URL, ElectedMasterURL: a.URL, UnixTimestamp: cl.peerElection.Load().crash.UnixTimestamp + 60}}
 		}},
 		{"elected not a server of the cluster", func(cl *Cluster, a, b *ServerMonitor) {
-			cl.peerElection.Store(&peerElection{crash: &Crash{URL: a.URL, ElectedMasterURL: "c:3306", UnixTimestamp: time.Now().Unix()}, fetched: time.Now()})
+			cl.peerElection.Store(&peerElection{crash: &Crash{URL: a.URL, ElectedMasterURL: "c:3306", UnixTimestamp: time.Now().Unix()}, peerMaster: "c:3306", fetched: time.Now()})
 		}},
 		{"elected ignored", func(cl *Cluster, a, b *ServerMonitor) { b.Ignored = true }},
 		{"elected never read", func(cl *Cluster, a, b *ServerMonitor) { b.lastCheck.Store(serverCheckNone) }},
@@ -109,53 +120,126 @@ func TestHintPeerElection(t *testing.T) {
 	}
 }
 
-// The ask keeps the peer's answer for the discovery and changes nothing else: its last election when the
-// peer gives one, none when it answers without one, the previous answer when it does not answer at all
-// (#2538). No crash is kept here before the servers agree.
-func TestAskPeerElectionKeepsAnswer(t *testing.T) {
-	history := `{"failoverHistory":[{"URL":"a:3306","ElectedMasterURL":"b:3306","UnixTimestamp":1765600000}]}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// scriptedPeer is an arbitration peer for cluster "c": its sign-in, its failover history and the master it
+// monitors now, both changeable while it runs.
+type scriptedPeer struct {
+	srv     *httptest.Server
+	mu      sync.Mutex
+	history string
+	master  string
+}
+
+func (p *scriptedPeer) set(history, master string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if history != "" {
+		p.history = history
+	}
+	if master != "" {
+		p.master = master
+	}
+}
+
+func newScriptedPeer(t *testing.T) *scriptedPeer {
+	p := &scriptedPeer{
+		history: `{"failoverHistory":[{"URL":"a:3306","ElectedMasterURL":"b:3306","UnixTimestamp":1765600000}]}`,
+		master:  `{"url":"b:3306","state":"Master"}`,
+	}
+	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
 		switch r.URL.Path {
 		case "/api/login":
 			w.Write([]byte(`{"token":"t"}`))
 		case "/api/clusters/c":
-			w.Write([]byte(history))
+			w.Write([]byte(p.history))
+		case "/api/clusters/c/topology/master":
+			w.Write([]byte(p.master))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	defer srv.Close()
+	t.Cleanup(p.srv.Close)
+	return p
+}
+
+// withPeer points cl at the scripted peer, with a cluster-test user and its own working directory.
+func withPeer(t *testing.T, cl *Cluster, p *scriptedPeer) {
+	cl.WorkingDir = t.TempDir()
+	cl.Conf.ArbitrationPeerHosts = p.srv.URL
+	cl.APIUsers = map[string]APIUser{"admin": {User: "admin", Password: "p", Grants: map[string]bool{config.GrantClusterTest: true}}}
+}
+
+// The ask keeps the peer's answer for the discovery and changes nothing else: its last election and the
+// master it monitors now when the peer gives one, none when it answers without one or with a stale one,
+// the previous answer when it does not answer at all (#2538). No crash is kept here before the servers
+// agree.
+func TestReadPeerElection(t *testing.T) {
+	p := newScriptedPeer(t)
 	cl, a, _ := peerElectionCluster()
 	cl.peerElection.Store(nil)
-	cl.WorkingDir = t.TempDir()
-	cl.Conf.ArbitrationPeerHosts = srv.URL
-	cl.APIUsers = map[string]APIUser{"admin": {User: "admin", Password: "p", Grants: map[string]bool{config.GrantClusterTest: true}}}
-	ask := func() {
-		cl.peerElectionAskedAt = time.Time{}
-		cl.askPeerElection()
-	}
+	withPeer(t, cl, p)
 
-	ask()
+	cl.readPeerElection()
 	pe := cl.peerElection.Load()
-	if pe == nil || pe.crash.URL != "a:3306" || pe.crash.ElectedMasterURL != "b:3306" || pe.crash.UnixTimestamp != 1765600000 || time.Since(pe.fetched) > time.Minute {
+	if pe == nil || pe.crash.URL != "a:3306" || pe.crash.ElectedMasterURL != "b:3306" || pe.crash.UnixTimestamp != 1765600000 || pe.peerMaster != "b:3306" || time.Since(pe.fetched) > time.Minute {
 		t.Fatalf("kept %+v", pe)
 	}
 	if len(cl.Crashes) != 0 || a.State == stateFailed {
 		t.Fatalf("the ask must change nothing here: %d crash(es), old master %s", len(cl.Crashes), a.State)
 	}
 
-	history = `{"failoverHistory":[]}`
-	ask()
+	p.set("", `null`)
+	cl.readPeerElection()
+	if pe := cl.peerElection.Load(); pe == nil || pe.peerMaster != "" {
+		t.Fatalf("a peer that knows no master now: kept %+v", pe)
+	}
+
+	// a long-lived instance whose master changed after the peer's election: the election is history
+	cl.MasterChangeTs = 1765600000 + 60
+	cl.readPeerElection()
+	if pe := cl.peerElection.Load(); pe != nil {
+		t.Fatalf("an election older than the last master change here kept %+v", pe)
+	}
+	cl.MasterChangeTs = 0
+
+	p.set(`{"failoverHistory":[]}`, "")
+	cl.readPeerElection()
 	if pe := cl.peerElection.Load(); pe != nil {
 		t.Fatalf("an answer without election kept %+v", pe)
 	}
 
-	kept := &peerElection{crash: &Crash{URL: "a:3306", ElectedMasterURL: "b:3306"}, fetched: time.Now()}
+	kept := &peerElection{crash: &Crash{URL: "a:3306", ElectedMasterURL: "b:3306"}, peerMaster: "b:3306", fetched: time.Now()}
 	cl.peerElection.Store(kept)
-	srv.Close()
-	ask()
+	p.srv.Close()
+	cl.readPeerElection()
 	if cl.peerElection.Load() != kept {
 		t.Fatal("a peer that does not answer must leave the previous answer")
+	}
+}
+
+// fetchMasterFromPeer, split in fetchPeerLastCrash and materializePeerCrash (#2538), does what it did for its
+// callers: the elected master's URL, the peer's crash kept here, its old master pinned Failed.
+func TestFetchMasterFromPeerUnchanged(t *testing.T) {
+	p := newScriptedPeer(t)
+	cl, a, _ := peerElectionCluster()
+	withPeer(t, cl, p)
+	elected, err := cl.fetchMasterFromPeer()
+	if err != nil || elected != "b:3306" {
+		t.Fatalf("elected %q, error %v", elected, err)
+	}
+	if cr := cl.getCrashFromJoiner(a.URL); cr == nil || cr.ElectedMasterURL != "b:3306" || cr.UnixTimestamp != 1765600000 {
+		t.Fatalf("the peer's crash is not kept: %+v", cr)
+	}
+	if a.State != stateFailed {
+		t.Fatalf("the old master is %s, want pinned Failed", a.State)
+	}
+	if elected, err := cl.fetchMasterFromPeer(); err != nil || elected != "b:3306" || len(cl.Crashes) != 1 {
+		t.Fatalf("a second fetch: elected %q, error %v, %d crash(es) (one is kept)", elected, err, len(cl.Crashes))
+	}
+	cl.Conf.ArbitrationPeerHosts = ""
+	if elected, err := cl.fetchMasterFromPeer(); err != nil || elected != "" {
+		t.Fatalf("no peer: elected %q, error %v", elected, err)
 	}
 }
 
@@ -180,36 +264,54 @@ func TestSetMasterFromPeerElection(t *testing.T) {
 	}
 }
 
-// The peer is asked only by the active, while no master is known, in calm, out of the minority, and at
-// most every peerElectionAskInterval.
+// The peer is asked only by the active, with arbitration on, while no master is known, in calm, out of the
+// minority, one ask at a time and at most every peerElectionAskInterval, in the background.
 func TestAskPeerElectionGates(t *testing.T) {
 	cl, a, _ := peerElectionCluster()
 	cl.Conf.ArbitrationPeerHosts = "127.0.0.1:1"
+	asked := func() bool { return !cl.peerElectionAskedAt.IsZero() }
 	cl.master = a
 	cl.askPeerElection()
-	if !cl.peerElectionAskedAt.IsZero() {
+	if asked() {
 		t.Fatal("asked with a master known")
 	}
 	cl.master = nil
-	cl.IsSplitBrain = true
-	cl.askPeerElection()
-	if !cl.peerElectionAskedAt.IsZero() {
-		t.Fatal("asked in a split brain")
+	for _, c := range []struct {
+		name string
+		set  func(on bool)
+	}{
+		{"in a split brain", func(on bool) { cl.IsSplitBrain = on }},
+		{"as a standby", func(on bool) {
+			cl.Status = ConstMonitorActif
+			if on {
+				cl.Status = ConstMonitorStandby
+			}
+		}},
+		{"as the minority", func(on bool) { cl.IsFailedArbitrator = on }},
+		{"with arbitration off", func(on bool) { cl.Conf.Arbitration = !on }},
+	} {
+		c.set(true)
+		cl.askPeerElection()
+		c.set(false)
+		if asked() {
+			t.Fatalf("asked %s", c.name)
+		}
 	}
-	cl.IsSplitBrain = false
-	cl.Status = ConstMonitorStandby
+	cl.peerElectionAsking.Store(true)
 	cl.askPeerElection()
-	if !cl.peerElectionAskedAt.IsZero() {
-		t.Fatal("asked as a standby")
+	if asked() {
+		t.Fatal("asked while an ask is running")
 	}
-	cl.Status = ConstMonitorActif
-	cl.askPeerElection() // no cluster-test user here: the fetch fails before any call, the ask is counted
-	asked := cl.peerElectionAskedAt
-	if asked.IsZero() {
-		t.Fatal("not asked in calm without a master")
+	cl.peerElectionAsking.Store(false)
+	cl.askPeerElection() // no cluster-test user here: the ask fails before any call, it is counted
+	cl.tickWG.Wait()
+	first := cl.peerElectionAskedAt
+	if first.IsZero() || cl.peerElectionAsking.Load() {
+		t.Fatalf("not asked in calm without a master (asked at %v, running %t)", first, cl.peerElectionAsking.Load())
 	}
 	cl.askPeerElection()
-	if cl.peerElectionAskedAt != asked {
+	cl.tickWG.Wait()
+	if cl.peerElectionAskedAt != first {
 		t.Fatal("asked again within the interval")
 	}
 }

@@ -38,6 +38,12 @@ import (
 //  5. The old master starts again and must rejoin as a replica of the elected master.
 //
 // The cluster ends with the replica as master and the old master as its replica.
+//
+// The restart is simulated in the process, as the forget-topology tests do: the monitoring paused all along
+// never ran the split's arbitration, as a stopped process does not, and ReloadConfig builds new server
+// monitors and forgets the master. A real restart also resets what ReloadConfig keeps (SplitBrainStartTs,
+// sticky from an earlier split of the process, which the peer's election, newer, passes): the lab run of the
+// same sequence with the process killed and started again covers the real restart.
 func (regtest *RegTest) TestActiveRestartAfterPeerFailover(cl *cluster.Cluster, conf string, test *cluster.Test) bool {
 	const label = "testActiveRestartAfterPeerFailover"
 	const (
@@ -171,6 +177,7 @@ func (regtest *RegTest) TestActiveRestartAfterPeerFailover(cl *cluster.Cluster, 
 	}
 	logf("this replication-manager starts again (fresh start of the cluster: new monitors, the master forgotten), %s still down", masterURL)
 	cl.ReloadConfig(*cl.Conf)
+	failovers := cl.FailoverCtr // the restart's baseline: any failover of this replication-manager from now on is a fault
 	cl.Conf.MonitorPause = paused
 
 	// 4. Active again, the peer standby, the master the one the peer elected.
@@ -201,8 +208,18 @@ func (regtest *RegTest) TestActiveRestartAfterPeerFailover(cl *cluster.Cluster, 
 	}) {
 		return fail("the peer is not standby %s after this replication-manager is active again", restartTakesUp)
 	}
-	if cl.FailoverCtr != 0 {
-		return fail("this replication-manager failed over after its restart (%d failovers)", cl.FailoverCtr)
+	if cl.FailoverCtr != failovers {
+		return fail("this replication-manager failed over after its restart (%d failovers, %d at the restart)", cl.FailoverCtr, failovers)
+	}
+	// the peer's crash is kept here once the master is set: the old master's rejoin takes it
+	kept := false
+	for _, cr := range cl.GetCrashes() {
+		if cr != nil && cr.URL == masterURL && cr.ElectedMasterURL == elected {
+			kept = true
+		}
+	}
+	if !kept {
+		return fail("the peer's crash (%s replaced by %s) is not kept here for the old master's rejoin", masterURL, elected)
 	}
 	if s := cl.GetServerFromURL(masterURL); s == nil || !s.IsFailed() {
 		state := "unknown"

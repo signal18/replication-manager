@@ -717,7 +717,8 @@ const (
 	// its connection pool and reads nothing (Ping): a start or a reload reads the servers at its
 	// second pass.
 	serverCheckNone int32 = iota
-	// serverCheckRead: the last check connected to the server and read it (Refresh)
+	// serverCheckRead: the last check connected to the server and read it (Refresh succeeded), nothing
+	// more: not a statement on the server's role or state
 	serverCheckRead
 	// serverCheckFailed: the last check could not connect to the server, or not read it
 	serverCheckFailed
