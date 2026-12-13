@@ -391,6 +391,9 @@ func sendReset(t *testing.T, port string, payload []byte) {
 		t.Fatalf("dial: %v", err)
 	}
 	c.Write(payload)
+	// the reset must come after the receiver read the stream's header: a reset that reaches it
+	// first makes the header check refuse the connection, and the receiver waits for another
+	time.Sleep(200 * time.Millisecond)
 	c.(*net.TCPConn).SetLinger(0)
 	c.Close()
 }
