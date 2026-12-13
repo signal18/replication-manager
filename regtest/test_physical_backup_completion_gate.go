@@ -111,8 +111,9 @@ func (regtest *RegTest) TestPhysicalBackupCompletionGate(cl *clusterpkg.Cluster,
 			step("cleanup failed: %s", err)
 		}
 	}()
-	for i := 0; i < 19; i++ {
-		if err := dbhelper.ExecStatements(mdb, "INSERT INTO "+completionGateSchema+".t (p) SELECT p FROM "+completionGateSchema+".t"); err != nil {
+	// doubled up to 2^19 rows, at most 65536 rows a statement (a session's memory may be capped)
+	for i := 0; i < 23; i++ {
+		if err := dbhelper.ExecStatements(mdb, "INSERT INTO "+completionGateSchema+".t (p) SELECT p FROM "+completionGateSchema+".t LIMIT 65536"); err != nil {
 			return fail("fixture rows: %s", err)
 		}
 	}
