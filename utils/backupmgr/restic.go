@@ -2905,15 +2905,13 @@ func (repo *ResticManager) GetMountUsers() []string {
 }
 
 func (repo *ResticManager) streamMountOutput(pipe io.ReadCloser, prefix string, buffer *bytes.Buffer) {
-	scanner := bufio.NewScanner(pipe)
-	for scanner.Scan() {
-		line := scanner.Text()
+	// ReadLines reads the mount's output to its end, lines of any length (#2537).
+	if err := misc.ReadLines(pipe, resticMaxLoggedLine, func(line string, _ bool) {
 		if buffer != nil {
 			buffer.WriteString(line + "\n")
 		}
 		repo.Printf(logrus.DebugLevel, "%s%s", prefix, line)
-	}
-	if err := scanner.Err(); err != nil {
+	}); err != nil {
 		// Check if unmount was requested
 		repo.mountRefMutex.Lock()
 		wasIntentional := repo.unmountRequested
@@ -3869,147 +3867,88 @@ func (repo *ResticManager) classifyRepoManual() ManualCheckResult {
 	return result
 }
 
+// resticWaitDelay is how long a restic child has, once its deadline has passed and it got
+// SIGINT (it removes its repository lock on SIGINT), before it is killed and its output pipes
+// are closed, even if a grandchild (the ssh of an sftp repository) still holds them (#2537).
+var resticWaitDelay = 30 * time.Second
+
+// resticMaxLoggedLine is the longest output line written to the log; a longer line (the one
+// JSON line of "snapshots --json") is logged cut, and captured whole when the output is captured.
+const resticMaxLoggedLine = misc.DefaultMaxLineLength
+
 // RunCommand executes a command within the context of a Restic repository, capturing stdout and stderr.
 // It uses the ResticRepo's BinaryPath as the first parameter, along with any additional args.
 // Optionally, you can skip capturing stdout to save memory (stderr is always captured for error reporting).
+// The command runs under the operation timeout (backup-restic-timeout): a restic that never
+// ends is stopped at the deadline and the task fails, instead of holding the task queue (#2537).
 func (repo *ResticManager) RunCommand(args []string, loglevel logrus.Level, captureOutput bool) ([]byte, []byte, error) {
-	// Set up the command
-	cmd := exec.Command(repo.BinaryPath, args...)
-	cmd.Env = repo.getEnvCopy()
-
-	// Buffers for stdout and stderr
-	var stdoutBuf, stderrBuf bytes.Buffer
-
-	// Create pipes for command output
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get stdout pipe: %w", err)
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get stderr pipe: %w", err)
-	}
-
-	repo.Printf(loglevel, "Starting command: %s %v", repo.BinaryPath, args)
-
-	// Start the command execution
-	if err := cmd.Start(); err != nil {
-		return nil, nil, fmt.Errorf("error starting command: %w", err)
-	}
-
-	// Use WaitGroup to ensure we read both stdout and stderr before cmd.Wait()
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	// Function to read output
-	streamOutput := func(pipe io.ReadCloser, prefix string, buffer *bytes.Buffer, capture bool) {
-		defer wg.Done() // Mark goroutine as done
-
-		scanner := bufio.NewScanner(pipe)
-		for scanner.Scan() {
-			line := scanner.Text()
-			repo.Print(logrus.DebugLevel, prefix+line)
-			if capture {
-				buffer.WriteString(line + "\n")
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			repo.Printf(logrus.ErrorLevel, prefix+"Error reading output:", err)
-		}
-	}
-
-	// Start streaming stdout and stderr in separate goroutines
-	go streamOutput(stdoutPipe, "[OUT] ", &stdoutBuf, captureOutput)
-	go streamOutput(stderrPipe, "[ERR] ", &stderrBuf, true)
-
-	// Wait for both output goroutines to finish reading
-	wg.Wait()
-
-	// Now that all output is read, we can wait for the process to finish
-	if err := cmd.Wait(); err != nil {
-		return stdoutBuf.Bytes(), stderrBuf.Bytes(), fmt.Errorf("command execution failed: %w", err)
-	}
-
-	repo.Printf(loglevel, "Command completed successfully: %s %v", repo.BinaryPath, args)
-
-	// Return captured stdout and stderr if needed
-	if captureOutput {
-		return stdoutBuf.Bytes(), stderrBuf.Bytes(), nil
-	}
-
-	return nil, stderrBuf.Bytes(), nil
+	ctx, cancel := context.WithTimeout(context.Background(), repo.GetOperationTimeout())
+	defer cancel()
+	return repo.RunCommandWithContext(ctx, args, loglevel, captureOutput)
 }
 
-// RunCommandWithContext executes a restic command with timeout context
+// RunCommandWithContext executes a restic command under ctx (its deadline is the command's
+// timeout). stdout and stderr are read to EOF line by line, lines of any length (#2537: a
+// bufio.Scanner stopped at 64 KB and left restic blocked on a full pipe forever). At the
+// deadline restic gets SIGINT, then is killed after resticWaitDelay, and the call returns.
 func (repo *ResticManager) RunCommandWithContext(ctx context.Context, args []string, loglevel logrus.Level, captureOutput bool) ([]byte, []byte, error) {
-	// Set up the command with context
+	return repo.runRestic(ctx, args, loglevel, captureOutput, nil)
+}
+
+// runRestic is the one way restic is run (RunCommand, RunCommandWithContext, runBackupCommand):
+// under ctx, both pipes read to EOF, each stdout line logged at debug and handed to onStdoutLine
+// when set (cut at resticMaxLoggedLine), stdout captured whole when captureOutput.
+func (repo *ResticManager) runRestic(ctx context.Context, args []string, loglevel logrus.Level, captureOutput bool, onStdoutLine func(line string)) ([]byte, []byte, error) {
 	cmd := exec.CommandContext(ctx, repo.BinaryPath, args...)
 	cmd.Env = repo.getEnvCopy()
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = resticWaitDelay
 
-	// Buffers for stdout and stderr
 	var stdoutBuf, stderrBuf bytes.Buffer
-
-	// Create pipes for command output
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get stdout pipe: %w", err)
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get stderr pipe: %w", err)
-	}
-
-	repo.Printf(loglevel, "Starting command with timeout: %s %v", repo.BinaryPath, args)
-
-	// Start the command execution
-	if err := cmd.Start(); err != nil {
-		return nil, nil, fmt.Errorf("error starting command: %w", err)
-	}
-
-	// Use WaitGroup to ensure we read both stdout and stderr before cmd.Wait()
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	// Function to read output
-	streamOutput := func(pipe io.ReadCloser, prefix string, buffer *bytes.Buffer, capture bool) {
-		defer wg.Done() // Mark goroutine as done
-
-		scanner := bufio.NewScanner(pipe)
-		for scanner.Scan() {
-			line := scanner.Text()
-			repo.Print(logrus.DebugLevel, prefix+line)
-			if capture {
-				buffer.WriteString(line + "\n")
+	logLines := func(prefix string, onLine func(string)) *misc.LineWriter {
+		return &misc.LineWriter{Max: resticMaxLoggedLine, Fn: func(line string, truncated bool) {
+			if onLine != nil {
+				onLine(line)
 			}
-		}
-		if err := scanner.Err(); err != nil {
-			repo.Printf(logrus.ErrorLevel, prefix+"Error reading output:", err)
-		}
+			if truncated {
+				line += " [line cut for the log]"
+			}
+			repo.Print(logrus.DebugLevel, prefix+line)
+		}}
 	}
+	outLog, errLog := logLines("[OUT] ", onStdoutLine), logLines("[ERR] ", nil)
+	if captureOutput {
+		cmd.Stdout = io.MultiWriter(&stdoutBuf, outLog)
+	} else {
+		cmd.Stdout = outLog
+	}
+	cmd.Stderr = io.MultiWriter(&stderrBuf, errLog)
 
-	// Start streaming stdout and stderr in separate goroutines
-	go streamOutput(stdoutPipe, "[OUT] ", &stdoutBuf, captureOutput)
-	go streamOutput(stderrPipe, "[ERR] ", &stderrBuf, true)
+	repo.Printf(loglevel, "Starting command: %s %v", repo.BinaryPath, args)
+	start := time.Now()
 
-	// Wait for both output goroutines to finish reading
-	wg.Wait()
-
-	// Now that all output is read, we can wait for the process to finish
-	if err := cmd.Wait(); err != nil {
-		// Check if timeout occurred
-		if ctx.Err() == context.DeadlineExceeded {
-			return stdoutBuf.Bytes(), stderrBuf.Bytes(), fmt.Errorf("command timeout after %v: %w", repo.GetOperationTimeout(), ctx.Err())
+	// Run copies both pipes to EOF before it returns (WaitDelay bounds that once ctx is done).
+	err := cmd.Run()
+	outLog.Flush()
+	errLog.Flush()
+	if err != nil {
+		if cmd.Process == nil { // never started
+			return nil, nil, fmt.Errorf("error starting command: %w", err)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if errors.Is(ctxErr, context.DeadlineExceeded) {
+				return stdoutBuf.Bytes(), stderrBuf.Bytes(), fmt.Errorf("command timeout after %v (restic stopped): %w", time.Since(start).Round(time.Second), ctxErr)
+			}
+			return stdoutBuf.Bytes(), stderrBuf.Bytes(), fmt.Errorf("command canceled after %v (restic stopped): %w", time.Since(start).Round(time.Second), ctxErr)
 		}
 		return stdoutBuf.Bytes(), stderrBuf.Bytes(), fmt.Errorf("command execution failed: %w", err)
 	}
 
 	repo.Printf(loglevel, "Command completed successfully: %s %v", repo.BinaryPath, args)
 
-	// Return captured stdout and stderr if needed
 	if captureOutput {
 		return stdoutBuf.Bytes(), stderrBuf.Bytes(), nil
 	}
-
 	return nil, stderrBuf.Bytes(), nil
 }
 
@@ -5307,75 +5246,21 @@ func (repo *ResticManager) BackupWithOptions(opt ResticBackupOption) (string, er
 }
 
 // runBackupCommand executes restic backup and streams output, only keeping the last line
-// This minimizes memory usage for large backups that produce many JSON status lines
+// This minimizes memory usage for large backups that produce many JSON status lines.
+// It runs under the operation timeout (backup-restic-timeout), like every restic command (#2537).
 func (repo *ResticManager) runBackupCommand(args []string) ([]byte, []byte, error) {
-	cmd := exec.Command(repo.BinaryPath, args...)
-	cmd.Env = repo.getEnvCopy()
-
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get stdout pipe: %w", err)
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to get stderr pipe: %w", err)
-	}
-
-	repo.Printf(logrus.InfoLevel, "Starting command: %s %v", repo.BinaryPath, args)
-
-	if err := cmd.Start(); err != nil {
-		return nil, nil, fmt.Errorf("error starting command: %w", err)
-	}
-
-	// Stream stdout line-by-line, keeping only the last non-empty line (the summary)
+	ctx, cancel := context.WithTimeout(context.Background(), repo.GetOperationTimeout())
+	defer cancel()
 	var lastLine []byte
-	var stderrBuf bytes.Buffer
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	// Stream stdout and keep only the last line
-	go func() {
-		defer wg.Done()
-		scanner := bufio.NewScanner(stdoutPipe)
-		for scanner.Scan() {
-			line := scanner.Bytes()
-			// Log for debugging, but don't accumulate in memory
-			repo.Print(logrus.DebugLevel, "[OUT] "+string(line))
-			// Restic JSON progress output is emitted on stdout.
-			repo.UpdateCurrentTaskFromJSON(line)
-			// Only keep the last non-empty line
-			if len(bytes.TrimSpace(line)) > 0 {
-				lastLine = append([]byte(nil), line...) // Copy the line
-			}
+	_, stderr, err := repo.runRestic(ctx, args, logrus.InfoLevel, false, func(line string) {
+		// Restic JSON progress output is emitted on stdout.
+		repo.UpdateCurrentTaskFromJSON([]byte(line))
+		// Only keep the last non-empty line (the summary)
+		if strings.TrimSpace(line) != "" {
+			lastLine = []byte(line)
 		}
-		if err := scanner.Err(); err != nil {
-			repo.Printf(logrus.ErrorLevel, "[OUT] Error reading output: %v", err)
-		}
-	}()
-
-	// Capture stderr for error reporting
-	go func() {
-		defer wg.Done()
-		scanner := bufio.NewScanner(stderrPipe)
-		for scanner.Scan() {
-			line := scanner.Text()
-			repo.Print(logrus.DebugLevel, "[ERR] "+line)
-			stderrBuf.WriteString(line + "\n")
-		}
-		if err := scanner.Err(); err != nil {
-			repo.Printf(logrus.ErrorLevel, "[ERR] Error reading output: %v", err)
-		}
-	}()
-
-	wg.Wait()
-
-	if err := cmd.Wait(); err != nil {
-		return lastLine, stderrBuf.Bytes(), fmt.Errorf("command execution failed: %w", err)
-	}
-
-	repo.Printf(logrus.InfoLevel, "Command completed successfully: %s %v", repo.BinaryPath, args)
-
-	return lastLine, stderrBuf.Bytes(), nil
+	})
+	return lastLine, stderr, err
 }
 
 type resticMessageEnvelope struct {

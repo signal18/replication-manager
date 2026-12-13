@@ -11,6 +11,14 @@ A plugin delivery and Cloud18 registration release of the 4.0 line. Topology, mo
 unchanged, except that the end of a licence no longer turns arbitration off (below).
 
 ### Fixed
+- The archive (restic) task queue of a cluster no longer freezes for good once its snapshot list exceeds 64 KB
+  (#2537). `restic snapshots --json` prints the list as one line; the reader stopped at 64 KB, restic blocked on
+  its full output pipe and every later archive task (fetch, purge, archive push, check) and the backups waiting
+  on them stayed stuck. restic's output is now read to its end whatever the line length, and every restic
+  command, the archive push included, runs under `backup-restic-timeout` (default 2 h): at the deadline restic
+  gets SIGINT (it removes its lock), is killed 30 s later if still running, and the task fails with its archive
+  state (WARN0093 for a fetch) instead of hanging. The same unbounded-line reader now copies the output of the
+  backup and reseed tools to the log: a line over 64 KB no longer blocks the tool.
 - Arbitration once unlocked on an instance stays unlocked on its release line (#2529). An instance that switched
   arbitration on with a support or partner plan keeps it whatever happens next on the 4.0 line: the end of the
   licence, the plan answered by the back office, a re-registration or an unregistration, a restart, an upgrade
