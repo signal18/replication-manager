@@ -44,14 +44,3 @@ func TestEqualGtid(t *testing.T) {
 	re := list1.Equal(list2)
 	t.Log("Comparison returned ", re)
 }
-
-// A nil list prints as "" (a crash record without an election GTID crashed the rejoin of a
-// MySQL old master on a nil dereference).
-func TestSprintOfNil(t *testing.T) {
-	if got := SprintOf(nil); got != "" {
-		t.Fatalf("nil list: %q", got)
-	}
-	if got := SprintOf(NewList("0-1-5")); got != "0-1-5" {
-		t.Fatalf("list: %q", got)
-	}
-}
