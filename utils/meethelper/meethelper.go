@@ -400,6 +400,10 @@ const meetLoginMaxHops = 3
 var meetRedirectLink = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["'][^"']*url=([^"'>]+)`),
 	regexp.MustCompile(`(?i)<a\s+href="([^"]+)"[^>]*>\s*(?:redirected|found|see other|moved permanently|temporary redirect)\s*</a>`),
+	// GitLab 18's "Redirecting" page of a trusted application (the authorization granted, the code
+	// in the link, followed by a script in a browser): "<a href=...>Click here to redirect to ...</a>".
+	// Unmatched, it was taken for the consent page (fresh-install test 2026-12-13).
+	regexp.MustCompile(`(?i)<a\s+href="([^"]+)"[^>]*>\s*Click here to redirect to\b`),
 }
 
 // meetTokenAt walks meet's GitLab login from meetBase: the HTTP client follows the redirects
