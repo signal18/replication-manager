@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`database is closed`, `SQLITE_BUSY`) for about 30 s while the standby needed it to fail over. A busy SQLite
   store is kept as it is, and it is opened in WAL mode with a busy timeout: `arbitrator.db-wal` and
   `arbitrator.db-shm` now sit next to `arbitrator.db` in the arbitrator's working directory.
+- Rejoin: a crash record without an election GTID no longer stops replication-manager (backport from 4.0.x). An
+  active started again after its peer failed over alone keeps the peer's crash record (#2538); when the old master
+  came back, the log line of its synchronous rejoin read the missing GTID and the process stopped. The line reads
+  it safely, and a panic in a rejoin is now that rejoin's failure, logged with its stack.
 - Arbitrator request logging: one line with the request's fields. The arbitrator's log level is no longer raised
   to debug by its first election.
 - Peer heartbeat: one answer for `/api/heartbeat` and the http port's `/heartbeat`. The arbitration unlock passes
