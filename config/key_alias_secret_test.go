@@ -26,7 +26,7 @@ func legacySecretAliases() map[string]string {
 
 // The legacy names of the secrets, audited: each maps to its secret in one step. A new legacy
 // name of a secret is covered by the same code (CanonicalKey), this list says which exist.
-func TestlegacySecretAliasesAudited(t *testing.T) {
+func TestLegacySecretAliasesAudited(t *testing.T) {
 	want := map[string]string{
 		"rpluser":        "replication-credential",
 		"api-user":       "api-credentials",
