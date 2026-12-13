@@ -59,7 +59,14 @@ func (regtest *RegTest) TestDivergedReplicaReseed(cl *cluster.Cluster, conf stri
 			return fail("%s on %s: %s", q, master.URL, err)
 		}
 	}
-	time.Sleep(5 * time.Second)
+	// the table reaches the replica (a replica just reseeded by a previous test can still be loading)
+	deadline := time.Now().Add(3 * time.Minute)
+	for count(replica) < 0 {
+		if time.Now().After(deadline) {
+			return fail("%s.t did not reach %s in 3 minutes", divergedSchema, replica.URL)
+		}
+		time.Sleep(2 * time.Second)
+	}
 
 	// the divergence: a row on the replica alone, then the same key on the master
 	session, err := replica.Conn.Connx(context.Background())
@@ -78,7 +85,7 @@ func (regtest *RegTest) TestDivergedReplicaReseed(cl *cluster.Cluster, conf stri
 			return fail("insert on %s: %s", master.URL, err)
 		}
 	}
-	deadline := time.Now().Add(time.Minute)
+	deadline = time.Now().Add(time.Minute)
 	for {
 		if running, errno := sqlState(); running == "No" && errno == "1062" {
 			logf("%s stopped on error 1062 (duplicate key 7)", replica.URL)
