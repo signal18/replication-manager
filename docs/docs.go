@@ -40061,6 +40061,14 @@ const docTemplate = `{
                     "description": "APIURL is the answering instance's API URL, the one it writes as\nREPLICATION_MANAGER_URL: its peer offers it to init containers as the DR\nfallback (REPLICATION_MANAGER_URL_DR).",
                     "type": "string"
                 },
+                "arbitrationProof": {
+                    "description": "ArbitrationProof comes with ArbitrationUnlocked when the requester sent a challenge: the answering\ninstance's proof that it belongs to the pair (arbitrationUnlockProof).",
+                    "type": "string"
+                },
+                "arbitrationUnlocked": {
+                    "description": "ArbitrationUnlocked is the release line on which arbitration is unlocked on the answering\ninstance (T34): a peer of the same pair on that line records the unlock too, with\nArbitrationProof, so a standby that lost its registration before it could record one (#2528)\nis never locked out of the pair's arbitration.",
+                    "type": "string"
+                },
                 "cluster": {
                     "type": "string"
                 },
