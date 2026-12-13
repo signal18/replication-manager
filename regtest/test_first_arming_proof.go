@@ -5,6 +5,7 @@
 package regtest
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -85,7 +86,7 @@ func (regtest *RegTest) TestFirstArmingDumpCountAlone(cl *cluster.Cluster, conf 
 	for round := 1; round <= 3 && counted == 0; round++ {
 		s = fa.server(url)
 		for i := 0; i < firstArmingRotations; i++ {
-			if _, err := dbhelper.FlushBinaryLogs(s.Conn); err != nil {
+			if _, err := dbhelper.FlushBinaryLogs(context.Background(), s.Conn, s.DBVersion); err != nil {
 				return fa.fail("FLUSH BINARY LOGS on %s: %s", url, err)
 			}
 		}

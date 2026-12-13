@@ -32,16 +32,17 @@ func StartConsistentSnapshot(ctx context.Context, conn *sqlx.Conn) ([]string, er
 	return stmts, nil
 }
 
-// BackupStage runs BACKUP STAGE stage (START, BLOCK_COMMIT, END) on conn: the lock step that
-// opens several consistent snapshots at one point of the binary log (an init read by several
-// sessions). MariaDB only (10.4.1 and later), its BACKUP privilege (RELOAD before 10.5): MySQL has
-// no commit block of its kind, PostgreSQL shares one exported snapshot instead (ExportSnapshot):
-// both an error.
+// BackupStage runs BACKUP STAGE stage (START, BLOCK_DDL, BLOCK_COMMIT, END) on conn: the lock step
+// that opens several consistent snapshots at one point of the binary log (an init read by several
+// sessions), or the DDL block of a logical backup. The stages are the session's: every one on the
+// same pinned session, ended by END or by the end of the session (#2553). MariaDB only (10.4.1 and
+// later), its BACKUP privilege (RELOAD before 10.5): MySQL has no commit block of its kind,
+// PostgreSQL shares one exported snapshot instead (ExportSnapshot): both an error.
 func BackupStage(ctx context.Context, conn *sqlx.Conn, stage string) (string, error) {
 	switch stage {
-	case "START", "BLOCK_COMMIT", "END":
+	case "START", "BLOCK_DDL", "BLOCK_COMMIT", "END":
 	default:
-		return "", fmt.Errorf("BACKUP STAGE %q: START, BLOCK_COMMIT or END", stage)
+		return "", fmt.Errorf("BACKUP STAGE %q: START, BLOCK_DDL, BLOCK_COMMIT or END", stage)
 	}
 	if IsPostgresConn(conn) {
 		return "", fmt.Errorf("BACKUP STAGE: MariaDB's, a PostgreSQL source shares an exported snapshot")
