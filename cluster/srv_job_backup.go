@@ -5823,21 +5823,20 @@ func (server *ServerMonitor) copyLogs(r io.Reader, module int, level string) {
 
 func (server *ServerMonitor) copyLogsHook(r io.Reader, module int, level string, observe func(string)) {
 	cluster := server.ClusterGroup
-	//	buf := make([]byte, 1024)
-	s := bufio.NewScanner(r)
-	for {
-		if !s.Scan() {
-			break
-		} else {
-			//Remove empty lines
-			if strings.TrimSpace(s.Text()) != "" {
-				if observe != nil {
-					observe(s.Text())
-				}
-				cluster.LogModulePrintf(cluster.Conf.Verbose, module, level, "[%s] %s", server.Name, s.Text())
+	// ReadLines reads r to its end, lines of any length: a bufio.Scanner stopped at a line over
+	// 64 KB and left the child blocked on a pipe nobody read (#2537).
+	misc.ReadLines(r, 0, func(line string, truncated bool) {
+		//Remove empty lines
+		if strings.TrimSpace(line) != "" {
+			if truncated {
+				line += " [line cut]"
 			}
+			if observe != nil {
+				observe(line)
+			}
+			cluster.LogModulePrintf(cluster.Conf.Verbose, module, level, "[%s] %s", server.Name, line)
 		}
-	}
+	})
 }
 
 // fixedLogLevel logs every line of an output at one level (copyLogsTail).
@@ -5893,100 +5892,84 @@ func (server *ServerMonitor) copyLogsTail(r io.Reader, module int, levelOf func(
 		}
 		tail = append(tail, line)
 	}
-	s := bufio.NewScanner(r)
-	// Bound the per-line buffer at 4MiB -- well above the default 64KiB
-	// (T18: bounded, not unbounded, but large enough that a long real stderr
-	// line, e.g. one echoing back a big INSERT, doesn't trip ErrTooLong).
+	// Lines are cut at 4MiB (T18: bounded, but large enough that a long real
+	// stderr line, e.g. one echoing back a big INSERT, is kept), and ReadLines
+	// reads r to its end whatever the line lengths, so the child never blocks
+	// on its next stderr write (#2537).
 	const maxLineSize = 4 << 20
-	s.Buffer(make([]byte, 0, 64*1024), maxLineSize)
-	for s.Scan() {
-		line := s.Text()
+	err := misc.ReadLines(r, maxLineSize, func(line string, truncated bool) {
 		if strings.TrimSpace(line) == "" {
-			continue
+			return
+		}
+		if truncated {
+			line += " [line cut]"
 		}
 		cluster.LogModulePrintf(cluster.Conf.Verbose, module, levelOf(line), "[%s] %s", server.Name, line)
 		appendTail(line)
-	}
-	// Scanner.Err() is nil on a clean EOF (the normal case: the pipe closes
-	// when the process exits) and non-nil on a real read failure (e.g. a
-	// line past maxLineSize). Since this tail feeds directly into the error
-	// JobRejoinMysqldumpFromSource returns, a silently truncated read would
-	// hide the very diagnostic this helper exists to capture.
-	if err := s.Err(); err != nil {
+	})
+	// A read failure (not EOF) feeds the tail: it goes into the error
+	// JobRejoinMysqldumpFromSource returns, and a silently truncated read
+	// would hide the very diagnostic this helper exists to capture.
+	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, module, config.LvlWarn, "[%s] stderr read stopped early: %s", server.Name, err)
 		appendTail(fmt.Sprintf("[stderr read stopped early: %s]", err))
-		// bufio.Scanner abandons the underlying reader on error -- it does NOT
-		// drain what's left. If we stopped reading here too, nobody would
-		// read the rest of this pipe, and the child could block on its next
-		// stderr write, reintroducing the exact hang this function exists to
-		// prevent. Keep discarding bytes until the pipe actually closes (the
-		// child exits) so Wait() can always return.
-		io.Copy(io.Discard, r)
 	}
 	return tail
 }
 
 func (server *ServerMonitor) copyLogsPrefix(r io.Reader, module int, level string, prefix ...string) {
 	cluster := server.ClusterGroup
-	//	buf := make([]byte, 1024)
-	s := bufio.NewScanner(r)
-	for {
-		if !s.Scan() {
-			break
-		} else {
-			//Remove empty lines
-			found := false
-			for _, p := range prefix {
-				if strings.HasPrefix(s.Text(), p) {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, module, level, "[%s] %s", server.Name, strings.TrimPrefix(s.Text(), p))
-					found = true
-					break
-				}
-			}
-
-			if !found && strings.Contains(s.Text(), "bash:") {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, module, config.LvlWarn, "[%s] %s", server.Name, s.Text()) // Warning for bash error
+	// ReadLines reads r to its end, lines of any length (#2537).
+	misc.ReadLines(r, 0, func(line string, truncated bool) {
+		if truncated {
+			line += " [line cut]"
+		}
+		found := false
+		for _, p := range prefix {
+			if strings.HasPrefix(line, p) {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, module, level, "[%s] %s", server.Name, strings.TrimPrefix(line, p))
+				found = true
+				break
 			}
 		}
-	}
+
+		if !found && strings.Contains(line, "bash:") {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, module, config.LvlWarn, "[%s] %s", server.Name, line) // Warning for bash error
+		}
+	})
 }
 
 func (server *ServerMonitor) copyTaskDebugLogs(r io.Reader, module int, task string) {
 	cluster := server.ClusterGroup
-	//	buf := make([]byte, 1024)
-	s := bufio.NewScanner(r)
-	for {
-		if !s.Scan() {
-			break
-		} else {
-			//Remove empty lines
-			if strings.TrimSpace(s.Text()) != "" {
-				cluster.LogTaskPrintDebug(cluster.Conf.Verbose, module, server.Name+task, "[%s] %s", server.Name, s.Text())
+	// ReadLines reads r to its end, lines of any length (#2537).
+	misc.ReadLines(r, 0, func(line string, truncated bool) {
+		//Remove empty lines
+		if strings.TrimSpace(line) != "" {
+			if truncated {
+				line += " [line cut]"
 			}
+			cluster.LogTaskPrintDebug(cluster.Conf.Verbose, module, server.Name+task, "[%s] %s", server.Name, line)
 		}
-	}
+	})
 }
 
 func (server *ServerMonitor) myDumperCopyLogs(r io.Reader, module int, level string) bool {
 	cluster := server.ClusterGroup
 	valid := true
-	//	buf := make([]byte, 1024)
-	s := bufio.NewScanner(r)
-	for {
-		if !s.Scan() {
-			break
-		} else {
-			stream := s.Text()
-			if strings.Contains(stream, "Error") {
-				if !strings.Contains(stream, "#mysql50#") {
-					valid = false
-				}
-				cluster.LogModulePrintf(cluster.Conf.Verbose, module, config.LvlErr, "[%s] %s", server.Name, stream)
-			} else {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, module, level, "[%s] %s", server.Name, stream)
-			}
+	// ReadLines reads r to its end, lines of any length (#2537).
+	misc.ReadLines(r, 0, func(stream string, truncated bool) {
+		if truncated {
+			stream += " [line cut]"
 		}
-	}
+		if strings.Contains(stream, "Error") {
+			if !strings.Contains(stream, "#mysql50#") {
+				valid = false
+			}
+			cluster.LogModulePrintf(cluster.Conf.Verbose, module, config.LvlErr, "[%s] %s", server.Name, stream)
+		} else {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, module, level, "[%s] %s", server.Name, stream)
+		}
+	})
 	return valid
 }
 
