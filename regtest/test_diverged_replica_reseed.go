@@ -17,11 +17,12 @@ const divergedSchema = "diverged_replica"
 
 // TestDivergedReplicaReseed reproduces #2556: a replica stopped on a duplicate key sat for two
 // months with only "skip slave in election". A row is written on a replica alone (sql_log_bin=0),
-// then the same key on the master: the replica's SQL thread stops on error 1062. With autorejoin
-// and autorejoin-mysqldump armed (and autorejoin-diverged-slave-reseed, on by default), the
-// divergence must be a state (ERR00150) and the replica reseeded from the master once. PASS when
-// ERR00150 opened and the replica applies again with the master's rows. A replica still broken at
-// the end is reseeded by the test, so the cluster is left replicating.
+// then the same key on the master: the replica's SQL thread stops on error 1062. Not armed
+// (autorejoin-mysqldump off), the divergence must be a state, ERR00150, kept tick after tick; then
+// armed (autorejoin and autorejoin-mysqldump, with autorejoin-diverged-slave-reseed on by default),
+// the replica must be reseeded from the master once. PASS when ERR00150 was kept and the replica
+// applies again with the master's rows. A replica still broken at the end is reseeded by the test,
+// so the cluster is left replicating.
 func (regtest *RegTest) TestDivergedReplicaReseed(cl *cluster.Cluster, conf string, test *cluster.Test) bool {
 	saved := *cl.Conf
 	defer func() {
@@ -98,24 +99,35 @@ func (regtest *RegTest) TestDivergedReplicaReseed(cl *cluster.Cluster, conf stri
 		time.Sleep(time.Second)
 	}
 
-	// armed: autorejoin and the direct dump from the master
-	cl.SetRejoin(true)
-	cl.Conf.AutorejoinMysqldump = true
-	stated := false
+	// not armed (autorejoin off): the divergence must be a state, kept while the replica stays stopped
+	cl.SetRejoin(false)
+	cl.Conf.AutorejoinMysqldump = false
+	stable := 0
 	deadline = time.Now().Add(2 * time.Minute)
-	for !stated && time.Now().Before(deadline) {
-		stated = cl.StateMachine.IsInState("ERR00150")
-		time.Sleep(2 * time.Second)
-	}
-	logf("ERR00150 open for the divergence of %s: %v", replica.URL, stated)
-	repaired := false
-	deadline = time.Now().Add(10 * time.Minute)
-	for stated && time.Now().Before(deadline) {
-		if running, _ := sqlState(); running == "Yes" && count(replica) == count(master) {
-			repaired = true
-			break
+	for stable < 3 && time.Now().Before(deadline) {
+		if cl.StateMachine.IsInState("ERR00150") {
+			stable++
+		} else {
+			stable = 0
 		}
-		time.Sleep(5 * time.Second)
+		time.Sleep(3 * time.Second)
+	}
+	stated := stable >= 3
+	logf("not armed: ERR00150 open and kept for the divergence of %s: %v", replica.URL, stated)
+
+	// armed: autorejoin and the direct dump from the master reseed it once
+	repaired := false
+	if stated {
+		cl.SetRejoin(true)
+		cl.Conf.AutorejoinMysqldump = true
+		deadline = time.Now().Add(10 * time.Minute)
+		for time.Now().Before(deadline) {
+			if running, _ := sqlState(); running == "Yes" && count(replica) == count(master) {
+				repaired = true
+				break
+			}
+			time.Sleep(5 * time.Second)
+		}
 	}
 	running, errno := sqlState()
 	logf("after: %s SQL running %q error %q, rows %d (master %s: %d)", replica.URL, running, errno, count(replica), master.URL, count(master))
