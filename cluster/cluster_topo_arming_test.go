@@ -71,8 +71,8 @@ func TestMasterFromReplicas(t *testing.T) {
 		a := armingServer("a", "10.0.0.1", 1)
 		b := replicaFrom(armingServer("b", "10.0.0.2", 2), "a", "3306", 1, "Yes")
 		c := replicaFrom(armingServer("c", "10.0.0.3", 3), "a", "3306", 0, "No")
-		if m, conflict := newArmingTestCluster(config.TopoMasterSlave, a, b, c).masterFromReplicas(); m != a || conflict != nil {
-			t.Fatalf("master %v conflict %v, want a and no conflict", m, conflict)
+		if m := newArmingTestCluster(config.TopoMasterSlave, a, b, c).masterFromReplicas(); m != a {
+			t.Fatalf("master %v, want a", m)
 		}
 	})
 	t.Run("relay tier", func(t *testing.T) {
@@ -80,7 +80,7 @@ func TestMasterFromReplicas(t *testing.T) {
 		b := replicaFrom(armingServer("b", "10.0.0.2", 2), "a", "3306", 1, "Yes")
 		c := replicaFrom(armingServer("c", "10.0.0.3", 3), "b", "3306", 2, "Yes")
 		d := replicaFrom(armingServer("d", "10.0.0.4", 4), "c", "3306", 3, "Yes")
-		if m, _ := newArmingTestCluster(config.TopoMultiTierSlave, a, b, c, d).masterFromReplicas(); m != a {
+		if m := newArmingTestCluster(config.TopoMultiTierSlave, a, b, c, d).masterFromReplicas(); m != a {
 			t.Fatalf("master %v, want a, the root of a -> b -> c -> d", m)
 		}
 	})
@@ -88,37 +88,28 @@ func TestMasterFromReplicas(t *testing.T) {
 		a := armingServer("a", "10.0.0.1", 1)
 		b := replicaFrom(armingServer("b", "10.0.0.2", 2), "a", "3306", 1, "Yes")
 		c := replicaFrom(armingServer("c", "10.0.0.3", 3), "elsewhere", "3306", 9, "Yes")
-		if m, conflict := newArmingTestCluster(config.TopoMasterSlave, a, b, c).masterFromReplicas(); m != nil || conflict != nil {
-			t.Fatalf("master %v conflict %v armed while c replicates from outside the cluster: neither, it is no conflict of two servers", m, conflict)
+		if m := newArmingTestCluster(config.TopoMasterSlave, a, b, c).masterFromReplicas(); m != nil {
+			t.Fatalf("master %s armed while c replicates from outside the cluster", m.URL)
 		}
 	})
 	t.Run("two roots", func(t *testing.T) {
 		a, d := armingServer("a", "10.0.0.1", 1), armingServer("d", "10.0.0.4", 4)
 		b := replicaFrom(armingServer("b", "10.0.0.2", 2), "a", "3306", 1, "Yes")
 		c := replicaFrom(armingServer("c", "10.0.0.3", 3), "d", "3306", 4, "Yes")
-		e := replicaFrom(armingServer("e", "10.0.0.5", 5), "c", "3306", 3, "Yes")
-		f := replicaFrom(armingServer("f", "10.0.0.6", 6), "a", "3306", 0, "No")
-		m, conflict := newArmingTestCluster(config.TopoMultiTierSlave, a, b, c, d, e, f).masterFromReplicas()
-		if m != nil {
+		if m := newArmingTestCluster(config.TopoMasterSlave, a, b, c, d).masterFromReplicas(); m != nil {
 			t.Fatalf("master %s armed while the replicas lead to a and d", m.URL)
-		}
-		// each server the replicas lead to, with its replicas in their order, for ERR00147 (#2544):
-		// e leads to d through c, f's IO thread is stopped and still names a
-		want := "a:3306 (replicas b:3306, f:3306), d:3306 (replicas c:3306, e:3306)"
-		if got := replicaRootsText(conflict); got != want {
-			t.Fatalf("conflict %q, want %q", got, want)
 		}
 	})
 	t.Run("ring", func(t *testing.T) {
 		a := replicaFrom(armingServer("a", "10.0.0.1", 1), "b", "3306", 2, "Yes")
 		b := replicaFrom(armingServer("b", "10.0.0.2", 2), "a", "3306", 1, "Yes")
-		if m, conflict := newArmingTestCluster(config.TopoMultiMaster, a, b).masterFromReplicas(); m != nil || conflict != nil {
-			t.Fatalf("master %v conflict %v in a multi-master pair: it keeps its own election", m, conflict)
+		if m := newArmingTestCluster(config.TopoMultiMaster, a, b).masterFromReplicas(); m != nil {
+			t.Fatalf("master %s armed in a multi-master pair: it keeps its own election", m.URL)
 		}
 	})
 	t.Run("no replica", func(t *testing.T) {
 		a, b := armingServer("a", "10.0.0.1", 1), armingServer("b", "10.0.0.2", 2)
-		if m, _ := newArmingTestCluster(config.TopoMasterSlave, a, b).masterFromReplicas(); m != nil {
+		if m := newArmingTestCluster(config.TopoMasterSlave, a, b).masterFromReplicas(); m != nil {
 			t.Fatalf("master %s armed with no replica: a binlog dump thread count is no replica", m.URL)
 		}
 	})
@@ -180,7 +171,7 @@ func TestReplicaSourcePostgresStandby(t *testing.T) {
 	s.Replications = ReplicationList{s.newNativeReplication(dbhelper.PostgresStandbyConnectionName, dbhelper.SlaveStatus{
 		ConnectionName: ns(dbhelper.PostgresStandbyConnectionName), MasterHost: ns("db1.c.svc"), MasterPort: ns("5432"), SlaveIORunning: ns("Yes")})}
 	cl := newArmingTestCluster(config.TopoMasterSlavePgStream, p, s)
-	if m, _ := cl.masterFromReplicas(); m != p {
+	if m := cl.masterFromReplicas(); m != p {
 		t.Fatalf("primary %v, want db1", m)
 	}
 }

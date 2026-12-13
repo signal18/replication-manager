@@ -436,7 +436,8 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 	// If no cluster.slaves are detected, generate an error
 	if len(cluster.slaves) == 0 && cluster.GetTopology() != config.TopoMultiMasterWsrep && cluster.GetTopology() != config.TopoMultiMasterGrouprep && !cluster.IsTopologyActivePassive() {
 		cluster.SetState("ERR00010", state.State{ErrType: "ERROR", ErrDesc: clusterError["ERR00010"], ErrFrom: "TOPO"})
-	} else if cluster.GetMaster() == nil && len(cluster.slaves) > 0 && cluster.armsMasterFromReplicas() && !cluster.IsFailedArbitrator {
+	} else if cluster.GetMaster() == nil && len(cluster.slaves) > 0 && cluster.armsMasterFromReplicas() && !cluster.IsFailedArbitrator &&
+		(!cluster.runOnceAfterTopology || !cluster.serverCheckInFlight()) {
 		// No master known: the master is the server every replica of the cluster replicates from,
 		// directly or through an intermediate replica, never a server for its binlog dump threads
 		// (#2508, cluster_topo_arming.go). It runs from the first pass after a start once every
@@ -448,16 +449,10 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 		// fail-safe detached it), and the surviving slave may already have been re-pointed to the majority's
 		// promoted master over an app-level cut — inferring a master from that here re-promotes it on the
 		// minority (it has no authority to). Hold master=nil until it can confirm authority again.
-		if cluster.runOnceAfterTopology && cluster.serverCheckInFlight() {
-			// the inference waits for the next pass: the conflict it named stays open meanwhile
-			cluster.StateMachine.PreserveState("ERR00147")
-		} else if m, conflict := cluster.masterFromReplicas(); m != nil {
+		if m := cluster.masterFromReplicas(); m != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Server %s was set master: every replica of the cluster replicates from it", m.URL)
 			cluster.master = m
 			cluster.master.SetMaster()
-		} else if len(conflict) > 1 {
-			// the replicas lead to different servers: no master, the conflict named (#2544)
-			cluster.SetState("ERR00147", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00147"], replicaRootsText(conflict)), ErrFrom: "TOPO"})
 		}
 	}
 
