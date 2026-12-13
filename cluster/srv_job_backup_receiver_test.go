@@ -391,6 +391,9 @@ func sendReset(t *testing.T, port string, payload []byte) {
 		t.Fatalf("dial: %v", err)
 	}
 	c.Write(payload)
+	// the reset must come after the receiver read the stream's header: a reset that reaches it
+	// first makes the header check refuse the connection, and the receiver waits for another
+	time.Sleep(200 * time.Millisecond)
 	c.(*net.TCPConn).SetLinger(0)
 	c.Close()
 }
@@ -918,8 +921,9 @@ func TestPhysicalBackupJobErrorDuringEncryptionWithdrawsArtifact(t *testing.T) {
 	}
 }
 
-// The job's done arrives while the artifact is being encrypted: nothing is received yet, so
-// no cookie; the backup is completed, and the cookie set, once it is published.
+// The job's done arrives while the artifact is being encrypted: nothing is completed yet, so
+// no cookie. Publishing the artifact does not complete the backup either: the job's finished
+// state does, at the end of the receiver (writeBackupMetadata), which then sets the cookie (#2587).
 func TestPhysicalBackupDoneDuringEncryptionSetsCookieOnlyOncePublished(t *testing.T) {
 	e := newEncryptingBackup(t)
 	task := config.ConstBackupPhysicalTypeMariaBackup
@@ -929,12 +933,11 @@ func TestPhysicalBackupDoneDuringEncryptionSetsCookieOnlyOncePublished(t *testin
 		t.Error("the cookie is set while the artifact is still being encrypted")
 	}
 	e.finish()
-	if !e.state() {
-		t.Fatal("the backup is not completed once its artifact is published")
+	if e.state() {
+		t.Error("publishing the artifact completed the backup: only its job's finished state does")
 	}
-	e.server.MarkBackupPhysicalDone(task)
-	if !e.server.HasBackupMariabackupCookie() {
-		t.Error("no cookie once the artifact is published")
+	if e.server.HasBackupMariabackupCookie() {
+		t.Error("the cookie is set before the backup is completed")
 	}
 	if _, err := os.Stat(e.logical + ".enc"); err != nil {
 		t.Errorf("the artifact is not published: %v", err)

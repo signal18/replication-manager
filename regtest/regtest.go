@@ -109,6 +109,10 @@ var tests = []string{
 	// container next to each database, a physical backup tool and restic, and it
 	// reseeds a replica. Run it by name:
 	// /api/clusters/<cluster>/tests/actions/run/testBackupArchiveRemoveOriginal
+	// testPhysicalBackupCompletionGate is not in this list either: it needs a jobs
+	// container next to each database and a physical backup tool, and it kills the
+	// tool's session on the master. Run it by name:
+	// /api/clusters/<cluster>/tests/actions/run/testPhysicalBackupCompletionGate
 	// testTableChecksum is not in this list either: it writes on a replica on
 	// purpose (a divergence the checksum must find, then repair), MariaDB only. Run it
 	// by name: /api/clusters/<cluster>/tests/actions/run/testTableChecksum
