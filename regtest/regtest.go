@@ -62,9 +62,6 @@ var tests = []string{
 	"testFailoverSemisyncAutoRejoinMSSXMSXXMSXMSSM",
 	"testFailoverSemisyncAutoRejoinMSSXMSXXMXSMSSM",
 	"testFailoverSemisyncSlavekilledAutoRejoin",
-	// testActiveRestartAfterPeerFailover (#2538) is not in this list: on the active of an arbitrated pair, it stops its own
-	// monitoring with the master, lets the peer fail over, starts the cluster's monitoring again and stops and starts the old
-	// master. Run it by name: /api/clusters/<cluster>/tests/actions/run/testActiveRestartAfterPeerFailover
 	"testSlaReplAllSlavesStopNoSemiSync",
 	"testSlaReplAllSlavesDelayNoSemiSync",
 	"testMasterSuspect",

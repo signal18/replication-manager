@@ -466,12 +466,6 @@ type Cluster struct {
 	InResticPhysicalBackup              bool                        `json:"inResticPhysicalBackup" groups:"web"`
 	InResticBackup                      bool                        `json:"inResticBackup" groups:"web"`
 	InRollingRestart                    bool                        `json:"inRollingRestart" groups:"web"`
-	// the arbitration peer's last election, for a discovery that knows no master (#2538,
-	// cluster_topo_peer_election.go)
-	peerElection        atomic.Pointer[peerElection] `json:"-"`
-	peerElectionAskedAt time.Time                    `json:"-"` // when askPeerElection last asked the peer (ArbitratorHandler only)
-	peerElectionAsking  atomic.Bool                  `json:"-"` // an ask of askPeerElection is running (one at a time)
-	peerElectionHint    string                       `json:"-"` // why the peer's election was last not taken, logged once per change
 	// rollingReprovMutex serialises RollingReprov against itself. RollingReprov
 	// pilots the shared Conf.Autoseed / Conf.AutorejoinMysqldump flags for its
 	// duration and restores them via defer; two overlapping runs would corrupt
