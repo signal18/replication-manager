@@ -507,35 +507,6 @@ The peer heartbeat is `GET <arbitration-peer-hosts entry>/api/heartbeat`. That r
 
 See [MONITOR_LOOP_FLOW.md](MONITOR_LOOP_FLOW.md) for the full phased execution diagram of the cluster monitor tick.
 
-## The peer heartbeat and the unlock passed between the instances of a pair
-
-`/api/heartbeat` and the http port's `/heartbeat` give one answer (`heartbeatAnswer`, `server_arbitration_unlock.go`):
-the instance's identity and status, its API URL, and, when arbitration is unlocked on it, the release line
-(`arbitrationUnlocked`). A standby that lost its registration before it could record the unlock takes it from its
-peer (#2528, `takePeerArbitrationUnlock`), only with a proof that the answer comes from the same pair:
-
-- each peer heartbeat (`HeartbeatPeerSplitBrain`) sends a fresh challenge, 128 random bits in hex, as the
-  `nonce` query parameter (the same one for the retry on the other scheme);
-- an unlocked instance answers a challenge of 32 to 128 hex characters with `arbitrationProof`, an HMAC-SHA256
-  keyed by the pair's `arbitration-external-secret` over a domain tag, the challenge and the release line
-  (`arbitrationUnlockProof`);
-- the requester recomputes it from its own challenge and its own line and compares in constant time
-  (`hmac.Equal`): a proof for another challenge (replayed), another line or another pair, or no proof, takes no
-  unlock. A missing input (no randomness, no secret) gives no proof: the unlock fails closed.
-- The challenge is in no log line and no state: `fetchPeerHeartbeat` takes it out of the transport error before
-  it becomes GWARN018.
-
-Both instances of a pair need this version for the unlock to pass between them, either way: an older peer
-answers no proof, and an older requester finds no secret in a newer answer. Monitoring and arbitration are not
-affected, and an instance already unlocked stays unlocked (T34), so a rolling upgrade only delays the unlock of
-a standby that has none until its peer is upgraded. The heartbeat itself is plain http unless the peer is
-written with `https://`: an on-path attacker can relay a challenge to the real peer, so on an untrusted network
-the pair should use https (or a private link) between the instances.
-
-Tests: `server/server_arbitration_unlock_test.go` (`TestPeerArbitrationUnlock`: the proof for its own challenge
-and line, the refusals; the answer of both routes with no, a valid and an invalid challenge),
-`server/server_heartbeat_peer_test.go` (`TestFetchPeerHeartbeatChallenge`).
-
 ## Arbitration once unlocked stays unlocked on its release line (T34, #2529)
 
 A client's HA must never depend on a date. Once arbitration has been switched on with a support or
