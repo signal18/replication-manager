@@ -310,6 +310,53 @@ func TestJobsCliFetch(t *testing.T) {
 	}
 }
 
+// A CLI that takes seconds to come through socat (about 150 MB over a real link) is received
+// whole: the end of the request no longer gives the answer socat's default half second (-t), nor
+// closes the TLS session under it (shut-none).
+func TestJobsCliFetchSlowSocat(t *testing.T) {
+	if _, err := exec.LookPath("socat"); err != nil {
+		t.Skip("no socat on this host")
+	}
+	// the fake CLI followed by 4 MiB of shell comments, sent in 16 parts 150 ms apart
+	cli := fakeCli(jobHelp(t, jobSubcommandUses(t)), 0)
+	cli = append(cli, bytes.Repeat([]byte(strings.Repeat("#", 1023)+"\n"), 4096)...)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", fmt.Sprint(len(cli)))
+		w.WriteHeader(http.StatusOK)
+		part := len(cli)/16 + 1
+		for i := 0; i < len(cli); i += part {
+			end := i + part
+			if end > len(cli) {
+				end = len(cli)
+			}
+			w.Write(cli[i:end])
+			w.(http.Flusher).Flush()
+			time.Sleep(150 * time.Millisecond)
+		}
+	})
+	for _, tls := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tls=%v", tls), func(t *testing.T) {
+			if v, _ := exec.Command("socat", "-V").CombinedOutput(); tls && !bytes.Contains(v, []byte("WITH_OPENSSL 1")) {
+				t.Skip("socat without OpenSSL on this host")
+			}
+			s := httptest.NewServer(h)
+			if tls {
+				s.Close()
+				s = httptest.NewTLSServer(h)
+			}
+			defer s.Close()
+			r := newJobsCliRun(t, "socat", s.URL)
+			start := time.Now()
+			rc, client, out := r.require()
+			got, _ := os.ReadFile(filepath.Join(r.scripts, "replication-manager-cli"))
+			if rc != "0" || client == "" || !bytes.Equal(got, cli) || time.Since(start) < time.Second {
+				t.Fatalf("rc %q, client %q, %d of %d bytes in %s, jobs-status %q, %s", rc, client, len(got), len(cli), time.Since(start), r.status(), out)
+			}
+		})
+	}
+}
+
 // When no CLI can be downloaded the run goes on with a CLI too old (as before) or stops without
 // any, one line in jobs-status saying why, and the next download waits JOBS_CLI_FETCH_RETRY; a
 // download cut short, a CLI that does not run, too little space, the setting off and the jobs
