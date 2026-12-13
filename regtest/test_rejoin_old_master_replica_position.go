@@ -117,7 +117,8 @@ func (regtest *RegTest) TestRejoinOldMasterReplicaPosition(cl *cluster.Cluster, 
 		}
 	}
 	cl.StartDatabaseService(x)
-	deadline := time.Now().Add(3 * time.Minute)
+	// an orchestrator service start can take minutes (its DNS name comes back with it)
+	deadline := time.Now().Add(10 * time.Minute)
 	for x.IsDown() {
 		if time.Now().After(deadline) {
 			return fail("%s did not come back", xURL)
