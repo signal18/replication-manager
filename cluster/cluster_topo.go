@@ -197,6 +197,8 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 	cluster.assertLostEventsStates()
 	cluster.reconcileDeferredRejoinReseeds()
 	cluster.assertRejoinResultStates()
+	// lost events not captured at a rejoin: WARN0182 until a capture of that crash succeeds (#2555)
+	cluster.assertLostEventsCaptureStates()
 	cluster.assertReseedProgressStates()
 	if cluster.Conf.Arbitration {
 		if !cluster.IsActive() {

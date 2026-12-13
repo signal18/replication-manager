@@ -1384,3 +1384,34 @@ func TestBackupDiscoveryACL(t *testing.T) {
 		}
 	}
 }
+
+// The jobs of a server (GET servers/{serverName}/jobs) had no database rule: denied to every
+// user, admin included (#2559). The read takes the grants of the cluster's jobs list; that rule
+// never grants the jobs upgrade action, whose URL contains it.
+func TestDatabaseServerJobsReadRule(t *testing.T) {
+	cluster := setupACLTestCluster()
+	cluster.APIUsers["user_show_jobs"] = APIUser{User: "user_show_jobs", Grants: map[string]bool{config.GrantClusterShowJobs: true}}
+	cluster.APIUsers["user_process"] = APIUser{User: "user_process", Grants: map[string]bool{config.GrantClusterProcess: true}}
+	cluster.APIUsers["user_jobs_maintenance"] = APIUser{User: "user_jobs_maintenance", Grants: map[string]bool{config.GrantClusterShowJobs: true, config.GrantDBMaintenance: true}}
+	jobs := "/api/clusters/testcluster/servers/db1/jobs"
+	upgrade := "/api/clusters/testcluster/servers/db1/actions/jobs-upgrade"
+	for _, tt := range []struct {
+		user string
+		url  string
+		want bool
+	}{
+		{"user_admin", jobs, true},
+		{"user_show_jobs", jobs, true},
+		{"user_process", jobs, true},
+		{"user_start_only", jobs, false},
+		{"user_show_jobs", upgrade, false},
+		{"user_process", upgrade, false},
+		{"user_jobs_maintenance", upgrade, true},
+		// cluster-process without db-maintenance: the upgrade stays denied, no fallback to /jobs
+		{"user_admin", upgrade, false},
+	} {
+		if got := cluster.IsURLPassDatabasesACL(tt.user, tt.url); got != tt.want {
+			t.Errorf("%s on %s: got %v, want %v", tt.user, tt.url, got, tt.want)
+		}
+	}
+}
