@@ -456,7 +456,7 @@ const LicencePluginName = "plugin-licence"
 
 // IsLogPlugin: no manifest, a manifest without a kind, or one of the log-plugin kind.
 func (m *PluginManifest) IsLogPlugin() bool {
-	return m == nil || m.Kind == "" || m.Kind == ManifestKindLogPlugin
+	return m == nil || strings.TrimSpace(m.Kind) == "" || strings.EqualFold(strings.TrimSpace(m.Kind), ManifestKindLogPlugin)
 }
 
 // IsCommercial: the manifest says enterprise tier.
@@ -468,6 +468,19 @@ func (m *PluginManifest) IsCommercial() bool {
 // plugin excepted. It starts only when the instance holds a licence (law T34).
 func IsCommercialExternal(name string, m *PluginManifest) bool {
 	return name != LicencePluginName && m.IsCommercial()
+}
+
+// Runnable: the plugin may run now. A commercial plugin runs only while the instance holds a
+// licence (commercialAllowed = config.CommercialPluginsAllowed, law T34): one loaded before a
+// licence ended (a test licence) stops, one loaded without a licence starts when it comes.
+func Runnable(p LogPlugin, commercialAllowed bool) bool {
+	if commercialAllowed {
+		return true
+	}
+	if mp, ok := p.(LogPluginWithManifest); ok && IsCommercialExternal(p.Name(), mp.Manifest()) {
+		return false
+	}
+	return true
 }
 
 // LogPluginWithManifest is an optional extension of LogPlugin.
