@@ -399,12 +399,10 @@ func (server *ServerMonitor) FinishReseedJobState(task, reason string) {
 // (task is "xtrabackup" or "mariabackup", not a reseed/flashback name):
 // it sets the tool-specific backup cookie, like the AfterJobProcess case above
 // (SQL mode's terminal reconciliation), but only for a backup whose stream the
-// receiver ended cleanly. It no longer stamps Completed=true itself: a job that
-// reports done is not a backup by itself.
+// receiver ended cleanly and that is completed. Completed comes from the job's finished
+// state (#2587): writeBackupMetadata, at the end of the receiver, once the job reported done.
 //
-// JobFinishReceiveFile already wrote the .meta.json file and set
-// Completed=true the moment the SST stream finished receiving -- that part is
-// mode-agnostic and happens before this is ever called. But the *cookie* is
+// The *cookie* is
 // what FetchLastBackupMetadata (cluster/srv_bck.go, gated on
 // HasBackupPhysicalCookie) requires to reload a physical backup into
 // LastBackupMeta.Physical after a restart. SQL mode sets it inline via
@@ -430,10 +428,9 @@ func (server *ServerMonitor) MarkBackupPhysicalDone(task string) {
 	// the API job-state HTTP handler, must go through the same mutex that
 	// guards it there rather than the plain field access this used to be.
 	//
-	// The job reporting done is not a backup: only one whose stream ended cleanly on the receiver
-	// (it marked it Completed) gets the cookie. A job that reports done while nothing, or part
-	// of the stream, arrived leaves no completed backup and no cookie; a done that comes before
-	// the stream ends is picked up by the receiver's end (jobFinishReceiveFile).
+	// Only a completed backup gets the cookie. A done that comes before the backup is completed
+	// (the receiver completes it once it sees the job's done) leaves the cookie to the receiver's
+	// end (jobFinishReceiveFile), which sets it with Completed.
 	server.backupMetaMutex.Lock()
 	received := server.LastBackupMeta.Physical != nil && server.LastBackupMeta.Physical.Completed
 	server.backupMetaMutex.Unlock()
@@ -8593,6 +8590,8 @@ func (server *ServerMonitor) writeBackupMetadata(backtype backupmgr.BackupMethod
 			// a clean end: a backup another receiver completed stays so, any other is not completed.
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Backup of %s: its receiver did not get a cleanly ended stream, writing metadata without marking it completed", server.URL)
 		} else {
+			// the job reached its finished state ("completed OK!"): the one place, with SQL
+			// mode's AfterJobProcess, that completes a physical backup (#2587)
 			lastmeta.Completed = true
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Metadata completed: %v", lastmeta)
 			cluster.BackupPostScript(server, backtype, lastmeta.Dest)
@@ -8600,8 +8599,7 @@ func (server *ServerMonitor) writeBackupMetadata(backtype backupmgr.BackupMethod
 	} else {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Error occured in backup, writing incomplete metadata for backup in %s", server.URL)
 		if backtype == backupmgr.BackupMethodPhysical {
-			// The receiver marked the backup completed when its stream ended, before the job's
-			// own report was known: a job that failed leaves a backup that is not valid.
+			// a job that failed leaves a backup that is not valid
 			lastmeta.Completed = false
 		}
 	}
@@ -8723,13 +8721,13 @@ func hasPrintDefaultsContent(tmpFile string) bool {
 	return false
 }
 
-// completeReceivedPhysicalBackup completes a physical backup whose stream ended cleanly: the
-// artifact is encrypted and published when backup-encryption is on, then the backup is marked
-// completed. Completed is set last, never before: the job's done (MarkBackupPhysicalDone, the
-// cookie) may arrive while the artifact is still being encrypted and must not find a completed
-// backup that an encryption failure then takes back. The job's error may arrive in the same
-// window: withdrawFailedPhysicalBackup then sees a staging path, publishes nothing to withdraw,
-// and only flags the failure, which is honoured here once the artifact is published.
+// completeReceivedPhysicalBackup publishes a physical backup whose stream ended cleanly: the
+// artifact is encrypted and published when backup-encryption is on. It never marks the backup
+// completed (#2587): a received stream is not a backup until its job reached its finished state
+// (the jobs script found "completed OK!"), which writeBackupMetadata waits for right after and
+// turns into Completed, as AfterJobProcess does in SQL mode. The job's error may arrive while the
+// artifact is encrypted: withdrawFailedPhysicalBackup then sees a staging path, publishes nothing
+// to withdraw, and only flags the failure, which is honoured here once the artifact is published.
 func (server *ServerMonitor) completeReceivedPhysicalBackup(meta *backupmgr.BackupMetadata) {
 	if encErr := server.finalizeBackupEncryption(meta, "physical"); encErr != nil {
 		server.reportBackupEncryptionFailure(meta, "physical", encErr)
@@ -8740,11 +8738,7 @@ func (server *ServerMonitor) completeReceivedPhysicalBackup(meta *backupmgr.Back
 	server.backupMetaMutex.Unlock()
 	if jobFailed {
 		server.withdrawFailedPhysicalBackup(meta, "the backup job reported an error while its artifact was being encrypted")
-		return
 	}
-	server.backupMetaMutex.Lock()
-	meta.Completed = true
-	server.backupMetaMutex.Unlock()
 }
 
 func (server *ServerMonitor) JobFinishReceiveFile(task string) error {
@@ -8788,10 +8782,10 @@ func (server *ServerMonitor) jobFinishReceiveFile(task string, streamed bool) er
 				server.SetBackupPhysicalCookie(task)
 			}
 		}
-		// The SST file has been received — mark the backup as completed.
-		// This used to rely on AfterJobProcess polling the DB job state, but
-		// file receipt can happen before the poll runs, causing a race where
-		// restic was skipped ("physical backup not completed").
+		// The stream ended: the artifact is published, never completed here (#2587). Completed
+		// comes from the job's finished state alone ("completed OK!"): writeBackupMetadata below
+		// waits for the job's end, whichever of the two comes first, then completes the backup
+		// and the archive follows, so the archive is never skipped nor run before the job's word.
 		if server.LastBackupMeta.Physical != nil {
 			// the bytes the receiver counted are the next run's progress denominator
 			if p := cluster.backupProgressFor(server, "physical"); p != nil && streamed {
