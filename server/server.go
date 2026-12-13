@@ -1978,7 +1978,9 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 		for _, f := range secRead.AllKeys() {
 			v := secRead.Get(f)
 			if v != nil {
-				ImmuableMap[f] = secRead.Get(f)
+				// under its current name: a legacy name of a secret is not in the secret
+				// registry, the saves would write it in clear (F9)
+				ImmuableMap[config.CanonicalKey(f)] = v
 			}
 		}
 	}
@@ -2168,7 +2170,15 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 		repman.Logrus.WithField("clusters", strClusters).Debugf("Clusters discovered: %s", strClusters)
 	}
 	if strClusters == "" {
-		repman.Logrus.Fatal("No clusters discovered. Provide a config file with cluster sections, set REPLICATION_MANAGER_<CLUSTER>_* env vars, or use --cluster.")
+		// No cluster section: the [Default] section is the cluster "default", as before 3.1.17.
+		// It is the one-cluster configuration the documentation describes (database hosts in
+		// [Default]), and on a fresh install (no host yet) it lets the instance start, serve the
+		// GUI and the API (whose logins are checked against the clusters' users) and be registered
+		// before the first database is declared: never a crash loop at the first start.
+		strClusters = "default"
+		if strings.TrimSpace(firstRead.GetString("default.db-servers-hosts")) == "" {
+			repman.Logrus.Info("No cluster configured yet: the instance starts with the empty cluster default; declare your databases in the GUI or in a cluster section")
+		}
 	}
 
 	cfgGroupIndex = 0
@@ -2219,7 +2229,7 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 			repman.Logrus.WithField("group", "default").Debug("Could not parse saved configuration group")
 		} else {
 			for _, f := range cf3.AllKeys() {
-				v, ok := ImmuableMap[f]
+				v, ok := ImmuableMap[config.CanonicalKey(f)]
 				if ok {
 					cf3.Set(f, v)
 				}
@@ -2227,9 +2237,10 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 			repman.initAlias(cf3)
 			cf3.Unmarshal(&conf)
 			//to add flag in cluster dynamic map only if not defined yet or if the flag value read is diff from immuable flag value
-			for _, f := range cf3.AllKeys() {
-				v := cf3.Get(f)
+			for _, key := range cf3.AllKeys() {
+				v := cf3.Get(key)
 				if v != nil {
+					f := config.CanonicalKey(key) // a legacy name's value under the current name
 					imm_v, ok := ImmuableMap[f]
 					if ok && !reflect.DeepEqual(imm_v, v) { // DeepEqual: a list value (the archive tables, #2077) panics with !=
 						DynamicMap[f] = v
@@ -2368,10 +2379,15 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 			//fmt.Printf("saved conf :")
 			//clusterconf.PrintConf()
 			//Add immuatable flag from cluster section
+			// AllKeys lists every legacy name the aliases register, and Get resolves it to the
+			// current key's value: kept under the current name only, or a legacy name of a
+			// secret (rpluser) reached immutable.toml and the config repo in clear (F9)
 			for _, f := range cf2.AllKeys() {
 				v := cf2.Get(f)
 				if v != nil {
-					clustImmuableMap[f] = v
+					// a section setting both names: viper resolves both to one value, so
+					// whichever comes last writes the same value
+					clustImmuableMap[config.CanonicalKey(f)] = v
 				}
 
 			}
@@ -2408,7 +2424,7 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 				repman.Logrus.WithField("group", cluster).Debug("Could not parse saved configuration group")
 			} else {
 				for _, f := range cf3.AllKeys() {
-					v, ok := clustImmuableMap[f]
+					v, ok := clustImmuableMap[config.CanonicalKey(f)]
 					if ok {
 						cf3.Set(f, v)
 					}
@@ -2416,9 +2432,10 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 				repman.initAlias(cf3)
 				cf3.Unmarshal(&clusterconf)
 				//to add flag in cluster dynamic map only if not defined yet or if the flag value read is diff from immuable flag value
-				for _, f := range cf3.AllKeys() {
-					v := cf3.Get(f)
+				for _, key := range cf3.AllKeys() {
+					v := cf3.Get(key)
 					if v != nil {
+						f := config.CanonicalKey(key) // a legacy name's value under the current name
 						imm_v, ok := clustImmuableMap[f]
 						if ok && !reflect.DeepEqual(imm_v, v) { // DeepEqual: a list value (the archive tables, #2077) panics with !=
 							clustDynamicMap[f] = v
@@ -5169,6 +5186,11 @@ func (repman *ReplicationManager) SaveImmutable() (bool, error) {
 	defer file2.Close()
 
 	for _, key := range keys {
+		if config.IsAliasKey(key) {
+			// a legacy name is never written: its current name carries the value, encrypted
+			// when it is a secret (F9)
+			continue
+		}
 		val, _ := repman.Conf.GetImmuableFlag(key)
 		_, ok := repman.Conf.Secrets.Lookup(key)
 		if ok {

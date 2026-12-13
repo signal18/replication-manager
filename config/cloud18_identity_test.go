@@ -411,3 +411,76 @@ func TestTokenSubject(t *testing.T) {
 		}
 	}
 }
+
+// A realm client without the "basic" client scope gives an access token with no sub (Keycloak 25
+// and later): the subject comes from the ID token of the same grant, the login is kept, and its
+// refresh keeps it; the vault gets the token that names the user (the ID token). Fresh-install test 2026-12-13.
+func TestCloud18LoginAccessTokenWithoutSub(t *testing.T) {
+	var calls atomic.Int32
+	user, password := "acme@example.com", "s3cret"
+	at := testToken(`{"preferred_username":"acme","iss":"R","azp":"replication-manager","sid":"s1"}`)
+	id := testToken(`{"sub":"82","iss":"R","azp":"replication-manager","sid":"s1"}`)
+	realm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		r.ParseForm()
+		switch r.Form.Get("grant_type") {
+		case "password":
+			if r.Form.Get("username") != user || r.Form.Get("password") != password || !strings.Contains(r.Form.Get("scope"), "openid") {
+				w.WriteHeader(http.StatusUnauthorized)
+				fmt.Fprint(w, `{"error":"invalid_grant"}`)
+				return
+			}
+			fmt.Fprintf(w, `{"access_token":%q,"id_token":%q,"expires_in":300,"refresh_token":"offline-1"}`, at, id)
+		case "refresh_token":
+			if strings.Contains(r.Form.Get("scope"), "openid") {
+				fmt.Fprintf(w, `{"access_token":%q,"id_token":%q,"expires_in":300,"refresh_token":"offline-1"}`, at, id)
+				return
+			}
+			fmt.Fprintf(w, `{"access_token":%q,"expires_in":300,"refresh_token":"offline-1"}`, at)
+		}
+	}))
+	defer realm.Close()
+	conf := registeredConf(t, realm.URL+"/realms/cloud18", user, password)
+	if err := conf.KeepCloud18Login(user, password); err != nil {
+		t.Fatalf("login with an access token without sub: %v", err)
+	}
+	if st := conf.Cloud18IdentityStatus(); st.State != "connected" || st.Sub != "82" {
+		t.Fatalf("the login is kept with the ID token's subject: %+v", st)
+	}
+	forgetCloud18Session(conf) // a restart: the login is refreshed (scope openid: an ID token again)
+	if _, sub, err := conf.Cloud18IdentityToken(); err != nil || sub != "82" {
+		t.Fatalf("the refreshed login keeps its subject: %q %v", sub, err)
+	}
+	// the vault reads sub: it gets the ID token, the access token having none
+	if jwt, err := conf.Cloud18IdentityJWT(); err != nil || jwt != id {
+		t.Fatalf("the token for the vault is the ID token: %v", err)
+	}
+}
+
+// The two token shapes: the access token's own sub wins; without it the ID token's, which must
+// be of the same grant (issuer, client, session); neither, or a malformed one, is refused.
+func TestCloud18TokenAnswerSubject(t *testing.T) {
+	cases := []struct {
+		name, at, id, want string
+		ok                 bool
+	}{
+		{"access token with sub", `{"sub":"7","sid":"a"}`, `{"sub":"9","sid":"a"}`, "7", true},
+		{"access token with sub, no ID token", `{"sub":"7"}`, ``, "7", true},
+		{"sub from the ID token", `{"iss":"R","azp":"c","sid":"a"}`, `{"sub":"9","iss":"R","azp":"c","sid":"a"}`, "9", true},
+		{"ID token of another session", `{"sid":"a"}`, `{"sub":"9","sid":"b"}`, "", false},
+		{"ID token of another client", `{"azp":"c"}`, `{"sub":"9","azp":"d"}`, "", false},
+		{"no sub anywhere", `{"sid":"a"}`, `{"sid":"a"}`, "", false},
+		{"no sub, no ID token", `{"sid":"a"}`, ``, "", false},
+		{"ID token sub with a slash", `{}`, `{"sub":"a/b"}`, "", false},
+	}
+	for _, c := range cases {
+		a := cloud18TokenAnswer{AccessToken: testToken(c.at)}
+		if c.id != "" {
+			a.IDToken = testToken(c.id)
+		}
+		sub, err := a.subject()
+		if (err == nil) != c.ok || sub != c.want {
+			t.Errorf("%s: got %q %v", c.name, sub, err)
+		}
+	}
+}

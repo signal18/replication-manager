@@ -2543,6 +2543,11 @@ func (cluster *Cluster) SaveImmutableConfig() (bool, error) {
 
 	var buf bytes.Buffer
 	for _, key := range keys {
+		if config.IsAliasKey(key) {
+			// a legacy name is never written: its current name carries the value, encrypted
+			// when it is a secret (rpluser for replication-credential, F9)
+			continue
+		}
 		val, _ := cluster.Conf.GetImmuableFlag(key)
 		_, ok := cluster.Conf.Secrets.Lookup(key)
 		if ok && isVersionedKey(key) {

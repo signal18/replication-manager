@@ -2151,6 +2151,10 @@ func (conf *Config) GetImmuableFlag(key string) (interface{}, bool) {
 	flagMapMu.RLock()
 	defer flagMapMu.RUnlock()
 	v, ok := conf.ImmuableFlagMap[key]
+	if !ok && IsAliasKey(key) {
+		// the map keeps a legacy name's value under the current name
+		v, ok = conf.ImmuableFlagMap[CanonicalKey(key)]
+	}
 	return v, ok
 }
 
@@ -2177,7 +2181,8 @@ func (conf *Config) ImmuableFlagValues() map[string]string {
 	}
 	flagMapMu.RUnlock()
 	for k, v := range values {
-		if _, secret := conf.Secrets.Lookup(k); secret || looksLikeSecretKey(k) || urlWithPassword.MatchString(v) {
+		// a legacy name of a secret (rpluser) is masked like the secret it stands for
+		if _, secret := conf.Secrets.Lookup(CanonicalKey(k)); secret || looksLikeSecretKey(k) || urlWithPassword.MatchString(v) {
 			values[k] = SecretMask
 		}
 	}
@@ -2294,8 +2299,10 @@ func (conf *Config) DecryptSecretValue(key string, value string) string {
 			if len(cred) > 1 {
 				tab_cred = append(tab_cred, conf.GetDecryptedPassword(key, cred))
 			} else {
-				if conf.IsEligibleForPrinting(ConstLogModConfigLoad, LvlWarn) {
-					log.WithFields(log.Fields{"cluster": "none", "type": "log", "module": "config"}).Warnf("Empty credential do not decrypt key: %s", key)
+				// an unset credential is the normal case (a fresh install has most of them empty):
+				// nothing to decrypt, a debug line only, never a warning at every start
+				if conf.IsEligibleForPrinting(ConstLogModConfigLoad, LvlDbg) {
+					log.WithFields(log.Fields{"cluster": "none", "type": "log", "module": "config"}).Debugf("Empty credential, nothing to decrypt for key: %s", key)
 				}
 			}
 		}
@@ -4180,6 +4187,11 @@ func (conf *Config) GetImmutableChecksum() (hash.Hash, error) {
 	Container := make([]string, 0)
 
 	for k, v := range CopyImmuableFlags(conf.ImmuableFlagMap) {
+		if IsAliasKey(k) {
+			// never saved: its current name carries the value (a legacy name of a secret is not
+			// a secret to the registry, its value would be summed in clear)
+			continue
+		}
 		if _, ok := conf.Secrets.Lookup(k); !ok {
 			Container = append(Container, fmt.Sprintf("%s=%v", k, v))
 		}
@@ -5040,6 +5052,26 @@ func isValidGitClone(dir string) bool {
 	}
 	_, err = repo.Head()
 	return err == nil
+}
+
+// keyAliases is GetKeyAliasMap built once, for the lookups done on every key at each load.
+var keyAliases = GetKeyAliasMap()
+
+// CanonicalKey is the current name of a configuration key: the key a legacy name (GetKeyAliasMap)
+// stands for, or the key itself. The config maps keep a value under its current name only: a
+// legacy name of a secret (rpluser for replication-credential) is not in the secret registry, so a
+// value kept under it would be written in clear by the saves (F9).
+func CanonicalKey(key string) string {
+	if newName, ok := keyAliases[strings.ToLower(key)]; ok {
+		return newName
+	}
+	return key
+}
+
+// IsAliasKey tells whether key is a legacy name of another key (GetKeyAliasMap).
+func IsAliasKey(key string) bool {
+	_, ok := keyAliases[strings.ToLower(key)]
+	return ok
 }
 
 func GetKeyAliasMap() map[string]string {
