@@ -43,6 +43,7 @@ import (
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/s18log"
 	"github.com/signal18/replication-manager/utils/splitdump"
+	"github.com/signal18/replication-manager/utils/sqlmask"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -2531,18 +2532,32 @@ func (server *ServerMonitor) ReloadSaveInfosVariables() error {
 	return nil
 }
 
+// serverCapture is one capture file (capture_<server>_<time>.json) of CaptureLoop.
+type serverCapture struct {
+	ProcessList  []dbhelper.Processlist `json:"processlist"`
+	InnoDBStatus string                 `json:"innodbstatus"`
+	Status       map[string]string      `json:"status"`
+	SlaveSatus   []dbhelper.SlaveStatus `json:"slavestatus"`
+}
+
+// maskSecrets masks the password literals of every server text a capture file keeps, before it is
+// written (law F10): a replication error quotes the statement it failed on (CREATE USER ...
+// IDENTIFIED BY '<password>'), the processlist and the InnoDB status show the running statements.
+// The readers mask the replication status and the processlist already; this is the last check
+// before the disk, and it is the only one for the InnoDB status.
+func (c *serverCapture) maskSecrets() {
+	c.InnoDBStatus = sqlmask.Secrets(c.InnoDBStatus)
+	dbhelper.MaskProcesslist(c.ProcessList)
+	for i := range c.SlaveSatus {
+		c.SlaveSatus[i].MaskSecrets()
+	}
+}
+
 func (server *ServerMonitor) CaptureLoop(start int64) {
 	cluster := server.ClusterGroup
 
 	server.SetInCaptureMode(true)
 	defer server.SetInCaptureMode(false)
-
-	type Save struct {
-		ProcessList  []dbhelper.Processlist `json:"processlist"`
-		InnoDBStatus string                 `json:"innodbstatus"`
-		Status       map[string]string      `json:"status"`
-		SlaveSatus   []dbhelper.SlaveStatus `json:"slavestatus"`
-	}
 
 	t := time.Now()
 	logs := ""
@@ -2550,7 +2565,7 @@ func (server *ServerMonitor) CaptureLoop(start int64) {
 	var curHB int64 = start
 	for {
 
-		var clsave Save
+		var clsave serverCapture
 		clsave.ProcessList, logs, err = dbhelper.GetProcesslistTable(server.Conn, server.DBVersion, server.GetCluster().Conf.MonitorProcessListInactive, server.GetCluster().Conf.MonitorProcessListTransactions, false, server.GetCluster().Conf.MonitorProcessListLimit, "", server.GetCluster().Conf.MonitorProcessListQueryLength)
 		cluster.LogSQL(logs, err, server.URL, "CaptureLoop", config.LvlDbg, "Failed Processlist for server %s: %s ", server.URL, err)
 
@@ -2562,6 +2577,7 @@ func (server *ServerMonitor) CaptureLoop(start int64) {
 		clsave.SlaveSatus, logs, err = server.readNativeLinks((!cluster.Conf.MxsBinlogOn || !server.IsMaxscale) && server.DBVersion.IsMariaDB())
 		cluster.LogSQL(logs, err, server.URL, "CaptureLoop", config.LvlDbg, "Failed Slave Status for server %s: %s ", server.URL, err)
 
+		clsave.maskSecrets()
 		saveJSON, _ := json.MarshalIndent(clsave, "", "\t")
 		err = os.WriteFile(cluster.Conf.WorkingDir+"/"+cluster.Name+"/capture_"+server.Name+"_"+t.Format("20060102150405")+".json", saveJSON, 0644)
 		if err != nil {
