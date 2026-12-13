@@ -71,7 +71,7 @@ func (cluster *Cluster) BillingUsage() []UnitUsage {
 
 // databaseBillable is the database family's billable DBU at this tick, by the rule the
 // compute (APU) and stateful (DBU) families already follow (computeUnitBilling): each
-// running server counts max(1, ceil(measured DBU)), a server that is down counts 0, and an
+// running server counts max(1, ceil(measured DBU)), a server that is down (IsDown: failed, suspect or error-auth) counts 0, and an
 // unprovisioned cluster holds nothing, so 0. The ledger then credits the plan left unused at
 // the under-commit rate and bills what passes the plan at the over-commit rate.
 //
@@ -86,7 +86,6 @@ func (cluster *Cluster) databaseBillable(plan float64) float64 {
 	if !cluster.IsProvision || len(cluster.Servers) == 0 {
 		return 0
 	}
-	share := plan / float64(len(cluster.Servers))
 	unmeasured := 0
 	units := make([]apuBillingUnit, 0, len(cluster.Servers))
 	for _, srv := range cluster.Servers {
@@ -100,7 +99,7 @@ func (cluster *Cluster) databaseBillable(plan float64) float64 {
 		}
 		units = append(units, apuBillingUnit{Name: srv.URL, Floor: 1, Measured: r.Dbu})
 	}
-	return float64(computeUnitBilling(units, 0, 0, 0, 0).Billable) + float64(unmeasured)*share
+	return float64(computeUnitBilling(units, 0, 0, 0, 0).Billable) + float64(unmeasured)*plan/float64(len(cluster.Servers))
 }
 
 // BillingIdentity is who pays whom: the infrastructure's Cloud18 identity and the

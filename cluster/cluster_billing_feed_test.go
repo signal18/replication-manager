@@ -135,4 +135,24 @@ func TestDatabaseBillingUnmeasuredAndDownServers(t *testing.T) {
 	if row := databaseRow(t, c3, m3); !near(row.Billable, 5) || row.UnderCredit != 0 || row.OverCost != 0 {
 		t.Fatalf("plan 5 on 3 unmeasured servers bills 5: %+v", row)
 	}
+	// every split of a plan over unmeasured servers adds up to exactly the plan
+	for _, pc := range [][2]int{{7, 3}, {10, 7}, {1, 3}, {5, 3}} {
+		cp, _ := dbuBillingCluster(t, pc[0], true)
+		for i := 0; i < pc[1]; i++ {
+			dbuServer(cp, string(rune('a'+i)), stateSlave, -1, 0)
+		}
+		if got := cp.databaseBillable(float64(pc[0])); got != float64(pc[0]) {
+			t.Fatalf("plan %d on %d unmeasured servers bills %v, want exactly the plan", pc[0], pc[1], got)
+		}
+	}
+	// a provisioned cluster without servers bills 0; a fresh 0 or 2.0 reading bills 1 and 2
+	c4, _ := dbuBillingCluster(t, 4, true)
+	if got := c4.databaseBillable(4); got != 0 {
+		t.Fatalf("no server: 0, got %v", got)
+	}
+	dbuServer(c4, "db1", stateMaster, 0, 0)
+	dbuServer(c4, "db2", stateSlave, 2.0, 0)
+	if got := c4.databaseBillable(4); got != 3 {
+		t.Fatalf("floor 1 + exact 2 = 3, got %v", got)
+	}
 }

@@ -1212,7 +1212,7 @@ the partner's storage).
 **Database billable = measured use (2026-12-13).** `databaseBillable(plan)` applies the APU and
 stateful rule (`computeUnitBilling`): each running server counts max(1, ceil(measured DBU)),
 the measured DBU being its last sensor reading (`DBUConsumed`, peak pivot of the four axes); a
-down server (`IsDown`) counts 0; an unprovisioned cluster, or one with no server, counts 0, so
+down server (`IsDown`: failed, suspect or error-auth, on purpose) counts 0; an unprovisioned cluster, or one with no server, counts 0, so
 its whole plan is credited at the under-commit rate. A running server whose reading is missing
 or older than `resourceSensorFreshnessWindow` (3 min) is unmeasured: it counts plan / servers,
 so a silent sensor credits nothing and bills nothing over the plan (F5: no reading is never
