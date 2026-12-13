@@ -288,7 +288,7 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 		// it ran on another session and the lock stayed on an idle one (#2553). The KillThreads above
 		// usually ended the session already, and its lock with it: the error is then expected.
 		logs, err := readLock.release(cluster.dbExecTimeout())
-		cluster.LogSQL(logs, err, cluster.oldMaster.URL, "MasterFailover", config.LvlInfo, "UNLOCK TABLES on the read-lock session of old master %s: %s (the session is closed, the lock with it)", cluster.oldMaster.URL, err)
+		cluster.logReadLockRelease(cluster.oldMaster, "MasterFailover", logs, err)
 
 		// Moved in freeze
 		//cluster.oldMaster.StopSlave() // This is helpful in some cases the old master can have an old replication running
@@ -1520,7 +1520,7 @@ func (cluster *Cluster) VMasterFailover(fail bool) bool {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Switching old master as a slave")
 		// on the session that took the read lock, then closed (#2553); nil when no freeze took it
 		logs, err := readLock.release(cluster.dbExecTimeout())
-		cluster.LogSQL(logs, err, cluster.oldMaster.URL, "MasterFailover", config.LvlInfo, "UNLOCK TABLES on the read-lock session of old master %s: %s (the session is closed, the lock with it)", cluster.oldMaster.URL, err)
+		cluster.logReadLockRelease(cluster.oldMaster, "MasterFailover", logs, err)
 
 		if !cluster.Conf.ActivePassive && cluster.Conf.ReadOnly {
 			logs, err = cluster.oldMaster.SetReadOnly()
