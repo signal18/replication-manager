@@ -686,3 +686,150 @@ func TestJobsCheckReceiverFreedAfterItsStream(t *testing.T) {
 	}
 	s.jobsCheckSST.Load().tcplistener.Close()
 }
+
+// needs jobs-upgrade asked by an older script: its legacy body is one of this server's own script
+// when this server's password opens it and its secret is the database password. A one-time body
+// is not opened (its nonce stays unused); a legacy body of another password or another secret is
+// not one; none is once this server's jobs posted a one-time body (a replay).
+func TestLegacyJobsUpgradeBody(t *testing.T) {
+	s := jobLoginServer()
+	s.ClusterGroup.Conf.Secrets = config.NewSecrets(map[string]config.Secret{"db-servers-credential": {Value: "root:pw"}})
+	now := time.Now()
+
+	if !s.LegacyJobsUpgradeBody(legacyJobBody(t, `{"server":"db1:3306","secret":"pw"}`, s.Pass), now) {
+		t.Fatal("the legacy body of the server's own script must be one")
+	}
+	if atomic.LoadInt64(&s.legacyJobLoginAt) == 0 || !s.postsLegacyJobBodies() {
+		t.Fatal("it is noted for WARN0276, the server's script posts legacy bodies")
+	}
+	for name, body := range map[string][]byte{
+		"another password": legacyJobBody(t, `{"server":"db1:3306","secret":"pw"}`, "not-the-server-password"),
+		"another secret":   legacyJobBody(t, `{"server":"db1:3306","secret":"wrong"}`, s.Pass),
+		"no body":          nil,
+		"not a job body":   []byte(`{"lines":[]}`),
+	} {
+		if s.LegacyJobsUpgradeBody(body, now) {
+			t.Fatalf("%s: not a legacy body of this server's script", name)
+		}
+	}
+	oneTime := clientJobBody(t, `{"server":"db1:3306","secret":"pw"}`, s.Pass)
+	if s.LegacyJobsUpgradeBody(oneTime, now) {
+		t.Fatal("a one-time body is not a legacy one")
+	}
+	if _, _, code, err := s.OpenJobBody(oneTime, now, false); code != 200 {
+		t.Fatalf("the one-time body was not opened there, its nonce is still unused: %d %v", code, err)
+	}
+	if s.postsLegacyJobBodies() || s.LegacyJobsUpgradeBody(legacyJobBody(t, `{"server":"db1:3306","secret":"pw"}`, s.Pass), now) {
+		t.Fatal("once the server's jobs posted a one-time body, a legacy body is a replay")
+	}
+}
+
+// An older script (legacy job body) sent the current one waits for its CLI: ERR00155, an error
+// of the config domain, once jobsCliAfterUpgrade passed without a call through
+// replication-manager-cli, naming on OpenSVC the containers to restart and their order; the first
+// CLI call closes it. A legacy body later than legacyUpgradeTaken means the send did not take: no
+// wait; the older script's last lines right after the send keep it.
+func TestLegacyJobsUpgradeWaitsForCli(t *testing.T) {
+	s := jobLoginServer()
+	c := s.ClusterGroup
+	c.Conf.Secrets = config.NewSecrets(map[string]config.Secret{"db-servers-credential": {Value: "root:pw"}})
+	c.ConfigStateMachine = new(state.StateMachine)
+	c.ConfigStateMachine.Init()
+	c.Conf.ProvOrchestrator = config.ConstOrchestratorOpenSVC
+	c.Conf.ProvType = "docker"
+	s.ServiceName = "c1/svc/db1"
+	tick := func() []state.State {
+		c.ConfigStateMachine.ClearState()
+		c.CheckJobsCli()
+		return c.ConfigStateMachine.GetOpenStates()
+	}
+
+	s.jobsLegacyUpgradeAt.Store(time.Now().Add(-jobsCliAfterUpgrade + time.Minute).Unix())
+	if open := tick(); len(open) != 0 {
+		t.Fatalf("the current script has its first runs to download its CLI: %+v", open)
+	}
+	s.jobsLegacyUpgradeAt.Store(time.Now().Add(-jobsCliAfterUpgrade - time.Minute).Unix())
+	for i := 0; i < 2; i++ {
+		open := tick()
+		if len(open) != 1 || open[0].ErrKey != "ERR00155" || open[0].ErrType != "ERROR" || open[0].ServerUrl != s.URL ||
+			!strings.Contains(open[0].ErrDesc, "om c1/svc/db1 restart --rid container#02, then om c1/svc/db1 restart --rid container#jobs") {
+			t.Fatalf("tick %d: ERR00155 naming the containers to restart: %+v", i, open)
+		}
+	}
+	s.JobsCliCalled("v3.1.56")
+	if open := tick(); len(open) != 0 || s.jobsLegacyUpgradeAt.Load() != 0 {
+		t.Fatalf("the first call through the CLI closes it: %+v", open)
+	}
+
+	legacy := func() {
+		if _, _, code, err := s.OpenJobBody(legacyJobBody(t, `{"server":"db1:3306","secret":"pw"}`, s.Pass), time.Now(), true); code != 200 {
+			t.Fatalf("legacy body: %d %v", code, err)
+		}
+	}
+	at := time.Now().Add(-time.Minute).Unix()
+	s.jobsLegacyUpgradeAt.Store(at)
+	legacy()
+	if s.jobsLegacyUpgradeAt.Load() != at {
+		t.Fatal("the older script's last lines right after the send keep the wait")
+	}
+	s.jobsLegacyUpgradeAt.Store(time.Now().Add(-legacyUpgradeTaken - time.Minute).Unix())
+	legacy()
+	if s.jobsLegacyUpgradeAt.Load() != 0 {
+		t.Fatal("a legacy body after legacyUpgradeTaken: the send did not take, the server waits for no CLI")
+	}
+
+	c.Conf.ProvOrchestrator = config.ConstOrchestratorKubernetes
+	if a := s.jobsCliRefreshAction(); !strings.Contains(a, "restart its pod") {
+		t.Fatalf("Kubernetes: %q", a)
+	}
+	c.Conf.ProvOrchestrator = config.ConstOrchestratorOnPremise
+	if a := s.jobsCliRefreshAction(); !strings.Contains(a, "restart its database service") {
+		t.Fatalf("elsewhere: %q", a)
+	}
+}
+
+// A log body write-log refused is WARN0158, a security state of the server opened every tick from
+// the last refusal: open between the refusals, closed by itself legacyJobLoginShown after the
+// last one.
+func TestJobLogRefusedStable(t *testing.T) {
+	s := jobLoginServer()
+	c := s.ClusterGroup
+	tick := func() []state.State {
+		c.SecurityStateMachine.ClearState()
+		c.CheckJobLogRefused()
+		return c.SecurityStateMachine.GetOpenStates()
+	}
+	if open := tick(); len(open) != 0 {
+		t.Fatalf("no refusal, no state: %+v", open)
+	}
+	s.JobLogRefused("Legacy job body refused: an older jobs script may only fetch the new one (jobs upgrade)")
+	for i := 0; i < 3; i++ {
+		open := tick()
+		if len(open) != 1 || open[0].ErrKey != "WARN0158" || open[0].ServerUrl != s.URL || !strings.Contains(open[0].ErrDesc, "Legacy job body refused") {
+			t.Fatalf("tick %d: WARN0158 open on the server: %+v", i, open)
+		}
+	}
+	s.jobLogRefused.Store(jobStreamRefusal{At: time.Now().Add(-legacyJobLoginShown - time.Second), Reason: "an older refusal"})
+	if open := tick(); len(open) != 0 {
+		t.Fatalf("closed by itself once the refusals stopped: %+v", open)
+	}
+}
+
+// scheduler-jobs-mode outside api and sql (saved before the settings API checked it, or set in a
+// configuration file) is WARN0405 in the config domain, every tick, until it is fixed.
+func TestCheckSchedulerJobsMode(t *testing.T) {
+	c := &Cluster{Name: "c1", Conf: &config.Config{SchedulerJobsMode: "undefined"}, ConfigStateMachine: new(state.StateMachine)}
+	c.ConfigStateMachine.Init()
+	c.CheckSchedulerJobsMode()
+	if open := c.ConfigStateMachine.GetOpenStates(); len(open) != 1 || open[0].ErrKey != "WARN0405" || !strings.Contains(open[0].ErrDesc, `"undefined"`) {
+		t.Fatalf("WARN0405 naming the value: %+v", open)
+	}
+	for _, m := range []string{config.ConstSchedulerJobsModeAPI, config.ConstSchedulerJobsModeSQL} {
+		c.Conf.SchedulerJobsMode = m
+		c.ConfigStateMachine.ClearState()
+		c.CheckSchedulerJobsMode()
+		if open := c.ConfigStateMachine.GetOpenStates(); len(open) != 0 {
+			t.Fatalf("%s: no state: %+v", m, open)
+		}
+	}
+}

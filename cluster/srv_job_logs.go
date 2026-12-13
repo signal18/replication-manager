@@ -892,7 +892,8 @@ func (server *ServerMonitor) DecodeSecret(data []byte) (secret string, payload s
 
 	err = json.Unmarshal(data, &secretKey)
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Error loading JSON Entry: %s. Err: %s", data, err.Error())
+		// never the decrypted body itself: it carries the database password (F10)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Error loading the JSON entry of a job body of %s: %s", server.URL, err.Error())
 		return "", "", err
 	}
 

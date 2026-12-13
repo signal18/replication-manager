@@ -484,6 +484,8 @@ var ClusterError = map[string]string{
 	"WARN0317":  "Several Galera nodes left at the same time: the last one to leave is not known, Galera may refuse the bootstrap node of a full start (safe_to_bootstrap)",
 	"WARN0259":  "Binlog continuity of %s lost in the archive: binlogs %s to %s in no snapshot (%s), since %s -- a point-in-time restore from a backup before them stops there; the next backup in the archive restores it",
 	"WARN0247":  "Logical dump client %s of %s can not back up its %s server: %s",
+	"ERR00155":  "Server %s: its jobs script was upgraded from an older one (legacy job body) at %s, but no call of its jobs has come through replication-manager-cli since: its backups and log collection do not run. The jobs container has no CLI that runs the current script (the last line of jobs-status in its jobs directory says why: no curl, wget or socat, too little space, a noexec mount, another architecture, scheduler-jobs-cli-fetch off), or the script stops before its first call (the jobs container's log) -- %s",
+	"WARN0405":  "scheduler-jobs-mode is %q, neither api nor sql (saved before the settings API checked it, or set in a configuration file): replication-manager and the jobs scripts take it as sql, while the default is api -- set it to api or sql",
 	"MDEV20821": "MariaDB version has replication issue https://jira.mariadb.org/browse/MDEV-20821",
 	"MDEV28310": "MariaDB version has replication issue for non row format https://jira.mariadb.org/browse/MDEV-28310",
 	"MDEV19577": "MariaDB version has replication issue for non row format https://jira.mariadb.org/browse/MDEV-19577",

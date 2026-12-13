@@ -1012,6 +1012,7 @@ type Config struct {
 	SchedulerJobsMode                         string            `mapstructure:"scheduler-jobs-mode" toml:"scheduler-jobs-mode" json:"schedulerJobsMode"`
 	SchedulerJobsExecRemote                   string            `mapstructure:"scheduler-jobs-exec-remote" toml:"scheduler-jobs-exec-remote" json:"schedulerJobsExecRemote"`
 	SchedulerJobsExecOverrides                map[TaskName]bool `json:"-" toml:"-" mapstructure:"-"` // parsed from SchedulerJobsExecRemote
+	SchedulerJobsCliFetch                     bool              `mapstructure:"scheduler-jobs-cli-fetch" toml:"scheduler-jobs-cli-fetch" json:"schedulerJobsCliFetch"`
 	Backup                                    bool              `mapstructure:"backup" toml:"backup" json:"backup"`
 	BackupLogicalType                         string            `mapstructure:"backup-logical-type" toml:"backup-logical-type" json:"backupLogicalType"`
 	BackupLogicalLoadThreads                  int               `mapstructure:"backup-logical-load-threads" toml:"backup-logical-load-threads" json:"backupLogicalLoadThreads"`
