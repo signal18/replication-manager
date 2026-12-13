@@ -69,9 +69,16 @@ func (server *ServerMonitor) captureLostEventsWithProtocol(crash *Crash, staging
 		return err
 	}
 	defer release()
+	// go-mysql's own flavor names: with "mariadb" it announces the GTID capability
+	// (@mariadb_slave_capability=4) and the server sends its GTID events; under another
+	// spelling ("MariaDB") it sent a BEGIN in their place and the capture held no GTID
+	flavor := mysql.MySQLFlavor
+	if server.IsMariaDB() {
+		flavor = mysql.MariaDBFlavor
+	}
 	cfg := replication.BinlogSyncerConfig{
 		ServerID:       serverID,
-		Flavor:         server.DBVersion.Flavor,
+		Flavor:         flavor,
 		Host:           server.Host,
 		Port:           uint16(port),
 		User:           server.User,
