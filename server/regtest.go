@@ -332,6 +332,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testMasterSuspect" {
 				res = regtest.TestMasterSuspect(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testStandbyMasterBackFromSuspect" {
+				res = regtest.TestStandbyMasterBackFromSuspect(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testSetMinorityWithMaster" {
 				res = regtest.TestSetMinorityWithMaster(cl, test.ConfigFile, &test)
 			}
