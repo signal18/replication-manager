@@ -17,6 +17,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   last failover or switchover, and takes the elected master when the servers agree: it answers, it replicates
   from no server, no other server answers, and no replica proves another master. Nothing is written on a server
   and no replication link changes; the old master rejoins under the elected master when it comes back, as before.
+- Monitoring: the monitor no longer stops on a nil master during a split brain (#2560). In a split where it
+  cannot confirm authority, the minority fail-safe detaches the master while the monitoring tick reads it in
+  parallel: the variables comparison of the servers (every 30 ticks) read the master again as nil during its scan
+  and the whole process stopped, the standby of a pair in its peer's failover window included, so no failover
+  happened. The tick now drops the detached master between its phases, when none of its parallel readers runs,
+  and the readers read the master once.
+- Arbitrator, SQLite store: a busy store is no longer taken for a lost one (#2561). The check of the store,
+  run on every request, waited behind the requests using its single connection; past its 3 s deadline the store
+  was closed under them and opened again next to the old connection, and the arbitrator answered HTTP 500
+  (`database is closed`, `SQLITE_BUSY`) for about 30 s while the standby needed it to fail over. A busy SQLite
+  store is kept as it is, and it is opened in WAL mode with a busy timeout.
+- Arbitrator request logging: one line with the request's fields.
 
 ## [3.1.55] - 2026-12-13
 
