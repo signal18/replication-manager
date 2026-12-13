@@ -419,6 +419,7 @@ var ClusterError = map[string]string{
 	"ERR00143":  "Action %s on %s stopped at its %s step: %s -- the member is %s; the action stops there, fix the cause and run it again",
 	"ERR00144":  "Action %s refused %s and skipped it: %s -- the other members went on; check how this member is attached to the cluster",
 	"ERR00145":  "A monitoring tick of cluster %s stopped on a panic, last at %s, %d time(s) (%s): the next ticks run; the stack is in the log and in panic.log",
+	"ERR00147":  "No master designated: the replicas lead to different servers: %s -- bootstrap replication, or make every replica replicate from one master",
 	"ERR00150":  "Replica %s diverged from its master: its SQL thread stopped on error %s (%s) since %s: %s -- its data no longer matches the master's and replication does not repair it: %s",
 	"ERR00141":  "Flashback rejoin of %s stopped at %s before RESET MASTER, its lost transactions are not saved (%s): %s -- the binary log, the link and the server are left as they are; save them (autorejoin-backup-binlog), then rejoin it again",
 	"WARN0365":  "Flashback rejoin of %s kept its binary log at %s, guard %s failed: %s -- with gtid_strict_mode the rejoin position is refused and the rejoin falls back to a reseed",

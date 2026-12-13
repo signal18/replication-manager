@@ -88,6 +88,7 @@ var tests = []string{
 	"testSlaReplAllSlavesStopNoSemiSync",
 	"testSlaReplAllSlavesDelayNoSemiSync",
 	"testMasterSuspect",
+	"testStandbyMasterBackFromSuspect",
 	"testSetMinorityWithMaster",
 	"testSetMinorityWithMasterSysbench",
 	"testSetMinorityWithoutMaster",
@@ -393,6 +394,9 @@ var testTargets = map[string][]TestTarget{
 
 	// the active detects the master loss later than its standby (higher failcount): #2040
 	"testStandbyNeverFailsOverWithLiveActive": {{ConfigVariableMustHave: map[string]string{"arbitration-external": "true"}}},
+
+	// one failed check of the master, on a standby (a cluster without arbitration plays it) then on the active (#2544)
+	"testStandbyMasterBackFromSuspect": masterStandby,
 
 	"testMasterNil":                              masterSlaveMySQL,
 	"testStagingRecoverNoReadOnly":               {{ConfigVariableMustHave: map[string]string{"topology-staging": "true"}}},

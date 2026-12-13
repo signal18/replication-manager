@@ -1,7 +1,7 @@
 # First arming of a master: the replicas are the proof
 
-Issue: #2508. Code: `cluster/cluster_topo.go` (`TopologyDiscover`), `cluster/cluster_topo_arming.go`,
-`utils/dbhelper/replication_postgres.go` (PostgreSQL subscriptions).
+Issue: #2508 (ERR00147: #2544). Code: `cluster/cluster_topo.go` (`TopologyDiscover`),
+`cluster/cluster_topo_arming.go`, `utils/dbhelper/replication_postgres.go` (PostgreSQL subscriptions).
 
 ## The rule
 
@@ -101,17 +101,36 @@ string or resolved IP), and only for a name: one lookup tells whether the name r
 unresolvable name costs one bounded lookup, not one per server), then `sameServerAddress` compares it
 with each server.
 
+## Replicas that lead to different servers: ERR00147 (#2544)
+
+While no master is known, replicas that lead to two servers or more arm nothing, as before, and the
+discovery raises ERR00147 next to ERR00012: it names each server the replicas lead to, with its replicas
+(`db1:3306 (replicas db2:3306, db3:3306), db4:3306 (replica db5:3306)`), so the operator sees which
+servers are in conflict before bootstrapping replication or repointing replicas. ERROR, cluster level, HA
+domain (the topology state machine). `masterFromReplicas` returns the servers with their replicas
+(`replicaRoot`) and the discovery raises the state; a pass whose inference waits for a check still running
+keeps it open (`PreserveState`). A replica whose source is outside the cluster, or a ring, is no conflict
+of two servers: no state, as before.
+
+## The master is kept, its state too (#2544)
+
+Once armed, the master stays armed; a short failure of its check (Suspect, fewer failures than
+`failover-falsepositive-ping-counter`) does not unarm it, and since #2544 its state comes back to Master as
+soon as it answers, on a standby as on the active: `MASTER_BACK_FROM_SUSPECT.md`.
+
 ## Tests
 
 - Unit: `cluster/cluster_topo_arming_test.go` (direct replicas, relay tier, a replica from outside,
-  two roots, a ring, no replica; the source by host, IP, bracketed IP, server id while connected, an
-  alias, another port, an id 0, one lookup for an unresolvable name; a PostgreSQL standby; the targets;
-  a check in flight; the hint once per change). `utils/dbhelper/replication_postgres_test.go`
+  two roots with their replicas in ERR00147's text, a ring, no replica; the source by host, IP, bracketed
+  IP, server id while connected, an alias, another port, an id 0, one lookup for an unresolvable name; a
+  PostgreSQL standby; the targets; a check in flight; the hint once per change).
+  `utils/dbhelper/replication_postgres_test.go`
   (`TestParsePostgresConninfo`, the port-first connection string included; `TestPostgresSubscriptionSource`).
 - Regtests, run by name (`regtest/test_first_arming_proof.go`): `testFirstArmingDumpCountAlone` (fails
   before the fix, passes after) and `testFirstArmingReplicaProof` (passes before and after: a master armed
   again within three ticks of a fresh start, replication running and with the replicas' IO threads
   stopped).
+- The master back from Suspect: `MASTER_BACK_FROM_SUSPECT.md` (unit test, regtest `testStandbyMasterBackFromSuspect`).
 
 ## A topology forgotten during a failover (regtests)
 
