@@ -355,7 +355,8 @@ binary source.
 | Field | Required | Description |
 |-------|----------|-------------|
 | `description` | Yes | Markdown text shown in the plugin info modal. First line is the title. |
-| `tier` | No | Commercial tier: `"free"`, `"pro"`, `"enterprise"`. Omit for free. |
+| `kind` | No | `"log-plugin"`, or omitted: a log plugin. Any other kind (`"action-cli"`: a tool a job runs, a replication or snapshot plugin) is skipped by the log-plugin loader, never executed as a log plugin. |
+| `tier` | No | Commercial tier: `"free"`, `"pro"`, `"enterprise"`. Omit for free. An `enterprise` log plugin is loaded but runs only while the instance holds a licence (`CommercialPluginsAllowed`, law T34), the licence plugin `plugin-licence` excepted. |
 | `prerequisites` | No | Array of monitoring features the plugin depends on. If a prerequisite config key is disabled, repman emits WARN0312 instead of calling the plugin. |
 | `config_keys` | No | Array of configurable parameters. Empty array or omit for plugins with no settings. |
 
@@ -446,6 +447,16 @@ Built-in plugins can use enum types for dropdown selectors:
    plugin's JSON response.
 5. The frontend renders all config controls, descriptions, and help text
    dynamically from the manifest — no hardcoded plugin names.
+6. `LoadPluginsFromDir()` reads the manifest once, before the plugin is
+   registered, and passes it to the plugin: a `kind` other than `log-plugin`
+   skips the binary (an action tool delivered in the same directory); a
+   manifest that exists but can not be read or parsed rejects the binary
+   (WARN0206), never runs it on a guess; a binary without a manifest loads as
+   before. The `enterprise` tier is checked at each run (`logplugin.Runnable`),
+   so a licence that ends stops the plugin and one installed later starts it
+   without a reload. The manifest is a sidecar the signature does not cover:
+   the tier gate is a licensing rule, not a security boundary (the binary's own
+   signature is).
 
 ### Legacy `.prerequisites.json`
 

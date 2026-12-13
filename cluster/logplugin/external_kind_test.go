@@ -9,11 +9,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"testing"
 )
 
-// The log-plugin loader skips the action tools and, without a licence, the commercial plugins
-// (law T34); a binary without a manifest is a log plugin, as before.
+// The log-plugin loader skips the action tools and rejects an unreadable manifest; a binary
+// without a manifest is a log plugin, as before. A commercial plugin (enterprise tier) is loaded
+// but runs only with a licence (law T34), the licence plugin always.
 func TestLoadPluginsFromDir_KindAndTier(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script plugins not tested on Windows")
@@ -27,46 +29,45 @@ func TestLoadPluginsFromDir_KindAndTier(t *testing.T) {
 	}
 	writeFakePlugin(t, dir, "plain", stdioResponse{}) // no manifest
 	writeFakePlugin(t, dir, "logkind", stdioResponse{})
-	manifest("logkind", `{"kind":"log-plugin","description":"a log plugin"}`)
+	manifest("logkind", `{"kind":"Log-Plugin","description":"a log plugin"}`)
 	writeFakePlugin(t, dir, "notier", stdioResponse{})
 	manifest("notier", `{"description":"a log plugin, manifest without kind"}`)
 	writeFakePlugin(t, dir, "snapshot", stdioResponse{})
 	manifest("snapshot", `{"name":"plugin-snapshot","kind":"action-cli","tier":"enterprise"}`)
+	writeFakePlugin(t, dir, "broken", stdioResponse{})
+	manifest("broken", `{"kind":"action-cli",`)
 	writeFakePlugin(t, dir, "paid", stdioResponse{})
 	manifest("paid", `{"description":"a commercial log plugin","tier":"enterprise"}`)
 	writeFakePlugin(t, dir, "licence", stdioResponse{})
 	manifest("licence", `{"description":"the licence","tier":"enterprise"}`)
 
-	load := func(allowed bool) []string {
-		t.Helper()
-		reg := &Registry{}
-		if _, _, err := LoadPluginsFromDir(dir, reg, LoadOptions{CommercialAllowed: allowed}); err != nil {
-			t.Fatal(err)
-		}
+	reg := &Registry{}
+	n, rejections, err := LoadPluginsFromDir(dir, reg, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 5 || len(rejections) != 1 || !strings.HasPrefix(rejections[0], "plugin-broken: unreadable manifest") {
+		t.Fatalf("loaded %d, rejections %v", n, rejections)
+	}
+	runnable := func(allowed bool) []string {
 		var names []string
 		for _, p := range reg.All() {
-			names = append(names, p.Name())
+			if Runnable(p, allowed) {
+				names = append(names, p.Name())
+			}
 		}
 		sort.Strings(names)
 		return names
 	}
 	same := func(got, want []string) bool {
-		if len(got) != len(want) {
-			return false
-		}
-		for i := range got {
-			if got[i] != want[i] {
-				return false
-			}
-		}
-		return true
+		return strings.Join(got, ",") == strings.Join(want, ",")
 	}
-	// no licence: the action tool and the commercial log plugin are skipped, the licence plugin loads
-	if got, want := load(false), []string{"plugin-licence", "plugin-logkind", "plugin-notier", "plugin-plain"}; !same(got, want) {
+	// no licence: the commercial log plugin does not run, the licence plugin does
+	if got, want := runnable(false), []string{"plugin-licence", "plugin-logkind", "plugin-notier", "plugin-plain"}; !same(got, want) {
 		t.Fatalf("without a licence: %v, want %v", got, want)
 	}
-	// a licence: the commercial log plugin loads; the action tool never does
-	if got, want := load(true), []string{"plugin-licence", "plugin-logkind", "plugin-notier", "plugin-paid", "plugin-plain"}; !same(got, want) {
+	// a licence: the commercial log plugin runs; the action tool is never loaded
+	if got, want := runnable(true), []string{"plugin-licence", "plugin-logkind", "plugin-notier", "plugin-paid", "plugin-plain"}; !same(got, want) {
 		t.Fatalf("with a licence: %v, want %v", got, want)
 	}
 }

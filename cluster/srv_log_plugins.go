@@ -85,8 +85,7 @@ func (server *ServerMonitor) RunLogPlugins(spikeCache map[string]*logplugin.Spik
 	for _, p := range cluster.pluginRegistry.All() {
 		// the built-in enterprise-* plugins and the external ones of enterprise tier are commercial:
 		// run only with a licence of the instance (T34); not run otherwise, GWARN031 says why
-		mp, hasManifest := p.(logplugin.LogPluginWithManifest)
-		if (logplugin.IsCommercialBuiltin(p.Name()) || hasManifest && logplugin.IsCommercialExternal(p.Name(), mp.Manifest())) && !commercialAllowed {
+		if !logplugin.Runnable(p, commercialAllowed) {
 			continue
 		}
 		cacheKey := spikeCacheKey(server.URL, p.Name())
@@ -994,8 +993,6 @@ func (cluster *Cluster) ReloadLogPlugins() {
 	opts := logplugin.LoadOptions{
 		PubKeyPath: cluster.Conf.PluginSigningPublicKey,
 		SigDir:     cluster.Conf.ShareDir + "/plugins",
-		// a commercial (enterprise tier) plugin is loaded only with a licence (T34)
-		CommercialAllowed: cluster.Conf.CommercialPluginsAllowed(),
 	}
 	// Reset to a fresh registry seeded with built-in plugins so that removed
 	// external binaries do not persist across hot-reloads.
