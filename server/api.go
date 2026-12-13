@@ -2998,8 +2998,32 @@ func (repman *ReplicationManager) instanceMeetUser() string {
 	if repman.meetAuthRequired.heldRecently(repman.Conf.Cloud18GitUser) {
 		return "" // GitLab holds this account (GWARN028): not asked again at each API login
 	}
-	meetUserID, err := meethelper.CreateMeetUserClient(repman.Conf.Cloud18GitUser, meetPassword,
-		repman.Conf.IsEligibleForPrinting(config.ConstLogModSupport, "ERROR"))
+	logs := repman.Conf.IsEligibleForPrinting(config.ConstLogModSupport, "ERROR")
+	var meetUserID string
+	var err error
+	if repman.Conf.Cloud18PasswordRealmOnly() {
+		// registered through Cloud18: GitLab's password form never gets the kept password (and a
+		// GitLab user the back office created has none anyone knows), so GitLab's sign-in page came
+		// back (GWARN028, fresh-install test 2026-12-13). The meet login goes through the realm's
+		// sign-in instead, as a person's Cloud18 login does (ssoMeetUser).
+		// the chat already open: skip the realm and GitLab sign-in walk (createMeetUserClient checks
+		// the same, but only after the walk)
+		if meethelper.IsMeetUserExist(repman.Conf.Cloud18GitUser) && meethelper.IsMeetClientExist(meethelper.GetUserID(repman.Conf.Cloud18GitUser)) {
+			return meethelper.GetUserID(repman.Conf.Cloud18GitUser)
+		}
+		user, realmPassword, ok := repman.Conf.Cloud18RegisteredAccount()
+		if !ok {
+			return "" // no kept account: no chat until the instance is registered again
+		}
+		web, werr := repman.Conf.Cloud18GitLabWeb(user, realmPassword)
+		if werr != nil {
+			err = fmt.Errorf("Cloud18 sign-in to GitLab for meet: %w", werr)
+		} else {
+			meetUserID, err = meethelper.CreateMeetUserClientWeb(user, web, logs)
+		}
+	} else {
+		meetUserID, err = meethelper.CreateMeetUserClient(repman.Conf.Cloud18GitUser, meetPassword, logs)
+	}
 	if repman.meetAuthRequired.track(repman.Conf.Cloud18GitUser, err) && repman.Conf.LogSupport {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModSupport, config.LvlErr, "Error retrieving meet token: %v", err)
 	}

@@ -43,8 +43,7 @@ type VaultSettings struct {
 // cloud18JWT is the instance's Cloud18 identity token.
 func cloud18JWT(conf *config.Config) func() (string, error) {
 	return func() (string, error) {
-		token, _, err := conf.Cloud18IdentityToken()
-		return token, err
+		return conf.Cloud18IdentityJWT()
 	}
 }
 

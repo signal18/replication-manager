@@ -79,6 +79,22 @@ share it), and its `sub` is returned. A refresh token the realm rotates is writt
   registration changes (its fingerprint, never the password): state `refused` with the realm's reason,
   and the server raises `GWARN022` ("register this replication-manager again").
 
+### The subject: the GitLab id of every account (decided 2026-12-13)
+
+The identity an instance presents is the `sub` of its registered account's access token: the account's
+GitLab id (realm attribute `gitlab_id`, mapper sub-from-gitlab-id). Every enabled, email-verified Cloud18
+account gets its GitLab user and its `gitlab_id` within a minute of its sign-up (back office
+`gitlab_accounts.py`): accounts imported from GitLab and accounts created by the Cloud18 sign-up alike. The
+vault entity (`repman-<gitlab id>`), the S3 SSO folder (`${jwt:sub}`) and Meet key on it.
+
+Safety net, for an access token that carries no `sub` (an account seen before the back office gave it its
+GitLab id): `cloud18TokenAnswer.subject` reads the access token's `sub` when present, else the ID token's of
+the same grant (same issuer, client and session, the same rules as `TokenSubject`); the password and refresh
+grants ask `openid`, and a refresh answered without an ID token keeps the login's subject.
+`Config.Cloud18IdentityJWT` gives the vault's jwt login the access token when it carries `sub`, else that ID
+token. Before both, every new sign-up's registration failed with "the token names no user" and kept no
+login (fresh-install test 2026-12-13); after them a fresh 4.0.3 kept its login with sub 206, no WARN0271.
+
 ## Refused or transient
 
 `config.ErrCloud18Refused` marks a definitive answer: a 4xx of the realm or of the CRM (except 408 and
