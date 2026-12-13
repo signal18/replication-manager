@@ -275,9 +275,33 @@ func (conf *Config) writeCloud18Login(l cloud18Login) error {
 // cloud18TokenAnswer is the part of the realm's token answer this side reads.
 type cloud18TokenAnswer struct {
 	AccessToken      string `json:"access_token"`
+	IDToken          string `json:"id_token"`
 	ExpiresIn        int    `json:"expires_in"`
 	RefreshToken     string `json:"refresh_token"`
 	RefreshExpiresIn int    `json:"refresh_expires_in"`
+}
+
+// subject is the user the answer names: the sub of the access token when it carries one, else the
+// sub of the ID token of the same grant (scope openid). A realm client without the "basic" client
+// scope (Keycloak 25 and later) leaves sub out of the access token: every registration then failed
+// with "the token names no user" and kept no login (fresh-install test 2026-12-13). The ID token is
+// read with the same rules (TokenSubject), and must come from the same issuer, client and session
+// as the access token.
+func (a cloud18TokenAnswer) subject() (string, error) {
+	if tokenClaim(a.AccessToken, "sub") != "" || a.IDToken == "" {
+		return TokenSubject(a.AccessToken)
+	}
+	sub, err := TokenSubject(a.IDToken)
+	if err != nil {
+		return "", err
+	}
+	for _, claim := range []string{"iss", "azp", "sid"} {
+		at, id := tokenClaim(a.AccessToken, claim), tokenClaim(a.IDToken, claim)
+		if at != "" && id != "" && at != id {
+			return "", fmt.Errorf("Cloud18 identity: the ID token is not of the same grant (%s differs)", claim)
+		}
+	}
+	return sub, nil
 }
 
 // lifetime is how long the access token is kept: what the realm gives, at most cloud18IdentityMaxLifetime.
@@ -326,6 +350,7 @@ func (conf *Config) cloud18Issuer() (string, error) {
 
 type cloud18IdentityToken struct {
 	token, sub string
+	id         string // the ID token of the same grant, when the realm gave one
 	expires    time.Time
 }
 
@@ -354,6 +379,24 @@ func cacheCloud18IdentityToken(key string, t cloud18IdentityToken) {
 		cloud18IdentityTokens.m[key] = t
 	}
 	cloud18IdentityTokens.Unlock()
+}
+
+// Cloud18IdentityJWT is the token the instance presents to a service that reads the user from the
+// sub claim (the Cloud18 vault's jwt login): the access token when it carries sub, else the ID token
+// of the same grant. A realm client without the "basic" client scope leaves sub out of the access
+// token, and the vault refused it ("claim sub not found in token", fresh-install test 2026-12-13).
+func (conf *Config) Cloud18IdentityJWT() (string, error) {
+	token, _, err := conf.Cloud18IdentityToken()
+	if err != nil {
+		return "", err
+	}
+	if tokenClaim(token, "sub") != "" {
+		return token, nil
+	}
+	if t, ok := cachedCloud18IdentityToken(conf.cloud18IdentityPath()); ok && t.token == token && t.id != "" {
+		return t.id, nil
+	}
+	return token, nil
 }
 
 // Cloud18IdentityToken returns a valid access token of the account the instance is registered
@@ -389,6 +432,7 @@ func (conf *Config) Cloud18IdentityToken() (string, string, error) {
 		"grant_type":    {"refresh_token"},
 		"client_id":     {ConstCloud18IdentityClientID},
 		"refresh_token": {login.RefreshToken},
+		"scope":         {"openid"},
 	})
 	if err != nil {
 		conf.cloud18Log(LvlWarn, "the login of %s not refreshed, the realm is out of reach (tried again later): %s", login.User, err)
@@ -418,7 +462,11 @@ func (conf *Config) Cloud18IdentityToken() (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	sub, err := TokenSubject(a.AccessToken)
+	sub, err := a.subject()
+	if err != nil && login.Sub != "" && tokenClaim(a.AccessToken, "sub") == "" && a.IDToken == "" {
+		// a refresh answered without an ID token: the user is the one of the login it refreshes
+		sub, err = login.Sub, nil
+	}
 	if err != nil {
 		return "", "", err
 	}
@@ -441,7 +489,7 @@ func (conf *Config) Cloud18IdentityToken() (string, string, error) {
 		}
 	}
 	cloud18Sessions.Unlock()
-	cacheCloud18IdentityToken(key, cloud18IdentityToken{token: a.AccessToken, sub: sub, expires: now.Add(lifetime)})
+	cacheCloud18IdentityToken(key, cloud18IdentityToken{token: a.AccessToken, sub: sub, id: a.IDToken, expires: now.Add(lifetime)})
 	return a.AccessToken, sub, nil
 }
 
@@ -621,7 +669,7 @@ func (conf *Config) cloud18PasswordLogin(issuer string, s *cloud18Session, user,
 	if a.RefreshToken == "" {
 		return "", "", errors.New("Cloud18 identity: the realm gave no offline token (offline_access)")
 	}
-	sub, err := TokenSubject(a.AccessToken)
+	sub, err := a.subject()
 	if err != nil {
 		return "", "", err
 	}
@@ -636,7 +684,7 @@ func (conf *Config) cloud18PasswordLogin(issuer string, s *cloud18Session, user,
 		return "", "", err
 	}
 	s.login, s.ended, s.refreshedAt, s.refused, s.refusedWhy, s.unanswered = l, "", now, "", "", ""
-	cacheCloud18IdentityToken(conf.cloud18IdentityPath(), cloud18IdentityToken{token: a.AccessToken, sub: sub, expires: now.Add(lifetime)})
+	cacheCloud18IdentityToken(conf.cloud18IdentityPath(), cloud18IdentityToken{token: a.AccessToken, sub: sub, id: a.IDToken, expires: now.Add(lifetime)})
 	conf.cloud18Log(LvlInfo, "signed in with the registered account %s (sub %s), login kept in %s", l.User, sub, conf.cloud18IdentityPath())
 	return a.AccessToken, sub, nil
 }

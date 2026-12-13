@@ -2297,8 +2297,10 @@ func (conf *Config) DecryptSecretValue(key string, value string) string {
 			if len(cred) > 1 {
 				tab_cred = append(tab_cred, conf.GetDecryptedPassword(key, cred))
 			} else {
-				if conf.IsEligibleForPrinting(ConstLogModConfigLoad, LvlWarn) {
-					log.WithFields(log.Fields{"cluster": "none", "type": "log", "module": "config"}).Warnf("Empty credential do not decrypt key: %s", key)
+				// an unset credential is the normal case (a fresh install has most of them empty):
+				// nothing to decrypt, a debug line only, never a warning at every start
+				if conf.IsEligibleForPrinting(ConstLogModConfigLoad, LvlDbg) {
+					log.WithFields(log.Fields{"cluster": "none", "type": "log", "module": "config"}).Debugf("Empty credential, nothing to decrypt for key: %s", key)
 				}
 			}
 		}
