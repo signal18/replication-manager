@@ -177,7 +177,9 @@ about 30 s, while the standby needed the arbitrator to fail over.
   operator's `sqlite3` or a copy, waits for it instead of failing at once; under the 3 s connect timeout) and
   in WAL mode (`journal_mode=WAL`, persistent in the file): one synchronous write per transaction instead of
   the rollback journal's several. `synchronous` keeps its default (FULL): a committed lease survives a crash
-  of the host. The `-wal` and `-shm` files sit next to `arbitrator.db` in the working directory.
+  of the host. The `-wal` and `-shm` files sit next to `arbitrator.db` in the working directory. On a file system
+  without working shared memory (a network mount) SQLite keeps its rollback journal: the arbitrator logs the
+  journal mode of the store when it opens it. The request line logs the cluster, status and master quoted.
 
 Tests: `arbitrator/arbitrator_test.go` `TestGetArbitratorDB_SQLiteBusyIsNotLost` (a request holds the single
 connection in a write longer than the ping timeout: the next request gets the same handle at once and the
@@ -339,13 +341,17 @@ after its own check saw a server.
   (Phase 3 used to run after the fail-safe of the same tick). The drop is applied only while it holds: the split,
   this cluster standby, a master-slave target, and the master still the one the fail-safe detached; otherwise it
   is forgotten and the next fail-safe asks again (an API election between two ticks, a split that ended). The
-  StandAlone state of the old master is still set at once.
+  StandAlone state of the old master is still set at once. In the tick of the fail-safe, the rest of Phase 2 (the
+  proxies' checks among them) still sees the old master, StandAlone and read-only by then; before, it raced to see
+  it or nil. An election forced through the API (`toggleServerActiveStatus`, calm only, so it seldom reaches the
+  fail-safe) has its drop applied at the next tick's point.
 - **`GetMaster()` reads each pointer once.**
 - **The readers read the master once** (`m := GetMaster()` then `m`): the ones the tick runs in parallel or in
   the background, which a change of the master can meet outside the tick's sequential parts (a late check, an
   API request, an asynchronous rejoin): `MonitorVariablesDiff`, `CompareSchemaBetweenMasterAndSlave` (Phase 2,
   `MonitorTableSchemaDiff`), `isPostgresLogical` (its PostgreSQL schema sync), `HasValidBackup` and
-  `GetBackupServer` (Phase 3), the arbitrator election, and `SetDbServersMonitoringCredential` (the monitoring
+  `GetBackupServer` (Phase 3), `getDumpParameter` (the backups), `isMaxMasterFailedCountReached`, the log plugins'
+  master checks, the arbitrator election, and `SetDbServersMonitoringCredential` (the monitoring
   credential rotation, off the tick), which also dereferenced a nil master: on the minority of a split, the
   master is nil for the whole split. The server, proxy and app checks run as subscriptions whose panics are
   recovered (`LogPanicToFile`): a nil there ends one check, not the process.
