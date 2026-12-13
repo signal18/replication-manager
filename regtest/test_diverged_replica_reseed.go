@@ -11,6 +11,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 const divergedSchema = "diverged_replica"
@@ -107,7 +108,8 @@ func (regtest *RegTest) TestDivergedReplicaReseed(cl *cluster.Cluster, conf stri
 	stable := 0
 	deadline = time.Now().Add(2 * time.Minute)
 	for stable < 3 && time.Now().Before(deadline) {
-		if cl.StateMachine.IsInState("ERR00150") {
+		// a server-level state is kept under its code and the server's URL
+		if cl.StateMachine.IsInState(state.BuildStateKey("ERR00150", replica.URL)) {
 			stable++
 		} else {
 			stable = 0
