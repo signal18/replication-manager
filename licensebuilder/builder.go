@@ -603,12 +603,10 @@ var signingKeyPath = func() string {
 }
 
 // detachedSig is the detached signature of a plugin binary as it is delivered (its embedded
-// signature included), with the Signal18 key; none when no key is there (a test without keys).
+// signature included), with the Signal18 key. No key is an error: a seat built without the
+// detached .sig would be refused by every release before the embedded signature.
 func detachedSig(data []byte) ([]byte, error) {
 	path := signingKeyPath()
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		return nil, nil
-	}
 	priv, err := pluginsig.ReadPrivateKey(path)
 	if err != nil {
 		return nil, fmt.Errorf("the detached .sig older releases verify: %w", err)
