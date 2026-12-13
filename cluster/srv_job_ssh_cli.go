@@ -115,7 +115,9 @@ const jobsCliVersionTimeout = 10 * time.Second
 func jobsCliVersion(path string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), jobsCliVersionTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "version").Output()
+	cmd := exec.CommandContext(ctx, path, "version")
+	cmd.WaitDelay = 2 * time.Second // a child that keeps its output open does not hold the wait past the kill
+	out, err := cmd.Output()
 	if err != nil {
 		return "unknown"
 	}
