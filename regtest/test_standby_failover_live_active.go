@@ -5,6 +5,8 @@
 package regtest
 
 import (
+	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -58,39 +60,12 @@ func standbyNeverFailsOverWithLiveActive(cl *cluster.Cluster, label string) bool
 	// could not fail over anyway, and the test would prove nothing about the standby gate. Its
 	// mode is set through its API and put back at the end; a peer that cannot be set means the
 	// test does not run.
-	if GetPeerFailoverMode == nil || SetPeerFailoverMode == nil {
-		logf("no peer failover-mode hook: the peer must run in automatic failover for this test")
-		return false
-	}
-	peerMode, err := GetPeerFailoverMode(cl.Name)
+	restorePeerMode, err := peerAutomaticFailover(cl, label, logf)
+	defer restorePeerMode()
 	if err != nil {
-		logf("cannot read the peer's failover mode: %v", err)
+		logf("%v", err)
 		return false
 	}
-	if peerMode != "automatic" {
-		// Registered before the set: the set can fail after the peer applied it (a read-back
-		// error), and a peer left in automatic failover is the unsafe direction. Restoring a
-		// mode that did not change is harmless.
-		defer func() {
-			var err error
-			for attempt := 1; attempt <= 3; attempt++ {
-				if err = SetPeerFailoverMode(cl.Name, peerMode); err == nil {
-					logf("peer failover mode put back to %s", peerMode)
-					return
-				}
-				if attempt < 3 {
-					time.Sleep(2 * time.Second)
-				}
-			}
-			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-				"%s: the peer may be left in automatic failover: put it back to %s by hand (%v)", label, peerMode, err)
-		}()
-		if err := SetPeerFailoverMode(cl.Name, "automatic"); err != nil {
-			logf("cannot set the peer to automatic failover: %v", err)
-			return false
-		}
-	}
-	logf("peer failover mode: automatic (was %s)", peerMode)
 
 	cl.SetInteractive(false)
 	cl.SetRejoin(true)
@@ -168,4 +143,41 @@ func standbyNeverFailsOverWithLiveActive(cl *cluster.Cluster, label string) bool
 	}
 	logf("old master %s rejoined under %s; the standby stayed standby", oldMasterURL, newMaster.URL)
 	return true
+}
+
+// peerAutomaticFailover runs the arbitration peer in automatic failover for cl, through its API, and
+// returns what puts the peer's mode back (nothing to do when it already was automatic). The restore
+// is returned before the set is tried: the set can fail after the peer applied it (a read-back error),
+// and a peer left in automatic failover is the unsafe direction. Restoring a mode that did not change
+// is harmless. The caller defers the restore, then gives up when the error is not nil.
+func peerAutomaticFailover(cl *cluster.Cluster, label string, logf func(string, ...interface{})) (func(), error) {
+	if GetPeerFailoverMode == nil || SetPeerFailoverMode == nil {
+		return func() {}, errors.New("no peer failover-mode hook: the peer must run in automatic failover for this test")
+	}
+	peerMode, err := GetPeerFailoverMode(cl.Name)
+	if err != nil {
+		return func() {}, fmt.Errorf("cannot read the peer's failover mode: %v", err)
+	}
+	restore := func() {}
+	if peerMode != "automatic" {
+		restore = func() {
+			var err error
+			for attempt := 1; attempt <= 3; attempt++ {
+				if err = SetPeerFailoverMode(cl.Name, peerMode); err == nil {
+					logf("peer failover mode put back to %s", peerMode)
+					return
+				}
+				if attempt < 3 {
+					time.Sleep(2 * time.Second)
+				}
+			}
+			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
+				"%s: the peer may be left in automatic failover: put it back to %s by hand (%v)", label, peerMode, err)
+		}
+		if err := SetPeerFailoverMode(cl.Name, "automatic"); err != nil {
+			return restore, fmt.Errorf("cannot set the peer to automatic failover: %v", err)
+		}
+	}
+	logf("peer failover mode: automatic (was %s)", peerMode)
+	return restore, nil
 }
