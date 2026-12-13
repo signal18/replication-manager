@@ -1285,7 +1285,6 @@ var pstates30 = []string{
 	"WARN0101", "WARN0111", "WARN0112", // Backup related
 	"WARN0141", "WARN0142", "WARN0143", "WARN0150", "WARN0151", // Tresholds
 	"WARN0153",             // Job related
-	"WARN0158",             // Job secrets mismatch
 	"WARN0161", "WARN0162", // Service agents (CheckClusterServiceAgents runs %30)
 	"WARN0169",             // On-premise SSH key (CheckOnPremiseSSHKey runs %30)
 	"WARN0170",             // Configurator prerequisites (CheckConfiguratorPrerequisites runs %30)
@@ -1726,6 +1725,8 @@ func (cluster *Cluster) tickBody() {
 		cluster.CheckJobLoginRefused()
 		cluster.CheckJobsSilent(time.Now())
 		cluster.CheckJobsCli()
+		cluster.CheckJobLogRefused()
+		cluster.CheckSchedulerJobsMode()
 		// the credential store entries: full passes, stores behind, queue drops (#2227)
 		cluster.CheckSecretKvStores()
 		// a skipped scheduled password rotation (#2269)
