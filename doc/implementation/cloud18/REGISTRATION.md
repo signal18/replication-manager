@@ -70,6 +70,12 @@ is private and the user is not a member. repman therefore attempts to create it:
   (*"domain already registered to another account; ask its owner to grant you access"*)
   rather than looping on a group it can never see.
 
+  The one-step registration (`githelper.GitLabEnsureDomainGroup`, 3.1.54 and 4.0) had lost this
+  case: the 400 came back as state `error` with GitLab's raw text ("domain X not created: ... has
+  already been taken"; fresh-install test 2026-12-13). The path taken at creation is now
+  `ErrNotDomainMember`, state `taken`, shown by the GUI as *URI not available*. The match is on
+  GitLab's message text, gated on HTTP 400, because GitLab gives no structured code for it.
+
 Forging an email domain is useless here: it can only ever let you create/own a *fresh*
 group named after your own claim, never inject you into an established one. (The BO
 does **not** grant group membership from email — that path was removed; membership is

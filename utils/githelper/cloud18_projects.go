@@ -133,7 +133,7 @@ func GitLabEnsureDomainGroup(oauthToken, domain string, userID int) (int, error)
 		err = gitlabCall(http.MethodPost, "/groups", oauthToken, true, map[string]string{"name": domain, "path": domain, "visibility": "private"}, &g)
 		// a private group the person is not a member of answers 404 to the lookup: its creation
 		// then finds the path taken, and the domain belongs to someone else (state taken, never a
-		// raw GitLab error)
+		// raw GitLab error). The match is on the message, gated on 400: GitLab gives no code for it.
 		if GitLabStatus(err) == http.StatusBadRequest && strings.Contains(err.Error(), "has already been taken") {
 			return 0, ErrNotDomainMember
 		}

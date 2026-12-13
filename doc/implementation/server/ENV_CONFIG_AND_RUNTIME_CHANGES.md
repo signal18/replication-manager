@@ -14,6 +14,20 @@ This document covers server-side changes made to configuration loading, environm
 - The discovered scope name becomes the cluster name (lowercased).
 - Display titles remain optional; discovery is not tied to a `title` value.
 
+## No Cluster Section (fresh install)
+
+When neither the config files nor the environment declare a cluster (`DiscoverClusters` returns
+nothing, env-defined `REPLICATION_MANAGER_<CLUSTER>_*` clusters included), the `[Default]` section
+is the cluster `default`, as before 3.1.17. It covers two cases:
+- the one-cluster configuration the documentation describes (database hosts in `[Default]`);
+- a fresh package (its `config.toml` holds no cluster). The instance starts, serves the GUI and the
+  API, and can be registered before the first database is declared. API logins are checked against
+  the clusters' users, so a cluster has to exist. With no host, it logs one info line and, once at
+  start, "No hosts list specified".
+
+3.1.17 had replaced this fallback with a fatal "No clusters discovered", which made systemd
+restart a fresh package forever (fresh-install test 2026-12-13, 4.0.3 package on Debian 12).
+
 ## Immutable Map Propagation for Secrets
 - Env and CLI overrides are propagated into immutable config maps used by `DecryptSecretsFromConfig`.
 - This ensures credentials like `db-servers-credential` set via env are used for actual database connections.
