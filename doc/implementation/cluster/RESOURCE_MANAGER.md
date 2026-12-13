@@ -1205,32 +1205,9 @@ Tests: `TestClusterPricesFromResourceManager`, `TestBillingUsageCarriesManagerPr
 **Rule (Stéphane):** the price is the INTEGRAL over every monitoring period since the first
 of the month of each unit family's rate, `rate = unit price × [plan + over × (100+over%)/100 −
 under × under%/100]`, over = max(0, billable − plan), under = max(0, plan − billable). Five
-families: `dbu` (database plan vs the servers' measured DBU, `databaseUnits` in
-cluster_billing_feed.go, below), `stateful_dbu`, `apu`, `bku`, `bau` (no plan, priced only on
-the partner's storage).
-
-**Database DBU = measured use (2026-12-13).** Unit monitoring: repman monitors the units (DBU,
-APU, BKU, BAU, GWU) against the technical plan (what the cluster is sized and reserved for) and
-the unused-plan credit; turning them into money is the CRM's job. `databaseUnits(plan)` applies
-the APU and stateful rule (`computeUnitBilling`): each running server counts max(1, ceil(measured
-DBU)), the measured DBU being its last sensor reading (`DBUConsumed`, peak pivot of the four
-axes); a down server (`IsDown`: failed, suspect or error-auth, on purpose) counts 0; an
-unprovisioned cluster, or one with no server, counts 0, so its whole technical plan is
-unused-plan credit (under-commit rate). A running server whose reading is missing or older than
-`resourceSensorFreshnessWindow` (3 min) is unmeasured: it counts plan / servers (multiplied
-before divided, so an all-unmeasured cluster counts exactly its technical plan), so a silent
-sensor shows no unused-plan credit and nothing over the technical plan (F5: no reading is never
-"idle"). Why: from the first unit ledger (2026-10-01) until this change the family counted the
-config DBU per node × nodes (the technical plan when unprovisioned), on the assumption that the
-dynamic resize moves the config above the plan (borrow) or below it (shrink). Since #1903
-(2026-10-07) the shrink floors the config at the technical plan, so the unused-plan credit of
-this family was structurally 0 on every cluster (the last non-zero one: a 2-DBU config under a
-4-DBU plan on 2026-10-01/02), an unprovisioned cluster counted 100 % of its plan while APU and
-BKU showed their unused units as credit, and a configuration grown above the plan counted as
-over-commit while idle. The configured size is no longer read by unit monitoring. Tests:
-`TestDatabaseUnits*` (cluster_billing_feed_test.go): unprovisioned technical plan 3 → unused-plan
-credit 3 × unit value × 0.8, all servers down, running under the plan → credit, over the plan →
-over-commit, unmeasured / stale / down servers, plan splits, no server.
+families: `dbu` (database plan vs what the servers hold: config DBU when provisioned, plan +
+borrowed never less, `BillingUsage` in cluster_billing_feed.go), `stateful_dbu`, `apu`, `bku`,
+`bau` (no plan, priced only on the partner's storage).
 
 **Feed:** every tick, with its compute metrics batch, a cluster calls `RecordUsage(name,
 identity, usage, now)`: the manager prices the rows, accrues `Δt` (bounded by 5 min: a pause is
