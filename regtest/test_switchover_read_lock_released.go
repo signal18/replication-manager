@@ -14,17 +14,23 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // readLockRounds is the number of round trips of the master (a switchover away and one back).
-const readLockRounds = 3
+const readLockRounds = 5
 
 // readLockPoolNoise is the number of sessions that keep replication-manager's own pool of each server
 // busy during the test, as the GUI, the API and the collectors keep it busy in production.
 const readLockPoolNoise = 4
+
+// readLockChurn is the number of goroutines per server that keep opening short sessions of their own
+// (connect, a short statement, disconnect), as a standby monitor, the proxies' checks and the clients do:
+// sessions that end between the processlist read of the switchover's KillThreads and its KILL.
+const readLockChurn = 2
 
 // TestSwitchoverReadLockReleased (#2553): a switchover freezes the old master with FLUSH TABLES WITH READ
 // LOCK and releases it with UNLOCK TABLES once the new master serves. Both ran through the server's pool of
@@ -35,7 +41,8 @@ const readLockPoolNoise = 4
 // the cluster, until the idle session was killed.
 //
 // The test keeps replication-manager's own pool of every server busy (readLockPoolNoise sessions running
-// short statements) and moves the master away and back readLockRounds times. After each switchover:
+// short statements), keeps short sessions coming and going on every server (readLockChurn), and moves the
+// master away and back readLockRounds times. After each switchover:
 //   - the switchover ended within its bound (switchover-wait-trx for each of its lock statements, the route
 //     change wait, a margin): otherwise the monitoring tick is blocked. The goroutines of the switchover
 //     (their wait and stack) and the sessions of every server (the idle session left with the lock, the
@@ -69,7 +76,7 @@ func (regtest *RegTest) TestSwitchoverReadLockReleased(cl *cluster.Cluster, conf
 	savedPref := cl.GetPreferedMasterList()
 	defer cl.SetPrefMaster(savedPref)
 	home := cl.GetMaster()
-	logf("TEST", "master %s, %d round trips, %d busy sessions on the pool of each server", home.URL, readLockRounds, readLockPoolNoise)
+	logf("TEST", "master %s, %d round trips, %d busy sessions on the pool of each server, %d goroutines opening short sessions on each", home.URL, readLockRounds, readLockPoolNoise, readLockChurn)
 
 	stopNoise := readLockPoolNoiseStart(cl)
 	defer stopNoise()
@@ -177,11 +184,28 @@ func readLockWait(d time.Duration, ok func() bool) bool {
 }
 
 // readLockPoolNoiseStart keeps readLockPoolNoise sessions of replication-manager's pool of each server busy
-// with short statements until the returned stop.
+// with short statements, and readLockChurn goroutines per server opening short sessions of their own, until
+// the returned stop.
 func readLockPoolNoiseStart(cl *cluster.Cluster) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	for _, s := range cl.GetServers() {
+		for i := 0; i < readLockChurn; i++ {
+			wg.Add(1)
+			go func(dsn string) {
+				defer wg.Done()
+				for ctx.Err() == nil {
+					db, err := sqlx.Open("mysql", dsn)
+					if err == nil {
+						qctx, qcancel := context.WithTimeout(ctx, 5*time.Second)
+						db.ExecContext(qctx, "DO SLEEP(0.03)")
+						qcancel()
+						db.Close()
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}(s.DSN)
+		}
 		for i := 0; i < readLockPoolNoise; i++ {
 			wg.Add(1)
 			go func(s *cluster.ServerMonitor) {
