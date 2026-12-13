@@ -105,11 +105,6 @@ func anyDownloader(t *testing.T) string {
 	return ""
 }
 
-// shellQuote is s in single quotes for bash.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
 type jobsCliRun struct {
 	t       *testing.T
 	bin     string
@@ -154,7 +149,7 @@ func (r *jobsCliRun) require() (rc string, client string, out string) {
 	}
 	var b strings.Builder
 	for k, v := range r.vars {
-		fmt.Fprintf(&b, "%s=%s\n", k, shellQuote(v))
+		fmt.Fprintf(&b, "%s=%s\n", k, shellQuote(v)) // srv_volume_snapshot.go
 	}
 	b.WriteString("send_lines_to_api() { echo \"api[$3] $1\"; }\n")
 	b.Write(funcs)
