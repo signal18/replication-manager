@@ -41,12 +41,17 @@ When the check reads the cluster's master again (connected, `Refresh` done, no c
 - Never during a failover: the check skips its refresh while the failover state is held, and the condition
   checks it again for a failover started meanwhile (from the API), which decides the states of the old and
   the new master itself.
-- The proxies are refreshed on the transition as before (`backendStateChangeProxies` at the end of the
-  check, when the state changed and is not Suspect), and the topology pass still runs its branch for the
-  master: on the active the per-pass re-arm (`SetMaster`, which now finds it Master: no master change time)
+- The proxies are refreshed on the transition by the same end-of-check block as any state change
+  (`backendStateChangeProxies`, when the state changed and is not Suspect), and the topology pass still
+  runs its branch for the master: on the active the per-pass re-arm (`SetMaster`, which now finds it Master: no master change time)
   and the read-only check of the master, on the standby nothing (it never opens a master to writes).
 - The master pointer does not move: the master is the one the monitor knew, only its state and its count
-  come back. Not `SetMaster`: the master did not change, so no master change time is recorded
+  come back.
+- A master that answers between failed checks starts each failure sequence again at 1 of
+  `failover-falsepositive-ping-counter`: it is declared Failed after that many failed checks in a row, not
+  in total. The active already counted this way (its pass re-arms the master and the next check that reads
+  it resets the count); the standby, and an active whose master has no replica attached, now do the same.
+  This is the one place where the time to declare a flapping master Failed changes. Not `SetMaster`: the master did not change, so no master change time is recorded
   (`MasterChangeTs`, the anchor of the rejoin guards, `srv_rejoin_guard.go`).
 - Out of scope, unchanged: a master that reached Failed (its return goes through the unconnected state,
   the rejoin and the discovery), the designated master of active-passive and the lone server (their own
