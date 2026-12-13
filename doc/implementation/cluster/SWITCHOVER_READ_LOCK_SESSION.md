@@ -43,6 +43,12 @@ connection), so whatever it holds ends with it, on every path.
 | New master's first transaction (`FLUSH TABLES`) | through the pool, no deadline | on a session of its own, bounded the same way |
 | `SET GLOBAL read_only` / `super_read_only` | through the pool, no deadline | through the pool within `db-servers-exec-timeout` |
 
+A lock session is opened (the session pinned, its `lock_wait_timeout` set) within
+`db-servers-connect-timeout`, before the deadline of its statement starts: opening a session on a slow
+server never eats into the margin the server's own lock wait timeout needs to answer first. A session that
+cannot be opened (`errLockSessionOpen`) waited for no lock: it is logged and handled as the failed
+statement was before (the switchover goes on), never reported as WARN0415.
+
 The two bounds:
 
 - the client's: the statement's context. At the deadline the driver closes the connection; the server
@@ -60,7 +66,12 @@ discarded and the next one tried (at most 32, within the deadline), then a new o
 
 In phase 4 the `KillThreads` that kills the sessions opened on the old master during the switchover kills
 the lock's session too (it is not the session that runs the kill): the lock ends there, as before, and the
-`UNLOCK TABLES` that follows answers a connection error, logged at INFO. The session is closed either way.
+`UNLOCK TABLES` that follows answers a connection error, logged at INFO (`lockSessionGone`); any other
+error of the release is logged at WARN. The session is closed either way. Unlocking before the kill would
+open a window for the writers between the two: the order of the old code is kept.
+
+A switchover that stops after the freeze (a panic: no early return follows `freeze`) unlocks the old master
+through the deferred release, and leaves it `read_only`: before, its lock leaked on an idle pooled session.
 
 When the read lock cannot be taken within `switchover-wait-trx` the switchover goes on without it, as it
 did when the statement failed: `read_only` stops the writes of the application, not those of a SUPER
@@ -72,8 +83,8 @@ switchover cancelled) and for the new master's first transaction (not written).
 
 | Helper | Change |
 |---|---|
-| `FreezeWithReadLock` (minority freeze of a split brain, freeze before the lost events capture of a rejoin, the `bootstrap-repli-ftwrl` rejoin method) | `takeReadLock` within `db-servers-exec-timeout`; the lock was on a dedicated single-session pool already. `freezeMu` is no longer held across the statement: `IsFrozen`, read by the monitoring tick, never waits behind a lock being taken. An `UnfreezeReadLock` that comes while the lock is being taken wins (`freezeGen`): the lock taken is let go and `FreezeWithReadLock` answers `errFreezeReleased`. |
-| `BACKUP STAGE START` / `BLOCK_DDL` of a logical backup (mysqldump, mydumper before 0.12.3) | `blockDDLForBackup`: both stages on one session pinned out of the backup's own pool (the pool could run `BLOCK_DDL` on a session without `START`), each within `db-servers-read-timeout` (the wait the pool's read timeout gave it before), the session closed when the backup ends. A failed stage is logged and the dump goes on, as before. |
+| `FreezeWithReadLock` (minority freeze of a split brain, freeze before the lost events capture of a rejoin, the `bootstrap-repli-ftwrl` rejoin method) | `takeReadLock` within `db-servers-exec-timeout`; the lock was on a dedicated single-session pool already. `freezeMu` is no longer held across the statement: `IsFrozen`, read by the monitoring tick, never waits behind a lock being taken. An `UnfreezeReadLock` that comes while the lock is being taken wins (`freezeGen`): the lock taken is let go and `FreezeWithReadLock` answers `errFreezeReleased` (its callers log it as a freeze that could not be taken). Two freezes taken at once both take the lock; the second one finds the first held and lets its own go. |
+| `BACKUP STAGE START` / `BLOCK_DDL` of a logical backup (mysqldump, mydumper before 0.12.3) | `blockDDLForBackup`: both stages on one session pinned out of the backup's own pool (the pool could run `BLOCK_DDL` on a session without `START`), each stage within its own deadline of `db-servers-read-timeout` (the wait the pool's read timeout gave it before: a `BLOCK_DDL` behind a long DDL holds that session up to an hour, in the backup's job, never in the tick), the session closed when the backup ends. A failed stage is logged and the dump goes on, as before. |
 | ColumnStore table swap (`swapTableCopy`) | the session that holds `FLUSH TABLES t WITH READ LOCK` is discarded at the end instead of given back to the pool. |
 | `InjectLongTrx` (regtests) | its transaction on one session (each statement could run on another session of the pool: the INSERT committed alone); it no longer raises the idle sessions of replication-manager's pool to 16. |
 | Cancel of jobs (`LOCK TABLES ... jobs WRITE`) | unchanged: a `NoBinlogConn`, discarded at the end, every statement under `JobTimeout`. |
@@ -88,8 +99,9 @@ A lock can no longer be taken or released through a pool by mistake.
 PostgreSQL has no `FLUSH TABLES`, no global read lock and no backup stage: `FlushTablesWithReadLock`,
 `FlushTables` and `FlushTablesNoLog` answer an error without sending anything, `UnlockTablesConn` has
 nothing to release (nil), `openLockSession` refuses a PostgreSQL server. `SetSessionLockWaitTimeout` sets
-`lock_timeout`. `SetReadOnly` sets the read-only default (`PostgresSetDefaultReadOnly`, which waits for no
-lock), `SetSuperReadOnly` answers an error, `FlushBinaryLogs` switches to the next WAL segment
+`lock_timeout`. `SetReadOnly` sets the read-only default (`PostgresSetDefaultReadOnly`: `ALTER SYSTEM` and a
+configuration reload, which wait for no lock; its context is not passed down), `SetSuperReadOnly` answers an
+error, `FlushBinaryLogs` switches to the next WAL segment
 (`pg_switch_wal()`). A PostgreSQL switchover never reaches `freeze` (`postgresFailover`).
 
 ## Replication links (T27)
