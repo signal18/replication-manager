@@ -69,6 +69,10 @@ func (regtest *RegTest) TestDivergedReplicaReseed(cl *cluster.Cluster, conf stri
 		time.Sleep(2 * time.Second)
 	}
 
+	// not armed while the divergence is made: the monitor must report it, not repair it yet
+	cl.SetRejoin(false)
+	cl.Conf.AutorejoinMysqldump = false
+
 	// the divergence: a row on the replica alone, then the same key on the master
 	session, err := replica.Conn.Connx(context.Background())
 	if err != nil {
@@ -100,8 +104,6 @@ func (regtest *RegTest) TestDivergedReplicaReseed(cl *cluster.Cluster, conf stri
 	}
 
 	// not armed (autorejoin off): the divergence must be a state, kept while the replica stays stopped
-	cl.SetRejoin(false)
-	cl.Conf.AutorejoinMysqldump = false
 	stable := 0
 	deadline = time.Now().Add(2 * time.Minute)
 	for stable < 3 && time.Now().Before(deadline) {

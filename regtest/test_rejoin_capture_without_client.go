@@ -98,14 +98,15 @@ func (regtest *RegTest) TestRejoinCaptureWithoutClient(cl *cluster.Cluster, conf
 	requested := time.Now().Unix()
 	cl.StartDatabaseService(master)
 	var crash *cluster.Crash
-	deadline := time.Now().Add(4 * time.Minute)
+	// an orchestrator service start can take minutes, the rejoin runs once it is back
+	deadline := time.Now().Add(10 * time.Minute)
 	for {
 		if cr := cl.GetLatestCrashForServer(oldURL); cr != nil && cr.RejoinResult != "" && cr.RejoinResultTs >= requested {
 			crash = cr
 			break
 		}
 		if time.Now().After(deadline) {
-			return fail("the rejoin of %s did not end in 4 minutes", oldURL)
+			return fail("the rejoin of %s did not end in 10 minutes", oldURL)
 		}
 		time.Sleep(2 * time.Second)
 	}
