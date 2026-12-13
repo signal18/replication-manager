@@ -538,6 +538,18 @@ compatible, whatever release built it.
   restart, and the failover is still arbitrated.
 - Reference: the registration workflow in the CRM library (`registration-workflow`).
 
+**T35. We are a cloud provider that open-sources its own management tool: our cloud runs every change
+first, and a release is a snapshot of what our cloud already runs.** The marketplace (preprod, Signal18's
+own instances and the partners' instances) is our production, not a test bed.
+- **The proof of a change is the whole marketplace running it for real**, preprod first, then our instances,
+  then the partners, each checked (every cluster monitored with its master, pairs correct, plugins loaded,
+  backups and archives moving). A dev instance, a lab or a unit test is development, never the proof.
+- **The marketplace moves to a version before any release.** A release for on-premise clients contains only
+  code the marketplace has run without regression; it is consolidated, not one release per fix.
+- **A security fix is deployed on our cloud and the partners before its advisory is published** (T26).
+- **Our cloud's health is the product's quality signal:** a problem seen there (a cluster without its master,
+  a frozen queue, refused plugins) is a product bug, fixed before any release.
+
 ## Debugging discipline — investigate FULLY before you unblock
 
 **Never unblock a stuck issue before you have investigated it fully.** A restart, a

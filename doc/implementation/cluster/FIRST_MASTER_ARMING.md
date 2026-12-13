@@ -80,6 +80,11 @@ PostgreSQL vendor) are one: `postgresSubscriptionStatusQuery`.
 - **Standby replication-manager** (arbitration, not active): takes its master from the same proof,
   never from the count, and never opens it to writes.
 - **Minority** (failed arbitrator): unchanged, nothing is re-designated.
+- **Active of an arbitrated pair, after its peer failed over alone** (#2538): the elected master may have no
+  replica (its old master, its only replica, is down), so no replica proves it. When no replica answers, the
+  active takes the master its peer elected in its last failover or switchover, if that server answers,
+  replicates from no server and no other server answers (`masterFromPeerElection`,
+  HEARTBEAT_AND_ARBITRATION.md, "A restart of the active after its peer failed over alone").
 
 ## The first pass
 
