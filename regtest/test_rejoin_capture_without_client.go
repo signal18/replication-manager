@@ -62,7 +62,7 @@ func (regtest *RegTest) TestRejoinCaptureWithoutClient(cl *cluster.Cluster, conf
 	}
 	time.Sleep(5 * time.Second)
 	for _, sl := range cl.GetSlaves() {
-		if _, err := sl.ReplicationLink().StopCopyEvents(cluster.LinkByTest); err != nil {
+		if _, err := sl.StopSlaveIOThread(); err != nil {
 			return fail("STOP SLAVE IO_THREAD on %s: %s", sl.URL, err)
 		}
 	}
@@ -92,7 +92,7 @@ func (regtest *RegTest) TestRejoinCaptureWithoutClient(cl *cluster.Cluster, conf
 		return fail("no failover away from %s", oldURL)
 	}
 	for _, sl := range cl.GetSlaves() {
-		sl.ReplicationLink().Start(cluster.LinkByTest)
+		sl.StartSlave()
 	}
 	logf("failover: %s is the new master", newMaster.URL)
 	requested := time.Now().Unix()
