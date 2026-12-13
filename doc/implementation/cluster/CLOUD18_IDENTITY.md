@@ -79,27 +79,21 @@ share it), and its `sub` is returned. A refresh token the realm rotates is writt
   registration changes (its fingerprint, never the password): state `refused` with the realm's reason,
   and the server raises `GWARN022` ("register this replication-manager again").
 
-### The subject when the access token has none (2026-12-13)
+### The subject: the GitLab id of every account (decided 2026-12-13)
 
-The identity an instance presents is the `sub` of its registered account:
-- **an account imported from GitLab** carries the realm attribute `gitlab_id`, mapped to the access
-  token's `sub`: its identity is its GitLab id, as before (folders, vault entity unchanged);
-- **an account created by the Cloud18 sign-up** has no `gitlab_id`: its access token carries **no**
-  `sub`; the ID token of the same grant names its **Keycloak id**.
+The identity an instance presents is the `sub` of its registered account's access token: the account's
+GitLab id (realm attribute `gitlab_id`, mapper sub-from-gitlab-id). Every enabled, email-verified Cloud18
+account gets its GitLab user and its `gitlab_id` within a minute of its sign-up (back office
+`gitlab_accounts.py`): accounts imported from GitLab and accounts created by the Cloud18 sign-up alike. The
+vault entity (`repman-<gitlab id>`), the S3 SSO folder (`${jwt:sub}`) and Meet key on it.
 
-`cloud18TokenAnswer.subject` reads the access token's `sub` when present, else the ID token's (same
-issuer, client and session, the same rules as `TokenSubject`); the password and refresh grants ask
-`openid` for it, and a refresh answered without an ID token keeps the login's subject.
-`Config.Cloud18IdentityJWT` gives a service that reads `sub` (the vault's jwt login) the access token
-when it carries `sub`, else that ID token. Which identity the back office grants such an account
-(vault entity, S3 SSO folder, Meet) is not decided: today it keys on the GitLab id only, so the vault
-refuses that account's reads (WARN0271). Before, every new
-sign-up's registration failed with "the token names no user", kept no login, and its vault and Meet
-failed (fresh-install test 2026-12-13).
-
-Open for such accounts: the S3 SSO storages take the **access token** (audience
-`cloud18-storage`) and name the folder `${jwt:sub}`: without a `sub` in the access token they cannot
-serve them; a realm mapper giving the access token the same subject is needed there.
+Safety net, for an access token that carries no `sub` (an account seen before the back office gave it its
+GitLab id): `cloud18TokenAnswer.subject` reads the access token's `sub` when present, else the ID token's of
+the same grant (same issuer, client and session, the same rules as `TokenSubject`); the password and refresh
+grants ask `openid`, and a refresh answered without an ID token keeps the login's subject.
+`Config.Cloud18IdentityJWT` gives the vault's jwt login the access token when it carries `sub`, else that ID
+token. Before both, every new sign-up's registration failed with "the token names no user" and kept no
+login (fresh-install test 2026-12-13); after them a fresh 4.0.3 kept its login with sub 206, no WARN0271.
 
 ## Refused or transient
 
