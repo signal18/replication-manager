@@ -31,16 +31,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the whole process stopped, the standby of a pair in its peer's failover window included, so no failover
   happened. The tick now drops the detached master between its phases, when none of its parallel readers runs,
   and the readers read the master once.
-- Arbitrator, SQLite store: a busy store is no longer taken for a lost one (#2561). The check of the store,
-  run on every request, waited behind the requests using its single connection; past its 3 s deadline the store
-  was closed under them and opened again next to the old connection, and the arbitrator answered HTTP 500
-  (`database is closed`, `SQLITE_BUSY`) for about 30 s while the standby needed it to fail over. A busy SQLite
-  store is kept as it is, and it is opened in WAL mode with a busy timeout: `arbitrator.db-wal` and
-  `arbitrator.db-shm` now sit next to `arbitrator.db` in the arbitrator's working directory.
-- Arbitrator request logging: one line with the request's fields. The arbitrator's log level is no longer raised
-  to debug by its first election.
-- Peer heartbeat: one answer for `/api/heartbeat` and the http port's `/heartbeat`. Both instances of a pair need
-  this version for the arbitration unlock to pass from one to the other; an instance already unlocked stays unlocked.
 - Every plugin built is published (#2549). The replication plugins (`replplugin-*`) and the archive plugins
   (`archiveplugin-pbs`, `archiveplugin-plakar`) were built and signed but left out of the published set of 4.0.3.
   The publish step now copies every signed family and fails the build when a built plugin is missing from the
@@ -58,9 +48,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#2563); the in-app chat of a registered instance signs in through the realm, and GitLab's refusal of the chat
   application is held once (GWARN028) instead of being asked again at each login.
 - Configuration: legacy key names are migrated to their current name on save.
-- Unit monitoring: the database family (DBU) counts the measured use of the running servers against the
-  technical plan, as the other families do (#2562). An unprovisioned or idle cluster shows its unused plan as
-  credit again; a server without a fresh reading counts its share of the plan.
 
 ### Added
 - ERR00147: while no master is known and the replicas lead to different servers, the state names each of
