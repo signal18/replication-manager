@@ -1,8 +1,7 @@
 # First arming of a master: the replicas are the proof
 
-Issue: #2508 (and #2544: the master back from Suspect, ERR00147). Code: `cluster/cluster_topo.go`
-(`TopologyDiscover`), `cluster/cluster_topo_arming.go`, `cluster/srv.go` (`Ping`),
-`utils/dbhelper/replication_postgres.go` (PostgreSQL subscriptions).
+Issue: #2508 (ERR00147: #2544). Code: `cluster/cluster_topo.go` (`TopologyDiscover`),
+`cluster/cluster_topo_arming.go`, `utils/dbhelper/replication_postgres.go` (PostgreSQL subscriptions).
 
 ## The rule
 
@@ -108,34 +107,11 @@ domain (the topology state machine). `masterFromReplicas` returns the servers wi
 keeps it open (`PreserveState`). A replica whose source is outside the cluster, or a ring, is no conflict
 of two servers: no state, as before.
 
-## The master is kept, its state too: back from Suspect (#2544)
+## The master is kept, its state too (#2544)
 
-A check of the master that fails (a name lookup timeout, a refused connection) counts a failure and moves
-the master from Master to Suspect; `failover-falsepositive-ping-counter` failures declare it Failed. When
-the master answers before that, the server check (`Ping`, `isMasterBackFromSuspect`) sets it back to Master
-and resets its failure count, nothing written on the server. Before, only the topology pass brought it
-back:
-
-| Monitor | Before | Now |
-|---|---|---|
-| Active, master with replicas attached | back to Master by the pass of the failed check, which re-arms the master it knows (`SetMaster`), the count reset at the next check | unchanged: that pass re-arms it, the next check resets the count |
-| Active, master with no replica attached (no binlog dump thread) | Suspect for good, the count kept | Master again at the check that reads it, the count at 0 |
-| Standby (arbitration) | Suspect for good, the count kept: `standbyDesignateMaster` keeps the master it knows as it is | Master again at the check that reads it, the count at 0 |
-
-What it changes:
-
-- The master pointer does not move: only its state and its count return to what they were. Not `SetMaster`:
-  the master did not change, so no master change time is recorded (`MasterChangeTs`, the anchor of the
-  rejoin guards, `srv_rejoin_guard.go`).
-- A blip no longer adds to a count kept from an earlier one: before, the standby could declare a live master
-  Failed after fewer failed checks than `failover-falsepositive-ping-counter` (one, after four earlier
-  blips), and it showed the master down (`IsDown`) while it served.
-- Unchanged: a master that reached Failed (its return goes through the unconnected state, the rejoin and
-  the discovery, as before), the designated master of active-passive and the lone server (their own
-  branch), Galera and group replication members (their own checks), the failover, switchover, election and
-  rejoin decisions, the replication links (T27).
-- Known and left as it is: the active's pass that re-arms a Suspect master records a master change time
-  (`SetMaster` on a server that is not Master), once per failed check.
+Once armed, the master stays armed; a short failure of its check (Suspect, fewer failures than
+`failover-falsepositive-ping-counter`) does not unarm it, and since #2544 its state comes back to Master as
+soon as it answers, on a standby as on the active: `MASTER_BACK_FROM_SUSPECT.md`.
 
 ## Tests
 
@@ -143,20 +119,13 @@ What it changes:
   two roots with their replicas in ERR00147's text, a ring, no replica; the source by host, IP, bracketed
   IP, server id while connected, an alias, another port, an id 0, one lookup for an unresolvable name; a
   PostgreSQL standby; the targets; a check in flight; the hint once per change).
-  `cluster/srv_master_back_test.go` (the master back from Suspect: active and standby, not another server,
-  not a Failed master, not Galera or group replication). `utils/dbhelper/replication_postgres_test.go`
+  `utils/dbhelper/replication_postgres_test.go`
   (`TestParsePostgresConninfo`, the port-first connection string included; `TestPostgresSubscriptionSource`).
 - Regtests, run by name (`regtest/test_first_arming_proof.go`): `testFirstArmingDumpCountAlone` (fails
   before the fix, passes after) and `testFirstArmingReplicaProof` (passes before and after: a master armed
   again within three ticks of a fresh start, replication running and with the replicas' IO threads
   stopped).
-- Regtest `testStandbyMasterBackFromSuspect` (in the list run by `all`): one failed check of the master
-  (the split-brain simulator's cut of this monitor's connection to it, lifted as soon as the check failed
-  once), then it must be Master again within a tick of answering, its count at 0, the same master, no
-  failover, no master change recorded on the standby. On an arbitrated pair it runs on the standby (the
-  active skips it); a cluster without arbitration plays the standby, then runs the same blip as active. It
-  fails before the fix on the standby (dev3, 2026-12-13: still Suspect, count 1, 15 s after the master
-  answered).
+- The master back from Suspect: `MASTER_BACK_FROM_SUSPECT.md` (unit test, regtest `testStandbyMasterBackFromSuspect`).
 
 ## A topology forgotten during a failover (regtests)
 
