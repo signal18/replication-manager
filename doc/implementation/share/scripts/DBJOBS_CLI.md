@@ -208,8 +208,7 @@ bootstrap does:
   link would have to swap the script too, which already runs in the container. No digest (no CLI
   on replication-manager's host), no hash tool, or another digest: nothing is installed, the
   reason is in `jobs-status`. A CLI replaced on replication-manager's host changes the script,
-  which the jobs upgrade then brings, with the new digest. The bootstrap's own download
-  (`container#02`) is not checked: it runs before any script, as it did.
+  which the jobs upgrade then brings, with the new digest.
 - **Where:** beside the script (where the init puts it), else in the jobs directory, as
   `replication-manager-cli.download`: checked against the digest, made executable, run
   (`version`), checked (`repman_client_usable`), then renamed over `replication-manager-cli`. A run
