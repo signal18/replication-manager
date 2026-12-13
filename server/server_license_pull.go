@@ -51,11 +51,24 @@ func (repman *ReplicationManager) licenceSigDir() string {
 	return filepath.Join(repman.Conf.WorkingDir, licenceSigDirName)
 }
 
+// licenceSigDirs are the directories a licence plugin's detached .sig is also read from: the
+// datadir's licence-sigs (license-pull), and the -pull repository's plugin directory, where the back
+// office delivers it to a connected instance. 3.1.55 read the first only: a git-delivered licence
+// plugin was refused "unsigned" and WARN0206 stayed open (a connected 3.1.43 client upgraded).
+// Every .sig is still checked against the embedded key.
+func (repman *ReplicationManager) licenceSigDirs() []string {
+	dirs := []string{repman.licenceSigDir()}
+	if repman.Conf.WorkingDir != "" {
+		dirs = append(dirs, filepath.Join(repman.Conf.WorkingDir, ".pull", logplugin.PluginDirName))
+	}
+	return dirs
+}
+
 // licensePullBaseByKind maps each manifest kind to the directory a pull fills: the plugin
 // binaries and the instance-wide files (cloud18.toml, a cluster's inject.toml, the public key)
 // to the pull dir, the signatures to the datadir's licence-sigs, where the verify also looks.
 func (repman *ReplicationManager) licensePullBaseByKind(pullDir string) map[string]string {
-	pluginsig.SetLicenceSigDirs(repman.licenceSigDir())
+	pluginsig.SetLicenceSigDirs(repman.licenceSigDirs()...)
 	return map[string]string{
 		"plugin":     filepath.Join(pullDir, logplugin.PluginDirName),
 		"plugin-sig": repman.licenceSigDir(),
