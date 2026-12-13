@@ -355,6 +355,12 @@ func prepareNewArbitratorConnection(db *sqlx.DB) {
 	if RepMan.Confs["arbitrator"].ArbitratorDriver == "sqlite" {
 		db.SetMaxOpenConns(1)
 		db.SetMaxIdleConns(1)
+		// WAL is asked for (SQLiteConnect); a file system without shared memory (a network mount)
+		// keeps the rollback journal: say which mode the store runs in
+		var mode string
+		if err := db.QueryRowx("PRAGMA journal_mode").Scan(&mode); err == nil {
+			log.Infof("Arbitrator SQLite store opened, journal mode %s", mode)
+		}
 	}
 	if err := dbhelper.SetHeartbeatTable(db); err != nil {
 		log.WithError(err).Warn("Error creating arbitrator heartbeat table, continuing with existing schema")
@@ -584,7 +590,7 @@ func handlerArbitrator(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// the request's fields, not its raw body
-	log.Infof("Arbitration request received: cluster=%s uid=%d status=%s hosts=%d failed=%d master=%s", h.Cluster, h.UID, h.Status, h.Hosts, h.Failed, h.Master)
+	log.Infof("Arbitration request received: cluster=%q uid=%d status=%q hosts=%d failed=%d master=%q", h.Cluster, h.UID, h.Status, h.Hosts, h.Failed, h.Master)
 	var send response
 
 	db, err := getArbitratorDB()

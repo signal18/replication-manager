@@ -111,7 +111,7 @@ func (server *ServerMonitor) RunLogPlugins(spikeCache map[string]*logplugin.Spik
 		}
 		// Schema dictionary snapshot rides only on the master request to keep
 		// per-tick payloads flat across replicas.
-		if cluster.GetMaster() != nil && server.URL == cluster.GetMaster().URL {
+		if m := cluster.GetMaster(); m != nil && server.URL == m.URL {
 			src.Tables = cluster.getSchemaWireTables()
 		}
 		if !src.IsEnabled() {
@@ -802,7 +802,7 @@ func (cluster *Cluster) CheckLogPlugins() {
 		// so scanning them would produce duplicate findings and waste connections.
 		// Only the ACTIVE monitor scans (#1886): a standby never opens a replica
 		// stream on the client's primary -- it watches, it does not consume.
-		if cluster.Conf.MonitorBinlogEvents && server.HaveBinlog && cluster.GetMaster() != nil && server.URL == cluster.GetMaster().URL && cluster.IsActive() {
+		if m := cluster.GetMaster(); cluster.Conf.MonitorBinlogEvents && server.HaveBinlog && m != nil && server.URL == m.URL && cluster.IsActive() {
 			server.ScanBinlogQueryEvents()
 		} else {
 			server.CloseBinlogEventSyncer()

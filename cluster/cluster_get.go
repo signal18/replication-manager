@@ -44,14 +44,14 @@ func (cluster *Cluster) GetCrcTable() *crc64.Table {
 
 func (cluster *Cluster) getDumpParameter() string {
 	dump_param := cluster.Conf.BackupMysqldumpOptions
-	if cluster.master != nil {
-		if !cluster.master.IsMariaDB() {
+	if m := cluster.master; m != nil { // read once: the backups run next to master changes
+		if !m.IsMariaDB() {
 			re, err := regexp.Compile("--system=all")
 			if err != nil {
 				return dump_param
 			}
 			dump_param = re.ReplaceAllString(dump_param, "")
-			if cluster.master.HasMySQLGTID() {
+			if m.HasMySQLGTID() {
 				dump_param = strings.ReplaceAll(dump_param, "--master-data=1", "")
 				dump_param = strings.ReplaceAll(dump_param, "--source-data=1", "")
 			}
@@ -623,7 +623,10 @@ func (cluster *Cluster) GetAppStateMachine() *state.StateMachine {
 }
 
 func (cluster *Cluster) GetMasterFailCount() int {
-	return cluster.master.FailCount
+	if m := cluster.master; m != nil {
+		return m.FailCount
+	}
+	return 0
 }
 
 func (cluster *Cluster) GetFailoverCtr() int {
