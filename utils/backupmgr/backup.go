@@ -77,6 +77,11 @@ type BackupMetadata struct {
 	ExecRemote      bool   `json:"execRemote,omitempty"` // the backup tool ran on the DB node (dbjobs), not next to replication-manager
 	Previous        int64  `json:"previous"`
 	ResticEnabled   bool   `json:"resticEnabled,omitempty"`
+	// Error is why the backup did not complete (#2557): its artifact did not validate (no data
+	// received, an empty gzip stream, not the format of its tool), its job reported an error, or
+	// the run stopped before its artifact was written; "" for a completed or running backup. A
+	// backup with an end time that is not completed failed: it is never a restore source.
+	Error string `json:"error,omitempty"`
 	// ResticSnapshotID is the snapshot of a backup recorded before the archive list: at load
 	// it is glued to the cluster's archive in ArchiveRefs, then empty. Read a snapshot with
 	// ArchiveSnapshot.

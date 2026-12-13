@@ -1833,6 +1833,9 @@ func (cluster *Cluster) dispatchPhysicalJob(server *ServerMonitor, task string, 
 		if !flashback {
 			server.MarkReseedFailed(err)
 		}
+		if !errors.Is(err, errServerNotReseeding) {
+			server.recordReseedFailure(task, err.Error()) // WARN0410 (#2557)
+		}
 	})
 }
 
