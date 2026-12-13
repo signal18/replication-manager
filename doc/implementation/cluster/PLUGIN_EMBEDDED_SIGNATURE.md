@@ -150,3 +150,17 @@ The signature proves origin; the licence grants the right to run (T34). A commer
 `enterprise`: archive, snapshot and replication plugins) starts only when the instance holds a licence
 of its own identity: a paid licence valid or expired, or a test licence still running
 (`config.CommercialPluginsLicensed`). See `doc/implementation/cloud18/OFFLINE_LICENSE.md`.
+
+## Air-gapped seats: the detached .sig of a licence package
+
+A seat package (licence builder) carries the plugins of its release and their detached `.sig`. Before 3.1.55 /
+4.0.3, license-pull wrote those `.sig` into `ShareDir/plugins`, files a package upgrade replaces: after the
+upgrade every seat plugin built before the embedded signature was refused (measured: 32 of 40 refused on a
+seat upgraded 3.1.54 -> 3.1.55). Now:
+- license-pull writes them to `<datadir>/licence-sigs` (`server/server_license_pull.go`), and every plugin
+  check also reads a detached `.sig` there (`pluginsig.SetLicenceSigDirs`, set at start and at each pull);
+- the package's pre-install script (`scripts/pre_install.sh`, deb and rpm) copies the `.sig` found in
+  `/usr/share/replication-manager/plugins` to `/var/lib/replication-manager/licence-sigs` before the previous
+  package's files are removed, so a seat upgraded from an earlier release loads with no new license-pull;
+- the licence builder adds a detached `.sig` over the embedded-signed binary (the key of `make plugin-keys`),
+  so a seat built now loads on a release before the embedded signature too.

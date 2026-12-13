@@ -45,4 +45,5 @@ overrides:
       - replication-manager-pro
 
 scripts:
+  preinstall: ./scripts/pre_install.sh
   postinstall: ./scripts/post_install.sh
