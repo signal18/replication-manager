@@ -79,20 +79,21 @@ share it), and its `sub` is returned. A refresh token the realm rotates is writt
   registration changes (its fingerprint, never the password): state `refused` with the realm's reason,
   and the server raises `GWARN022` ("register this replication-manager again").
 
-### The subject: GitLab id, or Keycloak id (rule of 2026-12-13)
+### The subject when the access token has none (2026-12-13)
 
 The identity an instance presents is the `sub` of its registered account:
 - **an account imported from GitLab** carries the realm attribute `gitlab_id`, mapped to the access
   token's `sub`: its identity is its GitLab id, as before (folders, vault entity unchanged);
 - **an account created by the Cloud18 sign-up** has no `gitlab_id`: its access token carries **no**
-  `sub`, and its identity is its **Keycloak id**, the `sub` of the ID token of the same grant.
+  `sub`; the ID token of the same grant names its **Keycloak id**.
 
 `cloud18TokenAnswer.subject` reads the access token's `sub` when present, else the ID token's (same
 issuer, client and session, the same rules as `TokenSubject`); the password and refresh grants ask
 `openid` for it, and a refresh answered without an ID token keeps the login's subject.
 `Config.Cloud18IdentityJWT` gives a service that reads `sub` (the vault's jwt login) the access token
-when it carries `sub`, else that ID token. The back office applies the same rule
-(`dbaas-portal scripts/vault_spaces.py`: entity `repman-<sub>` and its jwt alias). Before, every new
+when it carries `sub`, else that ID token. Which identity the back office grants such an account
+(vault entity, S3 SSO folder, Meet) is not decided: today it keys on the GitLab id only, so the vault
+refuses that account's reads (WARN0271). Before, every new
 sign-up's registration failed with "the token names no user", kept no login, and its vault and Meet
 failed (fresh-install test 2026-12-13).
 
