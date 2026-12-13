@@ -64,12 +64,8 @@ var cloud18DWHToken = func(cluster *Cluster) (token, sub string, err error) {
 	if err := cluster.Cloud18SSOReady(); err != nil {
 		return "", "", err
 	}
-	token, _, err = cluster.Conf.Cloud18IdentityToken()
-	if err != nil {
-		return "", "", err
-	}
-	sub, err = config.TokenSubject(token)
-	return token, sub, err
+	// the subject the login names (the access token may carry no sub: config cloud18TokenAnswer.subject)
+	return cluster.Conf.Cloud18IdentityToken()
 }
 
 // SetupCloud18S3Engine makes the S3 engine of the cluster use a bucket of its own on the Cloud18
