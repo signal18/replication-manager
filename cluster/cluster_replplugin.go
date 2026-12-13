@@ -5,7 +5,6 @@
 package cluster
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +28,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/logplugin"
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -643,14 +643,14 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Replication plugin %s of %s: the S3 keys not renewed, tried again: %s", r.cfg.Plugin, cluster.Name, err)
 		})
 	}
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
+	// ReadLines reads the plugin's stdout to its end: a status line over the limit is skipped,
+	// never a reader that stops and leaves the plugin blocked on a full pipe (#2537).
+	misc.ReadLines(stdout, 1024*1024, func(line string, truncated bool) {
 		var st wire.Status
-		if json.Unmarshal(sc.Bytes(), &st) == nil {
+		if !truncated && json.Unmarshal([]byte(line), &st) == nil {
 			r.status.Store(&st)
 		}
-	}
+	})
 	werr := cmd.Wait()
 	if ctx.Err() != nil {
 		return nil

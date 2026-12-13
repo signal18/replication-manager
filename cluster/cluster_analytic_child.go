@@ -5,7 +5,6 @@
 package cluster
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -327,14 +327,14 @@ func (cluster *Cluster) runReplPluginCreate(plugin, path string, cfg wire.Config
 		return nil, err
 	}
 	var out []wire.CreateResult
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
+	// ReadLines reads the child's stdout to its end: a line over the limit is skipped, never a
+	// reader that stops and leaves the child blocked on a full pipe (#2537).
+	misc.ReadLines(stdout, 1024*1024, func(line string, truncated bool) {
 		var r wire.CreateResult
-		if json.Unmarshal(sc.Bytes(), &r) == nil && r.Table != "" {
+		if !truncated && json.Unmarshal([]byte(line), &r) == nil && r.Table != "" {
 			out = append(out, r)
 		}
-	}
+	})
 	if runErr := cmd.Wait(); runErr != nil {
 		return out, fmt.Errorf("%s -create: %v: %s", filepath.Base(bin), runErr, lastLine(strings.TrimSpace(stderr.String())))
 	}
