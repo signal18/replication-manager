@@ -1281,13 +1281,16 @@ func (cluster *Cluster) SetDbServersMonitoringCredential(credential string) {
 	}
 	cluster.SetUnDiscovered()
 	cluster.SetDBRestartCookie()
-	if cluster.Conf.VaultMode == VaultConfigStoreV2 && !cluster.isMasterFailed() {
+	// The master is read once: this runs off the tick (CheckCredentialRotation) while the master
+	// changes, and it is nil on the minority of a split brain (its fail-safe detached it).
+	master := cluster.master
+	if cluster.Conf.VaultMode == VaultConfigStoreV2 && master != nil && master.State != stateFailed {
 		found_user := false
-		for _, u := range cluster.master.Users.ToNewMap() {
+		for _, u := range master.Users.ToNewMap() {
 			if u.User == cluster.GetDbUser() {
 				found_user = true
-				logs, err := dbhelper.SetUserPassword(cluster.master.Conn, cluster.master.DBVersion, u.Host, u.User, cluster.GetDbPass())
-				cluster.LogSQL(logs, err, cluster.master.URL, "Security", config.LvlErr, "Alter user : %s", err)
+				logs, err := dbhelper.SetUserPassword(master.Conn, master.DBVersion, u.Host, u.User, cluster.GetDbPass())
+				cluster.LogSQL(logs, err, master.URL, "Security", config.LvlErr, "Alter user : %s", err)
 
 			}
 
@@ -1297,12 +1300,12 @@ func (cluster *Cluster) SetDbServersMonitoringCredential(credential string) {
 			oldDbUser, _ := misc.SplitPair(cluster.Conf.Secrets.Get("db-servers-credential").OldValue)
 			if oldDbUser != "root" {
 
-				for _, u := range cluster.master.Users.ToNewMap() {
+				for _, u := range master.Users.ToNewMap() {
 					if u.User == oldDbUser {
-						logs, err := dbhelper.RenameUserPassword(cluster.master.Conn, cluster.master.DBVersion, u.Host, u.User, cluster.GetDbPass(), cluster.GetDbUser())
-						cluster.LogSQL(logs, err, cluster.master.URL, "Security", config.LvlErr, "Alter user : %s", err)
-						logs, err = dbhelper.SetUserPassword(cluster.master.Conn, cluster.master.DBVersion, u.Host, cluster.GetDbUser(), cluster.GetDbPass())
-						cluster.LogSQL(logs, err, cluster.master.URL, "Security", config.LvlErr, "Alter user : %s", err)
+						logs, err := dbhelper.RenameUserPassword(master.Conn, master.DBVersion, u.Host, u.User, cluster.GetDbPass(), cluster.GetDbUser())
+						cluster.LogSQL(logs, err, master.URL, "Security", config.LvlErr, "Alter user : %s", err)
+						logs, err = dbhelper.SetUserPassword(master.Conn, master.DBVersion, u.Host, cluster.GetDbUser(), cluster.GetDbPass())
+						cluster.LogSQL(logs, err, master.URL, "Security", config.LvlErr, "Alter user : %s", err)
 
 					}
 

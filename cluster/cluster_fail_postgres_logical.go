@@ -33,7 +33,8 @@ func (cluster *Cluster) isPostgresLogical() bool {
 	if cluster.GetTopology() == config.TopoMasterSlavePgLog {
 		return true
 	}
-	return cluster.Conf.TopologyTarget == config.TopoMasterSlavePgLog && cluster.master != nil && cluster.master.IsPostgreSQLHost()
+	m := cluster.master // read once: the tick runs this next to master changes
+	return cluster.Conf.TopologyTarget == config.TopoMasterSlavePgLog && m != nil && m.IsPostgreSQLHost()
 }
 
 // electPostgresLogicalCandidate returns the subscriber to promote: the one whose
