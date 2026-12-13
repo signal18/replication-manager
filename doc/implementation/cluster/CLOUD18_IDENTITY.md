@@ -107,6 +107,17 @@ The public client carries the realm's `cloud18-storage` client scope:
   written to (`${jwt:sub}` in the storage policy) is the one it had with the GitLab login, per user;
 - audience `cloud18-storage` (`config.ConstCloud18StorageAudience`): the client id the storages trust.
 
+Every Cloud18 account has a `gitlab_id`, including the accounts created by the Cloud18 sign-up (rule of
+2026-12-13: the identity and the sign-up are Keycloak, Signal18 creates the GitLab user). The back office
+does it, never repman and never Keycloak: as soon as an account is enabled (a held sign-up approved, a
+trusted identity provider) and its email verified, it links the GitLab user already carrying the identity
+`openid_connect` with `extern_uid` = the Keycloak user id, or the active GitLab user with the same email,
+or creates one (confirmed, with that identity, no usable password), and writes its id into the attribute
+`gitlab_id`, within a minute. The account's token then carries `sub`, and the BO's vault step gives it the
+entity `repman-<sub>` at its next run. repman needs no fallback for a token without `sub`: until the BO has
+done it (a disabled or unverified account), the instance has no Cloud18 login that the vault or the
+storages accept, and says so (WARN0271 for the vault store).
+
 ## S3 SSO storages (`cluster/cluster_s3_sso.go`)
 
 `cloud18SSOCredentials.Retrieve()` takes the identity token and trades it at the storage's STS
