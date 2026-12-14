@@ -1207,8 +1207,10 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "From state %s to unconnected and non leader on server %s", server.PrevState, server.URL)
 
-			// if the config is read only and we are not in a wsrep cluster and node is not staging server
-			if !cluster.Conf.ActivePassive && !cluster.hasDesignatedMaster() && cluster.Conf.ReadOnly && !server.HaveWsrep && cluster.IsDiscovered() && !server.IsIgnoredReadonly() && !cluster.IsInFailover() && !isStagingServer {
+			// if the config is read only and we are not in a wsrep cluster and node is not staging server.
+			// The active's outside split brain: a standby writes nothing then (#2544); in split brain both
+			// monitors keep it, with the minority fail-safe that marks the master it knows unconnected.
+			if (cluster.IsActive() || cluster.IsSplitBrain) && !cluster.Conf.ActivePassive && !cluster.hasDesignatedMaster() && cluster.Conf.ReadOnly && !server.HaveWsrep && cluster.IsDiscovered() && !server.IsIgnoredReadonly() && !cluster.IsInFailover() && !isStagingServer {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Setting Read Only on unconnected server: %s no master state and replication found", server.URL)
 				server.SetReadOnly()
 			}
