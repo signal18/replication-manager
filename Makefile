@@ -264,6 +264,11 @@ plugin-licence: $(PLUGIN_SIGNER_BIN) plugin-keys
 	    ./cluster/logplugin/plugins/plugin-licence/...
 	$(PLUGIN_SIGNER_BIN) sign --build-version "$(FULLVERSION)" --private-key "$(PLUGIN_SIGNING_KEY)" $(PLUGIN_BINDIR)/plugin-licence
 
+# Rebuilt at every make, like plugins: Go's build cache makes it cheap. Built only when missing,
+# a signer left by an older checkout stayed in a source tree and failed the new commands
+# (check-key, --build-version): plugin-sigs failed after the plugins were rebuilt, so every
+# public plugin of the build was left unsigned and refused, and no enterprise plugin was built.
+.PHONY: $(PLUGIN_SIGNER_BIN)
 $(PLUGIN_SIGNER_BIN):
 	@mkdir -p $(dir $(PLUGIN_SIGNER_BIN))
 	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) \
