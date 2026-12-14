@@ -413,7 +413,12 @@ func GetLongRunningWrites(db *sqlx.DB, thresh int) ([]Processlist, string, error
 	return pl, query + "(" + strconv.Itoa(thresh) + ")", err
 }
 
-func KillThreads(db *sqlx.DB, myver *version.Version) (string, error) {
+// KillThreads kills every session of the server but the one it runs on, its replicas' binlog dumps and the
+// system threads. db is a pool or one session pinned out of it: on a pool, the processlist read and each KILL
+// may run on different sessions of the pool, and a KILL can end the session another statement of the caller
+// needs; on a pinned session, that session is the one left (CONNECTION_ID()), as the switchover needs for the
+// session holding its read lock (#2553). It returns at the first KILL that fails.
+func KillThreads(db RebindQueryExecer, myver *version.Version) (string, error) {
 	//SELECT pg_terminate_backend(11929);
 	var ids []int
 	query := "SELECT Id FROM information_schema.PROCESSLIST WHERE Command != 'binlog dump' AND User != 'system user' AND Id != CONNECTION_ID()"
@@ -421,7 +426,7 @@ func KillThreads(db *sqlx.DB, myver *version.Version) (string, error) {
 		query = "SELECT pid  FROM pg_stat_activity where backend_type='client backend' and pid<>pg_backend_pid()"
 	}
 	logs := query
-	err := db.Select(&ids, query)
+	err := sqlx.SelectContext(context.Background(), db, &ids, query)
 	if err != nil {
 		return logs, err
 	}
@@ -437,7 +442,8 @@ func KillThreads(db *sqlx.DB, myver *version.Version) (string, error) {
 
 }
 
-func KillThread(db *sqlx.DB, id string, myver *version.Version) (string, error) {
+// KillThread kills one session of the server. db is a pool or one session pinned out of it.
+func KillThread(db RebindQueryExecer, id string, myver *version.Version) (string, error) {
 	// Convert to int64 for type-safe query execution
 	idValue, err := strconv.ParseInt(id, 10, 64)
 	if err != nil {
@@ -446,11 +452,11 @@ func KillThread(db *sqlx.DB, id string, myver *version.Version) (string, error) 
 
 	if myver.IsPostgreSQL() {
 		query := "SELECT pg_terminate_backend(?)"
-		_, err = db.Exec(query, idValue)
+		_, err = db.ExecContext(context.Background(), query, idValue)
 		return query + " (" + id + ")", err
 	}
 	query := "KILL ?"
-	_, err = db.Exec(query, idValue)
+	_, err = db.ExecContext(context.Background(), query, idValue)
 	return query + " (" + id + ")", err
 }
 

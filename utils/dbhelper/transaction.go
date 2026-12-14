@@ -9,6 +9,8 @@
 package dbhelper
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -109,15 +111,21 @@ func MariaDBFlushTablesNoLogTimeout(db *sqlx.DB, timeout string) (string, error)
 	return query, err
 }
 
-func FlushTablesWithReadLock(db *sqlx.DB, myver *version.Version) (string, error) {
-	query := "FLUSH NO_WRITE_TO_BINLOG TABLES WITH READ LOCK"
-	_, err := db.Exec(query)
-	return query, err
-}
+// errNoReadLockPostgreSQL: PostgreSQL has no global read lock (its freeze is default_transaction_read_only):
+// FlushTablesWithReadLock answers it on a PostgreSQL session instead of sending MariaDB SQL there (T23).
+var errNoReadLockPostgreSQL = errors.New("FLUSH TABLES WITH READ LOCK is a MariaDB and MySQL statement: PostgreSQL has no global read lock")
 
-func UnlockTables(db *sqlx.DB) (string, error) {
-	query := "UNLOCK TABLES"
-	_, err := db.Exec(query)
+// FlushTablesWithReadLock takes the global read lock on conn, one session pinned out of a pool: every write
+// and every commit of the server waits until UNLOCK TABLES on that same session (UnlockTablesConn) or the end
+// of the session. The lock is the session's: taken or released through a pool, UNLOCK TABLES could run on
+// another session of it and the lock stayed on an idle one, every write of the server waiting on it (#2553).
+// PostgreSQL has no global read lock: an error.
+func FlushTablesWithReadLock(ctx context.Context, conn *sqlx.Conn) (string, error) {
+	query := "FLUSH NO_WRITE_TO_BINLOG TABLES WITH READ LOCK"
+	if IsPostgresConn(conn) {
+		return query, errNoReadLockPostgreSQL
+	}
+	_, err := conn.ExecContext(ctx, query)
 	return query, err
 }
 

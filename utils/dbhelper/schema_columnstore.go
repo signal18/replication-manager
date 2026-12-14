@@ -181,7 +181,8 @@ func LockTableForRead(ctx context.Context, conn *sqlx.Conn, myver *version.Versi
 	return query, err
 }
 
-// UnlockTablesConn releases the table locks of a pinned connection (UnlockTables: any connection of a pool).
+// UnlockTablesConn releases the table locks and the global read lock of a pinned connection: UNLOCK TABLES
+// through a pool could run on another session than the one holding them (#2553).
 func UnlockTablesConn(ctx context.Context, conn *sqlx.Conn) (string, error) {
 	query := "UNLOCK TABLES"
 	_, err := conn.ExecContext(ctx, query)

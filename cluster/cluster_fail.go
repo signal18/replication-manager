@@ -156,8 +156,11 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 	cluster.failoverPreScript(fail)
 
 	// Phase 2: Reject updates and sync slaves on switchover
+	var lock *lockSession
 	if !fail {
-		cluster.oldMaster.freeze()
+		lock = cluster.oldMaster.freeze()
+		// released when the old master is demoted (phase 4), and on any other way out of the switchover
+		defer lock.release()
 	}
 	// Sync candidate depending on the master status.
 	// If it's a switchover, use MASTER_POS_WAIT to sync.
@@ -299,9 +302,11 @@ func (cluster *Cluster) MasterFailover(fail bool) bool {
 		// Phase 4: Demote old master to slave
 		// ********
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Killing new connections on old master showing before update route")
-		dbhelper.KillThreads(cluster.oldMaster.Conn, cluster.oldMaster.DBVersion)
+		// on the session holding the read lock: KillThreads leaves the session it runs on
+		dbhelper.KillThreads(lock.on(cluster.oldMaster.Conn), cluster.oldMaster.DBVersion)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Switching old leader to slave")
-		logs, err := dbhelper.UnlockTables(cluster.oldMaster.Conn)
+		// UNLOCK TABLES on the session that took the read lock, then that session is discarded
+		logs, err := lock.release()
 		cluster.LogSQL(logs, err, cluster.oldMaster.URL, "MasterFailover", config.LvlErr, "Could not unlock tables on old master %s", err)
 
 		// Moved in freeze
@@ -1421,13 +1426,16 @@ func (cluster *Cluster) VMasterFailover(fail bool) bool {
 	cluster.master = cluster.Servers[skey]
 	cluster.failoverPreScript(fail)
 
+	var lock *lockSession
 	// Phase 2: Reject updates and sync slaves on switchover. Not on a group: the
 	// group's primary change (group_replication_set_as_primary) waits for the old
 	// PRIMARY's transactions and makes it read-only itself, and a freeze (FTWRL,
 	// max_connections 1) stops that change (#2170); Galera for MDEV-9134.
 	if !fail && cluster.GetTopology() != config.TopoMultiMasterWsrep && !cluster.Conf.MultiMasterGrouprep {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Rejecting updates on %s (old master)", cluster.oldMaster.URL)
-		cluster.oldMaster.freeze()
+		lock = cluster.oldMaster.freeze()
+		// released when the old master is demoted (phase 4), and on any other way out of the switchover
+		defer lock.release()
 	}
 	if !fail && cluster.Conf.MultiMasterGrouprep {
 		logs, errswitch := cluster.slaves[key].SetGroupReplicationPrimary()
@@ -1524,7 +1532,8 @@ func (cluster *Cluster) VMasterFailover(fail bool) bool {
 		// Phase 4: Demote old master to slave
 		// ********
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Switching old master as a slave")
-		logs, err := dbhelper.UnlockTables(cluster.oldMaster.Conn)
+		// UNLOCK TABLES on the session that took the read lock, then that session is discarded
+		logs, err := lock.release()
 		cluster.LogSQL(logs, err, cluster.oldMaster.URL, "MasterFailover", config.LvlErr, "Could not unlock tables on old master %s", err)
 
 		if !cluster.Conf.ActivePassive && cluster.Conf.ReadOnly {

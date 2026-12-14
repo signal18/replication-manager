@@ -1871,8 +1871,12 @@ func (server *ServerMonitor) Refresh() error {
 	return nil
 }
 
-/* Handles write freeze and shoot existing transactions on a server */
-func (server *ServerMonitor) freeze() bool {
+// freeze rejects the writes of the master a switchover demotes and shoots its transactions. It returns the
+// session holding the server's global read lock, pinned out of the pool, nil when none could be pinned or the
+// lock could not be taken: the caller releases it (lockSession.release) when the old master is demoted, and on
+// every other path out of the switchover. The kills and the lock run on that session: UNLOCK TABLES through the
+// pool ran on another session of it and the lock stayed on an idle one (#2553).
+func (server *ServerMonitor) freeze() *lockSession {
 	cluster := server.ClusterGroup
 	if cluster.Conf.FailEventScheduler {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Freezing writes from Event Scheduler on %s", server.URL)
@@ -1895,7 +1899,7 @@ func (server *ServerMonitor) freeze() bool {
 	logs, err = server.SetReadOnly()
 	cluster.LogSQL(logs, err, server.URL, "Freeze", config.LvlInfo, "Could not set %s as read-only: %s", server.URL, err)
 	if err != nil {
-		return false
+		return nil
 	}
 	if cluster.Conf.SwitchLockUserOnFreeze {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Freezing writes locking users %s", server.URL)
@@ -1911,6 +1915,11 @@ func (server *ServerMonitor) freeze() bool {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Freezing writes Waiting for %d write threads to complete %s", threads, server.URL)
 		time.Sleep(500 * time.Millisecond)
 	}
+	// the session that takes the read lock, pinned before max_connections is lowered: the kills and the lock
+	// run on it, and it stays out of the pool until the switchover releases it
+	lock, err := server.openLockSession(context.Background(), server.Conn)
+	cluster.LogSQL("", err, server.URL, "Freeze", config.LvlErr, "Could not pin a session of %s for its read lock: %s", server.URL, err)
+
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Freezing writes saving max_connections on %s ", server.URL)
 
 	server.maxConn, logs, err = dbhelper.GetVariableByName(server.Conn, "MAX_CONNECTIONS", server.DBVersion)
@@ -1925,13 +1934,20 @@ func (server *ServerMonitor) freeze() bool {
 		}
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Freezing writes killing all other remaining threads on  %s", server.URL)
-	dbhelper.KillThreads(server.Conn, server.DBVersion)
+	dbhelper.KillThreads(lock.on(server.Conn), server.DBVersion)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Freezing writes rejecting writes via FTWRL on %s ", server.URL)
-	logs, err = dbhelper.FlushTablesWithReadLock(server.Conn, server.DBVersion)
-	cluster.LogSQL(logs, err, server.URL, "MasterFailover", config.LvlInfo, "Could not lock tables on %s : %s", server.URL, err)
+	if lock != nil {
+		logs, err = dbhelper.FlushTablesWithReadLock(context.Background(), lock.conn)
+		cluster.LogSQL(logs, err, server.URL, "MasterFailover", config.LvlInfo, "Could not lock tables on %s : %s", server.URL, err)
+		if err != nil {
+			lock.close()
+			lock = nil
+		}
+	}
 
 	// https://github.com/signal18/replication-manager/issues/378
-	logs, err = dbhelper.FlushBinaryLogs(server.Conn)
+	// on the session holding the read lock: another session's rotation could wait behind it
+	logs, err = dbhelper.FlushBinaryLogs(context.Background(), lock.on(server.Conn), server.DBVersion)
 	cluster.LogSQL(logs, err, server.URL, "MasterFailover", config.LvlInfo, "Could not flush binary logs on %s", server.URL)
 
 	if cluster.Conf.FailoverSemiSyncState {
@@ -1940,7 +1956,7 @@ func (server *ServerMonitor) freeze() bool {
 		cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlInfo, "Failed Set semisync replica and disable semisync  %s, %s", server.URL, err)
 	}
 
-	return true
+	return lock
 }
 
 func (server *ServerMonitor) ReadAllRelayLogs() error {
