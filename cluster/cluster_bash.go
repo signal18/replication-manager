@@ -240,17 +240,24 @@ func (cluster *Cluster) BashScriptCloseSate(state state.State) error {
 func (cluster *Cluster) BashScriptDbServersChangeState(srv *ServerMonitor, newState string, oldState string) error {
 	if cluster.IsRefreshStaging && cluster.IsNeedStagingChange && newState == stateUnconn && srv != cluster.StagingServer {
 
+		// The post-detach script and the read_only / read_write of the staging servers are the
+		// active's: outside split brain a standby writes nothing (#2544). Both monitors record the
+		// new staging server.
 		if cluster.Conf.TopologyStagingPostDetachScript != "" {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Calling staging post detach script")
-			cluster.PostDetachStaging(srv.Host, srv.Port, newState, oldState)
+			if cluster.IsActive() {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Calling staging post detach script")
+				cluster.PostDetachStaging(srv.Host, srv.Port, newState, oldState)
+			}
 		} else {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "No staging post detach script. Using default")
-			if cluster.StagingServer != nil {
+			if cluster.IsActive() && cluster.StagingServer != nil {
 				cluster.StagingServer.SetReadOnly() // Set the old staging server to read only
 			}
 
-			cluster.SetStagingServer(srv)        // Set the new staging server as the new staging server
-			cluster.StagingServer.SetReadWrite() // Set the new staging server to read write for proxysql read-only checks
+			cluster.SetStagingServer(srv) // Set the new staging server as the new staging server
+			if cluster.IsActive() {
+				cluster.StagingServer.SetReadWrite() // Set the new staging server to read write for proxysql read-only checks
+			}
 		}
 
 		cluster.IsNeedStagingChange = false // Reset the flag to avoid multiple calls
