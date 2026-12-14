@@ -16,12 +16,12 @@ import (
 // refused connection: fewer failures than failover-falsepositive-ping-counter) puts it Suspect. Once
 // it answers again, the monitor must show it Master within two checks, its failure count back to 0:
 // the same master, no failover. The topology discovery puts it back: the last-non-slave branch sets
-// the master it knows master again at every pass (SetMaster), the active in its own branch, a standby
-// in standbyDesignateMaster, as every monitor did up to v3.1.42; the next check that reads it resets
-// its count. Since GH-1847 (v3.1.43) standbyDesignateMaster returned when its candidate already was
-// its master: a standby kept it Suspect for good, with its count, and each later blip brought it
-// closer to Failed. The master change time is not asserted: SetMaster on a server that is not Master
-// records one (#1793), on the active and the standby alike.
+// the master it knows master again at every pass (SetMaster), on the active and on the standby alike
+// (one designation for both since #2544, as up to v3.1.42); the next check that reads it resets its
+// count. From GH-1847 (v3.1.43) a standby ran a designation of its own (standbyDesignateMaster), which
+// returned when its candidate already was its master: it kept it Suspect for good, with its count,
+// and each later blip brought it closer to Failed. The master change time is not asserted: SetMaster
+// on a server that is not Master records one (#1793), on the active and the standby alike.
 //
 // The blip is the split-brain simulator's cut of this replication-manager's connection to the master
 // (SimulateServerFailure): the real check fails, nothing is cut on the network or on the database,

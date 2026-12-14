@@ -223,7 +223,7 @@ Fixed in `cluster/cluster_set.go`: `SetActiveStatus()` now returns early when th
 
 Regression coverage: `cluster/cluster_set_test.go` exercises a real `*cron.Cron` and asserts via `runtime.NumGoroutine()` diffs that (a) 20 redundant same-status calls after activation add no goroutines, and (b) a real actif↔standby flip still starts/stops the scheduler goroutine. Passes under `go test ./cluster/ -run TestSetActiveStatus -race -count=5`.
 
-## A standby never designates nor opens a master (GH-1847)
+## A standby never opens a master nor repoints a proxy leader (GH-1847)
 
 Preprod belair, 2026-09-27 11:30 UTC: the active switched db2 → db1; two seconds later the
 STANDBY (repman-dr), whose topology discovery still saw db2 as "last non slave", ran
@@ -233,20 +233,15 @@ port, root bypasses read_only) then landed on db2, binlogged under db2's server 
 replica died on the GTID strict-mode collision. The standby was correctly standby: those two
 DECISIONS had no active gate. The fix is at the decision level only, no primitive is gated:
 
-- `cluster_topo.go`, last-non-slave fallback: in CALM a standby (`standbyDesignateMaster`)
-  keeps the last-known master whatever the local view says (a demoted master or a replica
-  mid-repair both look like a "last non slave" for a few ticks) and takes the local candidate
-  only when none is known; it never touches read_only. It DOES re-designate when the master
-  moved on it: in split brain, or once its last-known master has become a replica
-  (`LostArbitration` attached the fenced old master to the winner's master): the standby's
-  role is then to follow the winner (Stéphane 2026-09-29: "the role of the passive is to shoot
-  in the head the old master that moved on the winner, but only on split brain"). The
-  active's branch is unchanged, it only logs the designation when it changes.
-- The master the standby keeps is set master again at every pass of that branch
-  (`SetMaster`, its state only), as every monitor did up to v3.1.42 and as the active's branch
-  does: a master back from Suspect after a short failure of its check is Master again. The
-  first version of `standbyDesignateMaster` returned at once for the master it knows, and the
-  standby kept it Suspect for good (#2544, `MASTER_BACK_FROM_SUSPECT.md`).
+- `cluster_topo.go`, the designation: from GH-1847 to #2544 a standby ran a designation of its own
+  (`standbyDesignateMaster`): in calm it kept the last-known master whatever the local view said and
+  took the local candidate only when none was known; it re-designated in split brain or once its
+  last-known master had become a replica. Since #2544 (maintainer's rule, 2026-12-14: the active
+  and the standby monitor the same way, they differ only in split brain and in what they write)
+  the standby runs the active's designation (the extra-master branch, the last-non-slave branch,
+  `SetMaster`); what stays the active's is every write of those branches: `SetReadWrite` of the
+  designated master (the belair `read_only=0`) and the rejoin of an extra master. The minority
+  (`IsFailedArbitrator`) holds its view as before (`MASTER_BACK_FROM_SUSPECT.md`).
 - `prx_haproxy.go`: in calm a standby never repoints `service_write/leader`; in split brain,
   or when the leader row is a fenced old master now attached as a replica, it repoints it off
   that node as before.

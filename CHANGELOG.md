@@ -33,9 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   moves it to Suspect until it answers again or `failover-falsepositive-ping-counter` checks have failed. Since
   3.1.43 the standby of an arbitrated pair kept it Suspect for good with its failure count, while the active
   showed it Master: the master looked down there while it served, and every later blip added to the count
-  kept. The topology discovery of the standby sets the master it knows master again at every pass, as every
-  replication-manager did up to 3.1.42 and as the active does. Nothing is written on a database; a standby
-  still never designates another master in calm, never opens one to writes and never repoints a proxy leader.
+  kept. The standby now runs the same topology designation as the active (the master it knows set master
+  again at every pass, an extra master re-designated from what the arbitration peer names), as every
+  replication-manager did up to 3.1.42; outside split brain the two monitors see the same topology. What
+  stays the active's is every write: a standby never opens a master to writes (`read_only`) and never
+  rejoins a server.
 - Monitoring: the monitor no longer stops on a nil master during a split brain (#2560). In a split where it
   cannot confirm authority, the minority fail-safe detaches the master while the monitoring tick reads it in
   parallel: the variables comparison of the servers (every 30 ticks) read the master again as nil during its scan
