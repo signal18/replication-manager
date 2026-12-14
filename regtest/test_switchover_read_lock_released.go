@@ -24,36 +24,47 @@ import (
 // readLockRounds is the number of round trips of the master (a switchover away and one back).
 const readLockRounds = 5
 
-// readLockPoolNoise is the number of sessions that keep replication-manager's own pool of each server
-// busy during the test, as the GUI, the API and the collectors keep it busy in production.
+// readLockPoolNoise is the number of goroutines per server that keep replication-manager's own pool of the
+// server busy during the test, as the binary log check, the collectors, the GUI and the API keep it busy in
+// production: a statement of the switchover that goes through the pool then gets any session of it.
 const readLockPoolNoise = 4
 
-// readLockChurn is the number of goroutines per server that keep opening short sessions of their own
-// (connect, a short statement, disconnect), as a standby monitor, the proxies' checks and the clients do:
-// sessions that end between the processlist read of the switchover's KillThreads and its KILL.
+// readLockChurn is the number of goroutines per server opening short sessions of their own (connect, a
+// 30 ms statement, quit), as health checks, exporters and web requests do: sessions that end between the
+// processlist read of a switchover's KillThreads and its KILL.
 const readLockChurn = 2
 
+// readLockChurnMark and readLockNoiseMark start the statements of the test's own load in the general log.
+const (
+	readLockChurnMark = "/* regtest read lock churn */"
+	readLockNoiseMark = "/* regtest read lock pool noise */"
+)
+
 // TestSwitchoverReadLockReleased (#2553): a switchover freezes the old master with FLUSH TABLES WITH READ
-// LOCK and releases it with UNLOCK TABLES once the new master serves. Both ran through the server's pool of
-// connections: the read lock is the session's, and when the pool gave UNLOCK TABLES another session, the
-// lock stayed on an idle session of the pool. Nothing written passed on the old master any more (its
-// replication included), and the next switchover that promoted it back waited behind that lock (its FLUSH
-// TABLES, "Waiting for backup lock") inside the monitoring tick: 17 minutes in a lab, nothing logged for
-// the cluster, until the idle session was killed.
+// LOCK and releases it with UNLOCK TABLES once the new master serves. The read lock is the session's: when
+// both went through the server's pool, UNLOCK TABLES could run on another session of the pool (the refresh
+// of the old master the switchover runs in between starts the binary log check beside it, on the same pool)
+// and the lock stayed on an idle session unless the KillThreads before the release happened to kill it (a
+// lab pair: the next switchover promoting that server back waited behind the lock, 17 minutes, inside the
+// monitoring tick).
 //
-// The test keeps replication-manager's own pool of every server busy (readLockPoolNoise sessions running
-// short statements), keeps short sessions coming and going on every server (readLockChurn), and moves the
-// master away and back readLockRounds times. After each switchover:
-//   - the switchover ended within its bound (switchover-wait-trx for each of its lock statements, the route
-//     change wait, a margin): otherwise the monitoring tick is blocked. The goroutines of the switchover
-//     (their wait and stack) and the sessions of every server (the idle session left with the lock, the
-//     statement waiting behind it) are logged, replication-manager's idle sessions are killed to free the
-//     tick, and the test fails;
-//   - the old master holds no read lock: a row written on the new master is applied on it within 30 s.
-//     Otherwise its sessions are logged; the test goes on to the switchover that promotes it back (the
-//     stall above), and fails.
+// The test turns the general log on, into its table, on every server (restored after), keeps
+// replication-manager's own pool of every server busy (readLockPoolNoise) and short sessions coming and
+// going on every server (readLockChurn), moves the master away and back readLockRounds times, and checks on
+// the old master of each switchover:
+//   - FLUSH TABLES WITH READ LOCK and UNLOCK TABLES ran on one session (one thread id);
+//   - after the switchover the old master holds no read lock: a row written on the new master is applied on
+//     it within 30 s. Otherwise its replication and its sessions are logged, replication-manager's idle
+//     sessions killed (the cluster stays usable) and the test fails.
 //
-// A build that takes and releases the lock on one session of its own passes every round.
+// The other statements of replication-manager on the old master between the lock and its release (the
+// binary log check, the test's pool noise) are counted in the log, not a failure.
+//
+// Two switchovers are two monitoring ticks apart: the freeze reads the read-only state of the server it
+// demotes from the monitor's last refresh, so a switchover back within the same tick does not set it
+// read-only (a separate fault, not this test's).
+//
+// A switchover that takes and releases its read lock on one session of its own passes every round.
 func (regtest *RegTest) TestSwitchoverReadLockReleased(cl *cluster.Cluster, conf string, test *cluster.Test) bool {
 	logf := func(level, format string, args ...interface{}) {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, level, "testSwitchoverReadLockReleased: "+format, args...)
@@ -77,30 +88,31 @@ func (regtest *RegTest) TestSwitchoverReadLockReleased(cl *cluster.Cluster, conf
 	savedPref := cl.GetPreferedMasterList()
 	defer cl.SetPrefMaster(savedPref)
 	home := cl.GetMaster()
-	logf("TEST", "master %s, %d round trips, %d busy sessions on the pool of each server, %d goroutines opening short sessions on each", home.URL, readLockRounds, readLockPoolNoise, readLockChurn)
+	logf("TEST", "master %s, %d round trips, the general log of every server read after each switchover, %d busy sessions on the pool of each server, %d goroutines opening short sessions on each", home.URL, readLockRounds, readLockPoolNoise, readLockChurn)
 
+	restoreLog, err := readLockGeneralLogOn(cl)
+	if err != nil {
+		logf(config.LvlErr, "%s", err)
+		return false
+	}
+	defer restoreLog()
 	// the probe table dropped last, once the load stopped (deferred calls run last registered first)
 	defer readLockProbeCleanup(cl)
 	noise := readLockPoolNoiseStart(cl)
 	stopNoise := noise.stop
-	reported := false
-	defer func() {
-		// a failed run logs its load too: it tells what the pool went through
-		stopNoise()
-		if !reported {
-			noise.report(logf)
-		}
-	}()
+	defer stopNoise()
+	stopChurn := readLockChurnStart(cl)
+	defer stopChurn()
 
 	waitTrx := time.Duration(cl.Conf.SwitchWaitTrx) * time.Second
 	if waitTrx <= 0 {
 		waitTrx = 10 * time.Second
 	}
-	// phase-1 FLUSH, the read lock, the binary log rotation, the new master's FLUSH: each at most
-	// switchover-wait-trx and a margin; the route change wait; the rest of a switchover
-	bound := 4*(waitTrx+2*time.Second) + time.Duration(cl.Conf.SwitchSlaveWaitRouteChange)*time.Second + 90*time.Second
+	// the FLUSH TABLES before the freeze and the read lock (switchover-wait-trx each), the route change
+	// wait, the rest of a switchover
+	bound := 2*(waitTrx+2*time.Second) + time.Duration(cl.Conf.SwitchSlaveWaitRouteChange)*time.Second + 90*time.Second
 
-	staleOn := ""
+	failed := false
 	for round := 1; round <= 2*readLockRounds; round++ {
 		old := cl.GetMaster()
 		if old == nil {
@@ -109,17 +121,20 @@ func (regtest *RegTest) TestSwitchoverReadLockReleased(cl *cluster.Cluster, conf
 		}
 		back := round%2 == 0
 		if back {
-			// promote the server of the previous round's old master back: the path of the stall
 			cl.SetPrefMaster(home.URL)
 		} else {
 			cl.SetPrefMaster(savedPref)
+		}
+		if err := readLockGeneralLogTruncate(old); err != nil {
+			logf(config.LvlErr, "round %d: %s", round, err)
+			return false
 		}
 		start := time.Now()
 		if !readLockSwitchover(cl, bound) {
 			logf(config.LvlErr, "round %d: the switchover from %s did not end within %s: the monitoring tick is blocked", round, old.URL, bound)
 			readLockStallEvidence(cl, logf)
-			// the pool idle, the session left with the lock is one of its idle sessions
 			stopNoise()
+			stopChurn()
 			readLockFreeIdleSessions(cl, logf)
 			if !readLockWait(2*time.Minute, func() bool { return !cl.IsInFailover() }) {
 				logf(config.LvlErr, "round %d: still blocked after the idle sessions were killed", round)
@@ -131,34 +146,37 @@ func (regtest *RegTest) TestSwitchoverReadLockReleased(cl *cluster.Cluster, conf
 			logf(config.LvlErr, "round %d: the switchover did not move the master from %s", round, old.URL)
 			return false
 		}
-		logf("TEST", "round %d: switchover %s -> %s in %s", round, old.URL, m.URL, time.Since(start).Round(time.Second))
 		if back && m.URL != home.URL {
 			logf(config.LvlErr, "round %d: the preferred master %s was not promoted back (master %s)", round, home.URL, m.URL)
 			return false
 		}
-		if err := readLockProbe(cl, m, old, 30*time.Second); err != nil {
-			logf(config.LvlErr, "round %d: a row written on %s is not applied on the old master %s: %s -- a read lock is left on it", round, m.URL, old.URL, err)
-			readLockSessions(cl, old, logf)
-			if staleOn != "" {
-				return false
+		lock, unlock, others, err := readLockSessionsOfSwitchover(old)
+		if err != nil {
+			logf(config.LvlErr, "round %d: switchover %s -> %s: %s", round, old.URL, m.URL, err)
+			failed = true
+		} else {
+			logf("TEST", "round %d: switchover %s -> %s in %s: FLUSH TABLES WITH READ LOCK on session %d, UNLOCK TABLES on session %d, %d other statement(s) of replication-manager on %s between them", round, old.URL, m.URL, time.Since(start).Round(time.Second), lock, unlock, len(others), old.URL)
+			if unlock != lock {
+				logf(config.LvlErr, "round %d: UNLOCK TABLES ran on session %d of %s, not on session %d that holds the read lock", round, unlock, old.URL, lock)
+				failed = true
 			}
-			// the next switchover promotes it back: the stall of #2553
-			staleOn = old.URL
-			continue
 		}
-		if staleOn != "" {
-			logf(config.LvlErr, "round %d: a read lock was left on %s in an earlier round", round, staleOn)
+		if err := readLockProbe(cl, m, old, 30*time.Second); err != nil {
+			logf(config.LvlErr, "round %d: a row written on %s is not applied on the old master %s: %s; its replication: %s -- with its replication running, a read lock is left on it", round, m.URL, old.URL, err, readLockReplication(cl, old))
+			readLockSessions(cl, old, logf)
+			stopNoise()
+			stopChurn()
+			readLockFreeIdleSessions(cl, logf)
 			return false
 		}
+		// the next switchover waits for two monitoring ticks: the freeze reads the read-only state of
+		// the server it demotes from the last refresh of the monitor
+		from := cl.StateMachine.GetHeartbeats()
+		readLockWait(30*time.Second, func() bool { return cl.StateMachine.GetHeartbeats() >= from+2 })
 	}
-	if staleOn != "" {
-		logf(config.LvlErr, "a read lock was left on %s", staleOn)
-		return false
-	}
-	// a run whose pool noise or short sessions did nothing proves nothing about the pool (review of #2575)
+	// a run whose pool noise did nothing proves nothing about the pool (the review of #2575)
 	stopNoise()
-	reported = true
-	if !noise.report(logf) {
+	if !noise.report(logf) || failed {
 		return false
 	}
 	return cl.WaitSlavesRunning(30 * time.Second)
@@ -199,27 +217,146 @@ func readLockWait(d time.Duration, ok func() bool) bool {
 	return ok()
 }
 
-// readLockNoise is the load of readLockPoolNoiseStart: its stop, and what it did on each server.
+// readLockGeneralLogOn turns the general log on, into its table (mysql.general_log), on every server of the
+// cluster, and returns what puts each server back as it was (general_log, log_output) and empties the table.
+func readLockGeneralLogOn(cl *cluster.Cluster) (func(), error) {
+	type saved struct {
+		s      *cluster.ServerMonitor
+		on     int
+		output string
+	}
+	var done []saved
+	restore := func() {
+		for _, v := range done {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			v.s.Conn.ExecContext(ctx, "SET GLOBAL general_log = "+strconv.Itoa(v.on))
+			v.s.Conn.ExecContext(ctx, "SET GLOBAL log_output = '"+v.output+"'")
+			cancel()
+			readLockGeneralLogTruncate(v.s)
+		}
+	}
+	for _, s := range cl.GetServers() {
+		if s.Conn == nil {
+			restore()
+			return nil, fmt.Errorf("no connection to %s", s.URL)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		var on int
+		var output string
+		err := s.Conn.QueryRowxContext(ctx, "SELECT @@global.general_log, @@global.log_output").Scan(&on, &output)
+		if err == nil {
+			next := output
+			if !strings.Contains(strings.ToUpper(output), "TABLE") {
+				next = "TABLE"
+				if output != "" && !strings.EqualFold(output, "NONE") {
+					next = output + ",TABLE"
+				}
+			}
+			_, err = s.Conn.ExecContext(ctx, "SET GLOBAL log_output = '"+next+"'")
+			if err == nil {
+				done = append(done, saved{s: s, on: on, output: output})
+				_, err = s.Conn.ExecContext(ctx, "SET GLOBAL general_log = 1")
+			}
+		}
+		cancel()
+		if err != nil {
+			restore()
+			return nil, fmt.Errorf("general log of %s: %w", s.URL, err)
+		}
+	}
+	return restore, nil
+}
+
+// readLockGeneralLogTruncate empties the general log table of s before a switchover: what is read after it
+// is the switchover's. TRUNCATE TABLE of a log table is written to the binary log: it runs with sql_log_bin
+// off on a session of its own, closed after (never one of replication-manager's pool), else a replica
+// would get a transaction of its own (an errant GTID).
+func readLockGeneralLogTruncate(s *cluster.ServerMonitor) error {
+	db, err := sqlx.Open("mysql", s.DSN)
+	if err != nil {
+		return fmt.Errorf("general log of %s: %w", s.URL, err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, q := range []string{"SET SESSION sql_log_bin = 0", "TRUNCATE TABLE mysql.general_log"} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("general log of %s: %s: %w", s.URL, q, err)
+		}
+	}
+	return nil
+}
+
+// readLockLogRow is a row of mysql.general_log.
+type readLockLogRow struct {
+	Thread   int64  `db:"thread_id"`
+	UserHost string `db:"user_host"`
+	Command  string `db:"command_type"`
+	Argument string `db:"argument"`
+}
+
+// readLockSessionsOfSwitchover reads the general log of the old master of a switchover (emptied before it):
+// the session that ran the last FLUSH TABLES WITH READ LOCK, the session that ran the UNLOCK TABLES after it,
+// and the statements replication-manager ran between them on other sessions of that server (its user and
+// host are the ones of the session holding the lock; the short sessions of the test are left out).
+func readLockSessionsOfSwitchover(old *cluster.ServerMonitor) (lock, unlock int64, others []string, err error) {
+	if old.Conn == nil {
+		return 0, 0, nil, fmt.Errorf("no connection to %s", old.URL)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var rows []readLockLogRow
+	// the CSV table gives its rows in the order they were logged
+	err = old.Conn.SelectContext(ctx, &rows, "SELECT thread_id, user_host, command_type, CAST(argument AS CHAR(512)) AS argument FROM mysql.general_log")
+	if err != nil {
+		return 0, 0, nil, fmt.Errorf("general log of %s: %w", old.URL, err)
+	}
+	statement := func(r readLockLogRow) bool { return r.Command == "Query" || r.Command == "Execute" }
+	li := -1
+	for i, r := range rows {
+		if statement(r) && strings.Contains(strings.ToUpper(r.Argument), "WITH READ LOCK") {
+			li = i
+		}
+	}
+	if li < 0 {
+		return 0, 0, nil, fmt.Errorf("no FLUSH TABLES WITH READ LOCK in the general log of %s", old.URL)
+	}
+	lock = rows[li].Thread
+	for i := li + 1; i < len(rows); i++ {
+		r := rows[i]
+		if !statement(r) || r.UserHost != rows[li].UserHost {
+			continue
+		}
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(r.Argument)), "UNLOCK TABLES") {
+			return lock, r.Thread, others, nil
+		}
+		if r.Thread != lock && !strings.HasPrefix(r.Argument, readLockChurnMark) && !strings.HasPrefix(r.Argument, readLockNoiseMark) {
+			arg := r.Argument
+			if len(arg) > 60 {
+				arg = arg[:60]
+			}
+			others = append(others, fmt.Sprintf("%q on session %d", arg, r.Thread))
+		}
+	}
+	return lock, 0, others, fmt.Errorf("no UNLOCK TABLES after the read lock of session %d in the general log of %s", lock, old.URL)
+}
+
+// readLockNoise is the load of readLockPoolNoiseStart: its stop, and what it ran on each server.
 type readLockNoise struct {
 	stop   func()
 	mu     sync.Mutex
-	counts map[string]*[4]int // per server: pool statements run, failed; short sessions run, failed
+	counts map[string]*[2]int // per server: pool statements run, failed
 }
 
 func (n *readLockNoise) count(url string, i int) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	c := n.counts[url]
-	if c == nil {
-		c = new([4]int)
-		n.counts[url] = c
-	}
-	c[i]++
+	n.counts[url][i]++
 }
 
-// report logs what the load did on each server, and is false when the pool noise or the short sessions ran
-// nothing on a server: a lock left there would go unprobed, the run does not exercise the pool the bug
-// lived in.
+// report logs what the pool noise did on each server, and is false when it ran nothing on a server: a run
+// that did not keep the pool busy proves nothing about it.
 func (n *readLockNoise) report(logf func(level, format string, args ...interface{})) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -231,53 +368,26 @@ func (n *readLockNoise) report(logf func(level, format string, args ...interface
 	ok := len(urls) > 0
 	for _, url := range urls {
 		c := n.counts[url]
-		logf("TEST", "load on %s: %d statements on the pool (%d failed), %d short sessions (%d failed)", url, c[0], c[1], c[2], c[3])
-		if c[0] == 0 || c[2] == 0 {
-			logf(config.LvlErr, "the load did nothing on %s (%d statements on its pool, %d short sessions): the run proves nothing there", url, c[0], c[2])
+		logf("TEST", "pool noise on %s: %d statements on replication-manager's pool (%d failed)", url, c[0], c[1])
+		if c[0] == 0 {
+			logf(config.LvlErr, "the pool noise did nothing on %s: the run proves nothing there", url)
 			ok = false
 		}
-	}
-	if len(urls) == 0 {
-		logf(config.LvlErr, "the load did nothing: the run proves nothing")
 	}
 	return ok
 }
 
-// readLockPoolNoiseStart keeps readLockPoolNoise sessions of replication-manager's pool of each server busy
-// with short statements, and readLockChurn goroutines per server opening short sessions of their own, until
-// stop; what they ran is counted per server (report). The switchover kills some of them now and then: the
-// next one opens another.
+// readLockPoolNoiseStart keeps readLockPoolNoise goroutines per server running short statements on
+// replication-manager's pool of the server (s.Conn) until stop (idempotent): the switchover kills their
+// sessions now and then, the pool opens others.
 func readLockPoolNoiseStart(cl *cluster.Cluster) *readLockNoise {
-	n := &readLockNoise{counts: map[string]*[4]int{}}
+	n := &readLockNoise{counts: map[string]*[2]int{}}
 	for _, s := range cl.GetServers() {
-		n.counts[s.URL] = new([4]int) // a server whose load never counted anything is reported, and fails
+		n.counts[s.URL] = new([2]int) // a server whose noise never counted anything is reported, and fails
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	for _, s := range cl.GetServers() {
-		for i := 0; i < readLockChurn; i++ {
-			wg.Add(1)
-			go func(url, dsn string) {
-				defer wg.Done()
-				for ctx.Err() == nil {
-					db, err := sqlx.Open("mysql", dsn)
-					if err == nil {
-						qctx, qcancel := context.WithTimeout(ctx, 5*time.Second)
-						_, err = db.ExecContext(qctx, "DO SLEEP(0.03)")
-						qcancel()
-						db.Close()
-					}
-					if ctx.Err() == nil {
-						if err == nil {
-							n.count(url, 2)
-						} else {
-							n.count(url, 3)
-						}
-					}
-					time.Sleep(10 * time.Millisecond)
-				}
-			}(s.URL, s.DSN)
-		}
 		for i := 0; i < readLockPoolNoise; i++ {
 			wg.Add(1)
 			go func(s *cluster.ServerMonitor) {
@@ -289,14 +399,17 @@ func readLockPoolNoiseStart(cl *cluster.Cluster) *readLockNoise {
 						continue
 					}
 					qctx, qcancel := context.WithTimeout(ctx, 5*time.Second)
-					_, err := db.ExecContext(qctx, "DO SLEEP(0.02)")
+					_, err := db.ExecContext(qctx, readLockNoiseMark+" DO SLEEP(0.02)")
 					qcancel()
 					if ctx.Err() == nil {
 						if err == nil {
 							n.count(s.URL, 0)
 						} else {
 							n.count(s.URL, 1)
-							time.Sleep(10 * time.Millisecond) // a server that refuses at once is not hammered
+							// a refused statement (the switchover's kills, then max_connections lowered) waits
+							// before the next one: the noise keeps the pool busy, it does not take every
+							// connection the switchover needs after its kills
+							time.Sleep(500 * time.Millisecond)
 						}
 					}
 				}
@@ -311,6 +424,38 @@ func readLockPoolNoiseStart(cl *cluster.Cluster) *readLockNoise {
 		})
 	}
 	return n
+}
+
+// readLockChurnStart keeps readLockChurn goroutines per server opening short sessions of their own until the
+// returned stop (idempotent).
+func readLockChurnStart(cl *cluster.Cluster) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	for _, s := range cl.GetServers() {
+		for i := 0; i < readLockChurn; i++ {
+			wg.Add(1)
+			go func(dsn string) {
+				defer wg.Done()
+				for ctx.Err() == nil {
+					db, err := sqlx.Open("mysql", dsn)
+					if err == nil {
+						qctx, qcancel := context.WithTimeout(ctx, 5*time.Second)
+						db.ExecContext(qctx, readLockChurnMark+" DO SLEEP(0.03)")
+						qcancel()
+						db.Close()
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}(s.DSN)
+		}
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			cancel()
+			wg.Wait()
+		})
+	}
 }
 
 // readLockProbe writes a row on master and waits until old applies it: a read lock left on old blocks its
@@ -342,6 +487,18 @@ func readLockProbe(cl *cluster.Cluster, master, old *cluster.ServerMonitor, wait
 		time.Sleep(500 * time.Millisecond)
 	}
 	return fmt.Errorf("not applied within %s (last value read %d)", wait, got)
+}
+
+// readLockReplication is the managed channel of s as the server reports it: its threads and last errors.
+func readLockReplication(cl *cluster.Cluster, s *cluster.ServerMonitor) string {
+	if s.Conn == nil || s.DBVersion == nil {
+		return "no connection"
+	}
+	ss, _, err := dbhelper.GetMSlaveStatus(s.Conn, cl.Conf.MasterConn, s.DBVersion)
+	if err != nil {
+		return err.Error()
+	}
+	return fmt.Sprintf("IO %s, SQL %s, state %q, IO error %q, SQL error %q", ss.SlaveIORunning.String, ss.SlaveSQLRunning.String, ss.SlaveSQLRunningState.String, ss.LastIOError.String, ss.LastSQLError.String)
 }
 
 func readLockProbeCleanup(cl *cluster.Cluster) {

@@ -8,17 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [4.0.4] - Unreleased
 
 ### Fixed
-- Switchover: the old master's read lock is taken and released on one session of its own (#2553). The
-  switchover froze the old master with `FLUSH TABLES WITH READ LOCK` and released it with `UNLOCK TABLES`
-  through the connection pool: when the pool gave `UNLOCK TABLES` another session, the lock stayed on an idle
-  session of replication-manager, nothing written passed on the old master (its replication included), and
-  the next switchover that promoted it back waited behind it inside the monitoring tick (17 minutes in a lab,
-  nothing logged for the cluster). The lock is now taken and released on one session pinned out of the pool
-  and closed whatever happens. Every statement of a switchover that waits for a lock (the `FLUSH TABLES`
-  before the freeze, the read lock, the new master's first transaction) waits at most `switchover-wait-trx`,
-  the server too (`lock_wait_timeout`), and `SET GLOBAL read_only` at most `db-servers-exec-timeout`; WARN0415
-  names the one that ran out of time. The minority freeze of a split brain, the DDL block of a logical backup
-  and the ColumnStore table swap hold their locks the same way.
+- Switchover: the old master's read lock is taken and released on one pinned connection (#2553). The switchover
+  froze the old master with `FLUSH TABLES WITH READ LOCK` and released it with `UNLOCK TABLES` through the
+  connection pool; the lock belongs to its session, and when the pool gave `UNLOCK TABLES` another session (the
+  binary log check that the switchover's refresh starts on the same pool, since 2.3.37), the lock was released
+  only if a kill happened to end its session, else it stayed on an idle session of replication-manager: nothing
+  written passed on the old master, and the next switchover promoting it back waited behind it. The switchover
+  now pins one session of the old master's pool from its kills to the release: both kills, the read lock and the
+  binary log rotation run on it, `UNLOCK TABLES` too. Replaces the first fix, reverted (no new timeout, state or
+  parameter).
 - Active/passive: the active that starts again after its standby failed over alone monitors the master the
   standby elected (#2538). When the active instance stopped together with its master, the standby, alone, won the
   arbitration and failed over; the old active, started again while its old master was still down, took Active
