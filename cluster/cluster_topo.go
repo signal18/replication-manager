@@ -297,7 +297,8 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 				cluster.master = cluster.Servers[k]
 				cluster.vmaster = cluster.Servers[k]
 				cluster.master.SetMaster()
-				if cluster.master.IsReadOnly() {
+				// opening it to writes is the active's (#2544)
+				if cluster.IsActive() && cluster.master.IsReadOnly() {
 					cluster.master.SetReadWrite()
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Group replication server %s disable read only ", cluster.master.URL)
 				}
@@ -671,7 +672,8 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 	// Remove read_only from the discovered master outside master-slave, but keep
 	// active-passive writable state under explicit topology handling.
 	mst := cluster.GetMaster()
-	if cluster.IsDiscovered() && mst != nil && mst.IsReadOnly() && !mst.IsMaintenance && !cluster.IsTopologyMasterSlave() && !cluster.HasConfigTopoActivePassive() {
+	// The active's only: outside split brain a standby writes nothing (#2544).
+	if cluster.IsActive() && cluster.IsDiscovered() && mst != nil && mst.IsReadOnly() && !mst.IsMaintenance && !cluster.IsTopologyMasterSlave() && !cluster.HasConfigTopoActivePassive() {
 		mst.SetReadWrite()
 	}
 
