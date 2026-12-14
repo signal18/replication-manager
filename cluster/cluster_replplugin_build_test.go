@@ -1,0 +1,102 @@
+package cluster
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/signal18/replication-manager/utils/state"
+)
+
+// A new build of a running replication plugin's binary, installed as the pull sync installs it
+// (a new file renamed over the old one), restarts the plugin on it; while an index of it is
+// loading, the plugin keeps running its old build and restarts once the load is done.
+func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
+	work := t.TempDir()
+	cl := newColumnstoreTestCluster()
+	cl.Name = "dwh"
+	cl.Conf.WorkingDir = work
+	cl.Conf.ShareDir = work
+	cl.Status = ConstMonitorActif
+	cl.StateMachine = &state.StateMachine{}
+	cl.StateMachine.Init()
+	bin := filepath.Join(work, "plugins")
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(bin, "replplugin-fake")
+	n := 0
+	install := func(gtid, inits string) {
+		n++
+		script := "#!/bin/sh\necho '{\"wire\":1,\"state\":\"running\",\"gtid\":\"" + gtid + "\"" + inits + "}'\nexec sleep 60\n"
+		tmp := filepath.Join(bin, ".replplugin-fake.tmp")
+		if err := os.WriteFile(tmp, []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		// a new modification time, whatever the clock resolution
+		future := time.Now().Add(time.Duration(n) * time.Minute)
+		os.Chtimes(tmp, future, future)
+		if err := os.Rename(tmp, binary); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := cl.replPluginDir()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index-a.toml"), []byte("plugin = \"fake\"\nenabled = true\n[[rule]]\nschema = \"s\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	defer cl.StopReplicationPlugins()
+
+	waitGTID := func(want string) {
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			cl.CheckReplicationPlugins()
+			if strings.Contains(openState(cl, "CINF0017"), "GTID "+want) {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatalf("plugin not running the build of GTID %s: %q", want, openState(cl, "CINF0017"))
+	}
+	gen := func() int64 {
+		cl.replPluginsMu.Lock()
+		defer cl.replPluginsMu.Unlock()
+		for _, r := range cl.replPlugins {
+			r.inMu.Lock()
+			g := r.gen
+			r.inMu.Unlock()
+			return g
+		}
+		return 0
+	}
+
+	// build 1, loading an index: a build 2 installed meanwhile waits
+	install("0-1-1", ",\"inits\":[{\"index\":\"a\",\"table\":\"s.t\",\"rows\":5}]")
+	waitGTID("0-1-1")
+	install("0-1-2", "")
+	for i := 0; i < 20; i++ {
+		cl.CheckReplicationPlugins()
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !strings.Contains(openState(cl, "CINF0017"), "GTID 0-1-1") || gen() != 1 {
+		t.Fatalf("restarted during the load of its index: %q", openState(cl, "CINF0017"))
+	}
+
+	// the load done (the running build says so): it restarts on build 2
+	cl.replPluginsMu.Lock()
+	for _, r := range cl.replPlugins {
+		st := *r.status.Load()
+		st.Inits = nil
+		r.status.Store(&st)
+	}
+	cl.replPluginsMu.Unlock()
+	waitGTID("0-1-2")
+
+	// a steady plugin restarts on build 3 at once
+	install("0-1-3", "")
+	waitGTID("0-1-3")
+}
