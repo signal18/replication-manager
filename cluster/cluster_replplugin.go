@@ -6,6 +6,8 @@ package cluster
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,8 +62,10 @@ type replPluginRunner struct {
 	// build: the binary the running process was started from; a newer build installed in its
 	// place restarts the plugin on it (replPluginNewBuild)
 	build atomic.Pointer[replPluginBuild]
-	// buildWaitLogged: the newer build whose restart waits was said once
-	buildWaitLogged atomic.Pointer[replPluginBuild]
+	// buildPending: the newer build installed while the process runs, with its checksum (computed
+	// once per build); its restart waiting is said once (buildWaitLogged)
+	buildPending    atomic.Pointer[replPluginBuild]
+	buildWaitLogged atomic.Bool
 
 	inMu  sync.Mutex     // one frame at a time on stdin
 	stdin io.WriteCloser // the running process's, nil when none
@@ -253,15 +257,23 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 	if cluster.replPlugins == nil {
 		cluster.replPlugins = map[string]*replPluginRunner{}
 	}
+	var buildWaits []string
 	for path, r := range cluster.replPlugins {
 		c, ok := cfgs[path]
 		if !active || !ok || !c.Enabled || !mods[path].Equal(r.modTime) {
 			cluster.stopReplPluginLocked(path, r)
-		} else if cluster.replPluginNewBuild(path, r, c) {
-			// a new build of its binary delivered (the pull sync): stopped cleanly at its
-			// checkpoint like a TOML change, started again on the new build at the next tick
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication plugin %s of %s: a new build of its binary is installed, restarting on it (%s)", c.Plugin, cluster.Name, path)
-			cluster.stopReplPluginLocked(path, r)
+		} else if from, to, why, ok := cluster.replPluginNewBuild(r, path, c); ok {
+			if why == "" {
+				// a new build of its binary delivered (the pull sync): stopped cleanly at its
+				// checkpoint like a TOML change, started again on the new build at the next tick
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModPlugin, config.LvlInfo, "Replication plugin %s of %s: upgrading from build %s to build %s, restarting on it (%s)", c.Plugin, cluster.Name, from, to, path)
+				cluster.stopReplPluginLocked(path, r)
+			} else {
+				if !r.buildWaitLogged.Swap(true) {
+					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModPlugin, config.LvlInfo, "Replication plugin %s of %s: build %s installed (running build %s), it restarts on it once %s is over (%s)", c.Plugin, cluster.Name, to, from, why, path)
+				}
+				buildWaits = append(buildWaits, fmt.Sprintf("%s (%s): build %s waits for %s", c.Plugin, filepath.Base(path), to, why))
+			}
 		}
 	}
 	if active {
@@ -272,6 +284,10 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 			}
 			cluster.startReplPluginLocked(path, c, mods[path])
 		}
+	}
+	if len(buildWaits) > 0 {
+		sort.Strings(buildWaits)
+		cluster.SetState("CINF0044", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["CINF0044"], cluster.Name, strings.Join(buildWaits, "; ")), ErrFrom: "REPL"})
 	}
 	runners := make([]*replPluginRunner, 0, len(cluster.replPlugins))
 	for _, r := range cluster.replPlugins {
@@ -596,9 +612,18 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 	if err != nil {
 		return err
 	}
+	build := "unknown"
 	if b, ok := replPluginBuildOf(bin); ok {
+		if p := r.buildPending.Load(); p != nil && p.same(b) {
+			b.Sum = p.Sum
+		} else {
+			b.Sum = replPluginBuildSum(bin)
+		}
 		r.build.Store(&b)
+		build = b.String()
 	}
+	r.buildPending.Store(nil)
+	r.buildWaitLogged.Store(false)
 	// never two processes of one TOML: one a previous repman left running is ended first (F2)
 	if replPluginProcRoot != "" {
 		if pids := reapReplPluginProcs(replPluginProcRoot, r.path, signalPid, pidAlive); len(pids) > 0 {
@@ -629,7 +654,7 @@ func (cluster *Cluster) execReplPlugin(ctx context.Context, r *replPluginRunner)
 	// words, where capBuffer keeps the last line's few KB
 	logPath := replPluginStderrLogPath(r.path)
 	if slog, err := openBoundedLog(logPath, replPluginStderrLogMax); err == nil {
-		fmt.Fprintf(slog, "\n=== %s: started (%s)\n", time.Now().UTC().Format(time.RFC3339), bin)
+		fmt.Fprintf(slog, "\n=== %s: started (%s, build %s)\n", time.Now().UTC().Format(time.RFC3339), bin, build)
 		cmd.Stderr = io.MultiWriter(&stderr, slog)
 		defer slog.Close()
 	} else {
@@ -888,17 +913,27 @@ func lastLine(s string) string {
 	return s
 }
 
-// replPluginBuild identifies a plugin binary on disk: its path, size and modification time. The
-// pull sync installs a delivered build by renaming a new file over the old one, so a new build
-// is a new modification time (and usually size) at the same path.
+// replPluginBuild identifies a plugin binary on disk: its path, size and modification time,
+// which change when the pull sync installs a delivered build (a new file renamed over the old
+// one), and its checksum (computed once per build) for the logs.
 type replPluginBuild struct {
 	Path string
 	Size int64
 	Mod  time.Time
+	Sum  string // sha256, its first 12 hex digits; "" not computed
 }
 
 func (b replPluginBuild) same(o replPluginBuild) bool {
 	return b.Path == o.Path && b.Size == o.Size && b.Mod.Equal(o.Mod)
+}
+
+// String: "sha256 1a2b3c4d5e6f, 48.2 MB, 2026-12-14 18:39:24 UTC"
+func (b replPluginBuild) String() string {
+	sum := b.Sum
+	if sum == "" {
+		sum = "?"
+	}
+	return fmt.Sprintf("sha256 %s, %.1f MB, %s", sum, float64(b.Size)/(1<<20), b.Mod.UTC().Format("2006-01-02 15:04:05 MST"))
 }
 
 func replPluginBuildOf(path string) (replPluginBuild, bool) {
@@ -909,34 +944,48 @@ func replPluginBuildOf(path string) (replPluginBuild, bool) {
 	return replPluginBuild{Path: path, Size: info.Size(), Mod: info.ModTime()}, true
 }
 
-// replPluginNewBuild: the plugin's binary is no longer the build its running process started
-// from, and the plugin is steady enough to restart on it now. A plugin is restarted on a new
-// build only while it runs steadily: never while a restore feeds it (the restore would fail,
-// sendReplPluginInput), nor while an index is loaded or rebuilt (the load would start over);
-// it then waits, said once, and restarts at the first tick it is steady. A plugin stopped (a
-// crash, its backoff) needs nothing: its next start runs the new build. Called under
-// replPluginsMu.
-func (cluster *Cluster) replPluginNewBuild(path string, r *replPluginRunner, c wire.Config) bool {
+// replPluginBuildSum is the first 12 hex digits of the file's sha256, "" when it can not be read.
+func replPluginBuildSum(path string) string {
+	f, err := os.Open(path) // #nosec G304 — a plugin binary of the plugins folder
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
+// replPluginNewBuild: whether the plugin's binary is no longer the build its running process
+// started from (ok), the two builds, and what the restart waits for ("" restart now). A plugin is
+// restarted on a new build only while it runs steadily: never while a restore feeds it (the
+// restore would fail, sendReplPluginInput), nor while an index is loaded or rebuilt (the load
+// would start over); it then waits (CINF0044) and restarts at the first tick it is steady. A
+// plugin stopped (a crash, its backoff) needs nothing: its next start runs the new build. Called
+// under replPluginsMu; the new build's checksum is computed once.
+func (cluster *Cluster) replPluginNewBuild(r *replPluginRunner, path string, c wire.Config) (from, to replPluginBuild, why string, ok bool) {
 	ran := r.build.Load()
 	if ran == nil || r.stopped.Load() != nil {
-		return false
+		return
 	}
 	bin, err := cluster.replPluginBinary(c.Plugin)
 	if err != nil {
-		return false // no binary to restart on: the running process is kept
+		return // no binary to restart on: the running process is kept
 	}
-	cur, ok := replPluginBuildOf(bin)
-	if !ok || cur.same(*ran) {
-		return false
+	cur, found := replPluginBuildOf(bin)
+	if !found || cur.same(*ran) {
+		return
 	}
-	if why := cluster.replPluginBusy(path, r); why != "" {
-		if w := r.buildWaitLogged.Load(); w == nil || !w.same(cur) {
-			r.buildWaitLogged.Store(&cur)
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication plugin %s of %s: a new build of its binary is installed, it restarts on it once %s is over (%s)", c.Plugin, cluster.Name, why, path)
-		}
-		return false
+	if p := r.buildPending.Load(); p != nil && p.same(cur) {
+		cur.Sum = p.Sum
+	} else {
+		cur.Sum = replPluginBuildSum(bin)
+		r.buildPending.Store(&cur)
+		r.buildWaitLogged.Store(false)
 	}
-	return true
+	return *ran, cur, cluster.replPluginBusy(path, r), true
 }
 
 // replPluginBusy says what a restart of the plugin would break now, "" when nothing.

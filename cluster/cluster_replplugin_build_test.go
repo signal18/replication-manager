@@ -3,6 +3,7 @@ package cluster
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,6 +97,10 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 	if running() != "0-1-1" || gen() != 1 {
 		t.Fatalf("restarted during the load of its index: %q", running())
 	}
+	// the wait is a state, naming the plugin, the new build and what it waits for
+	if d := openState(cl, "CINF0044"); !strings.Contains(d, "fake (index-a.toml): build sha256 ") || !strings.Contains(d, "waits for the initial load of index a") {
+		t.Fatalf("CINF0044: %q", d)
+	}
 
 	// the load done (the running build says so): it restarts on build 2
 	cl.replPluginsMu.Lock()
@@ -110,4 +115,9 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 	// a steady plugin restarts on build 3 at once
 	install("0-1-3", "")
 	waitGTID("0-1-3")
+
+	// its stderr log names the build each start ran
+	if b, err := os.ReadFile(replPluginStderrLogPath(filepath.Join(dir, "index-a.toml"))); err != nil || strings.Count(string(b), ": started ("+binary+", build sha256 ") != 3 {
+		t.Fatalf("stderr log: %v %q", err, b)
+	}
 }
