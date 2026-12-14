@@ -64,9 +64,8 @@ type ServerMonitor struct {
 	ServiceName                 string                   `json:"serviceName"`
 	SourceClusterName           string                   `json:"sourceClusterName" groups:"apps"` //Used to idenfied server added from other clusters linked with multi source
 	Conn                        *sqlx.DB                 `json:"-"`
-	freezeLock                  *lockSession             `json:"-"` // the session holding FLUSH TABLES WITH READ LOCK (FreezeWithReadLock)
-	freezeGen                   uint64                   `json:"-"` // counts UnfreezeReadLock calls: a freeze released while it was taken is let go
-	freezeMu                    sync.Mutex               `json:"-"` // guards freezeLock and freezeGen, never held across a statement
+	freezeConn                  *sqlx.DB                 `json:"-"` // dedicated 1-session conn holding FLUSH TABLES WITH READ LOCK
+	freezeMu                    sync.Mutex               `json:"-"`
 	User                        string                   `json:"user"`
 	Pass                        string                   `json:"-"`
 	URL                         string                   `json:"url" groups:"apps"`
@@ -1872,13 +1871,8 @@ func (server *ServerMonitor) Refresh() error {
 	return nil
 }
 
-// freeze rejects the writes of the master a switchover demotes and shoots its transactions. It returns
-// the session holding the server's global read lock, nil when the lock could not be taken: the caller
-// releases it (lockSession.release) when the old master is demoted, and on every other path out of the
-// switchover. The lock is never taken nor released through the pool: UNLOCK TABLES ran on another session
-// of it and the lock stayed on an idle one, the next switchover's FLUSH TABLES blocking the monitoring tick
-// behind it (#2553).
-func (server *ServerMonitor) freeze() *lockSession {
+/* Handles write freeze and shoot existing transactions on a server */
+func (server *ServerMonitor) freeze() bool {
 	cluster := server.ClusterGroup
 	if cluster.Conf.FailEventScheduler {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Freezing writes from Event Scheduler on %s", server.URL)
@@ -1901,7 +1895,7 @@ func (server *ServerMonitor) freeze() *lockSession {
 	logs, err = server.SetReadOnly()
 	cluster.LogSQL(logs, err, server.URL, "Freeze", config.LvlInfo, "Could not set %s as read-only: %s", server.URL, err)
 	if err != nil {
-		return nil
+		return false
 	}
 	if cluster.Conf.SwitchLockUserOnFreeze {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Freezing writes locking users %s", server.URL)
@@ -1933,23 +1927,11 @@ func (server *ServerMonitor) freeze() *lockSession {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Freezing writes killing all other remaining threads on  %s", server.URL)
 	dbhelper.KillThreads(server.Conn, server.DBVersion)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Freezing writes rejecting writes via FTWRL on %s ", server.URL)
-	timeout := cluster.switchoverLockTimeout()
-	lock, logs, err := server.takeReadLock(timeout)
-	cluster.LogSQL(logs, err, server.URL, "MasterFailover", config.LvlWarn, "Could not lock tables on %s : %s", server.URL, err)
-	if lockWaitExpired(err) {
-		cluster.setSwitchoverLockWaitState(server, "its read lock (FLUSH TABLES WITH READ LOCK)", err, "the switchover went on without it: read_only stops the writes of the application, not those of a SUPER session")
-	}
+	logs, err = dbhelper.FlushTablesWithReadLock(server.Conn, server.DBVersion)
+	cluster.LogSQL(logs, err, server.URL, "MasterFailover", config.LvlInfo, "Could not lock tables on %s : %s", server.URL, err)
 
 	// https://github.com/signal18/replication-manager/issues/378
-	// On the session that holds the read lock, as a consistent dump does: another session's rotation
-	// could wait behind the lock.
-	var rotateOn sqlx.ExecerContext = server.Conn
-	if lock != nil {
-		rotateOn = lock.conn
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout+lockSessionMargin)
-	logs, err = dbhelper.FlushBinaryLogs(ctx, rotateOn, server.DBVersion)
-	cancel()
+	logs, err = dbhelper.FlushBinaryLogs(server.Conn)
 	cluster.LogSQL(logs, err, server.URL, "MasterFailover", config.LvlInfo, "Could not flush binary logs on %s", server.URL)
 
 	if cluster.Conf.FailoverSemiSyncState {
@@ -1958,7 +1940,7 @@ func (server *ServerMonitor) freeze() *lockSession {
 		cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlInfo, "Failed Set semisync replica and disable semisync  %s, %s", server.URL, err)
 	}
 
-	return lock
+	return true
 }
 
 func (server *ServerMonitor) ReadAllRelayLogs() error {
@@ -2175,11 +2157,11 @@ func (server *ServerMonitor) FlushLogs() (string, error) {
 	return dbhelper.FlushBinaryLogsLocal(server.Conn)
 }
 
-// FlushTables runs FLUSH TABLES on a session of its own, within db-servers-exec-timeout (the session's
-// lock_wait_timeout, and a client deadline a little longer): it waits for the tables in use and for a
-// global read lock held by another session, never longer (#2553).
 func (server *ServerMonitor) FlushTables() (string, error) {
-	return server.execOnLockSession(server.ClusterGroup.dbExecTimeout(), dbhelper.FlushTables)
+	if server.Conn == nil {
+		return "", errors.New("No database connection pool")
+	}
+	return dbhelper.FlushTables(server.Conn)
 }
 
 func (server *ServerMonitor) Uprovision() {

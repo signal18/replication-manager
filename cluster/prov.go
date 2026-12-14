@@ -1046,7 +1046,7 @@ func (cluster *Cluster) BootstrapReplication(clean bool, ftwrl bool) error {
 					cluster.LogSQL(logs, err, server.URL, "Bootstrap", config.LvlErr, "Could not create the publication on %s: %s", server.URL, err)
 					continue
 				}
-				server.FlushTables()
+				dbhelper.FlushTables(server.Conn)
 				server.SetReadWrite()
 
 				// Set master GTID mode to be compatible with the cluster
@@ -1104,7 +1104,7 @@ func (cluster *Cluster) BootstrapReplication(clean bool, ftwrl bool) error {
 				continue
 			}
 			if key == masterKey {
-				server.FlushTables()
+				dbhelper.FlushTables(server.Conn)
 				server.SetReadWrite()
 				// Set master GTID mode to be compatible with the cluster
 				if cluster.Conf.ForceSlaveGtid && server.DBVersion.IsMySQLOrPercona() && server.DBVersion.GreaterEqual("5.7.6") {
