@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/jmoiron/sqlx"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/backupmgr"
@@ -171,18 +172,14 @@ func (server *ServerMonitor) SetReadOnly() (string, error) {
 		}
 		return logs, err
 	}
-	// turning read_only on waits for the running writes and commits: never longer than
-	// db-servers-exec-timeout (#2553)
-	ctx, cancel := context.WithTimeout(context.Background(), cluster.dbExecTimeout())
-	defer cancel()
 	if !server.IsReadOnly() {
-		logs, err := dbhelper.SetReadOnly(ctx, server.Conn, true)
+		logs, err := dbhelper.SetReadOnly(server.Conn, true)
 		if err != nil {
 			return logs, err
 		}
 	}
 	if server.HasSuperReadOnlyCapability() && cluster.Conf.SuperReadOnly {
-		logs, err := dbhelper.SetSuperReadOnly(ctx, server.Conn, true)
+		logs, err := dbhelper.SetSuperReadOnly(server.Conn, true)
 		if err != nil {
 			return logs, err
 		}
@@ -190,65 +187,51 @@ func (server *ServerMonitor) SetReadOnly() (string, error) {
 	return logs, nil
 }
 
-// FreezeWithReadLock takes a global read lock on a session of its own and HOLDS it. Unlike read_only —
-// which a SUPER connection (repman itself) bypasses, and for which MariaDB has no super_read_only — FLUSH
-// TABLES WITH READ LOCK blocks every writer including SUPER, so it is the only server-side way to truly
-// stop a minority/old master from diverging during a split. The lock lives exactly as long as its session
-// (a lockSession pinned out of the server's pool, never given back to it): UnfreezeReadLock (or the
-// process dying) ends it, so a crash can never leave a client master frozen forever. Taking it waits at
-// most db-servers-exec-timeout (the session's lock_wait_timeout, and a client deadline a little longer),
-// outside freezeMu: IsFrozen, read by the monitoring tick, never waits behind a lock being taken (#2553).
-// Idempotent.
+// FreezeWithReadLock takes a global read lock on a DEDICATED single-session
+// connection and HOLDS it. Unlike read_only — which a SUPER connection
+// (repman itself) bypasses, and for which MariaDB has no super_read_only —
+// FLUSH TABLES WITH READ LOCK blocks every writer including SUPER, so it is
+// the only server-side way to truly stop a minority/old master from
+// diverging during a split. The lock lives exactly as long as freezeConn
+// stays open: UnfreezeReadLock (or the process dying) releases it, so a
+// crash can never leave a client master frozen forever. Idempotent.
 func (server *ServerMonitor) FreezeWithReadLock() error {
 	cluster := server.ClusterGroup
 	server.freezeMu.Lock()
-	if server.freezeLock != nil {
-		server.freezeMu.Unlock()
+	defer server.freezeMu.Unlock()
+	if server.freezeConn != nil {
 		return nil
 	}
-	gen := server.freezeGen
-	server.freezeMu.Unlock()
-
-	lock, logs, err := server.takeReadLock(cluster.dbExecTimeout())
-	cluster.LogSQL(logs, err, server.URL, "Freeze", config.LvlDbg, "FLUSH TABLES WITH READ LOCK on %s: %s", server.URL, err)
+	conn, err := sqlx.Open("mysql", server.DSN)
 	if err != nil {
 		return err
 	}
-	server.freezeMu.Lock()
-	if released, held := server.freezeGen != gen, server.freezeLock != nil; released || held {
-		// the freeze was released while this one was taken, or another freeze holds the lock already
-		server.freezeMu.Unlock()
-		lock.release(cluster.dbExecTimeout())
-		if released {
-			return errFreezeReleased
-		}
-		return nil
+	// One session only: the lock is session-scoped, so the pool must never
+	// hand out a second connection that isn't holding it.
+	conn.SetMaxOpenConns(1)
+	conn.SetMaxIdleConns(1)
+	conn.SetConnMaxLifetime(0)
+	if _, err := conn.Exec("FLUSH TABLES WITH READ LOCK"); err != nil {
+		conn.Close()
+		return err
 	}
-	server.freezeLock = lock
-	server.freezeMu.Unlock()
+	server.freezeConn = conn
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Froze %s with FLUSH TABLES WITH READ LOCK (blocks even SUPER) — held until split resolves", server.URL)
 	return nil
 }
 
-// errFreezeReleased: UnfreezeReadLock ran while FreezeWithReadLock was taking the lock; the release wins,
-// the lock taken is let go.
-var errFreezeReleased = errors.New("the read-lock freeze was released while it was being taken")
-
-// UnfreezeReadLock releases the held global read lock: UNLOCK TABLES on its session, then the session
-// closed (lockSession.release), outside freezeMu. Called when the split resolves or before any recovery
-// that must write (rejoin, flashback, reseed). Idempotent.
+// UnfreezeReadLock releases the held global read lock by closing the
+// dedicated connection. Called when the split resolves or before any
+// recovery that must write (rejoin, flashback, reseed). Idempotent.
 func (server *ServerMonitor) UnfreezeReadLock() {
 	server.freezeMu.Lock()
-	server.freezeGen++
-	lock := server.freezeLock
-	server.freezeLock = nil
-	server.freezeMu.Unlock()
-	if lock == nil {
+	defer server.freezeMu.Unlock()
+	if server.freezeConn == nil {
 		return
 	}
+	server.freezeConn.Close()
+	server.freezeConn = nil
 	cluster := server.ClusterGroup
-	logs, err := lock.release(cluster.dbExecTimeout())
-	cluster.logReadLockRelease(server, "Freeze", logs, err)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Released read-lock freeze on %s", server.URL)
 }
 
@@ -256,7 +239,7 @@ func (server *ServerMonitor) UnfreezeReadLock() {
 func (server *ServerMonitor) IsFrozen() bool {
 	server.freezeMu.Lock()
 	defer server.freezeMu.Unlock()
-	return server.freezeLock != nil
+	return server.freezeConn != nil
 }
 
 func (server *ServerMonitor) SetLongQueryTime(queryTime string) (string, error) {
@@ -291,17 +274,15 @@ func (server *ServerMonitor) SetReadWrite() error {
 		}
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cluster.dbExecTimeout())
-	defer cancel()
 	if server.IsReadOnly() {
-		logs, err := dbhelper.SetReadOnly(ctx, server.Conn, false)
+		logs, err := dbhelper.SetReadOnly(server.Conn, false)
 		cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed Set Read Write on %s : %s", server.URL, err)
 		if err != nil {
 			return err
 		}
 	}
 	if server.HasSuperReadOnlyCapability() {
-		logs, err := dbhelper.SetSuperReadOnly(ctx, server.Conn, false)
+		logs, err := dbhelper.SetSuperReadOnly(server.Conn, false)
 		cluster.LogSQL(logs, err, server.URL, "Rejoin", config.LvlErr, "Failed Set Super Read Write on %s : %s", server.URL, err)
 		if err != nil {
 			return err

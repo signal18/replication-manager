@@ -3,13 +3,13 @@ package cluster
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/jmoiron/sqlx"
-	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // All next query will not use binlog, except changing database via USE
@@ -21,12 +21,17 @@ type NoBinlogConn struct {
 	*sqlx.Conn
 }
 
-// Close drops the connection from the pool (dbhelper.DiscardConn).
+// Close drops the connection from the pool (driver.ErrBadConn from Raw marks it bad).
 func (c *NoBinlogConn) Close() error {
-	if c == nil {
+	if c == nil || c.Conn == nil {
 		return nil
 	}
-	return dbhelper.DiscardConn(c.Conn)
+	_ = c.Conn.Raw(func(any) error { return driver.ErrBadConn })
+	// Raw returning ErrBadConn already closed it: ErrConnDone is the expected answer.
+	if err := c.Conn.Close(); err != nil && !errors.Is(err, sql.ErrConnDone) {
+		return err
+	}
+	return nil
 }
 
 func (server *ServerMonitor) GetConnNoBinlog(db *sqlx.DB) (*NoBinlogConn, error) {
