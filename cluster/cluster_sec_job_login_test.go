@@ -628,7 +628,7 @@ func TestJobsCheckReceiverOnePerServer(t *testing.T) {
 	s := jobLoginServer()
 	c := s.ClusterGroup
 	c.Conf.BindAddr = "127.0.0.1"
-	c.SstAvailablePorts = map[string]string{}
+	c.SstAvailablePorts.Store(map[string]string{})
 	file := filepath.Join(t.TempDir(), "dbjobs_new.current")
 	count := func() int {
 		SSTs.Lock()
@@ -662,7 +662,7 @@ func TestJobsCheckReceiverFreedAfterItsStream(t *testing.T) {
 	s := jobLoginServer()
 	c := s.ClusterGroup
 	c.Conf.BindAddr = "127.0.0.1"
-	c.SstAvailablePorts = map[string]string{}
+	c.SstAvailablePorts.Store(map[string]string{})
 	file := filepath.Join(t.TempDir(), "dbjobs_new.current")
 	port, err := c.SSTRunJobsCheckReceiver(s, file)
 	if err != nil {

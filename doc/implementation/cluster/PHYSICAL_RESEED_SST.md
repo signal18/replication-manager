@@ -105,7 +105,10 @@ At this point the monitor has *armed* the reseed; the stream itself happens next
   backup in (buffer = `SSTSendBuffer`, default 16 KiB). Gzip may be decompressed
   **on the sender** per `shouldUncompressOnSenderForReseed()`
   (`cluster/backup_helpers.go`). SSL variants gate on `SchedulerReceiverUseSSL`.
-- **Ports** come from `cluster.SstAvailablePorts` (`cluster/cluster.go`).
+- **Ports** come from `cluster.SstAvailablePorts` (`cluster/cluster.go`), a pool published
+  copy on write under `sstPortsMu` (`SSTGetSenderPort` / `SSTSenderFreePort`): jobs take and
+  give back ports from their own goroutines while the cluster JSON reads it
+  (see `CLUSTER_JSON_MARSHAL.md`).
 
 After the bytes land, the dbjob runs `mariabackup --prepare` + copy-back/move-back,
 restarts the DB (`JobInsertTask("restart", …)`), and the monitor's slave re-point

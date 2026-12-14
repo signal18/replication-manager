@@ -302,7 +302,7 @@ type ServerMonitor struct {
 	IsInPFSQueryCapture             bool
 	PFSLastSnapshot                 time.Time                   // timestamp of last periodic PFS digest snapshot flush
 	PFSLastExplainPurge             time.Time                   // timestamp of last explain cache purge run
-	PFSExplainCache                 map[string]PFSExplainRecord // digest → cached explain plan, keyed by digest hash
+	PFSExplainCache                 map[string]PFSExplainRecord `json:"-"` // digest → cached explain plan, keyed by digest hash; read under PFSExplainCacheMu only (GetAllCachedExplainPFS serves it), so never marshaled with the server
 	PFSExplainCacheMu               sync.Mutex                  // protects PFSExplainCache against goroutine/monitor-loop races
 	pfsExplainCancel                context.CancelFunc          // cancels any in-flight RunPFSExplainCapture goroutine
 	InPurgingBinaryLog              bool

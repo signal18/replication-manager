@@ -123,7 +123,7 @@ func sendToReceiver(t *testing.T, port string, payload []byte) {
 // accept deadline its cleanup must leave the finished backup alone.
 func TestUnusedPhysicalReceiverDoesNotCorruptBackup(t *testing.T) {
 	cl, server := newTestClusterServer(t)
-	cl.SstAvailablePorts = make(map[string]string)
+	cl.SstAvailablePorts.Store(map[string]string{})
 	cl.DiskStatManager = misc.NewDiskStatManager() // WriteBackupMetadata records the disk usage
 	server.JobResults = config.NewTasksMap()
 	server.JobResults.Set(config.ConstBackupPhysicalTypeMariaBackup, &config.Task{Task: config.ConstBackupPhysicalTypeMariaBackup, State: JobStateSuccess, Done: 1}) // WriteBackupMetadata waits for the end of the job
@@ -165,7 +165,7 @@ func TestUnusedPhysicalReceiverDoesNotCorruptBackup(t *testing.T) {
 // mark the backup completed (and so publish, archive, restic it).
 func TestUnusedPhysicalReceiverDoesNotCompleteBackup(t *testing.T) {
 	cl, server := newTestClusterServer(t)
-	cl.SstAvailablePorts = make(map[string]string)
+	cl.SstAvailablePorts.Store(map[string]string{})
 	cl.DiskStatManager = misc.NewDiskStatManager() // WriteBackupMetadata records the disk usage
 	server.JobResults = config.NewTasksMap()
 	server.JobResults.Set(config.ConstBackupPhysicalTypeMariaBackup, &config.Task{Task: config.ConstBackupPhysicalTypeMariaBackup, State: JobStateSuccess, Done: 1}) // WriteBackupMetadata waits for the end of the job
@@ -197,7 +197,7 @@ func TestUnusedPhysicalReceiverDoesNotCompleteBackup(t *testing.T) {
 // receiver the backup opened, so one backup has one receiver on its file.
 func TestPhysicalBackupReceiverAdoptedByReceiveTask(t *testing.T) {
 	cl, server := newTestClusterServer(t)
-	cl.SstAvailablePorts = make(map[string]string)
+	cl.SstAvailablePorts.Store(map[string]string{})
 	cl.DiskStatManager = misc.NewDiskStatManager()
 	server.JobResults = config.NewTasksMap()
 	task := config.ConstBackupPhysicalTypeMariaBackup
@@ -257,7 +257,7 @@ func TestUnusedPhysicalReceiverRollsBackKeepUntilValid(t *testing.T) {
 	for name, jobState := range map[string]int{"job error": JobStateErrorExec, "job success": JobStateSuccess} {
 		t.Run(name, func(t *testing.T) {
 			cl, server := newTestClusterServer(t)
-			cl.SstAvailablePorts = make(map[string]string)
+			cl.SstAvailablePorts.Store(map[string]string{})
 			cl.DiskStatManager = misc.NewDiskStatManager()
 			cl.Conf.BackupKeepUntilValid = true
 			task := config.ConstBackupPhysicalTypeMariaBackup
@@ -297,7 +297,7 @@ func TestUnusedPhysicalReceiverRollsBackKeepUntilValid(t *testing.T) {
 func newPhysicalBackupFixture(t *testing.T, mode string) (*Cluster, *ServerMonitor) {
 	t.Helper()
 	cl, server := newTestClusterServer(t)
-	cl.SstAvailablePorts = make(map[string]string)
+	cl.SstAvailablePorts.Store(map[string]string{})
 	cl.DiskStatManager = misc.NewDiskStatManager()
 	cl.Conf.SchedulerJobsMode = mode
 	cl.Conf.CompressBackups = true
