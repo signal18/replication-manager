@@ -19,7 +19,7 @@ import (
 // switchover promoting it back waited behind it inside the monitoring tick (#2553). The switchover pins one
 // session out of the pool, a lockSession, from its kills to the release: the kills of that span run on it, so
 // none ends it (KillThreads leaves the session it runs on), the read lock is taken on it, and UNLOCK TABLES runs
-// on it before it is discarded. See doc/implementation/cluster/SWITCHOVER_READ_LOCK.md.
+// on it. See doc/implementation/cluster/SWITCHOVER_READ_LOCK.md.
 
 // lockSessionAttempts bounds the sessions of a pool tried before one answers: an idle session of the pool can
 // be dead (killed by a KillThreads), each one is checked and dropped.
@@ -79,12 +79,21 @@ func (s *lockSession) close() {
 	s.conn = nil
 }
 
-// release runs UNLOCK TABLES on the session and closes it, whatever UNLOCK TABLES answered: the lock ends with
-// the session in any case. Nil-safe and idempotent: a released session, or none, is a no-op.
+// release runs UNLOCK TABLES on the session, then gives the session back to the pool when the lock is gone: it
+// holds nothing, and the statements of the switchover that follow need a session of the pool while the old
+// master's max_connections is still lowered (the kills ended the other ones). When UNLOCK TABLES fails, the
+// session is discarded and the lock ends with it. Nil-safe and idempotent: a released session, or none, is a
+// no-op.
 func (s *lockSession) release() (string, error) {
 	if s == nil || s.conn == nil {
 		return "", nil
 	}
-	defer s.close()
-	return dbhelper.UnlockTablesConn(context.Background(), s.conn)
+	logs, err := dbhelper.UnlockTablesConn(context.Background(), s.conn)
+	if err != nil {
+		s.close()
+		return logs, err
+	}
+	_ = s.conn.Close()
+	s.conn = nil
+	return logs, nil
 }
