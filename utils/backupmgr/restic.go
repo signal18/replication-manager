@@ -468,6 +468,11 @@ type ResticManager struct {
 	// destructiveMu serializes destructive operations (wipe) so that preflight checks
 	// and deletion cannot race with each other.
 	destructiveMu sync.Mutex
+
+	// stderrMaxSize is the standard error a restic run keeps for diagnostics, in bytes (#2542);
+	// 0 = resticStderrDefaultMax. No setting sets it yet: whether it becomes one (T16/T18) is the
+	// maintainer's pending decision.
+	stderrMaxSize int
 }
 
 // NewResticRepo initializes the repository manager
@@ -3403,7 +3408,8 @@ func (repo *ResticManager) setInitErrorBackoff(err error) {
 	now := time.Now()
 
 	// Check if this is the same error repeating
-	if repo.lastInitError != nil && repo.lastInitError.Error() == err.Error() {
+	// Same error = same complete content (initErrorIdentity: the whole restic stderr, not its kept end).
+	if repo.lastInitError != nil && initErrorIdentity(repo.lastInitError) == initErrorIdentity(err) {
 		repo.initErrorCount++
 	} else {
 		// New error type, reset count
@@ -3610,15 +3616,6 @@ type ManualCheckResult struct {
 	WipeMessage     string `json:"wipe_message,omitempty"`
 }
 
-// isResticInitRequiredError returns true when restic stderr indicates the repository
-// is not yet initialized (as opposed to a credential or network failure).
-func isResticInitRequiredError(stderr string) bool {
-	lower := strings.ToLower(stderr)
-	return strings.Contains(lower, "repository does not exist") ||
-		strings.Contains(lower, "is there a repository") ||
-		strings.Contains(lower, "please initialize the repository")
-}
-
 // validateRepoAccessReadOnly runs a lightweight read-only restic snapshots command to
 // confirm live repository access. Returns initRequired=true when stderr signals the
 // repository is not initialized, or a non-nil accessErr on any other failure.
@@ -3626,14 +3623,15 @@ func (repo *ResticManager) validateRepoAccessReadOnly() (initRequired bool, acce
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
-	_, stderr, runErr := repo.RunCommandWithContext(ctx, []string{"snapshots", "--no-lock", "--json"}, logrus.DebugLevel, false)
+	res, runErr := repo.runResticWith(ctx, []string{"snapshots", "--no-lock", "--json"}, logrus.DebugLevel, resticRunOpts{})
 	if runErr != nil {
-		stderrStr := strings.TrimSpace(string(stderr))
-		if isResticInitRequiredError(stderrStr) {
+		// Classified on the complete stderr (ResticStderrInfo.InitRequired: the repository is not
+		// initialised, as opposed to a credential or network failure), never on its kept end.
+		if res.Stderr.InitRequired {
 			return true, nil
 		}
-		if stderrStr != "" {
-			return false, errors.New(stderrStr)
+		if !res.Stderr.Blank {
+			return false, errors.New(strings.TrimSpace(string(res.Stderr.Text)))
 		}
 		return false, runErr
 	}
@@ -3895,10 +3893,45 @@ func (repo *ResticManager) RunCommandWithContext(ctx context.Context, args []str
 	return repo.runRestic(ctx, args, loglevel, captureOutput, nil)
 }
 
-// runRestic is the one way restic is run (RunCommand, RunCommandWithContext, runBackupCommand):
-// under ctx, both pipes read to EOF, each stdout line logged at debug and handed to onStdoutLine
-// when set (cut at resticMaxLoggedLine), stdout captured whole when captureOutput.
+// runRestic runs restic through runResticWith (RunCommandWithContext, runBackupCommand): stdout
+// captured whole when captureOutput, the end of stderr (ResticStderrInfo.Text) returned.
 func (repo *ResticManager) runRestic(ctx context.Context, args []string, loglevel logrus.Level, captureOutput bool, onStdoutLine func(line string, truncated bool)) ([]byte, []byte, error) {
+	res, err := repo.runResticWith(ctx, args, loglevel, resticRunOpts{captureStdout: captureOutput, onStdoutLine: onStdoutLine})
+	return res.Stdout, res.Stderr.Text, err
+}
+
+// resticRunOpts selects what runResticWith does with restic's stdout (one at most of
+// captureStdout and stdoutConsumer).
+type resticRunOpts struct {
+	captureStdout bool                              // stdout returned whole
+	onStdoutLine  func(line string, truncated bool) // each stdout line (cut at resticMaxLoggedLine)
+	// stdoutConsumer reads stdout while restic prints it (the snapshot list, #2542). It runs in its
+	// own goroutine and may return early (an error): the runner then reads the rest of stdout
+	// itself, so restic is never blocked on its pipe. It must make progress only by reading r: no
+	// lock, no channel, no blocking call (a blocked consumer would block the run).
+	stdoutConsumer func(r io.Reader) error
+}
+
+// resticRunResult is what a run returned besides its error.
+type resticRunResult struct {
+	Stdout      []byte           // with captureStdout
+	Stderr      ResticStderrInfo // end of stderr + facts of the complete stream
+	ConsumerErr error            // stdoutConsumer's error
+}
+
+// stderrTailSize is the stderr a run keeps for its diagnostics: 0 = resticStderrDefaultMax
+// (misc.TailBuffer: <=0 → default, capped at misc.MaxTailSize).
+func (repo *ResticManager) stderrTailSize() int {
+	repo.Mutex.Lock()
+	defer repo.Mutex.Unlock()
+	return repo.stderrMaxSize
+}
+
+// runResticWith is the one way restic is run (runRestic, the snapshot listings, the stderr
+// classifying callers): under ctx, both OS pipes read to EOF by exec, each stdout line logged at
+// debug and handed to onStdoutLine when set (cut at resticMaxLoggedLine), stdout captured whole,
+// streamed to a consumer, or only logged; stderr kept bounded (its end) and scanned whole.
+func (repo *ResticManager) runResticWith(ctx context.Context, args []string, loglevel logrus.Level, o resticRunOpts) (resticRunResult, error) {
 	// Every run ends: a context without a deadline gets the operation timeout.
 	timeout := repo.GetOperationTimeout()
 	if deadline, ok := ctx.Deadline(); ok {
@@ -3917,7 +3950,7 @@ func (repo *ResticManager) runRestic(ctx context.Context, args []string, logleve
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGINT) }
 	cmd.WaitDelay = resticWaitDelay
 
-	var stdoutBuf, stderrBuf bytes.Buffer
+	var stdoutBuf bytes.Buffer
 	logLines := func(prefix string, onLine func(string, bool)) *misc.LineWriter {
 		return &misc.LineWriter{Max: resticMaxLoggedLine, Fn: func(line string, truncated bool) {
 			if onLine != nil {
@@ -3929,44 +3962,120 @@ func (repo *ResticManager) runRestic(ctx context.Context, args []string, logleve
 			repo.Print(logrus.DebugLevel, prefix+line)
 		}}
 	}
-	outLog, errLog := logLines("[OUT] ", onStdoutLine), logLines("[ERR] ", nil)
-	if captureOutput {
+	outLog, errLog := logLines("[OUT] ", o.onStdoutLine), logLines("[ERR] ", nil)
+
+	// Stderr: the bounded diagnostic tail and the complete-stream facts (#2542). Neither ever
+	// fails a write nor blocks. errLog (repo.Print) can wait on MessageChan, as it always could.
+	stderrScan := newResticStderrScanner(repo.stderrTailSize())
+	cmd.Stderr = io.MultiWriter(stderrScan, errLog)
+
+	// Stdout. With a consumer, exec's stdout copy goroutine writes into an io.Pipe read by the
+	// consumer goroutine below. Ownership: the runner creates the pipe and closes its writer right
+	// after cmd.Run returns (exec's copy goroutines have ended then, so nothing writes any more);
+	// the consumer goroutine owns the reader: it runs the consumer, then reads the rest of the pipe
+	// to EOF even when the consumer stopped early, so the copy goroutine is never blocked in
+	// pipeW.Write (WaitDelay would not release it: exec waits for its copy goroutines).
+	var pipeW *io.PipeWriter
+	var consumerDone chan error
+	switch {
+	case o.stdoutConsumer != nil:
+		pipeR, w := io.Pipe()
+		pipeW, consumerDone = w, make(chan error, 1)
+		go func() {
+			// Buffered: each read of an io.Pipe hands over from the writer goroutine; a decoder
+			// reading a few hundred bytes at a time would pay that per read.
+			br := bufio.NewReaderSize(pipeR, resticStdoutConsumerBuffer)
+			err := runStdoutConsumer(o.stdoutConsumer, br)
+			_, _ = io.Copy(io.Discard, br) // drain: returns at EOF, i.e. once pipeW is closed
+			consumerDone <- err
+		}()
+		cmd.Stdout = io.MultiWriter(pipeW, outLog)
+	case o.captureStdout:
 		cmd.Stdout = io.MultiWriter(&stdoutBuf, outLog)
-	} else {
+	default:
 		cmd.Stdout = outLog
 	}
-	cmd.Stderr = io.MultiWriter(&stderrBuf, errLog)
 
 	repo.Printf(loglevel, "Starting command: %s %v (timeout %v)", repo.BinaryPath, args, timeout.Round(time.Second))
 	start := time.Now()
 
 	// Run copies both pipes to EOF before it returns (WaitDelay bounds that once ctx is done).
 	err := cmd.Run()
+	if pipeW != nil {
+		pipeW.Close() // at once: the consumer sees EOF (a cut list is a decode error)
+	}
 	outLog.Flush()
 	errLog.Flush()
 	if cmd.Process != nil && ctx.Err() != nil {
 		// Stopped at the deadline: kill what is left of its process group (ESRCH when none).
+		// Done before waiting for the consumer, as before any consumer existed.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	var res resticRunResult
+	if consumerDone != nil {
+		// Join: the consumer goroutine only reads a closed pipe now, it returns.
+		res.ConsumerErr = <-consumerDone
+	}
+	res.Stderr = stderrScan.finish()
+	if res.Stderr.Truncated() {
+		repo.Printf(logrus.WarnLevel, "Restic %v: standard error of %d bytes, only its last %d kept for diagnostics", args, res.Stderr.Bytes, res.Stderr.Bytes-res.Stderr.Dropped)
 	}
 	if err != nil {
 		if cmd.Process == nil { // never started
-			return nil, nil, fmt.Errorf("error starting command: %w", err)
+			return res, &ResticCommandError{Err: fmt.Errorf("error starting command: %w", err), Stderr: res.Stderr}
+		}
+		if o.captureStdout {
+			res.Stdout = stdoutBuf.Bytes()
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			if errors.Is(ctxErr, context.DeadlineExceeded) {
-				return stdoutBuf.Bytes(), stderrBuf.Bytes(), fmt.Errorf("command timeout after %v (restic stopped): %w", time.Since(start).Round(time.Second), ctxErr)
+				return res, &ResticCommandError{Err: fmt.Errorf("command timeout after %v (restic stopped): %w", time.Since(start).Round(time.Second), ctxErr), Stderr: res.Stderr}
 			}
-			return stdoutBuf.Bytes(), stderrBuf.Bytes(), fmt.Errorf("command canceled after %v (restic stopped): %w", time.Since(start).Round(time.Second), ctxErr)
+			return res, &ResticCommandError{Err: fmt.Errorf("command canceled after %v (restic stopped): %w", time.Since(start).Round(time.Second), ctxErr), Stderr: res.Stderr}
 		}
-		return stdoutBuf.Bytes(), stderrBuf.Bytes(), fmt.Errorf("command execution failed: %w", err)
+		return res, &ResticCommandError{Err: fmt.Errorf("command execution failed: %w", err), Stderr: res.Stderr}
 	}
 
 	repo.Printf(loglevel, "Command completed successfully: %s %v", repo.BinaryPath, args)
 
-	if captureOutput {
-		return stdoutBuf.Bytes(), stderrBuf.Bytes(), nil
+	if o.captureStdout {
+		res.Stdout = stdoutBuf.Bytes()
 	}
-	return nil, stderrBuf.Bytes(), nil
+	return res, nil
+}
+
+// resticStdoutConsumerBuffer is the read buffer between restic's stdout pipe and a consumer.
+const resticStdoutConsumerBuffer = 64 * 1024
+
+// runStdoutConsumer runs a stdout consumer; a panic becomes its error (the pipe is still drained).
+func runStdoutConsumer(consume func(io.Reader) error, r io.Reader) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("restic output consumer: %v", p)
+		}
+	}()
+	return consume(r)
+}
+
+// runSnapshotsJSON runs a `snapshots --json` command and decodes the list while restic prints it
+// (#2542): no copy of the whole output. The list is returned only when both the command and the
+// decoding succeeded; runErr comes first (a failed command is reported as such even when its
+// output is also cut), then decodeErr.
+func (repo *ResticManager) runSnapshotsJSON(ctx context.Context, args []string) (list []BackupSnapshot, stderr []byte, runErr, decodeErr error) {
+	var decoded []BackupSnapshot
+	res, runErr := repo.runResticWith(ctx, args, logrus.DebugLevel, resticRunOpts{stdoutConsumer: func(r io.Reader) error {
+		var err error
+		decoded, err = decodeResticSnapshots(r)
+		return err
+	}})
+	// decoded is set by the consumer goroutine; runResticWith joined it (consumerDone) before returning.
+	if runErr != nil {
+		return nil, res.Stderr.Text, runErr, nil
+	}
+	if res.ConsumerErr != nil {
+		return nil, res.Stderr.Text, nil, res.ConsumerErr
+	}
+	return decoded, res.Stderr.Text, nil, nil
 }
 
 // sftpWipeTarget holds the parsed components of an sftp:[user@]host:/absolute/path URI.
@@ -4498,12 +4607,14 @@ func (repo *ResticManager) InitRepoWithOptions(opt ResticInitOption) error {
 		args = append(args, "--from-repo", opt.FromRepo)
 	}
 
-	// Execute the Restic "init" command using RunCommand
-	_, stderr, err := repo.RunCommand(args, logrus.InfoLevel, false) // Don't capture output
+	// Execute the Restic "init" command (stdout not captured)
+	res, err := repo.runResticWith(context.Background(), args, logrus.InfoLevel, resticRunOpts{})
 	if err != nil {
 		// Update the repo flag to prevent further fetch attempts
 		repo.CanInitRepo = false
-		err = errors.New(string(stderr))
+		// The error is restic's stderr, as before: its text is the kept end (the whole stderr when
+		// not cut), its identity for the repeated-error backoff the complete stderr (#2542).
+		err = newResticStderrError(res.Stderr)
 
 		repo.SetError(InitTask, err)
 		repo.setInitErrorBackoff(err)
@@ -4564,17 +4675,15 @@ func (repo *ResticManager) fetchRepoStat() error {
 // fetchRepoSnapshots performs the snapshot fetch
 func (repo *ResticManager) fetchRepoSnapshots() error {
 	// Proceed with fetch
-	args := []string{"snapshots", "--json"}
-	stdout, stderr, err := repo.RunCommand(args, logrus.DebugLevel, true)
-	if err != nil {
+	// The list is decoded while restic prints it (#2542); it replaces the cached one only when
+	// both the command and the decoding succeeded: on any failure the previous list stays.
+	backups, stderr, runErr, decodeErr := repo.runSnapshotsJSON(context.Background(), []string{"snapshots", "--json"})
+	if runErr != nil {
 		// Handle error (including stderr)
-		return fmt.Errorf("failed to fetch repo: %v, stderr: %s", err, stderr)
+		return fmt.Errorf("failed to fetch repo: %v, stderr: %s", runErr, stderr)
 	}
-
-	var backups []BackupSnapshot
-	err = json.Unmarshal(stdout, &backups)
-	if err != nil {
-		return fmt.Errorf("failed to unmarshal backups: %w", err)
+	if decodeErr != nil {
+		return fmt.Errorf("failed to unmarshal backups: %w", decodeErr)
 	}
 
 	// Update the Backups field with the fetched backups
@@ -4907,13 +5016,14 @@ func (repo *ResticManager) purgeWithRules(opt ResticPurgeOption) error {
 			}
 		}
 	}
-	stdout, stderr, err := repo.RunCommand(args, logrus.DebugLevel, true)
-	if err != nil {
-		return fmt.Errorf("failed to list snapshots for the purge: %v, stderr: %s", err, stderr)
+	// Same streamed decoding as fetchRepoSnapshots (#2542): no policy is evaluated and nothing
+	// is forgotten unless the listing command and its decoding both succeeded.
+	list, stderr, runErr, decodeErr := repo.runSnapshotsJSON(context.Background(), args)
+	if runErr != nil {
+		return fmt.Errorf("failed to list snapshots for the purge: %v, stderr: %s", runErr, stderr)
 	}
-	var list []BackupSnapshot
-	if err := json.Unmarshal(stdout, &list); err != nil {
-		return fmt.Errorf("failed to read snapshots for the purge: %w", err)
+	if decodeErr != nil {
+		return fmt.Errorf("failed to read snapshots for the purge: %w", decodeErr)
 	}
 	snaps := make([]config.PurgeSnapshot, 0, len(list))
 	for _, b := range list {
@@ -5556,8 +5666,9 @@ func (repo *ResticManager) UnlockRepo() error {
 	// Prepare the arguments for the "backup" command
 	args := []string{"unlock"}
 
-	// Execute the Restic "list locks" command using RunCommand
-	stdout, stderr, err := repo.RunCommand(args, logrus.InfoLevel, true)
+	// Execute the Restic "unlock" command
+	res, err := repo.runResticWith(context.Background(), args, logrus.InfoLevel, resticRunOpts{captureStdout: true})
+	stdout, stderr := res.Stdout, res.Stderr.Text
 	if err != nil {
 		// Handle error (including stderr)
 		return fmt.Errorf("failed to check repo locks: %v, stderr: %s", err, stderr)
