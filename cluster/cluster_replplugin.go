@@ -263,6 +263,11 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 		if !active || !ok || !c.Enabled || !mods[path].Equal(r.modTime) {
 			cluster.stopReplPluginLocked(path, r)
 		} else if from, to, why, ok := cluster.replPluginNewBuild(r, path, c); ok {
+			if mode := cluster.Conf.PluginUpgradeMode(); mode != config.PluginUpgradeAuto {
+				// plugin-upgrade restart (or request): never restarted for it, the running
+				// process keeps its build; its next start runs the new one
+				why = "its next restart (plugin-upgrade = " + mode + ")"
+			}
 			if why == "" {
 				// a new build of its binary delivered (the pull sync): stopped cleanly at its
 				// checkpoint like a TOML change, started again on the new build at the next tick
@@ -270,7 +275,7 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 				cluster.stopReplPluginLocked(path, r)
 			} else {
 				if !r.buildWaitLogged.Swap(true) {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModPlugin, config.LvlInfo, "Replication plugin %s of %s: build %s installed (running build %s), it restarts on it once %s is over (%s)", c.Plugin, cluster.Name, to, from, why, path)
+					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModPlugin, config.LvlInfo, "Replication plugin %s of %s: build %s installed (running build %s), its restart on it waits for %s (%s)", c.Plugin, cluster.Name, to, from, why, path)
 				}
 				buildWaits = append(buildWaits, fmt.Sprintf("%s (%s): build %s waits for %s", c.Plugin, filepath.Base(path), to, why))
 			}
@@ -921,6 +926,11 @@ type replPluginBuild struct {
 	Size int64
 	Mod  time.Time
 	Sum  string // sha256, its first 12 hex digits; "" not computed
+	// Wire: the wire version the build says it speaks (-wire), 0 unknown (a build without the
+	// flag, or its check failed: WireErr); Probed once the check is over
+	Wire    int
+	WireErr string
+	Probed  bool
 }
 
 func (b replPluginBuild) same(o replPluginBuild) bool {
@@ -978,14 +988,62 @@ func (cluster *Cluster) replPluginNewBuild(r *replPluginRunner, path string, c w
 	if !found || cur.same(*ran) {
 		return
 	}
-	if p := r.buildPending.Load(); p != nil && p.same(cur) {
-		cur.Sum = p.Sum
-	} else {
+	p := r.buildPending.Load()
+	if p == nil || !p.same(cur) {
+		// a new build: its checksum and its wire version, checked once, off the supervisor's
+		// lock (the check runs the binary)
 		cur.Sum = replPluginBuildSum(bin)
-		r.buildPending.Store(&cur)
+		p = &cur
+		r.buildPending.Store(p)
 		r.buildWaitLogged.Store(false)
+		go cluster.probeReplPluginWire(r, cur, c.Plugin)
 	}
-	return *ran, cur, cluster.replPluginBusy(path, r), true
+	cur = *p
+	why = cluster.replPluginBusy(path, r)
+	switch {
+	case !cur.Probed:
+		why = "the check of its wire version"
+	case cur.Wire == 0:
+		// a build that does not say its wire (built before -wire): never restarted by itself
+		why = "a restart by hand (stop and start the link): it does not say its wire version (" + cur.WireErr + ")"
+	case cur.Wire != wire.WireVersion:
+		why = fmt.Sprintf("a replication-manager of its wire: it speaks wire %d, this replication-manager wire %d", cur.Wire, wire.WireVersion)
+	}
+	return *ran, cur, why, true
+}
+
+// replPluginWireTimeout bounds the run of a build's -wire.
+const replPluginWireTimeout = 10 * time.Second
+
+// probeReplPluginWire runs the build's -wire (its signature checked first, as at every start)
+// and records the answer on the pending build when it is still the one installed.
+func (cluster *Cluster) probeReplPluginWire(r *replPluginRunner, b replPluginBuild, plugin string) {
+	res := b
+	res.Probed = true
+	bin, err := cluster.verifiedReplPlugin(plugin)
+	if err == nil && bin != b.Path {
+		err = fmt.Errorf("its binary moved to %s", bin)
+	}
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), replPluginWireTimeout)
+		cmd := exec.CommandContext(ctx, bin, "-wire")
+		cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin"}
+		out, rerr := cmd.Output()
+		cancel()
+		if rerr != nil {
+			err = fmt.Errorf("-wire: %v", rerr)
+		} else if v, perr := strconv.Atoi(strings.TrimSpace(string(out))); perr != nil || v <= 0 {
+			err = fmt.Errorf("-wire answered %q", strings.TrimSpace(string(out)))
+		} else {
+			res.Wire = v
+		}
+	}
+	if err != nil {
+		res.WireErr = err.Error()
+	}
+	if p := r.buildPending.Load(); p != nil && p.same(b) {
+		r.buildPending.Store(&res)
+	}
 }
 
 // replPluginBusy says what a restart of the plugin would break now, "" when nothing.

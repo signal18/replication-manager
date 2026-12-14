@@ -427,7 +427,7 @@ var ClusterError = map[string]string{
 	"WARN0360":  "Replication plugin %s of %s: its source %s: %s",
 	"CINF0042":  "S3 CDC %s of %s runs as the Cloud18 account %s, started by %s",
 	"CINF0043":  "Action %s running on cluster %s: member %s, step %s, since %s",
-	"CINF0044":  "Cluster %s: a new build of a running replication plugin is installed, its restart waits: %s -- the plugin restarts on it by itself at the first check where nothing would be lost",
+	"CINF0044":  "Cluster %s: a new build of a running replication plugin is installed, its restart waits: %s -- with plugin-upgrade = auto the plugin restarts on it by itself at the first check where nothing would be lost; with restart, at its next restart (stop and start the link to take it now)",
 	"WARN0370":  "S3 CDC %s of %s stopped: it runs as %s, the account this replication-manager is registered with, and %s -- register this replication-manager again, or store the account's current credential (cloud18-gitlab-password, versioned secret store): the link starts again by itself",
 	"WARN0371":  "CDC link %s to %s: its replication-manager %s is unreachable (%s) -- the link is shown from the bucket (its subscriber object, its last-seen time)",
 	"WARN0372":  "Replication plugin %s of %s: index(es) %s %s -- the destination's engine or its statements are slow (see its processlist), or the target is overloaded; replication-plugin-stall-timeout sets the window",

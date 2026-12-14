@@ -3,10 +3,12 @@ package cluster
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -28,9 +30,16 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 	}
 	binary := filepath.Join(bin, "replplugin-fake")
 	n := 0
-	install := func(gtid, inits string) {
+	// wireAnswer: what the build answers to -wire ("" a build without the flag)
+	install := func(gtid, inits, wireAnswer string) {
 		n++
-		script := "#!/bin/sh\necho '{\"wire\":1,\"state\":\"running\",\"gtid\":\"" + gtid + "\"" + inits + "}'\nexec sleep 60\n"
+		probe := ""
+		if wireAnswer != "" {
+			probe = "[ \"$1\" = -wire ] && { echo " + wireAnswer + "; exit 0; }\n"
+		} else {
+			probe = "[ \"$1\" = -wire ] && { echo 'flag provided but not defined: -wire' >&2; exit 2; }\n"
+		}
+		script := "#!/bin/sh\n" + probe + "echo '{\"wire\":1,\"state\":\"running\",\"gtid\":\"" + gtid + "\"" + inits + "}'\nexec sleep 60\n"
 		tmp := filepath.Join(bin, ".replplugin-fake.tmp")
 		if err := os.WriteFile(tmp, []byte(script), 0755); err != nil {
 			t.Fatal(err)
@@ -87,9 +96,9 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 	}
 
 	// build 1, loading an index: a build 2 installed meanwhile waits
-	install("0-1-1", ",\"inits\":[{\"index\":\"a\",\"table\":\"s.t\",\"rows\":5}]")
+	install("0-1-1", ",\"inits\":[{\"index\":\"a\",\"table\":\"s.t\",\"rows\":5}]", strconv.Itoa(wire.WireVersion))
 	waitGTID("0-1-1")
-	install("0-1-2", "")
+	install("0-1-2", "", strconv.Itoa(wire.WireVersion))
 	for i := 0; i < 20; i++ {
 		cl.CheckReplicationPlugins()
 		time.Sleep(50 * time.Millisecond)
@@ -113,8 +122,29 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 	waitGTID("0-1-2")
 
 	// a steady plugin restarts on build 3 at once
-	install("0-1-3", "")
+	install("0-1-3", "", strconv.Itoa(wire.WireVersion))
 	waitGTID("0-1-3")
+
+	// a build of another wire, or one that does not say its wire, is never restarted on
+	steady := func(gtid, wireAnswer, want string) {
+		install(gtid, "", wireAnswer)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			cl.CheckReplicationPlugins()
+			if strings.Contains(openState(cl, "CINF0044"), want) {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if d := openState(cl, "CINF0044"); !strings.Contains(d, want) {
+			t.Fatalf("CINF0044 for %s: %q", gtid, d)
+		}
+		if running() != "0-1-3" {
+			t.Fatalf("restarted on build %s: %q", gtid, running())
+		}
+	}
+	steady("0-1-4", "99", "it speaks wire 99, this replication-manager wire "+strconv.Itoa(wire.WireVersion))
+	steady("0-1-5", "", "it does not say its wire version")
 
 	// its stderr log names the build each start ran
 	if b, err := os.ReadFile(replPluginStderrLogPath(filepath.Join(dir, "index-a.toml"))); err != nil || strings.Count(string(b), ": started ("+binary+", build sha256 ") != 3 {

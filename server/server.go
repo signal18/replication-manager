@@ -504,6 +504,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	}
 
 	flags.StringVar(&conf.PluginSigningPublicKey, "plugin-signing-public-key", conf.ShareDir+"/plugins/plugin-signing.pub", "Path to the Ed25519 public key used to verify external log plugin binaries (leave empty to skip verification)")
+	flags.StringVar(&conf.PluginUpgrade, "plugin-upgrade", config.PluginUpgradeAuto, "Plugins: when a plugin running as a process takes a new build of its binary delivered by the pull sync: auto, it restarts on it at once (cleanly at its checkpoint, once no load, rebuild or restore would be lost); restart, at its next restart (a crash, a config change, a stop and start); request (planned), when the operator asks for it. A plugin run at each check takes a new build at its next run")
 
 	// Important flags for monitoring
 	flags.BoolVar(&conf.ConfRewrite, "monitoring-save-config", true, "Save configuration changes to <monitoring-datadir>/<cluster_name> ")
