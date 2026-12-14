@@ -14,11 +14,14 @@ import (
 
 // TestStandbyMasterBackFromSuspect (#2544): one failed check of the master (a name lookup timeout, a
 // refused connection: fewer failures than failover-falsepositive-ping-counter) puts it Suspect. Once
-// it answers again, the monitor must show it Master within a tick, its failure count back to 0: the
-// same master, no failover, and on the standby no master change recorded (MasterChangeTs). A standby
-// kept it Suspect for good, with its count, and each later blip brought it closer to Failed: the
-// active re-arms its master at every topology pass, a standby never re-designates the master it
-// knows (standbyDesignateMaster).
+// it answers again, the monitor must show it Master within two checks, its failure count back to 0:
+// the same master, no failover. The topology discovery puts it back: the last-non-slave branch sets
+// the master it knows master again at every pass (SetMaster), on the active and on the standby alike
+// (one designation for both since #2544, as up to v3.1.42); the next check that reads it resets its
+// count. From GH-1847 (v3.1.43) a standby ran a designation of its own (standbyDesignateMaster), which
+// returned when its candidate already was its master: it kept it Suspect for good, with its count,
+// and each later blip brought it closer to Failed. The master change time is not asserted: SetMaster
+// on a server that is not Master records one (#1793), on the active and the standby alike.
 //
 // The blip is the split-brain simulator's cut of this replication-manager's connection to the master
 // (SimulateServerFailure): the real check fails, nothing is cut on the network or on the database,
@@ -107,7 +110,8 @@ func (regtest *RegTest) TestStandbyMasterBackFromSuspect(cl *cluster.Cluster, co
 			return false
 		}
 		logf("%s: the check of master %s failed (%s, failure count %d of %d), cut lifted", role, m.URL, m.State, m.FailCount, cl.Conf.MaxFail)
-		// within a tick of answering: the check in flight when the cut was lifted may still fail once
+		// the discovery sets it master again, the next check that reads it resets its count; the
+		// check in flight when the cut was lifted may still fail once
 		back := blipPoll(2*check+time.Second, watch(func() bool { return m.State == "Master" && m.FailCount == 0 }))
 		took := time.Since(lifted).Round(100 * time.Millisecond)
 		if !statusKept {
@@ -123,10 +127,6 @@ func (regtest *RegTest) TestStandbyMasterBackFromSuspect(cl *cluster.Cluster, co
 		}
 		if cl.FailoverCtr != failovers {
 			logf("%s: a failover ran during the blip (counter %d -> %d)", role, failovers, cl.FailoverCtr)
-			return false
-		}
-		if standby && cl.MasterChangeTs != changeTs {
-			logf("%s: a master change was recorded for the same master (MasterChangeTs %d -> %d)", role, changeTs, cl.MasterChangeTs)
 			return false
 		}
 		logf("%s: master %s Master again with a failure count of 0, %s after it answers again (master change time %d -> %d)", role, m.URL, took, changeTs, cl.MasterChangeTs)

@@ -115,8 +115,9 @@ of two servers: no state, as before.
 ## The master is kept, its state too (#2544)
 
 Once armed, the master stays armed; a short failure of its check (Suspect, fewer failures than
-`failover-falsepositive-ping-counter`) does not unarm it, and since #2544 its state comes back to Master as
-soon as it answers, on a standby as on the active: `MASTER_BACK_FROM_SUSPECT.md`.
+`failover-falsepositive-ping-counter`) does not unarm it, and the last-non-slave branch of the discovery sets
+it master again at every pass, on a standby as on the active (the standby's side restored by #2544):
+`MASTER_BACK_FROM_SUSPECT.md`.
 
 ## Tests
 

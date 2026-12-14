@@ -152,9 +152,13 @@ func (proxy *ProxySQLProxy) AddQueryRulesProxysql(rules []proxysql.QueryRule) er
 
 func (proxy *ProxySQLProxy) Init() {
 	cluster := proxy.ClusterGroup
-	if !cluster.Conf.ProxysqlBootstrap || !cluster.Conf.ProxysqlOn {
+	// the bootstrap writes the proxy's hostgroups and servers: the active's only (#2544). With arbitration
+	// an instance starts standby and runs it once the arbitration's decision makes it Active, and again at
+	// every later promotion (proxysqlBootstrapDue); without arbitration it is Active from the start.
+	if !cluster.Conf.ProxysqlBootstrap || !cluster.Conf.ProxysqlOn || !cluster.IsActive() {
 		return
 	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "ProxySQL %s:%s bootstrap by the active: hostgroups and servers", proxy.GetHost(), proxy.GetPort())
 
 	psql, err := proxy.Connect()
 	if err != nil {
@@ -384,8 +388,10 @@ func (proxy *ProxySQLProxy) Refresh() error {
 			IsBackendReader = false
 		}
 
+		// The writers, readers and online/offline states written below are the active's: outside
+		// split brain a standby writes nothing (#2544). The states read above stay on both.
 		if cluster.Conf.TopologyStaging && proxy.IsStaging {
-			if cluster.IsDiscovered() {
+			if cluster.IsDiscovered() && cluster.IsActive() {
 				if s == stagingsrv {
 					psql.SetMonitorIsAlsoWriter(true)
 
@@ -449,7 +455,7 @@ func (proxy *ProxySQLProxy) Refresh() error {
 					}
 				}
 			}
-		} else if cluster.Conf.ProxysqlBootstrap && cluster.IsDiscovered() { // nothing should be done if no bootstrap
+		} else if cluster.Conf.ProxysqlBootstrap && cluster.IsDiscovered() && cluster.IsActive() { // nothing should be done if no bootstrap
 			// the configuration wants the master in the reader hostgroup: always, or while no
 			// replica can serve reads
 			leaderReadWanted := cluster.Configurator.HasProxyReadLeader() || (cluster.Configurator.HasProxyReadLeaderNoSlave() && (cluster.HasNoValidSlave() || !proxy.HasAvailableReader()))
@@ -707,6 +713,10 @@ func (proxy *ProxySQLProxy) Refresh() error {
 			}
 			changedUser := false
 			for _, user := range uniUsers {
+				// copying the users into the proxy is the active's (#2544); the states above stay on both
+				if !cluster.IsActive() {
+					break
+				}
 				if _, ok := myprxusermap[user.User+":"+user.Password]; !ok {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Add ProxySQL user %s ", user.User)
 					err := psql.AddUser(user.User, user.Password)
@@ -745,7 +755,8 @@ func (proxy *ProxySQLProxy) Refresh() error {
 	if err != nil {
 		cluster.SetState("WARN0098", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0098"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
 	}
-	if proxy.ClusterGroup.Conf.ProxysqlBootstrapVariables {
+	// setting the proxy's variables is the active's (#2544)
+	if proxy.ClusterGroup.Conf.ProxysqlBootstrapVariables && cluster.IsActive() {
 		if proxy.Variables[strings.ToUpper(psql.Variable("multiplexing"))] == "TRUE" && !proxy.ClusterGroup.Conf.ProxysqlMultiplexing {
 			psql.SetMySQLVariable(psql.Variable("multiplexing"), "FALSE")
 			psql.LoadMySQLVariablesToRuntime()

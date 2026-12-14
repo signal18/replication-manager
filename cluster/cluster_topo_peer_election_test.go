@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -312,5 +313,74 @@ func TestAskPeerElectionGates(t *testing.T) {
 	cl.tickWG.Wait()
 	if cl.peerElectionAskedAt != first {
 		t.Fatal("asked again within the interval")
+	}
+}
+
+// A standby reaches fetchMasterFromPeer from the extra-master branch, in calm too (#2544). A peer that
+// refuses or does not answer costs a bounded time (the session's 5 s) and changes nothing here: no master,
+// no crash kept, the old master not pinned.
+func TestFetchMasterFromPeerUnreachable(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		peer func(t *testing.T) string
+		max  time.Duration
+	}{
+		{"connection refused", func(t *testing.T) string {
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := l.Addr().String()
+			l.Close() // nothing listens there any more
+			return addr
+		}, 2 * time.Second},
+		{"no answer", func(t *testing.T) string {
+			// accepts and never answers, as a peer whose packets are dropped
+			l, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var conns []net.Conn
+			go func() {
+				for {
+					c, err := l.Accept()
+					if err != nil {
+						return
+					}
+					mu.Lock()
+					conns = append(conns, c)
+					mu.Unlock()
+				}
+			}()
+			t.Cleanup(func() {
+				l.Close()
+				mu.Lock()
+				defer mu.Unlock()
+				for _, c := range conns {
+					c.Close()
+				}
+			})
+			return l.Addr().String()
+		}, 7 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cl, a, _ := peerElectionCluster()
+			cl.Status = ConstMonitorStandby
+			cl.WorkingDir = t.TempDir()
+			cl.Conf.ArbitrationPeerHosts = tc.peer(t)
+			cl.APIUsers = map[string]APIUser{"admin": {User: "admin", Password: "p", Grants: map[string]bool{config.GrantClusterTest: true}}}
+			start := time.Now()
+			elected, err := cl.fetchMasterFromPeer()
+			if took := time.Since(start); took > tc.max {
+				t.Fatalf("took %s, bound %s", took, tc.max)
+			}
+			if err == nil || elected != "" {
+				t.Fatalf("elected %q, error %v: want an error and no master", elected, err)
+			}
+			if len(cl.Crashes) != 0 || a.State == stateFailed {
+				t.Fatalf("an unreachable peer changes nothing: %d crash(es), old master %s", len(cl.Crashes), a.State)
+			}
+		})
 	}
 }

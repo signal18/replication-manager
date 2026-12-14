@@ -321,7 +321,8 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 				cluster.master = sv
 				cluster.vmaster = sv
 				cluster.master.SetMaster()
-				if cluster.master.IsReadOnly() {
+				// opening it to writes is the active's (#2544)
+				if cluster.IsActive() && cluster.master.IsReadOnly() {
 					cluster.master.SetReadWrite()
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Group replication server %s disable read only ", cluster.master.URL)
 				}
@@ -339,27 +340,33 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 				// Server has binlog dump threads or is master
 				master := cluster.GetMaster()
 
-				// If master-slave topology and server is not the master (split brain)
-				if cluster.IsActive() && master != nil && cluster.IsTopologyMasterSlave() && sv.URL != master.URL {
-					// Extra master after a split brain (our cluster.master differs from a
-					// non-slave others follow). Who's the REAL master? Not our own
-					// pointer (this node may have sat out the split as the minority and
+				// If master-slave topology and server is not the master (split brain).
+				// The active and a standby run the same designation (#2544): the
+				// monitoring is symmetric outside the minority, which holds its view;
+				// the writes below (read_only, rejoin) are the active's only.
+				if (cluster.IsActive() || !cluster.IsFailedArbitrator) && master != nil && cluster.IsTopologyMasterSlave() && sv.URL != master.URL {
+					// Extra master (our cluster.master differs from a non-slave others
+					// follow): after a split brain, or on a standby while the active switches
+					// over and the old master is not a replica yet. Who's the REAL master?
+					// Not our own pointer (this node may have sat out the split as the minority and
 					// frozen a stale master) and not local topology alone (ambiguous
 					// when slaves stayed on BOTH sides — two nodes then look like
 					// masters). Ask the arbitration PEER (the winner), which holds the
 					// authoritative election result in its crash. Cluster-scoped: a
 					// single-repman / no-peer cluster gets "" back and falls through to
-					// the local heuristic. Only reached under TopoMasterSlave + IsActive
-					// (guarded above); multi-master keeps its multiple masters untouched.
-					cluster.SetState("ERR00063", state.State{ErrType: "ERROR", ErrDesc: clusterError["ERR00063"], ErrFrom: "TOPO"})
+					// the local heuristic. Reached under TopoMasterSlave by the active and by a
+					// standby that is not the minority (guarded above, #2544); multi-master
+					// keeps its multiple masters untouched. The words name a split brain only
+					// in split brain (extraMasterDesc, afterSplitBrain).
+					cluster.SetState("ERR00063", state.State{ErrType: "ERROR", ErrDesc: cluster.extraMasterDesc(), ErrFrom: "TOPO"})
 					var real *ServerMonitor
 					if realURL, ferr := cluster.fetchMasterFromPeer(); ferr == nil && realURL != "" {
 						real = cluster.GetServerFromURL(realURL)
 						if real != nil {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Peer designates real master %s after split-brain", real.URL)
+							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Peer designates real master %s%s", real.URL, cluster.afterSplitBrain())
 						}
 					} else if ferr != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlDbg, "Could not fetch real master from peer after split-brain (%s), falling back to local", ferr)
+						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlDbg, "Could not fetch real master from peer%s (%s), falling back to local", cluster.afterSplitBrain(), ferr)
 					}
 					// Fallback (no peer / unreachable): if our own pointer is now a slave
 					// it is stale, so the local non-slave is the real master. Never demote
@@ -368,10 +375,10 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 						real = sv
 					}
 					if real != nil && real.URL != cluster.master.URL {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Re-designating real master %s after split-brain (was stale %s)", real.URL, cluster.master.URL)
+						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Re-designating real master %s%s (was stale %s)", real.URL, cluster.afterSplitBrain(), cluster.master.URL)
 						cluster.master = real
 						cluster.master.SetMaster()
-						if cluster.master.IsReadOnly() && !cluster.master.IsRelay {
+						if cluster.IsActive() && cluster.master.IsReadOnly() && !cluster.master.IsRelay {
 							cluster.master.SetReadWrite()
 						}
 					}
@@ -386,28 +393,24 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 					// terminator (not an age cap) is what stops the 2021 rolling-restart
 					// false-positive AND the 2026-07 loop.
 					extra := sv
-					if m := cluster.GetMaster(); m != nil && extra.URL != m.URL && !extra.IsFailed() &&
+					if m := cluster.GetMaster(); cluster.IsActive() && m != nil && extra.URL != m.URL && !extra.IsFailed() &&
 						!cluster.IsSplitBrain && !cluster.StateMachine.IsInFailover() && cluster.Conf.Autorejoin {
-						cluster.SetState("ERR00063", state.State{ErrType: "ERROR", ErrDesc: clusterError["ERR00063"], ErrFrom: "TOPO"})
+						cluster.SetState("ERR00063", state.State{ErrType: "ERROR", ErrDesc: cluster.extraMasterDesc(), ErrFrom: "TOPO"})
 						// Spawn async like every other rejoin edge (srv.go, crash.go): a
 						// rejoin may run a multi-hour reseed and must never block the monitor
 						// tick. rejoinInProgress makes the per-tick spawn safe; finishRejoin
 						// makes it one-shot. This was the last synchronous rejoin caller.
 						go extra.ReplicationLink().Rejoin()
 					}
-				} else if !cluster.IsFailedArbitrator && !cluster.IsActive() {
-					// STANDBY (GH-1847): its view can lag the active's by seconds (a demoted
-					// master, a replica mid-repair, both looked like the "last non slave" on
-					// preprod). A standby never re-designates a master from its own view and
-					// never opens one to writes: it keeps its last-known master, takes the
-					// local candidate only when it knows none, and rediscovers as active.
-					cluster.standbyDesignateMaster(sv)
 				} else if !cluster.IsFailedArbitrator {
 					// Minority fail-safe: a node that cannot confirm authority via the
 					// arbitrator (IsFailedArbitrator) must NOT rediscover / re-designate
 					// the master from its own untrusted view — it holds its last-known
 					// topology and does nothing. Only the trusted majority rediscovers.
-					// Either no other master or multi-master topology
+					// Either no other master or multi-master topology.
+					// The active and a standby designate the same way (#2544): the view is
+					// symmetric; opening the master to writes is the active's only (GH-1847:
+					// a standby never runs SET GLOBAL read_only).
 					if cluster.master != sv {
 						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Server %s was set master as last non slave", sv.URL)
 					}
@@ -423,7 +426,7 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 						cluster.master.SetMaster()
 					}
 
-					if cluster.master.IsReadOnly() && !cluster.master.IsRelay {
+					if cluster.IsActive() && cluster.master.IsReadOnly() && !cluster.master.IsRelay {
 						cluster.master.SetReadWrite()
 						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Server %s disable read only as last non slave", cluster.master.URL)
 					}
@@ -703,7 +706,8 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 	// Remove read_only from the discovered master outside master-slave, but keep
 	// active-passive writable state under explicit topology handling.
 	mst := cluster.GetMaster()
-	if cluster.IsDiscovered() && mst != nil && mst.IsReadOnly() && !mst.IsMaintenance && !cluster.IsTopologyMasterSlave() && !cluster.HasConfigTopoActivePassive() {
+	// The active's only: outside split brain a standby writes nothing (#2544).
+	if cluster.IsActive() && cluster.IsDiscovered() && mst != nil && mst.IsReadOnly() && !mst.IsMaintenance && !cluster.IsTopologyMasterSlave() && !cluster.HasConfigTopoActivePassive() {
 		mst.SetReadWrite()
 	}
 
@@ -1101,26 +1105,20 @@ func (cluster *Cluster) SetReadWriteAsMaster() bool {
 	return found
 }
 
-// standbyDesignateMaster is the standby's side of the last-non-slave fallback (GH-1847).
-// In calm a standby keeps its last-known master whatever its view says tick after tick (a
-// demoted master or a replica mid-repair both look like a "last non slave" for a few ticks)
-// and takes the local candidate only when it knows none. It DOES re-designate when the
-// master moved on it: in split brain, or once its last-known master has become a replica
-// (LostArbitration attached the fenced old master to the winner's master, the standby's
-// role is then to follow the winner and repoint its proxies off the fenced node). Never
-// touches read_only: the winner already opened its master.
-func (cluster *Cluster) standbyDesignateMaster(local *ServerMonitor) {
-	if local == nil || cluster.master == local {
-		return
+// extraMasterDesc is ERR00063's text. Its split-brain wording ("rejoining after split-brain") is kept for
+// a split brain only: outside one, a standby sees an extra master while the active switches over, and
+// neither a split brain nor, on the standby, a rejoin happens then (#2544). Same state, other words.
+func (cluster *Cluster) extraMasterDesc() string {
+	if cluster.IsSplitBrain {
+		return clusterError["ERR00063"]
 	}
-	if cluster.master != nil && !cluster.IsSplitBrain && !cluster.master.IsSlave {
-		return // calm and the last-known master still stands: a standby never re-designates
+	return "Extra master in master-slave topology"
+}
+
+// afterSplitBrain is the " after split-brain" of the extra-master branch's lines, in split brain only (#2544).
+func (cluster *Cluster) afterSplitBrain() string {
+	if cluster.IsSplitBrain {
+		return " after split-brain"
 	}
-	why := "no master known, taken from the local view (provisional)"
-	if cluster.master != nil {
-		why = "the last-known master " + cluster.master.URL + " moved (split brain or attached as a replica), following the winner"
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Standby: master of %s is %s: %s, nothing written", cluster.Name, local.URL, why)
-	cluster.master = local
-	cluster.master.SetMaster()
+	return ""
 }

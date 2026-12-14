@@ -378,6 +378,7 @@ type Cluster struct {
 	RepMgrHostname              string               `json:"-"`
 	exitMsg                     string               `json:"-"`
 	exit                        atomic.Bool          `json:"-"`
+	proxysqlBootstrapDue        atomic.Bool          `json:"-"` // the cluster became Active: the next monitoring pass runs the ProxySQL bootstrap, which writes nothing on a standby (#2544)
 	replPluginTomlsRendered     atomic.Bool          `json:"-"` // the plugin TOMLs rendered from the settings once since this process started (CheckReplicationPlugins)
 	checksumCancel              atomic.Uint64        `json:"-"` // bumped by CancelTableChecksum: a running table checksum started before ends NA (#2465)
 	checksumFailures            sync.Map             `json:"-"` // schema.table -> why its last checksum failed, WARN0342 while set (#2465)
@@ -1500,6 +1501,9 @@ func (cluster *Cluster) tickBody() {
 				cluster.trackTickGoroutine(cluster.cleanupStaleEncryptionArtifacts)
 			}
 			if !cluster.IsInFailover() {
+				if cluster.IsActive() {
+					cluster.proxysqlBootstrapDue.Store(false) // the ProxySQL bootstrap runs here
+				}
 				cluster.initProxies()
 			}
 			cluster.trackTickGoroutine(cluster.initOrchetratorNodes)
@@ -1529,6 +1533,12 @@ func (cluster *Cluster) tickBody() {
 		} else {
 
 			if !cluster.IsInFailover() {
+				// The cluster became Active since the last pass (the arbitration's decision at start, a
+				// later promotion): the ProxySQL bootstrap, which a standby never runs, runs now, before
+				// the proxies' refresh (#2544).
+				if cluster.IsActive() && cluster.proxysqlBootstrapDue.CompareAndSwap(true, false) {
+					cluster.initProxySQL()
+				}
 				goRun := func(fn func()) {
 					wg.Add(1)
 					go func() {
