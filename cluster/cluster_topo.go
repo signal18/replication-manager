@@ -399,7 +399,8 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 					// STANDBY (GH-1847): its view can lag the active's by seconds (a demoted
 					// master, a replica mid-repair, both looked like the "last non slave" on
 					// preprod). A standby never re-designates a master from its own view and
-					// never opens one to writes: it keeps its last-known master, takes the
+					// never opens one to writes: it keeps its last-known master (set master
+					// again at every pass, as the active's branch does, #2544), takes the
 					// local candidate only when it knows none, and rediscovers as active.
 					cluster.standbyDesignateMaster(sv)
 				} else if !cluster.IsFailedArbitrator {
@@ -460,9 +461,6 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 			cluster.SetState("ERR00147", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00147"], replicaRootsText(conflict)), ErrFrom: "TOPO"})
 		}
 	}
-	// A standby's master back from Suspect once it answers and every replica still replicates from it:
-	// the re-arm the active's last-non-slave branch above does at every pass (#2544).
-	cluster.standbyRearmMaster()
 	// No master known and no replica to prove one: the master the arbitration peer elected in its last
 	// failover or switchover, once the servers agree (a restart after the peer failed over alone, #2538,
 	// cluster_topo_peer_election.go).
@@ -1105,6 +1103,10 @@ func (cluster *Cluster) SetReadWriteAsMaster() bool {
 }
 
 // standbyDesignateMaster is the standby's side of the last-non-slave fallback (GH-1847).
+// The master it knows, the last non slave again, is set master at every pass, as every
+// monitor did in this branch up to v3.1.42 and as the active still does ("Set master when
+// master reconnect after become suspect"): a master back from Suspect after a short failure
+// of its check is Master again (#2544). Its state only: nothing is written on the server.
 // In calm a standby keeps its last-known master whatever its view says tick after tick (a
 // demoted master or a replica mid-repair both look like a "last non slave" for a few ticks)
 // and takes the local candidate only when it knows none. It DOES re-designate when the
@@ -1113,7 +1115,11 @@ func (cluster *Cluster) SetReadWriteAsMaster() bool {
 // role is then to follow the winner and repoint its proxies off the fenced node). Never
 // touches read_only: the winner already opened its master.
 func (cluster *Cluster) standbyDesignateMaster(local *ServerMonitor) {
-	if local == nil || cluster.master == local {
+	if local == nil {
+		return
+	}
+	if cluster.master == local {
+		cluster.master.SetMaster()
 		return
 	}
 	if cluster.master != nil && !cluster.IsSplitBrain && !cluster.master.IsSlave {
@@ -1126,32 +1132,4 @@ func (cluster *Cluster) standbyDesignateMaster(local *ServerMonitor) {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Standby: master of %s is %s: %s, nothing written", cluster.Name, local.URL, why)
 	cluster.master = local
 	cluster.master.SetMaster()
-}
-
-// standbyRearmMaster puts the master a standby knows back to Master when it answers again after
-// failed checks (Suspect: fewer than failover-falsepositive-ping-counter, a name lookup timeout, a
-// refused connection) and the topology confirms it: every replica of the cluster still replicates from
-// it (masterFromReplicas, the proof of the first arming), none leads to another server. The topology
-// discovery decides, never the server check. From #732 (2024) to v3.1.42 every monitor, active or
-// standby, re-armed it in the last-non-slave branch ("Set master when master reconnect after become
-// suspect"); the active still does there at every pass. Since GH-1847 (eca6887c4, v3.1.43) a standby
-// goes to standbyDesignateMaster in that branch, which returns when its candidate already is its
-// master: its master stayed Suspect for good, with its failure count (#2544). The same master only,
-// re-armed with SetMaster as the active does (a master change time is recorded, as on the active): a
-// standby never designates another master here, never opens it to writes and repoints no proxy
-// leader; nothing is written on a server, no replication link changes. Not on the minority (failed
-// arbitrator), which holds its view; not while a check of the pass is still running (its replication
-// is unread, the next pass decides).
-func (cluster *Cluster) standbyRearmMaster() {
-	m := cluster.master
-	if m == nil || cluster.IsActive() || cluster.IsFailedArbitrator || m.State != stateSuspect ||
-		!m.answeredLastCheck() || !cluster.armsMasterFromReplicas() || cluster.serverCheckInFlight() {
-		return
-	}
-	if proven, _ := cluster.masterFromReplicas(); proven != m {
-		return
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo,
-		"Standby: master %s of %s answers again and every replica replicates from it: back to Master, nothing written", m.URL, cluster.Name)
-	m.SetMaster()
 }
