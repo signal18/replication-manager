@@ -11,6 +11,7 @@ import { TbApi } from 'react-icons/tb'
 import RMIconButton from '../../components/RMIconButton'
 import CopyToClipboard from '../../components/CopyToClipboard'
 import NumberInput from '../../components/NumberInput'
+import Dropdown from '../../components/Dropdown'
 import InterventionModal from '../../components/Modals/InterventionModal'
 import ConfirmModal from '../../components/Modals/ConfirmModal'
 import { getApi } from '../../services/apiHelper'
@@ -99,7 +100,25 @@ function GlobalSettings({ config, cards }) {
   // Save Config: an instance setting (scope server), for every cluster of this repman (#2268)
   const hSaveConfig = `**Save Config**\n\nWhen enabled, a setting changed through the API or the GUI is written at once to the configuration files of this replication-manager (each cluster's and the instance's).\nWhen disabled, changes apply at runtime only and are lost on the next restart.\n\nAn instance setting: it applies to every cluster.\n\nConfig: \`monitoring-save-config\``
 
+  const hPluginUpgrade = `**Plugin Upgrade**\n\nWhen a plugin running as a process (a replication plugin: a CDC link, an index) takes a new build of its binary that the delivery installed. A plugin run at each check (monitoring, log) takes it at its next run whatever this setting.\n\n- **auto** (default): it restarts on the new build at once, stopped cleanly at its checkpoint, as for a change of its settings. It waits while a restart would lose work (a restore feeding it, an index's initial load or rebuild), and it never restarts on a build that speaks another wire version than this replication-manager, or that does not say it (state CINF0044 says what it waits for).\n- **restart**: it keeps its build until its next restart (a crash, a change of its settings, a stop and start of the link).\n- **request** (planned): when an operator asks for it.\n\nAn instance setting: it applies to every cluster.\n\nConfig: \`plugin-upgrade\``
+
   const generalData = [
+    {
+      globalSetting: 'plugin-upgrade',
+      key: 'Plugin Upgrade',
+      help: h(hPluginUpgrade, 'Plugin Upgrade'),
+      value: (
+        <Dropdown
+          options={[
+            { value: 'auto', label: 'auto (restart on a new build at once)' },
+            { value: 'restart', label: 'restart (at its next restart)' }
+          ]}
+          selectedValue={config?.pluginUpgrade || 'auto'}
+          confirmTitle='Confirm plugin upgrade mode: '
+          onChange={(v) => dispatch(setGlobalSetting({ setting: 'plugin-upgrade', value: v?.value ?? v }))}
+        />
+      )
+    },
     {
       globalSetting: 'backup-concurrent-slots',
       key: 'Concurrent Backup Slots',
