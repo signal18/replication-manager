@@ -252,7 +252,11 @@ DECISIONS had no active gate. The fix is at the decision level only, no primitiv
   that becomes unconnected (`Ping`, outside split brain only: in split brain both monitors keep it,
   with the minority fail-safe that marks the master it knows unconnected), every ProxySQL write
   (`prx_proxysql.go`: the bootstrap in `Init`, the writers, readers and online/offline states, the users
-  copied from the leader, the multiplexing variable) and the staging switch of the state-change hook
+  copied from the leader, the multiplexing variable; the bootstrap, which creates the hostgroups, waits for
+  the arbitration's decision at start: the instance made Active runs it at the next monitoring pass, the
+  standby never does, and every later promotion runs it again (`proxysqlBootstrapDue`); without arbitration
+  the instance is Active from the start and bootstraps at the first pass, as before) and the staging switch
+  of the state-change hook
   (`cluster_bash.go`: the post-detach script, the read_only / read_write of the staging servers; both
   monitors record the new staging server). The states those paths compute stay on both. The HAProxy
   runtime writes of a standby (`prx_haproxy.go`: the leader row now a replica, the reader backend, the

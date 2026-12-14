@@ -345,25 +345,28 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 				// monitoring is symmetric outside the minority, which holds its view;
 				// the writes below (read_only, rejoin) are the active's only.
 				if (cluster.IsActive() || !cluster.IsFailedArbitrator) && master != nil && cluster.IsTopologyMasterSlave() && sv.URL != master.URL {
-					// Extra master after a split brain (our cluster.master differs from a
-					// non-slave others follow). Who's the REAL master? Not our own
-					// pointer (this node may have sat out the split as the minority and
+					// Extra master (our cluster.master differs from a non-slave others
+					// follow): after a split brain, or on a standby while the active switches
+					// over and the old master is not a replica yet. Who's the REAL master?
+					// Not our own pointer (this node may have sat out the split as the minority and
 					// frozen a stale master) and not local topology alone (ambiguous
 					// when slaves stayed on BOTH sides — two nodes then look like
 					// masters). Ask the arbitration PEER (the winner), which holds the
 					// authoritative election result in its crash. Cluster-scoped: a
 					// single-repman / no-peer cluster gets "" back and falls through to
-					// the local heuristic. Only reached under TopoMasterSlave + IsActive
-					// (guarded above); multi-master keeps its multiple masters untouched.
-					cluster.SetState("ERR00063", state.State{ErrType: "ERROR", ErrDesc: clusterError["ERR00063"], ErrFrom: "TOPO"})
+					// the local heuristic. Reached under TopoMasterSlave by the active and by a
+					// standby that is not the minority (guarded above, #2544); multi-master
+					// keeps its multiple masters untouched. The words name a split brain only
+					// in split brain (extraMasterDesc, afterSplitBrain).
+					cluster.SetState("ERR00063", state.State{ErrType: "ERROR", ErrDesc: cluster.extraMasterDesc(), ErrFrom: "TOPO"})
 					var real *ServerMonitor
 					if realURL, ferr := cluster.fetchMasterFromPeer(); ferr == nil && realURL != "" {
 						real = cluster.GetServerFromURL(realURL)
 						if real != nil {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Peer designates real master %s after split-brain", real.URL)
+							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Peer designates real master %s%s", real.URL, cluster.afterSplitBrain())
 						}
 					} else if ferr != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlDbg, "Could not fetch real master from peer after split-brain (%s), falling back to local", ferr)
+						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlDbg, "Could not fetch real master from peer%s (%s), falling back to local", cluster.afterSplitBrain(), ferr)
 					}
 					// Fallback (no peer / unreachable): if our own pointer is now a slave
 					// it is stale, so the local non-slave is the real master. Never demote
@@ -372,7 +375,7 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 						real = sv
 					}
 					if real != nil && real.URL != cluster.master.URL {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Re-designating real master %s after split-brain (was stale %s)", real.URL, cluster.master.URL)
+						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Re-designating real master %s%s (was stale %s)", real.URL, cluster.afterSplitBrain(), cluster.master.URL)
 						cluster.master = real
 						cluster.master.SetMaster()
 						if cluster.IsActive() && cluster.master.IsReadOnly() && !cluster.master.IsRelay {
@@ -392,7 +395,7 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 					extra := sv
 					if m := cluster.GetMaster(); cluster.IsActive() && m != nil && extra.URL != m.URL && !extra.IsFailed() &&
 						!cluster.IsSplitBrain && !cluster.StateMachine.IsInFailover() && cluster.Conf.Autorejoin {
-						cluster.SetState("ERR00063", state.State{ErrType: "ERROR", ErrDesc: clusterError["ERR00063"], ErrFrom: "TOPO"})
+						cluster.SetState("ERR00063", state.State{ErrType: "ERROR", ErrDesc: cluster.extraMasterDesc(), ErrFrom: "TOPO"})
 						// Spawn async like every other rejoin edge (srv.go, crash.go): a
 						// rejoin may run a multi-hour reseed and must never block the monitor
 						// tick. rejoinInProgress makes the per-tick spawn safe; finishRejoin
@@ -1100,4 +1103,22 @@ func (cluster *Cluster) SetReadWriteAsMaster() bool {
 	}
 
 	return found
+}
+
+// extraMasterDesc is ERR00063's text. Its split-brain wording ("rejoining after split-brain") is kept for
+// a split brain only: outside one, a standby sees an extra master while the active switches over, and
+// neither a split brain nor, on the standby, a rejoin happens then (#2544). Same state, other words.
+func (cluster *Cluster) extraMasterDesc() string {
+	if cluster.IsSplitBrain {
+		return clusterError["ERR00063"]
+	}
+	return "Extra master in master-slave topology"
+}
+
+// afterSplitBrain is the " after split-brain" of the extra-master branch's lines, in split brain only (#2544).
+func (cluster *Cluster) afterSplitBrain() string {
+	if cluster.IsSplitBrain {
+		return " after split-brain"
+	}
+	return ""
 }

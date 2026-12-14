@@ -152,10 +152,13 @@ func (proxy *ProxySQLProxy) AddQueryRulesProxysql(rules []proxysql.QueryRule) er
 
 func (proxy *ProxySQLProxy) Init() {
 	cluster := proxy.ClusterGroup
-	// the bootstrap writes the proxy's servers: the active's (#2544)
+	// the bootstrap writes the proxy's hostgroups and servers: the active's only (#2544). With arbitration
+	// an instance starts standby and runs it once the arbitration's decision makes it Active, and again at
+	// every later promotion (proxysqlBootstrapDue); without arbitration it is Active from the start.
 	if !cluster.Conf.ProxysqlBootstrap || !cluster.Conf.ProxysqlOn || !cluster.IsActive() {
 		return
 	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "ProxySQL %s:%s bootstrap by the active: hostgroups and servers", proxy.GetHost(), proxy.GetPort())
 
 	psql, err := proxy.Connect()
 	if err != nil {

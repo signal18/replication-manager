@@ -44,7 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removed: when a network problem on the standby's side alone, 10 s with the defaults, made it declare the live
   master Failed, it set read_only on that master as soon as it answered again, and writes were refused until the
   active reopened it) or on a server that becomes unconnected (outside split brain; in split brain the minority still
-  protects the master it reaches), every ProxySQL write (bootstrap, writers and readers, users, multiplexing) and the staging switch
+  protects the master it reaches), every ProxySQL write (bootstrap, writers and readers, users, multiplexing; with
+  arbitration the bootstrap waits for the arbitration's decision at start: the instance made active creates the
+  hostgroups, the standby never does, a later promotion bootstraps again; without arbitration the instance is active
+  from the start and bootstraps at once, as before) and the staging switch
   (the post-detach script, read_only / read_write of the staging servers). They are the active's; the states
   those paths compute are kept on both.
 - Monitoring: the monitor no longer stops on a nil master during a split brain (#2560). In a split where it
