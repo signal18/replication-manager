@@ -160,3 +160,29 @@ func TestSyncPluginsFromPullStaleFileKeptInstalled(t *testing.T) {
 		t.Fatal("GWARN033 stays after the pull dropped the file")
 	}
 }
+
+// A pulled binary of a log plugin that runs built in (plugin-enterprise-security, an unsigned
+// file an older set delivered and the back office never removes) is skipped like the loader
+// skips it: not copied, not refused, so no WARN0206 on every cluster. An unsigned external
+// plugin next to it is still refused.
+func TestSyncPluginsFromPullSkipsBuiltinDuplicate(t *testing.T) {
+	repman, pullDir, _, _ := pluginStatesRepman(t)
+	for _, name := range []string{"plugin-enterprise-security", "plugin-external-x"} {
+		if err := os.WriteFile(filepath.Join(pullDir, "plugins", name), []byte("unsigned "+name), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repman.syncPluginsFromPull(pullDir)
+	if _, ok := repman.pullPluginRefusedReason["plugin-enterprise-security"]; ok {
+		t.Fatalf("the built-in duplicate was refused: %v", repman.pullPluginRefusedReason)
+	}
+	if _, err := os.Stat(filepath.Join(repman.Conf.WorkingDir, "plugins", "plugin-enterprise-security")); err == nil {
+		t.Fatal("the built-in duplicate was copied")
+	}
+	if _, ok := repman.pullPluginRefusedReason["plugin-external-x"]; !ok {
+		t.Fatalf("an unsigned external plugin must stay refused: %v", repman.pullPluginRefusedReason)
+	}
+	if !pulledPluginIsBuiltin("plugin-enterprise-replication") || pulledPluginIsBuiltin("plugin-workload-pfs-digest") || pulledPluginIsBuiltin("plugin-enterprise-security.manifest.json") {
+		t.Fatal("pulledPluginIsBuiltin")
+	}
+}

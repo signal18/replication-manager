@@ -833,6 +833,15 @@ func (repman *ReplicationManager) PullCloud18Configs() {
 	}
 }
 
+// pulledPluginIsBuiltin: the pulled file is the binary of a log plugin that runs built in
+// (logplugin.GlobalRegistry), the duplicate LoadPluginsFromDir skips.
+func pulledPluginIsBuiltin(file string) bool {
+	if filepath.Ext(file) != "" || !strings.HasPrefix(file, "plugin-") {
+		return false
+	}
+	return logplugin.GlobalRegistry.Has(strings.TrimPrefix(file, "plugin-"))
+}
+
 // applyPullDir runs what follows a pull of the -pull repo into pullDir: cloud18.toml, the
 // peer, partner and marketplace files, the plugins and their data. The git pull and
 // license-pull (#2309) share it. withCloud18Config applies cloud18.toml even when cloud18 is
@@ -872,6 +881,12 @@ func (repman *ReplicationManager) applyPullDir(pullDir string, withCloud18Config
 // pulled file: the plugin keeps running from the installed copy) is one instance-level GWARN033
 // naming the pulled file; one with no valid installed copy (the plugin is missing) is a WARN0206
 // state on every cluster, with the reason. Both last while the pull holds the refused file.
+//
+// A pulled log plugin that a built-in plugin replaces (plugin-enterprise-security, -replication,
+// -workload: external binaries of the older sets, built in since) is skipped, as the loader skips
+// it: it never runs, so it is neither verified, copied nor refused. The back office never removes a
+// delivered file, so a pull keeps such a file for good, unsigned: refusing it opened three WARN0206
+// on every cluster for a plugin that runs built in.
 func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 	sharedDir := filepath.Join(repman.Conf.WorkingDir, logplugin.PluginDirName)
 	if err := os.MkdirAll(sharedDir, 0755); err != nil {
@@ -907,6 +922,11 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 		} else {
 			for _, e := range entries {
 				if e.IsDir() {
+					continue
+				}
+				if pulledPluginIsBuiltin(e.Name()) {
+					// never loaded (LoadPluginsFromDir skips it): not verified, copied or refused
+					delete(repman.pullPluginRefused, e.Name())
 					continue
 				}
 				src := filepath.Join(srcDir, e.Name())
