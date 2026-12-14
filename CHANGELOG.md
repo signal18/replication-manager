@@ -15,8 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only if a kill happened to end its session, else it stayed on an idle session of replication-manager: nothing
   written passed on the old master, and the next switchover promoting it back waited behind it. The switchover
   now pins one session of the old master's pool from its kills to the release: both kills, the read lock and the
-  binary log rotation run on it, `UNLOCK TABLES` too, and the session is discarded after. Replaces the first fix,
-  reverted (no new timeout, state or parameter).
+  binary log rotation run on it, `UNLOCK TABLES` too. Replaces the first fix, reverted (no new timeout, state or
+  parameter).
 - Active/passive: the active that starts again after its standby failed over alone monitors the master the
   standby elected (#2538). When the active instance stopped together with its master, the standby, alone, won the
   arbitration and failed over; the old active, started again while its old master was still down, took Active

@@ -41,8 +41,10 @@ session dropped), before `max_connections` is lowered, and returns it (`lockSess
   `*sqlx.Conn`);
 - `FLUSH BINARY LOGS` (#378), as before on the session holding the lock;
 - phase 4's `KillThreads`;
-- `UNLOCK TABLES` (`lockSession.release`), after which the session is discarded, never given back to the pool
-  (`dbhelper.DiscardConn`): whatever it holds ends with it.
+- `UNLOCK TABLES` (`lockSession.release`). The session then goes back to the pool: it holds nothing, and the
+  statements of phase 4 that follow (`CHANGE MASTER`, `START SLAVE`, `max_connections` restored) need a session of
+  the pool while `max_connections` is still lowered and the kills ended the other ones. When `UNLOCK TABLES` fails,
+  the session is discarded (`dbhelper.DiscardConn`) and the lock ends with it.
 
 `MasterFailover` and `VMasterFailover` defer the release, so every way out of the switchover after the freeze
 releases it. When no session can be pinned or the lock cannot be taken, the switchover goes on without its read
@@ -54,9 +56,12 @@ a session. The pooled `dbhelper.UnlockTables` is gone.
 
 Kept (the pinned connection): `lockSession`, `openLockSession` (ping and drop of dead sessions,
 `lockSessionAttempts`), `close`, `release`, `dbhelper.DiscardConn`, `FlushTablesWithReadLock` on a pinned
-session, `FlushBinaryLogs` on a pool or a session, the deferred release in both master failovers.
+session, `FlushBinaryLogs` on a pool or a session, the deferred release in both master failovers, the regtest's
+pool noise.
 
-New: both `KillThreads` of the span run on the pinned session (`dbhelper.KillThreads` takes a pool or a session).
+New: both `KillThreads` of the span run on the pinned session (`dbhelper.KillThreads` takes a pool or a session);
+after a successful `UNLOCK TABLES` the session goes back to the pool (#2575 discarded it in every case: phase 4's
+next statements then needed a new connection while `max_connections` was still lowered).
 
 Dropped (not this concept): `lock_wait_timeout` on the session and the client deadlines of the lock statements,
 WARN0415, the bounded `FLUSH TABLES` before the freeze and on the new master, `SET GLOBAL read_only` within
