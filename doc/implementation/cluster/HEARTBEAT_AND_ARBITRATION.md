@@ -242,14 +242,16 @@ DECISIONS had no active gate. The fix is at the decision level only, no primitiv
   `SetMaster`); what stays the active's is every write of those branches: `SetReadWrite` of the
   designated master (the belair `read_only=0`) and the rejoin of an extra master. The minority
   (`IsFailedArbitrator`) holds its view as before (`MASTER_BACK_FROM_SUSPECT.md`).
-- Outside split brain a standby writes nothing (#2544): besides the gates of this section, the
-  writes the monitoring path made on both monitors are the active's: `SetReadWrite` of a group
+- Outside split brain a standby writes nothing on a server and nothing in ProxySQL (#2544): besides
+  the gates of this section, the writes the monitoring path made on both monitors are the active's: `SetReadWrite` of a group
   replication master and of the master outside master-slave (`cluster_topo.go`), the read_only of a
   server back from Failed (the standby's own branch in `Ping` is removed), every ProxySQL write
   (`prx_proxysql.go`: the bootstrap in `Init`, the writers, readers and online/offline states, the users
   copied from the leader, the multiplexing variable) and the staging switch of the state-change hook
   (`cluster_bash.go`: the post-detach script, the read_only / read_write of the staging servers; both
-  monitors record the new staging server). The states those paths compute stay on both.
+  monitors record the new staging server). The states those paths compute stay on both. The HAProxy
+  runtime writes of a standby (`prx_haproxy.go`: the leader row now a replica, the reader backend, the
+  staging backend, the `Init` on a state change) are left as they are, by the maintainer's decision.
 - `prx_haproxy.go`: in calm a standby never repoints `service_write/leader`; in split brain,
   or when the leader row is a fenced old master now attached as a replica, it repoints it off
   that node as before.
