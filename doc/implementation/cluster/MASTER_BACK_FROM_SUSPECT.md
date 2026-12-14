@@ -1,8 +1,8 @@
 # The master back from Suspect after a short check failure
 
-Issue: #2544. Code: `cluster/cluster_topo.go` (`TopologyDiscover`, last-non-slave branch;
-`standbyDesignateMaster`). Regtest: `regtest/test_standby_master_back_from_suspect.go`. Unit test:
-`cluster/cluster_topo_standby_test.go` (`TestStandbyDesignateMaster`).
+Issue: #2544. Code: `cluster/cluster_topo.go` (`TopologyDiscover`, the extra-master and last-non-slave
+branches). Regtests: `regtest/test_standby_master_back_from_suspect.go`,
+`regtest/test_switchover_nodivergence_oldmaster.go` (GH-1847).
 
 ## How a master comes back from Suspect
 
@@ -32,22 +32,31 @@ count of 0. Seen on a test environment in December 2026 for about 17 hours, coun
 standby shows the master down (`IsDown`) while it serves, and every later blip adds to the count kept, so a
 short failure can make the standby declare a live master Failed after fewer failed checks than the setting.
 
-## The fix: the original call, nothing more
+## The fix: one designation for the active and the standby
 
-`standbyDesignateMaster` sets the master it knows master again when the branch reaches it, as the branch
-did before GH-1847 and as the active's branch does: one `SetMaster` on the same server. What GH-1847 put in
-place stays as it is:
+The maintainer's rule: the active and the standby monitor the same way; they differ only in split brain
+(the arbitration, `LostArbitration`, the minority fail-safe) and in what they write. Outside split brain a
+standby writes nothing.
 
-- a standby never re-designates another server in calm (it keeps its last-known master), and follows the
-  winner only in split brain or once its old master became a replica;
-- a standby never touches `read_only` (the branch's `SetReadWrite` stays the active's only);
-- a standby never repoints a proxy leader (`prx_haproxy.go`).
+- The standby runs the active's designation in `TopologyDiscover`: the extra-master branch (a second
+  non-slave while a master is known: ERR00063, the master its arbitration peer names or, failing that, the
+  local non-slave when the known master became a replica) and the last-non-slave branch (`cluster.master =
+  sv; SetMaster`, the master it knows set master again at every pass). `standbyDesignateMaster`, the
+  standby's own designation since GH-1847 (keep the last-known master in calm, take the local candidate only
+  when none is known), is removed.
+- The writes of those branches stay the active's: `SetReadWrite` of the designated master (GH-1847: a standby
+  ran `SET GLOBAL read_only=0` on a demoted master) and the rejoin of the extra master.
+- The minority (`IsFailedArbitrator`) holds its view as before; the active's conditions are unchanged.
 
 `SetMaster` changes the monitor's view only: the server's state, the master change time when the server was
 not Master (`MasterChangeTs`, as on the active), nothing written on a database, no replication link
 stopped, repointed or reset (T27). The proxies are refreshed on the transition by the end-of-check block of
 any state change (`backendStateChangeProxies`), as on the active. No failover, switchover, election or rejoin
 decision changes.
+
+During a switchover of the active, the standby can see the new master as an extra master for a pass or two
+(its view of the old master lags by a check): it raises ERR00063 and re-designates the master its peer
+names, as the active would; it writes nothing.
 
 A first fix (#2546, server check) set the master back to Master in `Ping`; it was reverted: a standby does not
 decide the master's state from its own check, the topology does.
@@ -68,9 +77,8 @@ reverted, also covered it. Left as it is: a separate concept from this regressio
 
 ## Tests
 
-- Unit: `TestStandbyDesignateMaster` (the master it knows, Suspect, set master again; a transient last
-  non-slave neither designated nor set master in calm; the winner followed once the old master became a
-  replica; split brain).
+- Regtest `testSwitchoverNoDivergenceOnOldMaster` (GH-1847): after a switchover of the active, the standby
+  never reopens the old master to writes nor repoints a proxy leader, no divergence on the old master.
 - Regtest `testStandbyMasterBackFromSuspect` (in the list run by `all`): one failed check of the master, the
   split-brain simulator's cut of this monitor's own connection to it (`SimulateServerFailure`: the real check
   fails, nothing is cut on the network or the database), lifted as soon as the check failed once. The master
