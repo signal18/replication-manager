@@ -567,6 +567,20 @@ func (cluster *Cluster) failoverProxies() {
 
 }
 
+// initProxySQL runs the bootstrap (Init) of the cluster's ProxySQL proxies once the cluster has become Active
+// (#2544). initProxies runs every proxy's Init once, at the first monitoring pass, and the ProxySQL one writes
+// nothing on a standby: with arbitration an instance starts standby, so it bootstraps ProxySQL when the
+// arbitration's decision makes it Active, and again at every later promotion; the standby never does. Without
+// arbitration the instance is Active from the start and bootstraps at the first pass. The other proxies are
+// not initialised again.
+func (cluster *Cluster) initProxySQL() {
+	for _, pri := range cluster.GetProxies() {
+		if prx, ok := pri.(*ProxySQLProxy); ok {
+			prx.Init()
+		}
+	}
+}
+
 func (cluster *Cluster) initProxies() {
 	cluster.Lock()
 	defer cluster.Unlock()

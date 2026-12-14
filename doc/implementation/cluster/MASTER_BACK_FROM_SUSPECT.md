@@ -71,9 +71,10 @@ Side effects of the call, the same as on the active and as on every monitor up t
 - The `SetMaster called from` line is a topology INFO line: not printed at the default `log-level-topology` (2).
 - At a switchover by the active, the standby sees, for one or two passes, two servers that are not replicas (the
   old master not yet attached to the new one): it runs the extra-master branch as the active would, re-designates the
-  master the arbitration peer names (`Re-designating real master ... after split-brain`) and opens ERR00063 until
-  the old master is a replica (2 to 3 s in the lab). View only: the writes of that branch are the active's. The
-  wording of that line and of ERR00063 names a split brain and a rejoin, which do not happen there.
+  master the arbitration peer names (`Re-designating real master ...`) and opens ERR00063 until the old master is
+  a replica (2 to 3 s in the lab). View only: the writes of that branch are the active's. Outside a split brain
+  ERR00063 reads "Extra master in master-slave topology" and the branch's lines carry no "after split-brain":
+  neither a split brain nor, on the standby, a rejoin happens there (`extraMasterDesc`, `afterSplitBrain`).
 
 Unchanged and not part of this regression: a master with no replica attached (no binlog dump thread) does not
 reach the last-non-slave branch, on the active or on the standby, so after a short check failure it stays

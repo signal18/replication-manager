@@ -362,6 +362,7 @@ type Cluster struct {
 	RepMgrHostname              string               `json:"-"`
 	exitMsg                     string               `json:"-"`
 	exit                        atomic.Bool          `json:"-"`
+	proxysqlBootstrapDue        atomic.Bool          `json:"-"` // the cluster became Active: the next monitoring pass runs the ProxySQL bootstrap, which writes nothing on a standby (#2544)
 	backupSlotsHeld             atomic.Int32         `json:"-"` // global backup slots taken by this cluster's backups
 	stopOnce                    sync.Once            `json:"-"`
 	backupEncryptionCleanupOnce sync.Once            `json:"-"`
@@ -1348,6 +1349,9 @@ func (cluster *Cluster) tickBody() {
 				cluster.trackTickGoroutine(cluster.cleanupStaleEncryptionArtifacts)
 			}
 			if !cluster.IsInFailover() {
+				if cluster.IsActive() {
+					cluster.proxysqlBootstrapDue.Store(false) // the ProxySQL bootstrap runs here
+				}
 				cluster.initProxies()
 			}
 			cluster.trackTickGoroutine(cluster.initOrchetratorNodes)
@@ -1373,6 +1377,12 @@ func (cluster *Cluster) tickBody() {
 		} else {
 
 			if !cluster.IsInFailover() {
+				// The cluster became Active since the last pass (the arbitration's decision at start, a
+				// later promotion): the ProxySQL bootstrap, which a standby never runs, runs now, before
+				// the proxies' refresh (#2544).
+				if cluster.IsActive() && cluster.proxysqlBootstrapDue.CompareAndSwap(true, false) {
+					cluster.initProxySQL()
+				}
 				goRun := func(fn func()) {
 					wg.Add(1)
 					go func() {
