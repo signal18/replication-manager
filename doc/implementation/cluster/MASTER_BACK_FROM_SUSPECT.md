@@ -52,8 +52,19 @@ decision changes.
 A first fix (#2546, server check) set the master back to Master in `Ping`; it was reverted: a standby does not
 decide the master's state from its own check, the topology does.
 
-Unchanged and not part of this regression: an active whose master has no replica attached (no binlog dump
-thread) does not reach the branch either; it has never been re-armed there.
+Side effects of the call, the same as on the active and as on every monitor up to v3.1.42:
+
+- `SetMaster` on a server that is not Master records a master change time (`MasterChangeTs`, #1793, already in
+  v3.1.42), once per failed check of the master. The rejoin guards anchored on it (`srv_rejoin_guard.go`:
+  `rejoinWouldDemoteMaster`, `peerCrashStaleReason`) only become more conservative with a later time: they skip
+  re-slaving the live master on an older crash record and ignore older peer crash entries. A standby runs no
+  rejoin.
+- The `SetMaster called from` line is a topology INFO line: not printed at the default `log-level-topology` (2).
+
+Unchanged and not part of this regression: a master with no replica attached (no binlog dump thread) does not
+reach the last-non-slave branch, on the active or on the standby, so after a short check failure it stays
+Suspect (from the code, not tested here). That was so before GH-1847 too; the server-check fix of #2546, now
+reverted, also covered it. Left as it is: a separate concept from this regression.
 
 ## Tests
 
