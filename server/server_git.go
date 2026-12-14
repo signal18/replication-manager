@@ -1274,8 +1274,13 @@ func gitPluginCopyFile(src, dst string) error {
 	if err = out.Close(); err != nil {
 		return err
 	}
-	// the mode os.Create gave before (callers make a binary executable after the copy)
-	if err = os.Chmod(tmp, 0644); err != nil { // #nosec G302
+	// the installed file's mode, so a plugin replaced is never one instant not executable; 0644
+	// for a new file, as os.Create gave (callers make a new binary executable after the copy)
+	mode := os.FileMode(0644)
+	if st, serr := os.Stat(dst); serr == nil {
+		mode = st.Mode().Perm()
+	}
+	if err = os.Chmod(tmp, mode); err != nil { // #nosec G302
 		return err
 	}
 	return os.Rename(tmp, dst)

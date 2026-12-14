@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -44,9 +45,15 @@ func TestGitPluginCopyFileReplacesRunningBinary(t *testing.T) {
 	if err != nil || string(got) != "new build" {
 		t.Fatalf("dst not replaced: %q %v", got, err)
 	}
+	st, err := os.Stat(dst)
+	if err != nil || st.Mode().Perm() != 0755 {
+		t.Fatalf("installed mode not kept: %v %v", st, err)
+	}
 	entries, _ := os.ReadDir(dir)
-	if len(entries) != 2 {
-		t.Fatalf("temporary file left behind: %d entries", len(entries))
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp-") {
+			t.Fatalf("temporary file left behind: %s", e.Name())
+		}
 	}
 }
 
