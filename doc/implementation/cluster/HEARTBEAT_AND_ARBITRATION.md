@@ -245,7 +245,10 @@ DECISIONS had no active gate. The fix is at the decision level only, no primitiv
 - Outside split brain a standby writes nothing on a server and nothing in ProxySQL (#2544): besides
   the gates of this section, the writes the monitoring path made on both monitors are the active's: `SetReadWrite` of a group
   replication master and of the master outside master-slave (`cluster_topo.go`), the read_only of a
-  server back from Failed (the standby's own branch in `Ping` is removed), the read_only of a server
+  server back from Failed (the standby's own branch in `Ping` is removed: when the standby alone had declared
+  the live master Failed, after `failover-falsepositive-ping-counter` failed checks of its own, 10 s with the
+  defaults, it set read_only on that master as soon as it answered again, refusing writes until the active
+  reopened it), the read_only of a server
   that becomes unconnected (`Ping`, outside split brain only: in split brain both monitors keep it,
   with the minority fail-safe that marks the master it knows unconnected), every ProxySQL write
   (`prx_proxysql.go`: the bootstrap in `Init`, the writers, readers and online/offline states, the users

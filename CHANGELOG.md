@@ -41,7 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Active/passive: outside split brain the standby writes nothing on a server and nothing in ProxySQL (#2544). The
   monitoring path still made a few writes on both monitors: opening a group replication master or a master
   outside master-slave to writes, setting read_only on a server back from Failed (the standby's own branch is
-  removed) or on a server that becomes unconnected (outside split brain; in split brain the minority still
+  removed: when a network problem on the standby's side alone, 10 s with the defaults, made it declare the live
+  master Failed, it set read_only on that master as soon as it answered again, and writes were refused until the
+  active reopened it) or on a server that becomes unconnected (outside split brain; in split brain the minority still
   protects the master it reaches), every ProxySQL write (bootstrap, writers and readers, users, multiplexing) and the staging switch
   (the post-detach script, read_only / read_write of the staging servers). They are the active's; the states
   those paths compute are kept on both.
