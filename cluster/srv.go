@@ -1652,8 +1652,14 @@ func (server *ServerMonitor) Refresh() error {
 		server.BinaryLogFile = server.MasterStatus.File
 		server.BinaryLogPos = strconv.FormatUint(uint64(server.MasterStatus.Position), 10)
 
-		//Detach binlog process from main process
-		go server.CheckBinaryLogs(false)
+		// Detach binlog process from main process, out of a failover only (#2553): a switchover
+		// refreshes the old master between its FLUSH TABLES WITH READ LOCK and its UNLOCK TABLES,
+		// both run on this pool, and a check started beside that refresh ran on the same pool and
+		// could take the session holding the lock. The first refresh after the failover sees the
+		// rotation.
+		if !cluster.IsInFailover() {
+			go server.CheckBinaryLogs(false)
+		}
 	}
 
 	if !server.DBVersion.IsPostgreSQL() {
@@ -1682,7 +1688,8 @@ func (server *ServerMonitor) Refresh() error {
 		// AND throttle to every N monitoring ticks: the digest capture is cumulative/slow-moving, so
 		// re-running it every tick just hammers the client. Same modulo-tick idiom and 0=disabled
 		// semantics as BackupReconcileInterval (cluster.go) / ResticFetchRepo.
-		if cluster.Conf.MonitorPFS && cluster.Conf.MonitorPFSQueriesInterval > 0 &&
+		// Out of a failover only, as the binary log check above (#2553).
+		if cluster.Conf.MonitorPFS && cluster.Conf.MonitorPFSQueriesInterval > 0 && !cluster.IsInFailover() &&
 			cluster.StateMachine.GetHeartbeats()%int64(cluster.Conf.MonitorPFSQueriesInterval) == 0 {
 			go server.GetPFSQueries()
 		}

@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [3.1.56] - Unreleased
 
 ### Fixed
+- Switchover: the old master's read lock is released by the session that took it again (#2553). Since 2.3.37
+  the refresh a switchover runs on the old master between its `FLUSH TABLES WITH READ LOCK` and its
+  `UNLOCK TABLES` started the binary log check beside it, on the same connection pool: at every switchover
+  `SHOW BINARY LOGS` ran on another session in between, and when it took the session holding the lock,
+  `UNLOCK TABLES` ran on another one; the lock then stayed on an idle session of replication-manager unless
+  the kill before it happened to end that session (nothing written passed on the old master, and the next
+  switchover promoting it back waited behind it). A refresh starts the binary log check and the
+  performance schema digest capture out of a failover only, as the rest of the monitoring: the switchover is
+  alone again on the old master's pool. The first refresh after the failover handles the binary log
+  rotation. Replaces the pinned lock session of the first fix, reverted.
 - Active/passive: the active that starts again after its standby failed over alone monitors the master the
   standby elected (#2538). When the active instance stopped together with its master, the standby, alone, won the
   arbitration and failed over; the old active, started again while its old master was still down, took Active
