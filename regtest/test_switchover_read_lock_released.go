@@ -406,7 +406,10 @@ func readLockPoolNoiseStart(cl *cluster.Cluster) *readLockNoise {
 							n.count(s.URL, 0)
 						} else {
 							n.count(s.URL, 1)
-							time.Sleep(10 * time.Millisecond) // a server that refuses at once is not hammered
+							// a refused statement (the switchover's kills, then max_connections lowered) waits
+							// before the next one: the noise keeps the pool busy, it does not take every
+							// connection the switchover needs after its kills
+							time.Sleep(500 * time.Millisecond)
 						}
 					}
 				}
