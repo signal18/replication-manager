@@ -148,10 +148,7 @@ func (cluster *Cluster) armCpimportLocked(r *replPluginRunner, req wire.Cpimport
 	}
 	a := &cpimportArm{req: req, path: r.path, server: server, port: port, at: time.Now()}
 	// the plugin's port is not handed to another receiver while the load waits for it
-	if _, ok := cluster.SstAvailablePorts[port]; ok {
-		delete(cluster.SstAvailablePorts, port)
-		a.pooled = true
-	}
+	a.pooled = cluster.sstTakePort(port)
 	cluster.cpimportArms[req.ID] = a
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "cpimport of %s.%s armed on %s (plugin %s, receiver port %s)", req.Schema, req.Table, server.URL, r.cfg.Plugin, port)
 }

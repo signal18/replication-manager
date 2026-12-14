@@ -2,6 +2,7 @@ package misc
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -398,6 +399,16 @@ func ChownFile(f *os.File, u *user.User) error {
 type DiskStatManager struct {
 	mu    sync.Mutex       `json:"-"`
 	Stats DiskUsageStatMap `json:"stats"`
+}
+
+// MarshalJSON marshals the stats under the manager's lock: UpdateStat adds a mount point and
+// updates a stat in place, and the cluster JSON marshals the manager while the monitor runs.
+func (m *DiskStatManager) MarshalJSON() ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return json.Marshal(struct {
+		Stats DiskUsageStatMap `json:"stats"`
+	}{m.Stats})
 }
 
 func NewDiskStatManager() *DiskStatManager {

@@ -212,23 +212,23 @@ type Cluster struct {
 	LogDDL                       s18log.HttpLog      `json:"-" groups:"web"`
 	LogVariableChange            s18log.HttpLog      `json:"-" groups:"web"`
 	// LogSchema is a dedicated rotating buffer for schema advisory findings, mirrors LogSecurity/LogWorkload.
-	LogSchema           s18log.HttpLog         `json:"-" groups:"web"`
-	LogSlack            *slackman.SlackManager `json:"-"`
-	JobResults          *config.TasksMap       `json:"jobResults" groups:"web"`
-	FalsePositiveChecks map[string]bool        `json:"falsePositiveChecks" groups:"web"`
-	Grants              map[string]string      `json:"-"`
-	Roles               map[string]string      `json:"-"`
-	tlog                *s18log.TermLog        `json:"-"`
-	htlog               *s18log.HttpLog        `json:"-"`
-	SQLGeneralLog       s18log.HttpLog         `json:"sqlGeneralLog" groups:"web"`
-	SQLErrorLog         s18log.HttpLog         `json:"sqlErrorLog" groups:"web"`
-	MonitorType         map[string]string      `json:"monitorType" groups:"web"`
-	TopologyType        map[string]string      `json:"topologyType" groups:"web"`
-	FSType              map[string]bool        `json:"fsType" groups:"web"`
-	DiskType            map[string]string      `json:"diskType" groups:"web"`
-	VMType              map[string]bool        `json:"vmType" groups:"web"`
-	AppS3Providers      []string               `json:"appS3Providers" groups:"web"`
-	GatewayConflicts    map[string]string      `json:"gatewayConflicts" groups:"web"`
+	LogSchema           s18log.HttpLog             `json:"-" groups:"web"`
+	LogSlack            *slackman.SlackManager     `json:"-"`
+	JobResults          *config.TasksMap           `json:"jobResults" groups:"web"`
+	FalsePositiveChecks published[map[string]bool] `json:"falsePositiveChecks" groups:"web"` // the failover checks of the last tick (CheckFailed), one map per tick, never changed once stored: the cluster JSON reads it while the tick runs
+	Grants              map[string]string          `json:"-"`
+	Roles               map[string]string          `json:"-"`
+	tlog                *s18log.TermLog            `json:"-"`
+	htlog               *s18log.HttpLog            `json:"-"`
+	SQLGeneralLog       s18log.HttpLog             `json:"sqlGeneralLog" groups:"web"`
+	SQLErrorLog         s18log.HttpLog             `json:"sqlErrorLog" groups:"web"`
+	MonitorType         map[string]string          `json:"monitorType" groups:"web"`
+	TopologyType        map[string]string          `json:"topologyType" groups:"web"`
+	FSType              map[string]bool            `json:"fsType" groups:"web"`
+	DiskType            map[string]string          `json:"diskType" groups:"web"`
+	VMType              map[string]bool            `json:"vmType" groups:"web"`
+	AppS3Providers      []string                   `json:"appS3Providers" groups:"web"`
+	GatewayConflicts    map[string]string          `json:"gatewayConflicts" groups:"web"`
 	// s3Providers groups S3 provider state and locking primitives in one place.
 	// Use the accessor methods (Add/Remove/Update/GetS3ProvidersSnapshot) and
 	// CRUD transaction lock helpers instead of direct field mutation.
@@ -491,15 +491,16 @@ type Cluster struct {
 	SqlErrorLog                         *logsql.Logger                `json:"-"`
 	SqlGeneralLog                       *logsql.Logger                `json:"-"`
 	ResourceResizeLog                   *logsql.Logger                `json:"-"`
-	SstAvailablePorts                   map[string]string             `json:"sstAvailablePorts" groups:"web"`
-	InPhysicalBackup                    bool                          `json:"inPhysicalBackup" groups:"web"`
-	InLogicalBackup                     bool                          `json:"inLogicalBackup" groups:"web"`
-	LastConfigSaveToDisk                time.Time                     `json:"lastConfigSaveToDisk" groups:"web"` // when the datadir <cluster>.toml was last actually written (config persistence observability)
-	InBinlogBackup                      bool                          `json:"inBinlogBackup" groups:"web"`
-	InResticLogicalBackup               bool                          `json:"inResticLogicalBackup" groups:"web"`
-	InResticPhysicalBackup              bool                          `json:"inResticPhysicalBackup" groups:"web"`
-	InResticBackup                      bool                          `json:"inResticBackup" groups:"web"`
-	InRollingRestart                    bool                          `json:"inRollingRestart" groups:"web"`
+	SstAvailablePorts                   published[map[string]string]  `json:"sstAvailablePorts" groups:"web"` // the free SST sender ports, copy on write under sstPortsMu (SSTGetSenderPort): SST jobs take and give back ports from their goroutines while the cluster JSON reads it
+	sstPortsMu                          sync.Mutex
+	InPhysicalBackup                    bool      `json:"inPhysicalBackup" groups:"web"`
+	InLogicalBackup                     bool      `json:"inLogicalBackup" groups:"web"`
+	LastConfigSaveToDisk                time.Time `json:"lastConfigSaveToDisk" groups:"web"` // when the datadir <cluster>.toml was last actually written (config persistence observability)
+	InBinlogBackup                      bool      `json:"inBinlogBackup" groups:"web"`
+	InResticLogicalBackup               bool      `json:"inResticLogicalBackup" groups:"web"`
+	InResticPhysicalBackup              bool      `json:"inResticPhysicalBackup" groups:"web"`
+	InResticBackup                      bool      `json:"inResticBackup" groups:"web"`
+	InRollingRestart                    bool      `json:"inRollingRestart" groups:"web"`
 	// rollingReprovMutex serialises RollingReprov against itself. RollingReprov
 	// pilots the shared Conf.Autoseed / Conf.AutorejoinMysqldump flags for its
 	// duration and restores them via defer; two overlapping runs would corrupt
@@ -936,13 +937,14 @@ func (cluster *Cluster) InitFromConf() {
 	cluster.QueryRules = make(map[uint32]config.QueryRule)
 	cluster.Schedule = make(map[string]cron.Entry)
 	cluster.JobResults = config.NewTasksMap()
-	cluster.SstAvailablePorts = make(map[string]string)
 	cluster.CheckSumConfig = make(map[string]hash.Hash)
-	cluster.FalsePositiveChecks = make(map[string]bool)
+	cluster.FalsePositiveChecks.Store(make(map[string]bool))
+	sstPorts := make(map[string]string)
 	lstPort := strings.Split(cluster.Conf.SchedulerSenderPorts, ",")
 	for _, p := range lstPort {
-		cluster.SstAvailablePorts[p] = p
+		sstPorts[p] = p
 	}
+	cluster.SstAvailablePorts.Store(sstPorts)
 
 	// Initialize the state machine at this stage where everything is fine.
 	cluster.StateMachine = new(state.StateMachine)

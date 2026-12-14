@@ -1755,7 +1755,7 @@ func TestJobBackupDBLog_SQLMode_StillOpensReceiver(t *testing.T) {
 	// tcp_con_handle_to_file's cleanup path writes back to this map
 	// (SSTSenderFreePort) once the listener closes; a nil map here would
 	// panic that goroutine.
-	server.ClusterGroup.SstAvailablePorts = make(map[string]string)
+	server.ClusterGroup.SstAvailablePorts.Store(map[string]string{})
 
 	before := sstConnectionPorts(t)
 	// JobInsertTask errors here (no live DB pool in this fixture), but the
