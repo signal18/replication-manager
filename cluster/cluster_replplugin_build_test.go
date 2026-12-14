@@ -60,6 +60,12 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 	}
 	defer cl.StopReplicationPlugins()
 
+	// one monitor tick: the states of the last one cleared, as the monitor loop does
+	tick := func() {
+		cl.StateMachine.ClearState()
+		cl.CheckReplicationPlugins()
+	}
+
 	// the GTID the running process reported: each build reports its own (CINF0017 keeps the
 	// description it opened with while it stays open)
 	running := func() string {
@@ -75,7 +81,7 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 	waitGTID := func(want string) {
 		deadline := time.Now().Add(15 * time.Second)
 		for time.Now().Before(deadline) {
-			cl.CheckReplicationPlugins()
+			tick()
 			if running() == want {
 				return
 			}
@@ -102,7 +108,7 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 	// its wire checked, it waits for the load
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) && !strings.Contains(openState(cl, "CINF0044"), "waits for the initial load") {
-		cl.CheckReplicationPlugins()
+		tick()
 		time.Sleep(50 * time.Millisecond)
 	}
 	if running() != "0-1-1" || gen() != 1 {
@@ -132,7 +138,7 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 		install(gtid, "", wireAnswer)
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
-			cl.CheckReplicationPlugins()
+			tick()
 			if strings.Contains(openState(cl, "CINF0044"), want) {
 				break
 			}
