@@ -1255,22 +1255,40 @@ func gitPluginFileHash(path string) ([]byte, error) {
 	return h.Sum(nil), nil
 }
 
-// gitPluginCopyFile copies a single file from src to dst, overwriting dst if it exists.
+// gitPluginCopyFile copies a single file from src to dst, replacing dst if it exists. It writes a
+// temporary file in dst's folder and renames it over dst: a plugin binary that a running process
+// executes cannot be rewritten in place (Linux refuses it, "text file busy"), so an in-place copy
+// left every running plugin on its old build while a newer one was delivered; and no loader ever
+// reads a half-written file. A process already running keeps the old file, the next start takes
+// the new one.
 func gitPluginCopyFile(src, dst string) error {
 	in, err := os.Open(src) // #nosec G304 — src is constructed from a trusted pull dir
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.Create(dst)
+	out, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".tmp-*")
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	tmp := out.Name()
+	defer os.Remove(tmp) // a no-op once renamed
 	if _, err = io.Copy(out, in); err != nil {
+		out.Close()
 		return err
 	}
-	return out.Sync()
+	if err = out.Sync(); err != nil {
+		out.Close()
+		return err
+	}
+	if err = out.Close(); err != nil {
+		return err
+	}
+	// the mode os.Create gave before (callers make a binary executable after the copy)
+	if err = os.Chmod(tmp, 0644); err != nil { // #nosec G302
+		return err
+	}
+	return os.Rename(tmp, dst)
 }
 
 func (repman *ReplicationManager) ReadCloud18Config() {
