@@ -51,11 +51,15 @@ func (cluster *Cluster) CheckFailed() {
 		return
 	}
 	cluster.reportReplicasLastReceived()
-	cluster.SetFalsePositiveCheck("FoundCandidateMaster", cluster.isFoundCandidateMaster())
-	cluster.SetFalsePositiveCheck("BetweenFailoverTimeValid", cluster.isBetweenFailoverTimeValid())
-	cluster.SetFalsePositiveCheck("NotHavingMySQLErrantTransaction", cluster.IsNotHavingMySQLErrantTransaction())
-	cluster.SetFalsePositiveCheck("SameWsrepUUID", cluster.IsSameWsrepUUID())
-	cluster.SetFalsePositiveCheck("MaxMasterFailedCountReached", cluster.isMaxMasterFailedCountReached())
+	// A new map each tick, published once complete: the cluster JSON (GET /api/clusters)
+	// marshals the last one, and a map written while it is marshaled kills the process
+	// ("concurrent map iteration and map write").
+	checks := make(map[string]bool, 14)
+	checks["FoundCandidateMaster"] = cluster.isFoundCandidateMaster()
+	checks["BetweenFailoverTimeValid"] = cluster.isBetweenFailoverTimeValid()
+	checks["NotHavingMySQLErrantTransaction"] = cluster.IsNotHavingMySQLErrantTransaction()
+	checks["SameWsrepUUID"] = cluster.IsSameWsrepUUID()
+	checks["MaxMasterFailedCountReached"] = cluster.isMaxMasterFailedCountReached()
 	// Ask the arbitrator only when the answer is decisive: the master has
 	// failed and a failover is being evaluated. The /arbitrator endpoint
 	// runs an election, so probing it in peace time (every tick here, plus
@@ -65,35 +69,37 @@ func (cluster *Cluster) CheckFailed() {
 	// behavior forever, so an upgraded client must not probe them idly.
 	// failoverArbitrationCheck also opens ERR00022 when it refuses (a standby leaving the
 	// failover to its live active, or an arbitrator that did not name this node winner).
-	cluster.SetFalsePositiveCheck("ActiveArbitration", cluster.failoverArbitrationCheck())
-	cluster.SetFalsePositiveCheck("MaxClusterFailoverCountNotReached", cluster.isMaxClusterFailoverCountNotReached())
-	cluster.SetFalsePositiveCheck("AutomaticFailover", cluster.isAutomaticFailover())
-	cluster.SetFalsePositiveCheck("MasterFailed", cluster.isMasterFailed())
-	cluster.SetFalsePositiveCheck("NotFirstSlave", cluster.isNotFirstSlave())
-	cluster.SetFalsePositiveCheck("ArbitratorAlive", cluster.isArbitratorAlive())
-	cluster.SetFalsePositiveCheck("NotExternalOk", !cluster.isExternalOk())
-	cluster.SetFalsePositiveCheck("NotOneSlaveHeartbeatIncreasing", !cluster.isOneSlaveHeartbeatIncreasing())
-	cluster.SetFalsePositiveCheck("NotMaxscaleSupectRunning", !cluster.isMaxscaleSupectRunning())
+	checks["ActiveArbitration"] = cluster.failoverArbitrationCheck()
+	checks["MaxClusterFailoverCountNotReached"] = cluster.isMaxClusterFailoverCountNotReached()
+	checks["AutomaticFailover"] = cluster.isAutomaticFailover()
+	checks["MasterFailed"] = cluster.isMasterFailed()
+	checks["NotFirstSlave"] = cluster.isNotFirstSlave()
+	checks["ArbitratorAlive"] = cluster.isArbitratorAlive()
+	checks["NotExternalOk"] = !cluster.isExternalOk()
+	checks["NotOneSlaveHeartbeatIncreasing"] = !cluster.isOneSlaveHeartbeatIncreasing()
+	checks["NotMaxscaleSupectRunning"] = !cluster.isMaxscaleSupectRunning()
 
-	if cluster.FalsePositiveChecks["FoundCandidateMaster"] &&
-		cluster.FalsePositiveChecks["BetweenFailoverTimeValid"] &&
-		cluster.FalsePositiveChecks["NotHavingMySQLErrantTransaction"] &&
-		cluster.FalsePositiveChecks["SameWsrepUUID"] &&
-		cluster.FalsePositiveChecks["MaxMasterFailedCountReached"] &&
-		cluster.FalsePositiveChecks["ActiveArbitration"] &&
-		cluster.FalsePositiveChecks["MaxClusterFailoverCountNotReached"] &&
-		cluster.FalsePositiveChecks["AutomaticFailover"] &&
-		cluster.FalsePositiveChecks["MasterFailed"] &&
-		cluster.FalsePositiveChecks["NotFirstSlave"] &&
-		cluster.FalsePositiveChecks["ArbitratorAlive"] &&
-		cluster.FalsePositiveChecks["NotExternalOk"] &&
-		cluster.FalsePositiveChecks["NotOneSlaveHeartbeatIncreasing"] &&
-		cluster.FalsePositiveChecks["NotMaxscaleSupectRunning"] {
+	cluster.FalsePositiveChecks.Store(checks)
+
+	if checks["FoundCandidateMaster"] &&
+		checks["BetweenFailoverTimeValid"] &&
+		checks["NotHavingMySQLErrantTransaction"] &&
+		checks["SameWsrepUUID"] &&
+		checks["MaxMasterFailedCountReached"] &&
+		checks["ActiveArbitration"] &&
+		checks["MaxClusterFailoverCountNotReached"] &&
+		checks["AutomaticFailover"] &&
+		checks["MasterFailed"] &&
+		checks["NotFirstSlave"] &&
+		checks["ArbitratorAlive"] &&
+		checks["NotExternalOk"] &&
+		checks["NotOneSlaveHeartbeatIncreasing"] &&
+		checks["NotMaxscaleSupectRunning"] {
 		cluster.MasterFailover(true)
 		cluster.failoverCond.Send <- true
 	}
-	if cluster.FalsePositiveChecks["MasterFailed"] && cluster.FalsePositiveChecks["AutomaticFailover"] {
-		cluster.SetState("ERR00097", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00097"], cluster.FalsePositiveChecks), ErrFrom: "CHECK"})
+	if checks["MasterFailed"] && checks["AutomaticFailover"] {
+		cluster.SetState("ERR00097", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00097"], checks), ErrFrom: "CHECK"})
 	}
 }
 
