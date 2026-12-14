@@ -1087,11 +1087,9 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 			if !cluster.Conf.ActivePassive && cluster.Conf.ReadOnly && !server.HaveWsrep && cluster.IsDiscovered() && !isStagingServer {
 				//GetMaster abstract master for galera multi master and master slave
 				if server.GetCluster().GetMaster() != nil {
+					// The active's only: outside split brain a standby writes nothing (#2544).
 					if cluster.Status == ConstMonitorActif && server.GetCluster().GetMaster().Id != server.Id && !server.IsIgnoredReadonly() && !cluster.IsInFailover() {
 						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Setting Read Only on unconnected server %s as active monitor and other master is discovered", server.URL)
-						server.SetReadOnly()
-					} else if cluster.Status == ConstMonitorStandby && cluster.Conf.Arbitration && !server.IsIgnoredReadonly() && !cluster.IsInFailover() {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Setting Read Only on unconnected server %s as a standby monitor ", server.URL)
 						server.SetReadOnly()
 					}
 				}
@@ -1153,8 +1151,10 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "From state %s to unconnected and non leader on server %s", server.PrevState, server.URL)
 
-			// if the config is read only and we are not in a wsrep cluster and node is not staging server
-			if !cluster.Conf.ActivePassive && !cluster.hasDesignatedMaster() && cluster.Conf.ReadOnly && !server.HaveWsrep && cluster.IsDiscovered() && !server.IsIgnoredReadonly() && !cluster.IsInFailover() && !isStagingServer {
+			// if the config is read only and we are not in a wsrep cluster and node is not staging server.
+			// The active's outside split brain: a standby writes nothing then (#2544); in split brain both
+			// monitors keep it, with the minority fail-safe that marks the master it knows unconnected.
+			if (cluster.IsActive() || cluster.IsSplitBrain) && !cluster.Conf.ActivePassive && !cluster.hasDesignatedMaster() && cluster.Conf.ReadOnly && !server.HaveWsrep && cluster.IsDiscovered() && !server.IsIgnoredReadonly() && !cluster.IsInFailover() && !isStagingServer {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Setting Read Only on unconnected server: %s no master state and replication found", server.URL)
 				server.SetReadOnly()
 			}
@@ -1188,20 +1188,6 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Server %s is the designated master of the active-passive topology, back from unconnected to master", server.URL)
 				server.SetState(stateMaster)
 			}
-		} else if server.isMasterBackFromSuspect() {
-			// The cluster's master answers again after failed checks, fewer than
-			// failover-falsepositive-ping-counter (a name lookup timeout, a refused
-			// connection): it is the master it was. Back to Master, its failure count reset,
-			// nothing written on the server. Not SetMaster: the master did not change, no
-			// master change time is recorded (the anchor of the rejoin guards). Before, only
-			// the topology pass brought it back: it re-arms the active's master at every pass,
-			// never a standby's (standbyDesignateMaster keeps the master it knows as it is),
-			// nor the master of an active with no replica attached (no binlog dump thread). It
-			// stayed Suspect for good, and every later blip added to the count it kept (#2544).
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Master %s answers again after %d failed check(s): back to Master, failure count reset", server.URL, server.FailCount)
-			server.SetState(stateMaster)
-			server.FailCount = 0
-			server.FailSuspectHeartbeat = 0
 		} else if server.State != stateMaster && server.PrevState == stateSlaveErr { // if not master and was slave error
 			server.SetState(stateUnconn)
 		} else if server.GetCluster().IsTopologyMasterSlave() && server.GetCluster().GetMaster() != nil && server.GetCluster().GetMaster().Id != server.Id && server.PrevState == stateSuspect && !server.HaveWsrep && !cluster.IsInFailover() {
@@ -1234,21 +1220,6 @@ func (server *ServerMonitor) isDesignatedMasterShownUnconnected() bool {
 	}
 	m := cluster.GetMaster()
 	return m != nil && m.Id == server.Id
-}
-
-// isMasterBackFromSuspect: the server is the cluster's master and is Suspect after failed checks
-// (fewer than failover-falsepositive-ping-counter: a Failed master keeps its own path), and the
-// check calling it read the server again with no channel of replication-source-name (#2544).
-// Galera and group replication members are left out: their own checks and topology pass set
-// their states. Never during a failover: the check skips its refresh then, and a failover
-// started meanwhile (from the API) decides the states of the old and the new master itself.
-func (server *ServerMonitor) isMasterBackFromSuspect() bool {
-	cluster := server.ClusterGroup
-	if cluster == nil || server.State != stateSuspect || server.HaveWsrep || server.IsGroupReplicationMaster || server.IsGroupReplicationSlave {
-		return false
-	}
-	m := cluster.GetMaster()
-	return m != nil && m.Id == server.Id && !cluster.IsInFailover()
 }
 
 func (server *ServerMonitor) ProcessFailedSlave() {

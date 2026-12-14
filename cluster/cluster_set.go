@@ -1491,6 +1491,9 @@ func (cluster *Cluster) SetActiveStatus(status string) {
 	if cluster.Status == ConstMonitorStandby && status == ConstMonitorActif {
 		// a standby never writes the catalogue: the backups only in an archive are read again
 		cluster.requestCatalogueRebuild("standby became active")
+		// nor ProxySQL: the bootstrap waits for this decision (the arbitration's at start, a later promotion)
+		// and runs at the next monitoring pass (#2544)
+		cluster.proxysqlBootstrapDue.Store(true)
 	}
 	cluster.Status = status
 	if cluster.Conf.MonitorScheduler {
