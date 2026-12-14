@@ -99,7 +99,9 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 	install("0-1-1", ",\"inits\":[{\"index\":\"a\",\"table\":\"s.t\",\"rows\":5}]", strconv.Itoa(wire.WireVersion))
 	waitGTID("0-1-1")
 	install("0-1-2", "", strconv.Itoa(wire.WireVersion))
-	for i := 0; i < 20; i++ {
+	// its wire checked, it waits for the load
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && !strings.Contains(openState(cl, "CINF0044"), "waits for the initial load") {
 		cl.CheckReplicationPlugins()
 		time.Sleep(50 * time.Millisecond)
 	}

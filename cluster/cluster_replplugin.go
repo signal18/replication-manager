@@ -988,17 +988,17 @@ func (cluster *Cluster) replPluginNewBuild(r *replPluginRunner, path string, c w
 	if !found || cur.same(*ran) {
 		return
 	}
-	p := r.buildPending.Load()
-	if p == nil || !p.same(cur) {
+	if p := r.buildPending.Load(); p != nil && p.same(cur) {
+		cur = *p // its own copy: the check stores a new value, never writes this one
+	} else {
 		// a new build: its checksum and its wire version, checked once, off the supervisor's
 		// lock (the check runs the binary)
 		cur.Sum = replPluginBuildSum(bin)
-		p = &cur
-		r.buildPending.Store(p)
+		pending := cur
+		r.buildPending.Store(&pending)
 		r.buildWaitLogged.Store(false)
 		go cluster.probeReplPluginWire(r, cur, c.Plugin)
 	}
-	cur = *p
 	why = cluster.replPluginBusy(path, r)
 	switch {
 	case !cur.Probed:
