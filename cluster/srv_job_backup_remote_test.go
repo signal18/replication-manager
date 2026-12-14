@@ -53,7 +53,7 @@ func TestMysqldumpExecRemote(t *testing.T) {
 
 func TestOpenRemoteDumpReceiverSplitdumpSink(t *testing.T) {
 	cl, server := newTestClusterServer(t)
-	cl.SstAvailablePorts = make(map[string]string) // the receiver gives its port back here
+	cl.SstAvailablePorts.Store(map[string]string{}) // the receiver gives its port back here
 	task := string(config.ConstTaskDump)
 	done := server.armStreamTask(task)
 	var got bytes.Buffer
@@ -171,7 +171,7 @@ func TestWaitStreamTaskArmed(t *testing.T) {
 
 func TestCloseRemoteDumpReceiverNotTaken(t *testing.T) {
 	cl, server := newTestClusterServer(t)
-	cl.SstAvailablePorts = make(map[string]string) // the receiver gives its port back here
+	cl.SstAvailablePorts.Store(map[string]string{}) // the receiver gives its port back here
 	task := string(config.ConstTaskDump)
 	done := server.armStreamTask(task)
 	port, err := cl.SSTRunReceiverToGZip(server, t.TempDir()+"/dump.sql.gz", ConstJobCreateFile, task)
@@ -223,7 +223,7 @@ func TestDumpPositionLinesTables(t *testing.T) {
 
 func TestStopRemoteDumpStreamCutsOpenStream(t *testing.T) {
 	cl, server := newTestClusterServer(t)
-	cl.SstAvailablePorts = make(map[string]string)
+	cl.SstAvailablePorts.Store(map[string]string{})
 	task := string(config.ConstTaskDump)
 	done := server.armStreamTask(task)
 	server.streamTasks.Store(remoteDumpSinkKey(task), io.Writer(io.Discard))
@@ -251,7 +251,7 @@ func TestStreamReaderResultsAfterDone(t *testing.T) {
 	// jobBackupMysqldumpRemote) is read once done is closed: -race checks the ordering
 	for _, split := range []bool{false, true} {
 		cl, server := newTestClusterServer(t)
-		cl.SstAvailablePorts = make(map[string]string)
+		cl.SstAvailablePorts.Store(map[string]string{})
 		task := string(config.ConstTaskDump)
 		done := server.armStreamTask(task)
 		var seen int // written by the receiver goroutine only
@@ -292,7 +292,7 @@ func TestRemoteDumpCancelCutsStream(t *testing.T) {
 	// a remote dump in api mode, cancelled mid-stream: the backup returns, and the stream of
 	// dbjobs is cut (its socat fails, the dump client on the node stops)
 	cl, server := newTestClusterServer(t)
-	cl.SstAvailablePorts = make(map[string]string)
+	cl.SstAvailablePorts.Store(map[string]string{})
 	cl.Conf.SchedulerJobsMode = "api"
 	server.Datadir = t.TempDir() // cookies
 	server.DBVersion = &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11}

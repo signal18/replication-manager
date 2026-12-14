@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -6552,13 +6553,19 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 				}
 			}
 			if matchedPlugin != "" && matchedKey != "" {
-				if mycluster.Conf.PluginConfig == nil {
-					mycluster.Conf.PluginConfig = make(map[string]map[string]string)
+				// copy on write: the cluster JSON and the plugins read the published maps
+				// without a lock, a map written while one is marshaled kills the process
+				pluginConfig := maps.Clone(mycluster.Conf.PluginConfig)
+				if pluginConfig == nil {
+					pluginConfig = make(map[string]map[string]string)
 				}
-				if mycluster.Conf.PluginConfig[matchedPlugin] == nil {
-					mycluster.Conf.PluginConfig[matchedPlugin] = make(map[string]string)
+				settings := maps.Clone(pluginConfig[matchedPlugin])
+				if settings == nil {
+					settings = make(map[string]string)
 				}
-				mycluster.Conf.PluginConfig[matchedPlugin][matchedKey] = value
+				settings[matchedKey] = value
+				pluginConfig[matchedPlugin] = settings
+				mycluster.Conf.PluginConfig = pluginConfig
 				mycluster.ConfigManager.SaveConfig(mycluster, false)
 				return nil
 			}
@@ -7963,29 +7970,10 @@ func (repman *ReplicationManager) handlerMuxClusterWaitDatabases(w http.Response
 // with a safely-snapshotted copy (acquired under the grouped s3Providers state lock) so
 // concurrent CRUD mutations cannot produce a racy or inconsistent response.
 func buildClusterAPIPayload(mycluster *cluster.Cluster) ([]byte, error) {
-	// Apps must be excluded from the marshal walk entirely, not just from
-	// the output. encoding/json's embedded-field conflict resolution only
-	// promotes a shallower field over a deeper one when both compete for
-	// the same JSON name; a shallower field tagged json:"-" is dropped from
-	// that competition instead of winning it, so it does NOT suppress the
-	// embedded Cluster.Apps field (tag json:"apps") -- Apps would still be
-	// visited and marshaled live. Instead, the shadow field below is tagged
-	// json:"apps" (matching Cluster.Apps's tag) so it wins the conflict and
-	// the deep, live Apps field is never visited by json.Marshal at all;
-	// the harmless empty-struct placeholder it produces is deleted from the
-	// bytes afterward alongside servers/proxies. Conf is substituted with a
-	// locked snapshot that has its own Apps cleared for the same reason
-	// (cluster.Conf.Apps[i] and the corresponding App's AppConfig are the
-	// same pointer -- see GetAppConfig). APIUsers is shadowed the same way: a reload swaps
-	// the live field under its lock, so the walk reads the map taken by GetAPIUsers.
-	view := struct {
-		*cluster.Cluster
-		Apps     struct{}                   `json:"apps"`
-		Conf     *config.Config             `json:"config"`
-		APIUsers map[string]cluster.APIUser `json:"apiUsers"`
-	}{Cluster: mycluster, Conf: mycluster.GetConfigSnapshotForWire(), APIUsers: mycluster.GetAPIUsers()}
-
-	cl, err := json.Marshal(&view)
+	// The cluster without its live servers, proxies and apps, its configuration from the
+	// locked wire snapshot and its API users from the published map (MarshalForWire, shared
+	// with the cluster list).
+	cl, err := mycluster.MarshalForWire()
 	if err != nil {
 		return nil, fmt.Errorf("marshal cluster: %w", err)
 	}
@@ -8001,17 +7989,9 @@ func buildClusterAPIPayload(mycluster *cluster.Cluster) ([]byte, error) {
 		return nil, fmt.Errorf("immutable settings: %w", err)
 	}
 
-	// Reduce the content of the cluster object. "apps" is the harmless
-	// placeholder from the shadow field above (never touched live Apps
-	// data). "config.apps" comes from GetConfigSnapshotForWire's cleared
-	// (nil) Apps slice, which config.Config's `json:"apps"` tag (no
-	// omitempty) would otherwise emit as "apps":null rather than omitting
-	// the key -- deleting it here is safe: unlike the old
-	// "marshal-live-then-delete" pattern this fix replaced, cl at this
-	// point was already produced from a race-free snapshot, so this delete
-	// only tidies already-inert bytes, it doesn't touch live memory.
-	// Servers/Proxies are intentionally left as live-marshaled-then-deleted,
-	// unchanged -- out of scope for this pass.
+	// Reduce the content of the cluster object: "apps", "servers" and "proxies" are the
+	// empty placeholders of MarshalForWire, "config.apps" the cleared (nil) Apps of the
+	// wire snapshot, which config.Config's `json:"apps"` tag would emit as null.
 	cl, _ = sjson.DeleteBytes(cl, "apps")
 	cl, _ = sjson.DeleteBytes(cl, "config.apps")
 	cl, _ = sjson.DeleteBytes(cl, "servers")

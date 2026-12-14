@@ -1874,8 +1874,31 @@ func (cluster *Cluster) GetToolsVersion(name string) (*version.Version, bool) {
 	return toolVer, ok
 }
 
+// MarshalForWire marshals the cluster as the API sends it, before each endpoint trims it.
+// It never walks the live servers, proxies and apps: they are written by the monitor under
+// their own locks and have their own endpoints; "servers", "proxies" and "apps" come out as
+// empty placeholders for the caller to drop or replace. encoding/json gives a field of the
+// view precedence over the embedded Cluster's field of the same JSON name, so the live one
+// is never visited (a json:"-" shadow would not suppress it). The configuration is the wire
+// snapshot taken under the cluster lock, with its own Apps cleared (cluster.Conf.Apps[i] is
+// the App's AppConfig), and the API users the map published by GetAPIUsers. Secrets are
+// not masked here. Every map the walk still reads is either published whole (copy on write,
+// published[T]) or marshaled under its owner's lock: a map written during the marshal kills
+// the process ("concurrent map iteration and map write"), no recover catches it.
+func (cluster *Cluster) MarshalForWire() ([]byte, error) {
+	view := struct {
+		*Cluster
+		Servers  struct{}           `json:"servers"`
+		Proxies  struct{}           `json:"proxies"`
+		Apps     struct{}           `json:"apps"`
+		Conf     *config.Config     `json:"config"`
+		APIUsers map[string]APIUser `json:"apiUsers"`
+	}{Cluster: cluster, Conf: cluster.GetConfigSnapshotForWire(), APIUsers: cluster.GetAPIUsers()}
+	return json.Marshal(&view)
+}
+
 func (cluster *Cluster) GetCompactJson() ([]byte, error) {
-	result, err := json.Marshal(cluster)
+	result, err := cluster.MarshalForWire()
 	if err != nil {
 		return nil, err
 	}

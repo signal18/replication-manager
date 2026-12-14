@@ -203,23 +203,23 @@ type Cluster struct {
 	LogDDL                       s18log.HttpLog      `json:"-" groups:"web"`
 	LogVariableChange            s18log.HttpLog      `json:"-" groups:"web"`
 	// LogSchema is a dedicated rotating buffer for schema advisory findings, mirrors LogSecurity/LogWorkload.
-	LogSchema           s18log.HttpLog         `json:"-" groups:"web"`
-	LogSlack            *slackman.SlackManager `json:"-"`
-	JobResults          *config.TasksMap       `json:"jobResults" groups:"web"`
-	FalsePositiveChecks map[string]bool        `json:"falsePositiveChecks" groups:"web"`
-	Grants              map[string]string      `json:"-"`
-	Roles               map[string]string      `json:"-"`
-	tlog                *s18log.TermLog        `json:"-"`
-	htlog               *s18log.HttpLog        `json:"-"`
-	SQLGeneralLog       s18log.HttpLog         `json:"sqlGeneralLog" groups:"web"`
-	SQLErrorLog         s18log.HttpLog         `json:"sqlErrorLog" groups:"web"`
-	MonitorType         map[string]string      `json:"monitorType" groups:"web"`
-	TopologyType        map[string]string      `json:"topologyType" groups:"web"`
-	FSType              map[string]bool        `json:"fsType" groups:"web"`
-	DiskType            map[string]string      `json:"diskType" groups:"web"`
-	VMType              map[string]bool        `json:"vmType" groups:"web"`
-	AppS3Providers      []string               `json:"appS3Providers" groups:"web"`
-	GatewayConflicts    map[string]string      `json:"gatewayConflicts" groups:"web"`
+	LogSchema           s18log.HttpLog             `json:"-" groups:"web"`
+	LogSlack            *slackman.SlackManager     `json:"-"`
+	JobResults          *config.TasksMap           `json:"jobResults" groups:"web"`
+	FalsePositiveChecks published[map[string]bool] `json:"falsePositiveChecks" groups:"web"` // the failover checks of the last tick (CheckFailed), one map per tick, never changed once stored: the cluster JSON reads it while the tick runs
+	Grants              map[string]string          `json:"-"`
+	Roles               map[string]string          `json:"-"`
+	tlog                *s18log.TermLog            `json:"-"`
+	htlog               *s18log.HttpLog            `json:"-"`
+	SQLGeneralLog       s18log.HttpLog             `json:"sqlGeneralLog" groups:"web"`
+	SQLErrorLog         s18log.HttpLog             `json:"sqlErrorLog" groups:"web"`
+	MonitorType         map[string]string          `json:"monitorType" groups:"web"`
+	TopologyType        map[string]string          `json:"topologyType" groups:"web"`
+	FSType              map[string]bool            `json:"fsType" groups:"web"`
+	DiskType            map[string]string          `json:"diskType" groups:"web"`
+	VMType              map[string]bool            `json:"vmType" groups:"web"`
+	AppS3Providers      []string                   `json:"appS3Providers" groups:"web"`
+	GatewayConflicts    map[string]string          `json:"gatewayConflicts" groups:"web"`
 	// s3Providers groups S3 provider state and locking primitives in one place.
 	// Use the accessor methods (Add/Remove/Update/GetS3ProvidersSnapshot) and
 	// CRUD transaction lock helpers instead of direct field mutation.
@@ -415,58 +415,59 @@ type Cluster struct {
 	// sending on errorChan mid-flight instead of returning the error) is left
 	// to the Phase-2 per-operation-channel refactor. See
 	// doc/implementation/cluster/ERRORCHAN_PROVISIONING.md.
-	provisioningMutex                   sync.Mutex                  `json:"-"`
-	dbIdentityLog                       dbIdentityLogState          `json:"-"`
-	xbCatalog                           xtrabackupCatalogCache      `json:"-"` // what this cluster read of the image catalog for the xtrabackup injection
-	testStopCluster                     bool                        `json:"-"`
-	testStartCluster                    bool                        `json:"-"`
-	lastmaster                          *ServerMonitor              `json:"-"`
-	benchmarkType                       string                      `json:"-"`
-	HaveDBTLSCert                       bool                        `json:"haveDBTLSCert" groups:"web"`
-	HaveDBTLSOldCert                    bool                        `json:"haveDBTLSOldCert" groups:"web"`
-	HaveAutoTLS                         bool                        `json:"haveAutoTLS" groups:"web"` // set when any server auto-detected require_secure_transport=ON via error 3159
-	tlsconf                             *tls.Config                 `json:"-"`
-	tlsoldconf                          *tls.Config                 `json:"-"`
-	tunnel                              *ssh.Client                 `json:"-"`
-	QueryRules                          map[uint32]config.QueryRule `json:"-"`
-	BackupMetaMap                       *backupmgr.BackupMetaMap    `json:"backupList" groups:"web"`
-	snapshotMetadata                    *snapshotMetadataManager    `json:"-"`
-	reconcileSnapshotMetadataInProgress int32                       `json:"-"`
-	SLAHistory                          []state.Sla                 `json:"slaHistory" groups:"web"`
-	APIUsers                            map[string]APIUser          `json:"apiUsers" groups:"web"`
-	Schedule                            map[string]cron.Entry       `json:"-"`
-	scheduler                           *cron.Cron                  `json:"-"`
-	debugLineMap                        map[string]int              `json:"-"`
-	WaitingRejoin                       int                         `json:"waitingRejoin" groups:"web"`
-	WaitingSwitchover                   int                         `json:"waitingSwitchover" groups:"web"`
-	WaitingFailover                     int                         `json:"waitingFailover" groups:"web"`
-	Configurator                        configurator.Configurator   `json:"configurator" groups:"web"`
-	DiffVariables                       []VariableDiff              `json:"diffVariables" groups:"web"`
-	inInitNodes                         bool                        `json:"-"`
-	initConfigDone                      atomic.Bool                 `json:"-"`
-	inBootstrapReplication              atomic.Int32                `json:"-"` // BootstrapReplication calls running: the monitor does not rejoin (#2174)
-	inPasswordRotation                  atomic.Bool                 `json:"-"` // a RotatePasswords is running: it waits for a config save (#2269), a second one is refused
-	configSavedAsOf                     atomic.Int64                `json:"-"` // unix nanoseconds: the start of the last SaveCallBack that completed, changed or not
-	inOptimizeTables                    bool                        `json:"inOptimizeTables" groups:"web"`
-	inAnalyzeTables                     bool                        `json:"inAnalyzeTables" groups:"web"`
-	inConnectVault                      bool                        `json:"-"`
-	CanInitNodes                        bool                        `json:"canInitNodes" groups:"web"`
-	errorInitNodes                      error                       `json:"-"`
-	benchmarkFailure                    atomic.Value                `json:"-"` // string: the last benchmark's failure, "" once one runs through (WARN0270)
-	CanConnectVault                     bool                        `json:"canConnectVault"`
-	errorConnectVault                   error                       `json:"-"`
-	SqlErrorLog                         *logsql.Logger              `json:"-"`
-	SqlGeneralLog                       *logsql.Logger              `json:"-"`
-	ResourceResizeLog                   *logsql.Logger              `json:"-"`
-	SstAvailablePorts                   map[string]string           `json:"sstAvailablePorts" groups:"web"`
-	InPhysicalBackup                    bool                        `json:"inPhysicalBackup" groups:"web"`
-	InLogicalBackup                     bool                        `json:"inLogicalBackup" groups:"web"`
-	LastConfigSaveToDisk                time.Time                   `json:"lastConfigSaveToDisk" groups:"web"` // when the datadir <cluster>.toml was last actually written (config persistence observability)
-	InBinlogBackup                      bool                        `json:"inBinlogBackup" groups:"web"`
-	InResticLogicalBackup               bool                        `json:"inResticLogicalBackup" groups:"web"`
-	InResticPhysicalBackup              bool                        `json:"inResticPhysicalBackup" groups:"web"`
-	InResticBackup                      bool                        `json:"inResticBackup" groups:"web"`
-	InRollingRestart                    bool                        `json:"inRollingRestart" groups:"web"`
+	provisioningMutex                   sync.Mutex                   `json:"-"`
+	dbIdentityLog                       dbIdentityLogState           `json:"-"`
+	xbCatalog                           xtrabackupCatalogCache       `json:"-"` // what this cluster read of the image catalog for the xtrabackup injection
+	testStopCluster                     bool                         `json:"-"`
+	testStartCluster                    bool                         `json:"-"`
+	lastmaster                          *ServerMonitor               `json:"-"`
+	benchmarkType                       string                       `json:"-"`
+	HaveDBTLSCert                       bool                         `json:"haveDBTLSCert" groups:"web"`
+	HaveDBTLSOldCert                    bool                         `json:"haveDBTLSOldCert" groups:"web"`
+	HaveAutoTLS                         bool                         `json:"haveAutoTLS" groups:"web"` // set when any server auto-detected require_secure_transport=ON via error 3159
+	tlsconf                             *tls.Config                  `json:"-"`
+	tlsoldconf                          *tls.Config                  `json:"-"`
+	tunnel                              *ssh.Client                  `json:"-"`
+	QueryRules                          map[uint32]config.QueryRule  `json:"-"`
+	BackupMetaMap                       *backupmgr.BackupMetaMap     `json:"backupList" groups:"web"`
+	snapshotMetadata                    *snapshotMetadataManager     `json:"-"`
+	reconcileSnapshotMetadataInProgress int32                        `json:"-"`
+	SLAHistory                          []state.Sla                  `json:"slaHistory" groups:"web"`
+	APIUsers                            map[string]APIUser           `json:"apiUsers" groups:"web"`
+	Schedule                            map[string]cron.Entry        `json:"-"`
+	scheduler                           *cron.Cron                   `json:"-"`
+	debugLineMap                        map[string]int               `json:"-"`
+	WaitingRejoin                       int                          `json:"waitingRejoin" groups:"web"`
+	WaitingSwitchover                   int                          `json:"waitingSwitchover" groups:"web"`
+	WaitingFailover                     int                          `json:"waitingFailover" groups:"web"`
+	Configurator                        configurator.Configurator    `json:"configurator" groups:"web"`
+	DiffVariables                       []VariableDiff               `json:"diffVariables" groups:"web"`
+	inInitNodes                         bool                         `json:"-"`
+	initConfigDone                      atomic.Bool                  `json:"-"`
+	inBootstrapReplication              atomic.Int32                 `json:"-"` // BootstrapReplication calls running: the monitor does not rejoin (#2174)
+	inPasswordRotation                  atomic.Bool                  `json:"-"` // a RotatePasswords is running: it waits for a config save (#2269), a second one is refused
+	configSavedAsOf                     atomic.Int64                 `json:"-"` // unix nanoseconds: the start of the last SaveCallBack that completed, changed or not
+	inOptimizeTables                    bool                         `json:"inOptimizeTables" groups:"web"`
+	inAnalyzeTables                     bool                         `json:"inAnalyzeTables" groups:"web"`
+	inConnectVault                      bool                         `json:"-"`
+	CanInitNodes                        bool                         `json:"canInitNodes" groups:"web"`
+	errorInitNodes                      error                        `json:"-"`
+	benchmarkFailure                    atomic.Value                 `json:"-"` // string: the last benchmark's failure, "" once one runs through (WARN0270)
+	CanConnectVault                     bool                         `json:"canConnectVault"`
+	errorConnectVault                   error                        `json:"-"`
+	SqlErrorLog                         *logsql.Logger               `json:"-"`
+	SqlGeneralLog                       *logsql.Logger               `json:"-"`
+	ResourceResizeLog                   *logsql.Logger               `json:"-"`
+	SstAvailablePorts                   published[map[string]string] `json:"sstAvailablePorts" groups:"web"` // the free SST sender ports, copy on write under sstPortsMu (SSTGetSenderPort): SST jobs take and give back ports from their goroutines while the cluster JSON reads it
+	sstPortsMu                          sync.Mutex
+	InPhysicalBackup                    bool      `json:"inPhysicalBackup" groups:"web"`
+	InLogicalBackup                     bool      `json:"inLogicalBackup" groups:"web"`
+	LastConfigSaveToDisk                time.Time `json:"lastConfigSaveToDisk" groups:"web"` // when the datadir <cluster>.toml was last actually written (config persistence observability)
+	InBinlogBackup                      bool      `json:"inBinlogBackup" groups:"web"`
+	InResticLogicalBackup               bool      `json:"inResticLogicalBackup" groups:"web"`
+	InResticPhysicalBackup              bool      `json:"inResticPhysicalBackup" groups:"web"`
+	InResticBackup                      bool      `json:"inResticBackup" groups:"web"`
+	InRollingRestart                    bool      `json:"inRollingRestart" groups:"web"`
 	// the arbitration peer's last election, for a discovery that knows no master (#2538,
 	// cluster_topo_peer_election.go)
 	peerElection        atomic.Pointer[peerElection] `json:"-"`
@@ -848,13 +849,14 @@ func (cluster *Cluster) InitFromConf() {
 	cluster.QueryRules = make(map[uint32]config.QueryRule)
 	cluster.Schedule = make(map[string]cron.Entry)
 	cluster.JobResults = config.NewTasksMap()
-	cluster.SstAvailablePorts = make(map[string]string)
 	cluster.CheckSumConfig = make(map[string]hash.Hash)
-	cluster.FalsePositiveChecks = make(map[string]bool)
+	cluster.FalsePositiveChecks.Store(make(map[string]bool))
+	sstPorts := make(map[string]string)
 	lstPort := strings.Split(cluster.Conf.SchedulerSenderPorts, ",")
 	for _, p := range lstPort {
-		cluster.SstAvailablePorts[p] = p
+		sstPorts[p] = p
 	}
+	cluster.SstAvailablePorts.Store(sstPorts)
 
 	// Initialize the state machine at this stage where everything is fine.
 	cluster.StateMachine = new(state.StateMachine)

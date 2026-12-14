@@ -85,7 +85,6 @@ func TestReceiveTaskMariabackupAPIMode(t *testing.T) {
 		BackupMetaMap:        backupmgr.NewBackupMetaMap(),
 		DiskStatManager:      misc.NewDiskStatManager(),
 		VersionsMap:          config.NewVersionsMap(),
-		SstAvailablePorts:    make(map[string]string),
 	}
 	cl.StateMachine.Init()
 	cl.SecurityStateMachine.Init()

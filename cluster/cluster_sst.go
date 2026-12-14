@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -1012,17 +1013,36 @@ func (cluster *Cluster) SSTRunSenderSSL(backupfile string, sv *ServerMonitor, pr
 	return nil
 }
 
+// SSTGetSenderPort takes a free sender port out of the pool, "0" when none is free. SST jobs
+// take and give back ports from their own goroutines and the cluster JSON reads the pool: each
+// change builds a new map under sstPortsMu and publishes it (copy on write), the published map
+// is never written.
 func (cluster *Cluster) SSTGetSenderPort() string {
-	port := "0"
-	if cluster.Conf.SchedulerSenderPorts != "" {
-		for k, v := range cluster.SstAvailablePorts {
-			delete(cluster.SstAvailablePorts, k)
-			return v
-		}
+	if cluster.Conf.SchedulerSenderPorts == "" {
+		return "0"
 	}
-	return port
+	cluster.sstPortsMu.Lock()
+	defer cluster.sstPortsMu.Unlock()
+	for k, v := range cluster.SstAvailablePorts.Load() {
+		cluster.changeSSTPorts(func(ports map[string]string) { delete(ports, k) })
+		return v
+	}
+	return "0"
 }
 
+// SSTSenderFreePort gives a sender port back to the pool.
 func (cluster *Cluster) SSTSenderFreePort(port string) {
-	cluster.SstAvailablePorts[port] = port
+	cluster.sstPortsMu.Lock()
+	defer cluster.sstPortsMu.Unlock()
+	cluster.changeSSTPorts(func(ports map[string]string) { ports[port] = port })
+}
+
+// changeSSTPorts publishes a changed copy of the port pool; the caller holds sstPortsMu.
+func (cluster *Cluster) changeSSTPorts(change func(ports map[string]string)) {
+	ports := maps.Clone(cluster.SstAvailablePorts.Load())
+	if ports == nil {
+		ports = make(map[string]string)
+	}
+	change(ports)
+	cluster.SstAvailablePorts.Store(ports)
 }
