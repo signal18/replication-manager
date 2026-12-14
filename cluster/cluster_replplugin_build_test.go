@@ -3,7 +3,6 @@ package cluster
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -51,16 +50,28 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 	}
 	defer cl.StopReplicationPlugins()
 
+	// the GTID the running process reported: each build reports its own (CINF0017 keeps the
+	// description it opened with while it stays open)
+	running := func() string {
+		cl.replPluginsMu.Lock()
+		defer cl.replPluginsMu.Unlock()
+		for _, r := range cl.replPlugins {
+			if st := r.status.Load(); st != nil {
+				return st.GTID
+			}
+		}
+		return ""
+	}
 	waitGTID := func(want string) {
 		deadline := time.Now().Add(15 * time.Second)
 		for time.Now().Before(deadline) {
 			cl.CheckReplicationPlugins()
-			if strings.Contains(openState(cl, "CINF0017"), "GTID "+want) {
+			if running() == want {
 				return
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-		t.Fatalf("plugin not running the build of GTID %s: %q", want, openState(cl, "CINF0017"))
+		t.Fatalf("plugin not running the build of GTID %s: %q", want, running())
 	}
 	gen := func() int64 {
 		cl.replPluginsMu.Lock()
@@ -82,8 +93,8 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 		cl.CheckReplicationPlugins()
 		time.Sleep(50 * time.Millisecond)
 	}
-	if !strings.Contains(openState(cl, "CINF0017"), "GTID 0-1-1") || gen() != 1 {
-		t.Fatalf("restarted during the load of its index: %q", openState(cl, "CINF0017"))
+	if running() != "0-1-1" || gen() != 1 {
+		t.Fatalf("restarted during the load of its index: %q", running())
 	}
 
 	// the load done (the running build says so): it restarts on build 2
