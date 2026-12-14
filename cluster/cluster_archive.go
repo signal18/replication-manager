@@ -289,18 +289,22 @@ func (cluster *Cluster) probeArchive(a *config.ArchiveConfig, isNew bool) (strin
 	if err == nil {
 		return ArchiveProbeOpened, nil
 	}
+	// stderr is the end of restic's standard error, for the message; the markers are tested on
+	// the complete stream (#2542), so a wrong password is never taken for a missing repository
+	// (which would run init) because its line was cut from the kept end.
 	msg := strings.TrimSpace(string(stderr))
+	facts := backupmgr.ResticStderrFacts(err, stderr)
 	code := resticExitCode(err)
 	switch {
-	case code == resticExitWrongPassword || strings.Contains(msg, "wrong password"):
+	case code == resticExitWrongPassword || facts.WrongPassword:
 		return "", fmt.Errorf("archive %s: the repository exists and the password does not open it", a.Name)
-	case code == resticExitRepoMissing || strings.Contains(msg, "does not exist") || strings.Contains(msg, "Is there a repository at the following location"):
+	case code == resticExitRepoMissing || facts.DoesNotExist || facts.IsThereARepository:
 		if _, stderr, err := rm.RunCommandWithContext(ctx, []string{"init"}, logrus.InfoLevel, false); err != nil {
 			return "", fmt.Errorf("archive %s: cannot initialise the repository: %s", a.Name, strings.TrimSpace(string(stderr)))
 		}
 		return ArchiveProbeInitialised, nil
 	}
-	if msg == "" {
+	if facts.Blank { // the complete stderr was white space only: the kept end may still hold a cut marker
 		msg = err.Error()
 	}
 	return "", fmt.Errorf("archive %s: cannot open the repository: %s", a.Name, msg)
