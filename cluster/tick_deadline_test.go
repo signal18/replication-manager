@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"database/sql"
 	"net"
 	"sync"
 	"testing"
@@ -12,6 +13,8 @@ import (
 
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -76,17 +79,22 @@ func returnsWithin(t *testing.T, name string, bound time.Duration, call func()) 
 // longer waits for the pool's read timeout, so its arbitration and its fail-safe run during the split.
 func TestTickCallsBoundedByConnectTimeout(t *testing.T) {
 	ver, _ := version.NewVersion("MariaDB", 10, 11, 0)
+	ns := func(v string) sql.NullString { return sql.NullString{String: v, Valid: true} }
 	setup := func() (*Cluster, *ServerMonitor, *ServerMonitor) {
-		a := armingServer("a", "10.0.0.1", 1)
-		b := replicaFrom(armingServer("b", "10.0.0.2", 2), "a", "3306", 1, "Yes")
-		cl := newArmingTestCluster(config.TopoMasterSlave, a, b)
-		cl.Conf.Timeout = 1
+		cl := &Cluster{Name: "c", Conf: &config.Config{TopologyTarget: config.TopoMasterSlave, Timeout: 1}, StateMachine: &state.StateMachine{}}
+		cl.StateMachine.Init()
 		cl.Status = ConstMonitorStandby
+		a := &ServerMonitor{URL: "a:3306", Host: "a", IP: "10.0.0.1", Port: "3306", ServerID: 1}
+		b := &ServerMonitor{URL: "b:3306", Host: "b", IP: "10.0.0.2", Port: "3306", ServerID: 2, IsSlave: true,
+			Replications: []dbhelper.SlaveStatus{{ConnectionName: ns(""), MasterHost: ns("a"), MasterPort: ns("3306"), MasterServerID: 1, SlaveIORunning: ns("Yes")}}}
 		for _, s := range []*ServerMonitor{a, b} {
+			s.ClusterGroup = cl
 			s.SourceClusterName = cl.Name
 			s.DBVersion = ver
 			s.Conn = silentPool(t)
 		}
+		cl.Servers = []*ServerMonitor{a, b}
+		cl.slaves = []*ServerMonitor{b}
 		cl.master = a
 		return cl, a, b
 	}
