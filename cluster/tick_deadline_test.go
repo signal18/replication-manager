@@ -1,0 +1,110 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+import (
+	"net"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/version"
+)
+
+// silentPool is a pool, with the monitor's read timeout (db-servers-read-timeout, an hour by default), on a server
+// that accepts connections and never answers: a host a network partition cut off.
+func silentPool(t *testing.T) *sqlx.DB {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	db, err := sqlx.Open("mysql", "u:p@tcp("+ln.Addr().String()+")/?timeout=3600s&readTimeout=3600s&writeTimeout=3600s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Close()
+		ln.Close()
+		mu.Lock()
+		for _, c := range conns {
+			c.Close()
+		}
+		mu.Unlock()
+	})
+	return db
+}
+
+// returnsWithin fails the test when call does not return within bound.
+func returnsWithin(t *testing.T, name string, bound time.Duration, call func()) {
+	t.Helper()
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(done)
+		call()
+	}()
+	select {
+	case <-done:
+		if took := time.Since(start); took > bound {
+			t.Fatalf("%s returned after %s, over %s", name, took, bound)
+		}
+	case <-time.After(bound + 5*time.Second):
+		t.Fatalf("%s still waiting after %s: the tick would stop", name, bound+5*time.Second)
+	}
+}
+
+// The failover check's candidate election and the minority fail-safe, both in the monitoring tick, return within the
+// connect timeout (db-servers-connect-timeout) on a server a partition cut off: the tick of an isolated monitor no
+// longer waits for the pool's read timeout, so its arbitration and its fail-safe run during the split.
+func TestTickCallsBoundedByConnectTimeout(t *testing.T) {
+	ver, _ := version.NewVersion("MariaDB", 10, 11, 0)
+	setup := func() (*Cluster, *ServerMonitor, *ServerMonitor) {
+		a := armingServer("a", "10.0.0.1", 1)
+		b := replicaFrom(armingServer("b", "10.0.0.2", 2), "a", "3306", 1, "Yes")
+		cl := newArmingTestCluster(config.TopoMasterSlave, a, b)
+		cl.Conf.Timeout = 1
+		cl.Status = ConstMonitorStandby
+		for _, s := range []*ServerMonitor{a, b} {
+			s.SourceClusterName = cl.Name
+			s.DBVersion = ver
+			s.Conn = silentPool(t)
+		}
+		cl.master = a
+		return cl, a, b
+	}
+	if d := (&Cluster{Conf: &config.Config{}}).dbConnectTimeout(); d != 5*time.Second {
+		t.Fatalf("connect timeout unset: %s, want 5s", d)
+	}
+	t.Run("candidate election", func(t *testing.T) {
+		cl, _, b := setup()
+		returnsWithin(t, "isSlaveElectable", 3*time.Second, func() {
+			if cl.isSlaveElectable(b, false) {
+				t.Error("a replica that never answers taken as electable")
+			}
+		})
+	})
+	t.Run("minority fail-safe", func(t *testing.T) {
+		cl, _, _ := setup()
+		returnsWithin(t, "arbitratorMinorityFailSafe", 3*time.Second, func() {
+			cl.arbitratorMinorityFailSafe("test: arbitrator unreachable")
+		})
+	})
+}
