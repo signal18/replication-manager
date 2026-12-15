@@ -17,7 +17,7 @@ const MAX_READ_IDS = 200
 const PAGE_SIZE = 3 // cards per page: one row of the 3-column grid
 
 const VIEWED_KEY = 'news-viewed' // sessionStorage: the cards already counted this browser session
-const kindColor = { blog: 'blue', release: 'green', ad: 'purple', cloud18: 'purple' }
+const kindColor = { blog: 'blue', release: 'green', ad: 'purple', cloud18: 'purple', mariadb: 'teal' }
 
 // A view is counted once per card per browser session: the card on screen while the panel is open.
 // The server counts distinct users per card per day, counts only (POST /api/news/views).
