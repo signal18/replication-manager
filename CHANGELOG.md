@@ -5,18 +5,9 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.0.4] - Unreleased
+## [4.0.5] - Unreleased
 
 ### Fixed
-- Switchover: the old master's read lock is taken and released on one pinned connection (#2553). The switchover
-  froze the old master with `FLUSH TABLES WITH READ LOCK` and released it with `UNLOCK TABLES` through the
-  connection pool; the lock belongs to its session, and when the pool gave `UNLOCK TABLES` another session (the
-  binary log check that the switchover's refresh starts on the same pool, since 2.3.37), the lock was released
-  only if a kill happened to end its session, else it stayed on an idle session of replication-manager: nothing
-  written passed on the old master, and the next switchover promoting it back waited behind it. The switchover
-  now pins one session of the old master's pool from its kills to the release: both kills, the read lock and the
-  binary log rotation run on it, `UNLOCK TABLES` too. Replaces the first fix, reverted (no new timeout, state or
-  parameter).
 - Active/passive: the active that starts again after its standby failed over alone monitors the master the
   standby elected (#2538). When the active instance stopped together with its master, the standby, alone, won the
   arbitration and failed over; the old active, started again while its old master was still down, took Active
@@ -48,28 +39,98 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the start and bootstraps at once, as before) and the staging switch
   (the post-detach script, read_only / read_write of the staging servers). They are the active's; the states
   those paths compute are kept on both.
-- Monitoring: the monitor no longer stops on a nil master during a split brain (#2560). In a split where it
-  cannot confirm authority, the minority fail-safe detaches the master while the monitoring tick reads it in
-  parallel: the variables comparison of the servers (every 30 ticks) read the master again as nil during its scan
-  and the whole process stopped, the standby of a pair in its peer's failover window included, so no failover
-  happened. The tick now drops the detached master between its phases, when none of its parallel readers runs,
-  and the readers read the master once.
 - Arbitrator, SQLite store: a busy store is no longer taken for a lost one (#2561). The check of the store,
   run on every request, waited behind the requests using its single connection; past its 3 s deadline the store
   was closed under them and opened again next to the old connection, and the arbitrator answered HTTP 500
   (`database is closed`, `SQLITE_BUSY`) for about 30 s while the standby needed it to fail over. A busy SQLite
   store is kept as it is, and it is opened in WAL mode with a busy timeout: `arbitrator.db-wal` and
   `arbitrator.db-shm` now sit next to `arbitrator.db` in the arbitrator's working directory.
-- Arbitrator request logging: one line with the request's fields. The arbitrator's log level is no longer raised
-  to debug by its first election.
-- Peer heartbeat: one answer for `/api/heartbeat` and the http port's `/heartbeat`. The arbitration unlock passes
-  from one instance of a pair to the other with a proof for the requester's challenge (`arbitrationProof`): both
-  instances need this version for it; an instance already unlocked stays unlocked.
+- Peer heartbeat: the arbitration unlock is taken with a proof; arbitrator request logging reduced.
+- Switchover: the old master's read lock is taken and released on one pinned connection (#2553). The switchover
+  froze the old master with `FLUSH TABLES WITH READ LOCK` and released it with `UNLOCK TABLES` through the
+  connection pool; the lock belongs to its session, and when the pool gave `UNLOCK TABLES` another session (the
+  binary log check that the switchover's refresh starts on the same pool, since 2.3.37), the lock was released
+  only if a kill happened to end its session, else it stayed on an idle session of replication-manager: nothing
+  written passed on the old master, and the next switchover promoting it back waited behind it. The switchover
+  now pins one session of the old master's pool from its kills to the release: both kills, the read lock and the
+  binary log rotation run on it, `UNLOCK TABLES` too. No new timeout, state or parameter.
+- Monitoring: a cluster list request (`GET /api/clusters`) that met a monitoring tick updating the cluster no
+  longer stops the monitor (#2598): the JSON of the cluster walked maps the tick rewrote (`fatal error: concurrent
+  map iteration and map write`, which nothing recovers). Every map that JSON reaches is now published whole,
+  marshaled under its owner's lock, or left out of it, and the cluster list no longer walks the live servers,
+  proxies, apps and configuration. Two SST jobs at once no longer stop it either (`concurrent map writes`).
+- Plugins: a delivered build replaces a running plugin (#2602). The pull sync rewrote the installed file in
+  place, which Linux refuses for a binary a process runs (`text file busy`): every plugin running at the pull, a
+  CDC link's process among them, stayed on its old build, with one warning per file and per pull. The new build is
+  written next to it and renamed over it, keeping its mode: a running process keeps the old file, its next start
+  runs the new one. A running replication plugin now restarts on a new build of its binary, cleanly at its
+  checkpoint and once no initial load, rebuild or restore would be lost, when that build speaks this
+  replication-manager's wire version (`-wire`); while it waits, CINF0044 says what for. The instance setting
+  `plugin-upgrade` chooses when: `auto` (default) at once, `restart` at its next restart.
+- Plugins: the plugin signer is built again at every build (#2592): a signer left by an older checkout failed to
+  sign after the plugins were rebuilt, every public plugin was left unsigned and no enterprise plugin was built.
+  A pulled copy of a plugin that is now built in (`plugin-enterprise-replication`, `-security`, `-workload`) is
+  skipped, never refused: it no longer opens WARN0206 on every cluster.
+- Log plugins: a binary whose manifest (`<binary>.manifest.json`) names another kind than a log plugin, an action
+  tool a job runs, is never run as a log plugin, and a manifest that cannot be read rejects its binary (WARN0206).
+  A log plugin of the enterprise tier runs only while the instance holds a licence, checked at each run: a licence
+  installed later starts it without a reload. The licence plugin always runs.
+- Capture files: the server texts they keep (replication status, processlist, InnoDB status) are masked before
+  they are written.
+- Archives (restic): the snapshot list is decoded while restic prints it and restic's error output keeps its
+  last 64 KiB, so neither grows with the archive (#2542). The error messages are unchanged.
+- Unit monitoring: a database's DBU is measured against its technical plan (#2562). A running server counts its
+  measured DBU rounded up, at least 1, a down server 0, an unprovisioned cluster 0 (its whole plan is unused-plan
+  credit), and a server not measured yet its share of the plan. The configured size is no longer read by unit
+  monitoring; the CPU configuration and the resize clamp are unchanged.
 
 ### Added
 - ERR00147: while no master is known and the replicas lead to different servers, the state names each of
   those servers with its replicas (#2544). No master is designated then, as before; ERR00012 alone did not
   say which servers were in conflict.
+- News panel on the cluster list (#2607): Signal18 blog posts and partner announcements, from the panel shipped
+  in the binary or a newer one delivered in the `-pull` repository (no network call; a refused file keeps the
+  previous panel, GINF006). `GET /api/news` for signed-in users, instance setting `news` (Global Settings, on by
+  default). A card seen by a signed-in user is counted once per user and per day, counts only, in
+  `news-views.json` of the config repository; nothing is counted with `news` off.
+
+## [4.0.4] - 2026-12-14
+
+A fix release of the 4.0 line: the monitor no longer stops on a nil master during a split brain, a physical
+backup is completed only when its tool reports success, plugin delivery and Cloud18 registration. The failover,
+switchover and rejoin decisions are unchanged.
+
+### Fixed
+- Backups: a physical backup is completed only when the backup tool reports success, as before 3.1.30.
+- Monitoring: the monitor no longer stops on a nil master during a split brain (#2560). In a split where it
+  cannot confirm authority, the minority fail-safe detaches the master while the monitoring tick reads it in
+  parallel: the variables comparison of the servers (every 30 ticks) read the master again as nil during its scan
+  and the whole process stopped, the standby of a pair in its peer's failover window included, so no failover
+  happened. The tick now drops the detached master between its phases, when none of its parallel readers runs,
+  and the readers read the master once.
+- Every plugin built is published (#2549). The replication plugins (`replplugin-*`) and the archive plugins
+  (`archiveplugin-pbs`, `archiveplugin-plakar`) were built and signed but left out of the published set of 4.0.3.
+  The publish step now copies every signed family and fails the build when a built plugin is missing from the
+  set or differs from it, so a release can no longer ship a partial set.
+- A licence plugin delivered through the `-pull` git repository is accepted again (#2563). Its detached `.sig`
+  is read where the back office delivers it; since 4.0.3 such a licence plugin was refused as unsigned and
+  WARN0206 stayed open. The signature is still verified with the key built into the release.
+- A fresh package starts without a cluster section (#2563): the `[Default]` section is the cluster `default`
+  again, as the one-cluster configuration of the documentation expects, instead of a fatal error and a restart
+  loop. It serves the GUI and the API and can be registered before the first database is declared.
+- Cloud18 registration under a domain that belongs to someone else says that the URI is not available, instead
+  of GitLab's raw error (#2563).
+- No more one warning per unset credential at every start; an empty credential is a debug line (#2563).
+- Cloud18 login: an account whose realm token carries no subject takes it from the ID token of the same sign-in
+  (#2563); the in-app chat of a registered instance signs in through the realm, and GitLab's refusal of the chat
+  application is held once (GWARN028) instead of being asked again at each login.
+- Configuration: legacy key names are migrated to their current name on save.
+
+### Added
+- GWARN032: the plugin signing public key in use is not the official Signal18 key (#2549). A build that
+  publishes plugins fails with such a key; a development build prints a banner.
+- GWARN033: a plugin file delivered by `-pull` was refused while its installed copy still verifies and keeps
+  running; one instance-level warning naming the file replaces a WARN0206 on every cluster (#2549).
 
 ## [4.0.3] - 2026-12-13
 
