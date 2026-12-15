@@ -9,6 +9,7 @@
 package dbhelper
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -352,10 +353,15 @@ func GetVariableByNameNullable(db *sqlx.DB, name string, myver *version.Version)
 
 // GetVariableByNameToUpper retrieves a specific global variable by name (uppercased)
 func GetVariableByNameToUpper(db *sqlx.DB, name string, myver *version.Version) (string, string, error) {
+	return GetVariableByNameToUpperContext(context.Background(), db, name, myver)
+}
+
+// GetVariableByNameToUpperContext is GetVariableByNameToUpper bounded by ctx (MariaDB, MySQL, Percona).
+func GetVariableByNameToUpperContext(ctx context.Context, db *sqlx.DB, name string, myver *version.Version) (string, string, error) {
 	var value string
 	source := GetVariableSource(db, myver)
 	query := "SELECT UPPER(Variable_Value) AS Value FROM " + source + ".global_variables WHERE Variable_Name = ?"
-	err := db.QueryRowx(query, name).Scan(&value)
+	err := db.QueryRowxContext(ctx, query, name).Scan(&value)
 	if err != nil {
 		return "", query, errors.New("Could not get variable by name")
 	}
