@@ -1346,12 +1346,14 @@ func SetDefaultMasterConn(db *sqlx.DB, dmc string, myver *version.Version) (stri
 // the ping wait for the read timeout of its pool (db-servers-read-timeout, an hour by default): the tick of the isolated
 // monitor stopped for the whole split, its arbitration and its minority fail-safe with it. The binary log is read from
 // the same variables table as before, one row instead of all of them, and a read that fails or runs out of time says
-// nothing, as before (the replica stays electable). PostgreSQL: the ping only, as before (its settings have no LOG_BIN).
+// nothing, as before (the replica stays electable). PostgreSQL: the ping only, as before (its settings have no LOG_BIN);
+// see PostgresExecReadWriteContext for what a deadline bounds with lib/pq. timeout must be positive: zero or less fails
+// at once. A replica without a pool or a version (never read) is not electable.
 func CheckSlavePrerequisites(db *sqlx.DB, s string, myver *version.Version, timeout time.Duration) bool {
 	if debug {
 		log.Printf("CheckSlavePrerequisites called") // remove those warnings !!
 	}
-	if db == nil {
+	if db == nil || myver == nil {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

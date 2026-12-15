@@ -223,6 +223,8 @@ func (server *ServerMonitor) FreezeWithReadLockContext(ctx context.Context) erro
 	conn.SetMaxOpenConns(1)
 	conn.SetMaxIdleConns(1)
 	conn.SetConnMaxLifetime(0)
+	// the session is opened by this statement (sqlx.Open does not connect): ctx and the DSN's connect timeout bound
+	// both. A deadline that fires after the server took the lock closes the connection, which releases the lock.
 	if _, err := conn.ExecContext(ctx, "FLUSH TABLES WITH READ LOCK"); err != nil {
 		conn.Close()
 		return err
