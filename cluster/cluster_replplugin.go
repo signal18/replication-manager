@@ -66,6 +66,7 @@ type replPluginRunner struct {
 	// once per build); its restart waiting is said once (buildWaitLogged)
 	buildPending    atomic.Pointer[replPluginBuild]
 	buildWaitLogged atomic.Bool
+	probing         atomic.Bool // a -wire check of a new build is running (one at a time)
 
 	inMu  sync.Mutex     // one frame at a time on stdin
 	stdin io.WriteCloser // the running process's, nil when none
@@ -263,11 +264,6 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 		if !active || !ok || !c.Enabled || !mods[path].Equal(r.modTime) {
 			cluster.stopReplPluginLocked(path, r)
 		} else if from, to, why, ok := cluster.replPluginNewBuild(r, path, c); ok {
-			if mode := cluster.Conf.PluginUpgradeMode(); mode != config.PluginUpgradeAuto {
-				// plugin-upgrade restart (or request): never restarted for it, the running
-				// process keeps its build; its next start runs the new one
-				why = "its next restart (plugin-upgrade = " + mode + ")"
-			}
 			if why == "" {
 				// a new build of its binary delivered (the pull sync): stopped cleanly at its
 				// checkpoint like a TOML change, started again on the new build at the next tick
@@ -275,7 +271,7 @@ func (cluster *Cluster) CheckReplicationPlugins() {
 				cluster.stopReplPluginLocked(path, r)
 			} else {
 				if !r.buildWaitLogged.Swap(true) {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModPlugin, config.LvlInfo, "Replication plugin %s of %s: build %s installed (running build %s), its restart on it waits for %s (%s)", c.Plugin, cluster.Name, to, from, why, path)
+					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModPlugin, config.LvlInfo, "Replication plugin %s of %s: build %s installed, still running build %s; it moves to the new build after %s (%s)", c.Plugin, cluster.Name, to, from, why, path)
 				}
 				buildWaits = append(buildWaits, fmt.Sprintf("%s (%s): build %s waits for %s", c.Plugin, filepath.Base(path), to, why))
 			}
@@ -988,16 +984,36 @@ func (cluster *Cluster) replPluginNewBuild(r *replPluginRunner, path string, c w
 	if !found || cur.same(*ran) {
 		return
 	}
+	auto := cluster.Conf.PluginUpgradeMode() == config.PluginUpgradeAuto
 	if p := r.buildPending.Load(); p != nil && p.same(cur) {
 		cur = *p // its own copy: the check stores a new value, never writes this one
 	} else {
-		// a new build: its checksum and its wire version, checked once, off the supervisor's
-		// lock (the check runs the binary)
+		// a new file: its checksum, computed once per file
 		cur.Sum = replPluginBuildSum(bin)
+		if ran.Sum != "" && cur.Sum == ran.Sum {
+			// the same content written again (a new date only): the same build, nothing to do
+			same := *ran
+			same.Mod, same.Size = cur.Mod, cur.Size
+			r.build.Store(&same)
+			r.buildPending.Store(nil)
+			return
+		}
 		pending := cur
 		r.buildPending.Store(&pending)
 		r.buildWaitLogged.Store(false)
-		go cluster.probeReplPluginWire(r, cur, c.Plugin)
+	}
+	if !auto {
+		// plugin-upgrade restart (or request): the running process keeps its build and its next
+		// start runs the new one; its wire is never asked, nothing is restarted on it
+		return *ran, cur, "its next restart (plugin-upgrade = " + cluster.Conf.PluginUpgradeMode() + ")", true
+	}
+	if !cur.Probed && r.probing.CompareAndSwap(false, true) {
+		// its wire version, asked off the supervisor's lock (the check runs the binary), one
+		// check at a time per plugin: a file rewritten during a check is checked at the next tick
+		go func(b replPluginBuild) {
+			defer r.probing.Store(false)
+			cluster.probeReplPluginWire(r, b, c.Plugin)
+		}(cur)
 	}
 	why = cluster.replPluginBusy(path, r)
 	switch {

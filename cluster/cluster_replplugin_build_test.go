@@ -133,6 +133,30 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 	install("0-1-3", "", strconv.Itoa(wire.WireVersion))
 	waitGTID("0-1-3")
 
+	// the same content written again with a new date: the same build, no restart, no state
+	same, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g3 := gen()
+	tmp := filepath.Join(bin, ".replplugin-fake.tmp")
+	if err := os.WriteFile(tmp, same, 0755); err != nil {
+		t.Fatal(err)
+	}
+	n++
+	future := time.Now().Add(time.Duration(n) * time.Minute)
+	os.Chtimes(tmp, future, future)
+	if err := os.Rename(tmp, binary); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		tick()
+		time.Sleep(50 * time.Millisecond)
+	}
+	if gen() != g3 || running() != "0-1-3" || openState(cl, "CINF0044") != "" {
+		t.Fatalf("restarted on the same content: gen %d->%d, %q, CINF0044 %q", g3, gen(), running(), openState(cl, "CINF0044"))
+	}
+
 	// a build of another wire, or one that does not say its wire, is never restarted on
 	steady := func(gtid, wireAnswer, want string) {
 		install(gtid, "", wireAnswer)
@@ -153,6 +177,18 @@ func TestReplicationPluginRestartsOnNewBuild(t *testing.T) {
 	}
 	steady("0-1-4", "99", "it speaks wire 99, this replication-manager wire "+strconv.Itoa(wire.WireVersion))
 	steady("0-1-5", "", "it does not say its wire version")
+
+	// plugin-upgrade = restart: a good build waits for the next restart, its wire never asked
+	cl.Conf.PluginUpgrade = config.PluginUpgradeRestart
+	steady("0-1-6", strconv.Itoa(wire.WireVersion), "its next restart (plugin-upgrade = restart)")
+	cl.replPluginsMu.Lock()
+	for _, r := range cl.replPlugins {
+		if p := r.buildPending.Load(); p == nil || p.Probed {
+			cl.replPluginsMu.Unlock()
+			t.Fatalf("restart mode asked the wire of the new build: %+v", p)
+		}
+	}
+	cl.replPluginsMu.Unlock()
 
 	// its stderr log names the build each start ran
 	if b, err := os.ReadFile(replPluginStderrLogPath(filepath.Join(dir, "index-a.toml"))); err != nil || strings.Count(string(b), ": started ("+binary+", build sha256 ") != 3 {

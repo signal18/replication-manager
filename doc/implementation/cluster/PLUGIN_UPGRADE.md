@@ -48,8 +48,10 @@ in the GUI (Global Settings, Plugin Upgrade). It is copied to every cluster's co
 
 Each runner records the build its process started from (`replPluginBuild`: path, size,
 modification time, and a sha256 prefix for the logs). At each tick, `replPluginNewBuild` compares
-it with the binary the plugin would run now (`replPluginBinary`). A different build is acted on
-only when all of these hold:
+it with the binary the plugin would run now (`replPluginBinary`). A file whose path, size or date
+differs gets its checksum once; the same checksum as the running build is the same build (the
+same content written again): the record takes the new date and nothing restarts. A different
+build is acted on only when all of these hold:
 
 1. **The plugin runs.** A plugin already stopped (a crash, its backoff) needs nothing: its next
    start runs the new build.
@@ -58,7 +60,9 @@ only when all of these hold:
    start). Restarting on such a build would stop the link. So the build is asked first: the
    core's plugins answer `-wire` with their wire version. `probeReplPluginWire` runs it once per
    build, its signature checked first, with a 10 s timeout, in its own goroutine (never under the
-   supervisor's lock). A build of another wire, or one that does not answer (built before the
+   supervisor's lock), one check at a time per plugin (`probing`): a file rewritten during a
+   check is checked at the next tick. The check runs in `auto` only: with `restart` the build's
+   wire is never asked, nothing is restarted on it. A build of another wire, or one that does not answer (built before the
    flag), is never restarted on by itself.
 3. **A restart loses nothing** (`replPluginBusy`). It waits while:
    - a restore feeds the plugin's stdin (`sendReplPluginInput` fails a restore whose plugin
@@ -76,11 +80,15 @@ position are not touched (T27): only the process changes.
 - **Plugin log module**, at the restart:
   `Replication plugin <plugin> of <cluster>: upgrading from build <sha256, size, date> to build <...>, restarting on it (<toml>)`.
 - **Plugin log module**, once per build, when it waits:
-  `... build <...> installed (running build <...>), its restart on it waits for <reason> (<toml>)`.
+  `... build <...> installed, still running build <...>; it moves to the new build after <reason> (<toml>)`.
 - **State CINF0044** (INFO, cluster level, REPL), while one or more plugins wait: one line per
   plugin, with its TOML, the new build and what it waits for (the load of index X, the check of
   its wire version, a replication-manager of its wire, a restart by hand, its next restart with
-  `plugin-upgrade = restart`). It closes when nothing waits.
+  `plugin-upgrade = restart`). It stays open, raised again at each tick, as long as a newer build
+  is installed and not running: it is the sign of a pending upgrade, not an alarm (INFO). It
+  closes when nothing waits. A plugin whose index keeps being rebuilt never reaches its new build
+  under `auto`; CINF0044 says so until the operator stops and starts the link (or, later, the
+  `request` action).
 - **The plugin's stderr log** (`replPluginStderrLogPath`, next to its TOML): each start writes
   `=== <time>: started (<binary>, build <sha256, size, date>)`.
 
