@@ -116,6 +116,16 @@ func TestTickCallsBoundedByConnectTimeout(t *testing.T) {
 			t.Error("no ERR00040 state on the replica: the skip must raise the state of a failed ping")
 		}
 	})
+	t.Run("fresh-node check of a StandAlone server the last check could not connect to", func(t *testing.T) {
+		cl, a, _ := setup()
+		a.State = stateUnconn // the minority fail-safe leaves the master it could not reach StandAlone
+		a.lastCheck.Store(serverCheckFailed)
+		cl.Conf.Autorejoin, cl.Conf.Autoseed = true, true
+		returnsWithin(t, "checkFreshNodeStates", 500*time.Millisecond, func() { cl.checkFreshNodeStates() })
+		if !cl.StateMachine.IsInState("WARN0237@" + a.URL) {
+			t.Error("no WARN0237 on the StandAlone server: not fresh, not connected")
+		}
+	})
 	t.Run("minority fail-safe", func(t *testing.T) {
 		cl, _, _ := setup()
 		returnsWithin(t, "arbitratorMinorityFailSafe", 3*time.Second, func() {

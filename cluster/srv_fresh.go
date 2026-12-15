@@ -113,7 +113,14 @@ func (cluster *Cluster) checkFreshNodeStates() {
 		if s == nil || s.State != stateUnconn {
 			continue
 		}
-		fn := s.CheckFreshNode()
+		// A server the last check could not connect to is not read (#2615): its reads would fail, or wait for the
+		// read timeout of its pool when a network partition cut it off, and the tick with them. The minority
+		// fail-safe leaves the master it could not reach StandAlone: read here at every tick, it held the isolated
+		// monitor's tick until the heal.
+		fn := FreshNode{Reason: "not connected"}
+		if !s.failedLastCheck() {
+			fn = s.CheckFreshNode()
+		}
 		switch {
 		case fn.Fresh:
 			cluster.SetState("CINF0013", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["CINF0013"], s.URL, fn.Reason), ErrFrom: "TOPO", ServerUrl: s.URL})
