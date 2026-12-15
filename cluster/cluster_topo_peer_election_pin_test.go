@@ -5,12 +5,15 @@
 package cluster
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/sirupsen/logrus"
@@ -205,6 +208,117 @@ func TestPinFailedOnPeerCrash(t *testing.T) {
 			t.Fatalf("the master pinned: pin %t state %s", b.peerCrashPin.Load(), b.State)
 		}
 	})
+}
+
+// fenceMock is a connection that expects the fence statement (SET GLOBAL read_only=1), or nothing.
+func fenceMock(t *testing.T, fence bool) (*sqlx.DB, sqlmock.Sqlmock) {
+	t.Helper()
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if fence {
+		mock.ExpectExec(regexp.QuoteMeta("SET GLOBAL read_only=1")).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	return sqlx.NewDb(db, "sqlmock"), mock
+}
+
+// The fence of the pinned old master is due on the active only, with the gates of the fence of any server back
+// from Failed but the discovered topology and the known master (a restarted active whose only replica is the old
+// master is never discovered, ERR00010), and it sends SET GLOBAL read_only=1 on the connection it is given,
+// whatever the cached variables say: they predate the server's restart (#2612).
+func TestPeerCrashFence(t *testing.T) {
+	setup := func() (*Cluster, *ServerMonitor) {
+		cl, a, _ := pinCluster()
+		cl.Conf.ReadOnly = true
+		a.pinFailedOnPeerCrash()
+		return cl, a
+	}
+	cl, a := setup()
+	if cl.IsDiscovered() || !a.peerCrashFenceDue() {
+		t.Fatalf("fence not due on the active for the pinned old master (discovered %t)", cl.IsDiscovered())
+	}
+	conn, mock := fenceMock(t, true)
+	a.HaveReadOnly = true // read before the crash: stale
+	a.fencePeerCrashPin(conn, "at its first answer")
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("the fence statement was not sent: %s", err)
+	}
+	// at its first answer: its previous check failed or only assigned the pool, not once it has been read
+	for _, c := range []struct {
+		verdict int32
+		due     bool
+	}{{serverCheckFailed, true}, {serverCheckNone, true}, {serverCheckRead, false}} {
+		a.lastCheck.Store(c.verdict)
+		if a.peerCrashFenceDueAtAnswer() != c.due {
+			t.Fatalf("fence at the answer after a check %d: due %t, want %t", c.verdict, !c.due, c.due)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		set  func(cl *Cluster, a *ServerMonitor)
+	}{
+		{"not pinned", func(cl *Cluster, a *ServerMonitor) { a.peerCrashPin.Store(false) }},
+		{"on a standby", func(cl *Cluster, a *ServerMonitor) { cl.Status = ConstMonitorStandby }},
+		{"with read-only off", func(cl *Cluster, a *ServerMonitor) { cl.Conf.ReadOnly = false }},
+		{"read-only ignored for the server", func(cl *Cluster, a *ServerMonitor) { a.IgnoredRO = true }},
+		{"in active-passive", func(cl *Cluster, a *ServerMonitor) { cl.Conf.ActivePassive = true }},
+		{"in a Galera cluster", func(cl *Cluster, a *ServerMonitor) { a.HaveWsrep = true }},
+	} {
+		cl, a := setup()
+		c.set(cl, a)
+		if a.peerCrashFenceDue() {
+			t.Fatalf("fence due %s", c.name)
+		}
+	}
+}
+
+// The pin fences an old master that answers already (it came back before the elected master was taken) at once,
+// in the background; one that does not answer is fenced at its first answer (Ping), the pin sends nothing (#2612).
+func TestPinFencesOldMasterAnswering(t *testing.T) {
+	setup := func(t *testing.T, answered time.Time) (*Cluster, *ServerMonitor, sqlmock.Sqlmock) {
+		cl, a, _ := pinCluster()
+		cl.WorkingDir = t.TempDir()
+		cl.Conf.ReadOnly = true
+		cl.Conf.MonitoringTicker = 2
+		var mock sqlmock.Sqlmock
+		a.Conn, mock = fenceMock(t, true)
+		if !answered.IsZero() {
+			a.answeredAt.Store(answered.UnixNano())
+		}
+		return cl, a, mock
+	}
+	t.Run("answering", func(t *testing.T) {
+		cl, a, mock := setup(t, time.Now())
+		cl.materializePeerCrash(&Crash{URL: a.URL, ElectedMasterURL: "b:3306", UnixTimestamp: time.Now().Unix()})
+		deadline := time.Now().Add(5 * time.Second)
+		for mock.ExpectationsWereMet() != nil && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("the old master answering was not fenced when pinned: %s", err)
+		}
+	})
+	for _, c := range []struct {
+		name     string
+		answered time.Time
+	}{
+		{"never answered", time.Time{}},
+		{"last answer older than two ticks", time.Now().Add(-10 * time.Second)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cl, a, mock := setup(t, c.answered)
+			cl.materializePeerCrash(&Crash{URL: a.URL, ElectedMasterURL: "b:3306", UnixTimestamp: time.Now().Unix()})
+			time.Sleep(200 * time.Millisecond)
+			if !a.peerCrashPin.Load() {
+				t.Fatal("not pinned")
+			}
+			if mock.ExpectationsWereMet() == nil {
+				t.Fatal("fenced when pinned though it does not answer")
+			}
+		})
+	}
 }
 
 // WARN0389 names the pinned old master and the elected master while the pin holds, and closes with it.

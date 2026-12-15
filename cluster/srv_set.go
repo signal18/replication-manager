@@ -185,36 +185,85 @@ func (server *ServerMonitor) SetSemiSyncLeader() (string, error) {
 var errNoServerConn = errors.New("no connection to the server")
 
 func (server *ServerMonitor) SetReadOnly() (string, error) {
-	cluster := server.ClusterGroup
-	logs := ""
 	if server.Conn == nil {
-		return logs, errNoServerConn
+		return "", errNoServerConn
 	}
+	logs, err := server.setReadOnlyOn(server.Conn, server.IsReadOnly())
+	if err == nil && server.IsPostgreSQLHost() {
+		server.HaveReadOnly = true
+	}
+	return logs, err
+}
+
+// setReadOnlyOn sets the server read-only through conn: SetReadOnly passes its pool, the fence of the old
+// master of the peer's election (fencePeerCrashPin) the connection of the check that sees it up. known is
+// what the last collection read (IsReadOnly): a server known read-only gets no read_only statement. The
+// statements run are returned, for the SQL log (they were lost to a shadowed variable on success). The
+// cached variables are left to the collection.
+func (server *ServerMonitor) setReadOnlyOn(conn *sqlx.DB, known bool) (string, error) {
+	cluster := server.ClusterGroup
 	if server.IsPostgreSQLHost() {
 		// PostgreSQL's read_only is default_transaction_read_only, set live for every
 		// session (a standby in recovery is read-only by nature and needs nothing)
-		if server.IsReadOnly() {
-			return logs, nil
+		if known {
+			return "", nil
 		}
-		logs, err := dbhelper.PostgresSetDefaultReadOnly(server.Conn, true)
-		if err == nil {
-			server.HaveReadOnly = true
-		}
-		return logs, err
+		return dbhelper.PostgresSetDefaultReadOnly(conn, true)
 	}
-	if !server.IsReadOnly() {
-		logs, err := dbhelper.SetReadOnly(server.Conn, true)
+	var run []string
+	if !known {
+		query, err := dbhelper.SetReadOnly(conn, true)
+		run = append(run, query)
 		if err != nil {
-			return logs, err
+			return strings.Join(run, "; "), err
 		}
 	}
 	if server.HasSuperReadOnlyCapability() && cluster.Conf.SuperReadOnly {
-		logs, err := dbhelper.SetSuperReadOnly(server.Conn, true)
+		query, err := dbhelper.SetSuperReadOnly(conn, true)
+		run = append(run, query)
 		if err != nil {
-			return logs, err
+			return strings.Join(run, "; "), err
 		}
 	}
-	return logs, nil
+	return strings.Join(run, "; "), nil
+}
+
+// peerCrashFenceDue: the server is the old master of the arbitration peer's last election, pinned Failed by this
+// active (pinFailedOnPeerCrash), and its fence is due when it answers (fencePeerCrashPin). The gates are those of
+// the fence of any server back from Failed (Ping), without the discovered topology and the known master: a
+// restarted active in a cluster whose only replica is the old master has an ERROR state (ERR00010) in every pass
+// until the old master replicates again, so it is never discovered, and the elected master is the pin's (#2612).
+// Never on a standby: it writes nothing (#2544).
+func (server *ServerMonitor) peerCrashFenceDue() bool {
+	cluster := server.ClusterGroup
+	return cluster != nil && server.peerCrashPin.Load() && cluster.IsActive() && cluster.Conf.ReadOnly && !cluster.Conf.ActivePassive &&
+		!server.HaveWsrep && !server.IsIgnoredReadonly() && !cluster.IsInFailover() && !cluster.IsActiveStagingServer(server)
+}
+
+// peerCrashFenceDueAtAnswer: the fence is due (peerCrashFenceDue) and this answer is the first one, the previous
+// check of the server having failed or only assigned its pool (lastCheck, read before this check stores its own):
+// the server check fences it then, before anything else (Ping). A pinned server read since is not fenced again by
+// each check: its Failed->up edge, at its first full check, ends the pin.
+func (server *ServerMonitor) peerCrashFenceDueAtAnswer() bool {
+	return server.lastCheck.Load() != serverCheckRead && server.peerCrashFenceDue()
+}
+
+// fencePeerCrashPin sets read-only the old master of the arbitration peer's last election through conn: the
+// connection of the check that sees it up, at its first answer and before anything else of that check (Ping), or
+// its pool when the pin finds it answering already (materializePeerCrash). Its rejoin follows, at the Failed->up
+// edge of the check. The statement is sent whatever the cached variables say: they predate the server's restart.
+// The caller checks peerCrashFenceDue.
+func (server *ServerMonitor) fencePeerCrashPin(conn *sqlx.DB, when string) {
+	cluster := server.ClusterGroup
+	if conn == nil {
+		return
+	}
+	query, err := server.setReadOnlyOn(conn, false)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Could not fence %s read-only %s (%s): %s; fenced at its next answer", server.URL, when, query, err)
+		return
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Fenced %s read-only %s (%s): the old master of the arbitration peer's last election", server.URL, when, query)
 }
 
 // FreezeWithReadLock takes a global read lock on a DEDICATED single-session

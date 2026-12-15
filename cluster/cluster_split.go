@@ -103,11 +103,9 @@ func (cluster *Cluster) ArbitratorHandler() {
 			if _, err := cluster.fetchMasterFromPeer(); err != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModArbitration, config.LvlDbg, "No peer elected master to prefetch at split resolve: %s", err)
 			}
-		} else {
-			// Calm and no master known (a restart after the peer failed over alone, #2538): the
-			// peer's last election, for the next discovery (cluster_topo_peer_election.go).
-			cluster.askPeerElection()
 		}
+		// Calm and no master known (a restart after the peer failed over alone, #2538): the peer's last
+		// election is asked by the tick after each discovery, from the first pass (askPeerElection).
 		// Recovery / fleet-unlatch: IsFailedArbitrator (-> ERR00055 "Arbitrator
 		// unreachable", which also fails the ArbitratorAlive failover check and makes
 		// TopologyDiscover treat the cluster as a permanent minority) is otherwise only
@@ -421,6 +419,12 @@ func (cl *Cluster) materializePeerCrash(last *Crash) {
 		if srv := cl.GetServerFromURL(mat.URL); srv != nil && !srv.IsMaster() && cl.IsActive() {
 			srv.pinFailedOnPeerCrash()
 			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Pinned %s to Failed on crash materialization so its rejoin edge fires on this (active) node: fenced read-only and rejoined under %s when it answers", mat.URL, mat.ElectedMasterURL)
+			// An old master that answers already (it came back before the pin: a check connected to it within
+			// the last two monitoring ticks) is fenced now, in the background: the pin runs under the cluster
+			// lock and the tick never waits on a database. Down, it is fenced at its first answer (Ping).
+			if conn := srv.Conn; conn != nil && srv.answeredWithin(2*time.Duration(cl.Conf.MonitoringTicker)*time.Second) && srv.peerCrashFenceDue() {
+				go srv.fencePeerCrashPin(conn, "when pinned")
+			}
 		}
 	}
 }

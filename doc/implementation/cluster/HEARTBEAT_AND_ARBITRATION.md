@@ -301,16 +301,20 @@ master its peer elected, as the design already says for the end of a split ("the
 peer-to-peer at resolve", ARBITRATOR_ROLE.md). A restarted instance never sees that end, and the fetch at the
 end of a split only kept the crash for the old master's rejoin: it designated nothing.
 
-- **The ask** (`askPeerElection`, `cluster/cluster_topo_peer_election.go`, from `ArbitratorHandler` in calm):
-  the active, arbitration on, knowing no master, out of a split brain and not the minority, on a target whose
-  replicas prove the master (`armsMasterFromReplicas`), asks its peer at most every 30 s, one ask at a time and
-  in the background (`readPeerElection`, a tracked tick goroutine: the tick never waits for the peer's API, whose
+- **The ask** (`askPeerElection`, `cluster/cluster_topo_peer_election.go`, called by the tick after each
+  discovery, from the first pass on): a monitor, arbitration on, knowing no master, out of a split brain and not
+  the minority, on a target whose replicas prove the master (`armsMasterFromReplicas`), asks its peer at most
+  every 30 s, one ask at a time and in the background (`readPeerElection`, a tracked tick goroutine: the tick never waits for the peer's API, whose
   calls are bounded by 5 s each). It signs in once (`peerLogin`) and reads the peer's last failover or switchover
   (`peerLastCrash`, the read half of `fetchMasterFromPeer`, with its stale guards) and the master the peer
   monitors now (`topology/master`), and keeps both (`peerElection`). Nothing else changes: the peer's crash is not
   kept here and no server is pinned Failed before the servers agree. A stale election kept here would pin a live
   master Failed, and its rejoin would put it under the peer's old choice (the active switched over since, its
-  replica down at the restart): `fetchMasterFromPeer` is not called on that path for this reason.
+  replica down at the restart): `fetchMasterFromPeer` is not called on that path for this reason. A standby asks
+  too: the ask only reads, and only the active takes the election. A restarted instance is standby at its first
+  pass and active from the next one; asked from `ArbitratorHandler` once active (before #2612), the election was
+  taken at the third pass, and an old master back meanwhile answered before it was pinned (lab, 5 s after the
+  restart: first answer at the second pass, pin at the third).
 - **The designation** (`setMasterFromPeerElection`, in `TopologyDiscover` after `masterFromReplicas`): the
   elected server is set master only when every condition holds: active, calm, not the minority, every server's
   check of the pass done; no replica answers (the replicas prove the master, the peer's word never overrules
@@ -322,7 +326,7 @@ end of a split only kept the crash for the old master's rejoin: it designated no
   when the old master comes back, its rejoin (`RejoinMaster`) puts it under the elected master with that crash.
   Why the election is not taken is logged once per change.
 - **Nothing is written and no link changes** (T27): the active opens its master at the next pass as for any
-  master it keeps (it was opened by the failover that elected it); a standby never asks and never designates.
+  master it keeps (it was opened by the failover that elected it); a standby never designates.
 - **Another server answering** (a server reset by hand, an old master cut off that ran through the election):
   two writable servers are not told apart by the peer's word, so nothing is designated and nothing is kept: the
   operator chooses (switchover, bootstrap replication), as before. The one exception is the old master the
@@ -333,10 +337,23 @@ end of a split only kept the crash for the old master's rejoin: it designated no
   time is the peer's clock. The margin is deliberate, the safe side is refusal.
 - **The old master is fenced and rejoined, however soon it comes back** (#2612). `materializePeerCrash` pins it
   Failed (`pinFailedOnPeerCrash`): its state and its previous state, and the pin holds through its failed checks
-  (`setSuspectUnlessPinned`). Its next answer is therefore the Failed->up edge of the server check
-  (`cluster/srv.go`, `PrevState == stateFailed`), where the active sets it read-only (`SetReadOnly`, the path of
-  any server back from Failed) and starts its rejoin under the elected master with the peer's crash
-  (`ReplicationLink().Rejoin()`, `RejoinMaster`). Before, the pin set the state only: in the restarted process the
+  (`setSuspectUnlessPinned`). The active fences it at its first answer (its previous check failed or only assigned
+  its pool, `peerCrashFenceDueAtAnswer`), in the server check that sees it up and before anything else of that
+  check (`fencePeerCrashPin`, `SET GLOBAL read_only=1` through `dbhelper.SetReadOnly` on that check's own
+  connection, whatever the cached variables say), and, when the pin finds it answering
+  already (a check connected to it within the last two ticks), at once, in the background. That answer is also
+  the Failed->up edge of the server check (`cluster/srv.go`, `PrevState == stateFailed`), where the active starts
+  its rejoin under the elected master with the peer's crash (`ReplicationLink().Rejoin()`, `RejoinMaster`); for a
+  server down since the monitor started, whose first answer only assigns its pool, the edge is the next check.
+  The fence of that edge (`SetReadOnly` of any server back from Failed) is not enough here: it waits for the
+  discovered topology (`IsDiscovered`, a pass without an ERROR state), which a restarted active whose only replica
+  is the old master never reaches (ERR00010 is open until the old master replicates again), and it came one check
+  after the first answer: the old master was made read-only by its rejoin only, 5 to 7 s after its return, with 1
+  to 4 writes on it through ProxySQL and a rejoin then refused on those transactions (SlaveErr). The standby of
+  4.0.4 fenced it at its own first answer (2 s, no write). The fence's gates are those of the fence of any server
+  back from Failed, without the discovered topology and the known master (`peerCrashFenceDue`: active, `read-only`
+  on, not active-passive, not Galera, not ignored for read-only, not in failover, not the staging server).
+  Before, the pin set the state only: in the restarted process the
   old master's failure count starts at 0, and a failed check below `failover-falsepositive-ping-counter` set it
   Suspect again, which became its previous state; an old master back within seconds of the restart answered with
   a previous state Suspect, so no edge: StandAlone, `read_only=0`, never rejoined, and nothing else picks it up
@@ -353,18 +370,22 @@ end of a split only kept the crash for the old master's rejoin: it designated no
   longer active, drops the pin. No link operation is added (T27): the rejoin the edge starts is the existing one,
   with its own divergence rules (the crash's GTID position, a flashback or a reseed when configured, else the
   server left in error with its states, never a replay of the old master's lost transactions).
-- **What the fence does not cover.** Between the old master's database accepting connections again and the
-  active's next check (one monitoring tick, plus the start of the database), the old master is writable: a
-  ProxySQL that places servers by `read_only` and still lists it in the writer hostgroup may send writes to it in
-  that window. This is the same for every old master that comes back after a failover, before this change too;
-  closing it is a proxy matter (the old master out of the writer hostgroup while it is Failed), not this fix's.
+- **How soon.** The fence lands at the active's first check that gets an answer, at most one monitoring tick after
+  the database accepts connections again: the bound of the standby's fence up to 4.0.4. When the old master comes
+  back within the first passes of a restarted active, the pin comes at its second pass (the ask of the first pass)
+  and fences it at once if it answers already.
+- **Topologies.** The peer's election is taken on targets whose replicas prove the master (`armsMasterFromReplicas`,
+  master-slave). On an active-passive topology (`hasDesignatedMaster`) the Failed->up edge fences only: the rejoin
+  is not started there, as for any server back from Failed on that topology.
 
 Tests: `cluster/cluster_topo_peer_election_test.go` (the conditions one by one, the once-per-change log, the
 answer kept, cleared or left by the ask and nothing else changed, the peer's current master, an election older
 than a master change here, the crash kept once the master is set, `fetchMasterFromPeer` unchanged for its
 callers, the gates of the ask); `cluster/cluster_topo_peer_election_pin_test.go` (#2612: the old master back since
 the election taken, one that ran through it, an unknown uptime or another answering server refused; the pin on
-both states, kept by a failed check, never on the master; WARN0389 opened and closed); regtest
+both states, kept by a failed check, never on the master; the fence due on the active only, with its gates and
+an undiscovered topology, its statement sent whatever the cached variables say; the pin fencing an old master
+that answers already and not one that does not; WARN0389 opened and closed); regtest
 `testActiveRestartAfterPeerFailover`, run by name on the active of an arbitrated pair (two servers): this
 instance stops with its master (monitoring paused, heartbeat dark, arbitrator link cut, master stopped), the
 peer fails over alone, this instance starts again (links back, `ReloadConfig`), and must be active with the

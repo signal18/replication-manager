@@ -264,8 +264,9 @@ func TestSetMasterFromPeerElection(t *testing.T) {
 	}
 }
 
-// The peer is asked only by the active, with arbitration on, while no master is known, in calm, out of the
-// minority, one ask at a time and at most every peerElectionAskInterval, in the background.
+// The peer is asked with arbitration on, while no master is known, in calm, out of the minority, one ask at a
+// time and at most every peerElectionAskInterval, in the background; by a standby too, from its first pass
+// (#2612: a restarted instance is standby at its first pass).
 func TestAskPeerElectionGates(t *testing.T) {
 	cl, a, _ := peerElectionCluster()
 	cl.Conf.ArbitrationPeerHosts = "127.0.0.1:1"
@@ -281,12 +282,6 @@ func TestAskPeerElectionGates(t *testing.T) {
 		set  func(on bool)
 	}{
 		{"in a split brain", func(on bool) { cl.IsSplitBrain = on }},
-		{"as a standby", func(on bool) {
-			cl.Status = ConstMonitorActif
-			if on {
-				cl.Status = ConstMonitorStandby
-			}
-		}},
 		{"as the minority", func(on bool) { cl.IsFailedArbitrator = on }},
 		{"with arbitration off", func(on bool) { cl.Conf.Arbitration = !on }},
 	} {
@@ -313,6 +308,13 @@ func TestAskPeerElectionGates(t *testing.T) {
 	cl.tickWG.Wait()
 	if cl.peerElectionAskedAt != first {
 		t.Fatal("asked again within the interval")
+	}
+	cl.peerElectionAskedAt = time.Time{}
+	cl.Status = ConstMonitorStandby
+	cl.askPeerElection()
+	cl.tickWG.Wait()
+	if !asked() {
+		t.Fatal("not asked by a standby without a master")
 	}
 }
 

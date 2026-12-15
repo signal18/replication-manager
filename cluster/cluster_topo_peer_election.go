@@ -22,14 +22,14 @@ import (
 // only replica, the old master, is down, so no replica proves it (masterFromReplicas). The winner of a
 // split brain is relearned from the peer when the split ends (ArbitratorHandler, fetchMasterFromPeer),
 // but a restarted instance never saw the split, and that fetch only kept the crash for the old master's
-// rejoin: the cluster stayed without a master (ERR00012, ERR00021) until the old master came back. So an
-// active that knows no master asks its peer for its last election (askPeerElection), and the discovery
+// rejoin: the cluster stayed without a master (ERR00012, ERR00021) until the old master came back. So a
+// monitor that knows no master asks its peer for its last election (askPeerElection), and the active's discovery
 // takes the elected master when what the servers show agrees (setMasterFromPeerElection). The ask only
 // reads: the peer's crash is kept here, for the old master's rejoin, once the servers agree, never before
 // (a stale election kept here would pin a live master Failed and rejoin it under the peer's choice).
 
 // peerElectionAskInterval is how often a monitor that knows no master asks its arbitration peer for its
-// last election, the first time at its first pass in calm without a master.
+// last election, the first time at its first pass (askPeerElection).
 const peerElectionAskInterval = 30 * time.Second
 
 // peerElectionMaxAge is the age past which an answer of the peer is no longer taken: the discovery
@@ -45,12 +45,15 @@ type peerElection struct {
 	fetched    time.Time
 }
 
-// askPeerElection asks the arbitration peer for its last election while this monitor is active and knows
-// no master, out of a split brain and not the minority, at most every peerElectionAskInterval, one ask at a
-// time and in the background (readPeerElection): the monitoring tick never waits for the peer's API.
-// Called by ArbitratorHandler in calm.
+// askPeerElection asks the arbitration peer for its last election while this monitor knows no master, out of
+// a split brain and not the minority, at most every peerElectionAskInterval, one ask at a time and in the
+// background (readPeerElection): the monitoring tick never waits for the peer's API. Called by the tick after
+// each discovery, from the first pass on, a standby included: the ask only reads, and only the active takes
+// the election (masterFromPeerElection). A restarted instance is standby at its first pass and active from
+// the next one: asked then, the election came one pass after the active's first, and an old master back
+// meanwhile answered before it was pinned (#2612).
 func (cluster *Cluster) askPeerElection() {
-	if !cluster.Conf.Arbitration || !cluster.IsActive() || cluster.GetMaster() != nil || cluster.IsSplitBrain || cluster.IsFailedArbitrator ||
+	if !cluster.Conf.Arbitration || cluster.GetMaster() != nil || cluster.IsSplitBrain || cluster.IsFailedArbitrator ||
 		cluster.Conf.ArbitrationPeerHosts == "" || !cluster.armsMasterFromReplicas() {
 		return
 	}

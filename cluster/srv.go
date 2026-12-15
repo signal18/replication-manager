@@ -378,6 +378,7 @@ type ServerMonitor struct {
 	tunnelListener              net.Listener                       // the local end of the SSH tunnel, closed by Release
 	rejoinInProgress            atomic.Bool                        // guards RejoinMaster re-entrancy so it runs async (a reseed can take hours/days; it must never block the monitor loop)
 	peerCrashPin                atomic.Bool                        // the old master of the arbitration peer's last election, pinned Failed by the active that takes the elected master (pinFailedOnPeerCrash, #2612): Failed until it answers, then fenced read-only and rejoined
+	answeredAt                  atomic.Int64                       // unix-nanos of the last check that connected to the server, its first one included (it only assigns the pool): the pin fences an old master that answers already (materializePeerCrash, #2612)
 	reseedFromRejoin            atomic.Bool                        // set when a rejoin armed an ASYNC reseed; reconcileDeferredRejoinReseeds records finishRejoin from observed health once the reseed completes (IsReseeding clears), and RejoinMaster holds the one-shot while it is set
 	rejoinReseedStart           atomic.Int64                       // unix-nanos when the rejoin armed its reseed; drives the generic "rejoin reseed in progress, started T" state (WARN0189) for methods without byte instrumentation
 	reseedFailedAt              atomic.Int64                       // unix-nanos of the last reseed job that reported a failure (#1866): a reseed armed before it is reconciled as FAILED whatever the replica looks like
@@ -1040,6 +1041,14 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 
 	// From here we have a new connection: what follows is the collection
 	server.monitorPhase.Store(serverPhaseCollect)
+	server.answeredAt.Store(time.Now().UnixNano())
+
+	// The old master of the arbitration peer's election, pinned Failed by this active: fenced read-only at its
+	// first answer, before anything else of the check (a server down since the start has no pool yet, and its
+	// first answer only assigns it below); its rejoin follows at its Failed->up edge (#2612)
+	if server.peerCrashFenceDueAtAnswer() {
+		server.fencePeerCrashPin(conn, "at its first answer")
+	}
 
 	// Down-to-up transition: server.State here still reflects the previous
 	// tick (nothing below has mutated it yet), so IsDown() correctly means

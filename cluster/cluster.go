@@ -448,7 +448,7 @@ type Cluster struct {
 	testStartCluster                    bool                          `json:"-"`
 	lastmaster                          *ServerMonitor                `json:"-"`
 	peerElection                        atomic.Pointer[peerElection]  `json:"-"` // the arbitration peer's last election, for a discovery that knows no master (#2538)
-	peerElectionAskedAt                 time.Time                     `json:"-"` // when askPeerElection last asked the peer (ArbitratorHandler only)
+	peerElectionAskedAt                 time.Time                     `json:"-"` // when askPeerElection last asked the peer (the tick only, after the discovery)
 	peerElectionAsking                  atomic.Bool                   `json:"-"` // an ask of askPeerElection is running (one at a time)
 	peerElectionHint                    string                        `json:"-"` // why the peer's election was last not taken, logged once per change
 	benchmarkType                       string                        `json:"-"`
@@ -1495,6 +1495,13 @@ func (cluster *Cluster) tickBody() {
 		wg.Wait()
 
 		cluster.CheckInterventionSchedule()
+
+		// No master known after the discovery (a restart after the peer failed over alone, #2538): the
+		// arbitration peer's last election, read in the background for the next pass, from the first pass
+		// on, so that the old master is pinned, and fenced, before it answers (#2612)
+		if !cluster.IsInFailover() {
+			cluster.askPeerElection()
+		}
 
 		if cluster.runOnceAfterTopology {
 			if cluster.Conf.BackupEncryption {

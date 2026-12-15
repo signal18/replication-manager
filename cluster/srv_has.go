@@ -731,6 +731,13 @@ func (server *ServerMonitor) answeredLastCheck() bool {
 	return server.lastCheck.Load() == serverCheckRead && server.monitorPhase.Load() == serverPhaseIdle
 }
 
+// answeredWithin: a check connected to the server within d (answeredAt), its first check included, which only
+// assigns the pool and reaches no verdict (answeredLastCheck stays false after it).
+func (server *ServerMonitor) answeredWithin(d time.Duration) bool {
+	at := server.answeredAt.Load()
+	return at > 0 && time.Since(time.Unix(0, at)) <= d
+}
+
 func (server *ServerMonitor) IsConnected() bool {
 	cluster := server.ClusterGroup
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Waiting state running state is %s with topology %s", server.State, server.GetCluster().GetTopology())
