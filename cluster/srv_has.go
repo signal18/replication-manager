@@ -733,6 +733,16 @@ func (server *ServerMonitor) answeredLastCheck() bool {
 	return server.lastCheck.Load() == serverCheckRead && server.monitorPhase.Load() == serverPhaseIdle
 }
 
+// connectedNotRead is the verdict of a check that connected to the server and returned before reading it (the pool
+// just assigned, a failover running): a Failed verdict no longer holds and becomes Unread, so that the election and the
+// fresh-node check do not skip a server that answers (#2615); any other verdict stays, as before.
+func (server *ServerMonitor) connectedNotRead() int32 {
+	if server.lastCheck.Load() == serverCheckFailed {
+		return serverCheckUnread
+	}
+	return serverCheckNone
+}
+
 // failedLastCheck: the server's last check could not connect to it (a server never checked yet has no verdict, and
 // one connected but not read is unread: neither failed).
 func (server *ServerMonitor) failedLastCheck() bool {
