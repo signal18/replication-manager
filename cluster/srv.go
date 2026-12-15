@@ -1098,7 +1098,7 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 		server.Conn = conn
 		server.poolPort = connPort
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Server refresh failed but ping connect %s", err)
-		verdict = serverCheckFailed
+		verdict = serverCheckUnread
 		return
 	}
 	verdict = serverCheckRead

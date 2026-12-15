@@ -720,8 +720,10 @@ const (
 	// serverCheckRead: the last check connected to the server and read it (Refresh succeeded), nothing
 	// more: not a statement on the server's role or state
 	serverCheckRead
-	// serverCheckFailed: the last check could not connect to the server, or not read it
+	// serverCheckFailed: the last check could not connect to the server
 	serverCheckFailed
+	// serverCheckUnread: the last check connected to the server but could not read it (Refresh failed)
+	serverCheckUnread
 )
 
 // answeredLastCheck: the server's last check connected to it and read it (Ping, Refresh), and no check
@@ -731,8 +733,8 @@ func (server *ServerMonitor) answeredLastCheck() bool {
 	return server.lastCheck.Load() == serverCheckRead && server.monitorPhase.Load() == serverPhaseIdle
 }
 
-// failedLastCheck: the server's last check could not connect to it or not read it (a server never checked yet
-// has no verdict: not failed).
+// failedLastCheck: the server's last check could not connect to it (a server never checked yet has no verdict, and
+// one connected but not read is unread: neither failed).
 func (server *ServerMonitor) failedLastCheck() bool {
 	return server.lastCheck.Load() == serverCheckFailed
 }
