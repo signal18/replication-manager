@@ -22,7 +22,7 @@ browser fetches nothing either.
   "version": 1,
   "generated": "2026-12-15T10:00:00Z",
   "panel": {
-    "title": "Signal18 news",
+    "title": "Partner News",
     "cards": [
       {"id": "blog-analytics-401", "kind": "blog", "title": "...", "text": "...",
        "image": "data:image/webp;base64,...", "link": "https://www.signal18.io/blog/...",
@@ -168,7 +168,7 @@ again that a link is https and an image a PNG/JPEG/WebP data URI.
 
 ## The embedded panel
 
-`utils/news/default.json`, refreshed at each release from the latest posts of the blog RSS feed:
+`utils/news/default.json`, refreshed at each release from the 2 latest posts of the blog RSS feed (the back office delivers 2 too):
 title, a one-line text, the link, an image made small (WebP, 480 px wide) from the post's own image
 when it has one. No invented announcement: at most one generic card for Cloud18.
 `TestEmbeddedIsValid` fails the build of a release whose embedded panel does not validate.
@@ -186,3 +186,20 @@ when it has one. No invented announcement: at most one generic card for Cloud18.
   restart; newer-wins between embedded and delivered through the pull, an
   invalid delivered file keeps the previous panel, the same valid file read again after a refusal,
   the file gone, the off switch (switch and set, API `{}`, scope server).
+
+## Layout (2026-12-15, maintainer's choice)
+
+The panel is titled "Partner News" (the panel title of the JSON; "Partner News" when absent). It
+shows one row of three columns, by the card's `kind`:
+
+| Column | Kinds |
+|---|---|
+| Signal18 | every kind but the two below: our blog posts, announcements, `exclusive` offers, sponsored cards |
+| MariaDB | `mariadb` (MariaDB Foundation articles) |
+| PostgreSQL | `postgresql` (PostgreSQL community news) |
+
+Row n shows the n-th card of each column (a shorter column starts again from its first card; an
+empty column keeps its place). The row advances every 10 seconds while the panel is open, and
+pauses while the pointer is on it; arrows move by hand. Every card names its source (Signal18, MariaDB, PostgreSQL); a card of kind `exclusive` also carries the
+"★ Exclusive" badge and an orange frame. 3 columns on a wide screen, 2 below 1100 px, 1 below
+640 px. Only the cards of the row on screen are counted as seen.

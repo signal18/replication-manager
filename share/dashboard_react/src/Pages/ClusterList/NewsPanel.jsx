@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Button, Flex, HStack, Image, Link, Text } from '@chakra-ui/react'
-import { HiExternalLink } from 'react-icons/hi'
+import { HiChevronLeft, HiChevronRight, HiExternalLink } from 'react-icons/hi'
 import AccordionComponent from '../../components/AccordionComponent'
 import TagPill from '../../components/TagPill'
 import { localApi } from '../../services/apiHelper'
@@ -14,9 +14,19 @@ import styles from './styles.module.scss'
 const READ_KEY = 'news-read' // the ids of the cards this browser has read
 const OPEN_KEY = 'news-open' // the panel left open or closed
 const MAX_READ_IDS = 200
+// One row of three columns: Signal18 (our posts, offers, announcements), MariaDB, PostgreSQL. The
+// row shown advances every ROW_INTERVAL ms while the panel is open (arrows to move by hand).
+const LANES = [
+  { key: 'cloud18', title: 'Signal18' },
+  { key: 'mariadb', title: 'MariaDB' },
+  { key: 'postgresql', title: 'PostgreSQL' }
+]
+const laneOf = (kind) => (kind === 'mariadb' || kind === 'postgresql' ? kind : 'cloud18')
+const laneTitle = Object.fromEntries(LANES.map((l) => [l.key, l.title]))
+const laneColor = { cloud18: 'blue', mariadb: 'teal', postgresql: 'cyan' }
+const ROW_INTERVAL = 10000
 
 const VIEWED_KEY = 'news-viewed' // sessionStorage: the cards already counted this browser session
-const kindColor = { blog: 'blue', release: 'green', ad: 'purple', cloud18: 'purple' }
 
 // A view is counted once per card per browser session: the card on screen while the panel is open.
 // The server counts distinct users per card per day, counts only (POST /api/news/views).
@@ -98,6 +108,18 @@ function NewsPanel({ enabled }) {
   // open while a card is unread, unless the user closed it
   const open = isOpen === null ? unread.length > 0 : isOpen
   const cardRefs = useRef({})
+  const [row, setRow] = useState(0)
+  const [paused, setPaused] = useState(false)
+  const lanes = useMemo(() => LANES.map((l) => ({ ...l, cards: cards.filter((c) => laneOf(c.kind) === l.key) })), [cards])
+  const rows = Math.max(1, ...lanes.map((l) => l.cards.length))
+  const current = row % rows
+  const rowCards = lanes.map((l) => (l.cards.length ? l.cards[current % l.cards.length] : null))
+  // the next row every ROW_INTERVAL while open, not while the pointer is on the panel
+  useEffect(() => {
+    if (!open || paused || rows < 2) return
+    const t = setInterval(() => setRow((r) => (r + 1) % rows), ROW_INTERVAL)
+    return () => clearInterval(t)
+  }, [open, paused, rows])
 
   // the cards on screen while the panel is open are counted as seen (once per session)
   useEffect(() => {
@@ -108,7 +130,7 @@ function NewsPanel({ enabled }) {
     )
     Object.values(cardRefs.current).forEach((el) => el && observer.observe(el))
     return () => observer.disconnect()
-  }, [enabled, open, cards])
+  }, [enabled, open, cards, current])
 
   if (!enabled || cards.length === 0) return null
 
@@ -129,7 +151,7 @@ function NewsPanel({ enabled }) {
     <AccordionComponent
       heading={
         <HStack spacing='2'>
-          <Text as='span'>{panel?.title || 'News'}</Text>
+          <Text as='span'>{panel?.title || 'Partner News'}</Text>
           {unread.length > 0 && <TagPill colorScheme='red' text={`${unread.length} new`} />}
         </HStack>
       }
@@ -143,19 +165,22 @@ function NewsPanel({ enabled }) {
         ) : null
       }
       body={
+        <Box onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)}>
         <Flex className={styles.newsList}>
-          {cards.map((card) => {
+          {rowCards.map((card, i) => {
+            if (!card) return <Box key={'empty-' + LANES[i].key} className={styles.newsEmpty} />
             const link = safeLink(card.link)
             const image = safeImage(card.image)
             const isUnread = !readIds.includes(card.id)
             // a sponsored card is always shown as sponsored, its sponsor as its badge, never as Signal18's
             const isSponsor = card.kind === 'sponsor'
+            const isExclusive = card.kind === 'exclusive'
             return (
               <Box
                 key={card.id}
                 data-news-id={card.id}
                 ref={(el) => (cardRefs.current[card.id] = el)}
-                className={`${styles.newsCard} ${isUnread ? styles.newsUnread : ''} ${isSponsor ? styles.newsSponsor : ''}`}>
+                className={`${styles.newsCard} ${isUnread ? styles.newsUnread : ''} ${isSponsor ? styles.newsSponsor : ''} ${isExclusive ? styles.newsExclusive : ''}`}>
                 {image && <Image src={image} alt='' className={styles.newsImage} />}
                 <Box className={styles.newsBody}>
                   <HStack spacing='2' mb='1'>
@@ -167,7 +192,11 @@ function NewsPanel({ enabled }) {
                         </Text>
                       </>
                     ) : (
-                      card.kind && <TagPill size='sm' colorScheme={kindColor[card.kind] || 'gray'} text={card.kind} />
+                      <>
+                        {/* every card names its source, ours included: Signal18, MariaDB, PostgreSQL */}
+                        <TagPill size='sm' colorScheme={laneColor[laneOf(card.kind)]} text={laneTitle[laneOf(card.kind)]} />
+                        {isExclusive && <TagPill size='sm' colorScheme='orange' text='★ Exclusive' />}
+                      </>
                     )}
                     {card.date && (
                       <Text as='span' fontSize='xs' className={styles.newsDate}>
@@ -201,6 +230,20 @@ function NewsPanel({ enabled }) {
             )
           })}
         </Flex>
+        {rows > 1 && (
+          <HStack spacing='2' justify='center' mt='2'>
+            <Button size='xs' variant='ghost' aria-label='Previous' onClick={() => setRow((current - 1 + rows) % rows)}>
+              <HiChevronLeft />
+            </Button>
+            <Text as='span' fontSize='xs'>
+              {current + 1} / {rows}
+            </Text>
+            <Button size='xs' variant='ghost' aria-label='Next' onClick={() => setRow((current + 1) % rows)}>
+              <HiChevronRight />
+            </Button>
+          </HStack>
+        )}
+        </Box>
       }
     />
   )
