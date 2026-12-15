@@ -13,6 +13,7 @@ package cluster
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -154,7 +155,12 @@ func (cl *Cluster) ArbitratorElection() error {
 func (cl *Cluster) arbitratorMinorityFailSafe(reason string) {
 	if m := cl.GetMaster(); m != nil && !m.IsReadOnly() {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Minority fail-safe: %s during split brain — setting master %s read-only so it can rejoin the majority", reason, m.URL)
-		if logs, err := m.SetReadOnly(); err != nil {
+		// bounded by the connect timeout: it runs in the tick, and a master the partition cut off
+		// as well would hold the tick for the pool's read timeout
+		ctx, cancel := context.WithTimeout(context.Background(), cl.dbConnectTimeout())
+		logs, err := m.SetReadOnlyContext(ctx)
+		cancel()
+		if err != nil {
 			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModArbitration, config.LvlErr, "Minority fail-safe: could not set master %s read-only: %s (%s)", m.URL, err, logs)
 		}
 	}
@@ -165,7 +171,10 @@ func (cl *Cluster) arbitratorMinorityFailSafe(reason string) {
 	// the split resolves (ArbitratorHandler) or before recovery writes.
 	if cl.Conf.ArbitrationMinorityFreeze {
 		if m := cl.GetMaster(); m != nil && !m.IsFrozen() {
-			if err := m.FreezeWithReadLock(); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), cl.dbConnectTimeout())
+			err := m.FreezeWithReadLockContext(ctx)
+			cancel()
+			if err != nil {
 				cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModArbitration, config.LvlErr, "Minority fail-safe: could not freeze master %s: %s", m.URL, err)
 			}
 		}

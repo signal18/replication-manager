@@ -1422,7 +1422,7 @@ func (cluster *Cluster) isSlaveElectable(sl *ServerMonitor, forcingLog bool) boo
 	}
 
 	/* binlog + ping  */
-	if !dbhelper.CheckSlavePrerequisites(sl.Conn, sl.Host, sl.DBVersion) {
+	if !dbhelper.CheckSlavePrerequisites(sl.Conn, sl.Host, sl.DBVersion, cluster.dbConnectTimeout()) {
 		cluster.SetState("ERR00040", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00040"], sl.URL), ErrFrom: "CHECK", ServerUrl: sl.URL})
 		// if cluster.Conf.LogLevel > 1 || forcingLog {
 		cluster.LogModulePrintf(forcingLog, config.ConstLogModWriterElection, config.LvlWarn, "Slave %s does not ping or has no binlogs. Skipping", sl.URL)

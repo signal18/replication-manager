@@ -142,23 +142,30 @@ func SetMaxConnections(db *sqlx.DB, connections string, myver *version.Version) 
 }
 
 func SetReadOnly(db *sqlx.DB, flag bool) (string, error) {
-	if flag == true {
-		query := "SET GLOBAL read_only=1"
-		_, err := db.Exec(query)
-		return query, err
-	} else {
-		query := "SET GLOBAL read_only=0"
-		_, err := db.Exec(query)
-		return query, err
+	return SetReadOnlyContext(context.Background(), db, flag)
+}
+
+// SetReadOnlyContext is SetReadOnly bounded by ctx (MariaDB, MySQL, Percona; PostgreSQL uses
+// PostgresSetDefaultReadOnlyContext).
+func SetReadOnlyContext(ctx context.Context, db *sqlx.DB, flag bool) (string, error) {
+	query := "SET GLOBAL read_only=0"
+	if flag {
+		query = "SET GLOBAL read_only=1"
 	}
+	_, err := db.ExecContext(ctx, query)
+	return query, err
 }
 
 func SetSuperReadOnly(db *sqlx.DB, flag bool) (string, error) {
-	if flag == true {
-		_, err := db.Exec("SET GLOBAL super_read_only=1")
-		return "SET GLOBAL super_read_only=1", err
-	} else {
-		_, err := db.Exec("SET GLOBAL super_read_only=0")
-		return "SET GLOBAL super_read_only=0", err
+	return SetSuperReadOnlyContext(context.Background(), db, flag)
+}
+
+// SetSuperReadOnlyContext is SetSuperReadOnly bounded by ctx (MySQL and Percona 5.7 and later).
+func SetSuperReadOnlyContext(ctx context.Context, db *sqlx.DB, flag bool) (string, error) {
+	query := "SET GLOBAL super_read_only=0"
+	if flag {
+		query = "SET GLOBAL super_read_only=1"
 	}
+	_, err := db.ExecContext(ctx, query)
+	return query, err
 }

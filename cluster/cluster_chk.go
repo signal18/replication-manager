@@ -489,7 +489,8 @@ func (cluster *Cluster) isExternalOk() bool {
 		return false
 	}
 	url := "http://" + cluster.master.Host + ":" + strconv.Itoa(cluster.Conf.CheckFalsePositiveExternalPort)
-	resp, err := http.Get(url)
+	// bounded by the connect timeout: the failover check runs it at every tick
+	resp, err := (&http.Client{Timeout: cluster.dbConnectTimeout()}).Get(url)
 	if err != nil {
 		return false
 	}
@@ -1363,7 +1364,7 @@ func (cluster *Cluster) IsNotHavingMySQLErrantTransaction() bool {
 		slavegtid := strings.Join(slavegtidvectorstrim, ",")
 
 		//	hasErrantTrx, _, _ := dbhelper.HaveErrantTransactions(s.Conn, cluster.master.Variables.Get("GTID_EXECUTED"), s.Variables.Get("GTID_EXECUTED"))
-		hasErrantTrx, query, _ := dbhelper.HaveErrantTransactions(s.Conn, mastergtid, slavegtid)
+		hasErrantTrx, query, _ := dbhelper.HaveErrantTransactions(s.Conn, mastergtid, slavegtid, cluster.dbConnectTimeout())
 		if hasErrantTrx {
 			cluster.SetState("WARN0091", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0091"], s.URL) + " " + query, ErrFrom: "MON", ServerUrl: s.URL})
 			return false

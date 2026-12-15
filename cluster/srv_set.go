@@ -150,6 +150,12 @@ func (server *ServerMonitor) SetSemiSyncLeader() (string, error) {
 var errNoServerConn = errors.New("no connection to the server")
 
 func (server *ServerMonitor) SetReadOnly() (string, error) {
+	return server.SetReadOnlyContext(context.Background())
+}
+
+// SetReadOnlyContext is SetReadOnly bounded by ctx: the monitoring tick's callers pass the connect timeout, so that a
+// server cut off by a network partition does not hold the tick for the pool's read timeout.
+func (server *ServerMonitor) SetReadOnlyContext(ctx context.Context) (string, error) {
 	cluster := server.ClusterGroup
 	logs := ""
 	if server.Conn == nil {
@@ -161,20 +167,20 @@ func (server *ServerMonitor) SetReadOnly() (string, error) {
 		if server.IsReadOnly() {
 			return logs, nil
 		}
-		logs, err := dbhelper.PostgresSetDefaultReadOnly(server.Conn, true)
+		logs, err := dbhelper.PostgresSetDefaultReadOnlyContext(ctx, server.Conn, true)
 		if err == nil {
 			server.HaveReadOnly = true
 		}
 		return logs, err
 	}
 	if !server.IsReadOnly() {
-		logs, err := dbhelper.SetReadOnly(server.Conn, true)
+		logs, err := dbhelper.SetReadOnlyContext(ctx, server.Conn, true)
 		if err != nil {
 			return logs, err
 		}
 	}
 	if server.HasSuperReadOnlyCapability() && cluster.Conf.SuperReadOnly {
-		logs, err := dbhelper.SetSuperReadOnly(server.Conn, true)
+		logs, err := dbhelper.SetSuperReadOnlyContext(ctx, server.Conn, true)
 		if err != nil {
 			return logs, err
 		}
@@ -191,6 +197,12 @@ func (server *ServerMonitor) SetReadOnly() (string, error) {
 // stays open: UnfreezeReadLock (or the process dying) releases it, so a
 // crash can never leave a client master frozen forever. Idempotent.
 func (server *ServerMonitor) FreezeWithReadLock() error {
+	return server.FreezeWithReadLockContext(context.Background())
+}
+
+// FreezeWithReadLockContext is FreezeWithReadLock bounded by ctx: the minority fail-safe runs it in the monitoring
+// tick with the connect timeout; the lock taken stays held, on its own session, until the split resolves.
+func (server *ServerMonitor) FreezeWithReadLockContext(ctx context.Context) error {
 	cluster := server.ClusterGroup
 	server.freezeMu.Lock()
 	defer server.freezeMu.Unlock()
@@ -206,7 +218,7 @@ func (server *ServerMonitor) FreezeWithReadLock() error {
 	conn.SetMaxOpenConns(1)
 	conn.SetMaxIdleConns(1)
 	conn.SetConnMaxLifetime(0)
-	if _, err := conn.Exec("FLUSH TABLES WITH READ LOCK"); err != nil {
+	if _, err := conn.ExecContext(ctx, "FLUSH TABLES WITH READ LOCK"); err != nil {
 		conn.Close()
 		return err
 	}
