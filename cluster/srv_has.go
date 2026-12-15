@@ -732,6 +732,12 @@ func (server *ServerMonitor) answeredLastCheck() bool {
 	return server.lastCheck.Load() == serverCheckRead
 }
 
+// failedLastCheck: the server's last check could not connect to it or not read it (a server never checked yet
+// has no verdict: not failed).
+func (server *ServerMonitor) failedLastCheck() bool {
+	return server.lastCheck.Load() == serverCheckFailed
+}
+
 func (server *ServerMonitor) IsConnected() bool {
 	cluster := server.ClusterGroup
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Waiting state running state is %s with topology %s", server.State, server.GetCluster().GetTopology())

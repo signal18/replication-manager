@@ -1216,6 +1216,13 @@ func (cluster *Cluster) isSlaveElectable(sl *ServerMonitor, forcingLog bool) boo
 		return false
 	}
 
+	// A replica whose last check failed is not pinged again: the server check has just tried it within the connect
+	// timeout, and the election would wait that timeout again for each one at every tick, the tick of a monitor a
+	// partition isolated included (#2615)
+	if sl.failedLastCheck() {
+		cluster.LogModulePrintf(forcingLog, config.ConstLogModWriterElection, config.LvlWarn, "Slave %s did not answer its last check. Skipping", sl.URL)
+		return false
+	}
 	/* binlog + ping  */
 	if !dbhelper.CheckSlavePrerequisites(sl.Conn, sl.Host, sl.DBVersion, cluster.dbConnectTimeout()) {
 		cluster.SetState("ERR00040", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00040"], sl.URL), ErrFrom: "CHECK", ServerUrl: sl.URL})
