@@ -200,6 +200,6 @@ shows one row of three columns, by the card's `kind`:
 
 Row n shows the n-th card of each column (a shorter column starts again from its first card; an
 empty column keeps its place). The row advances every 10 seconds while the panel is open, and
-pauses while the pointer is on it; arrows move by hand. A card of kind `exclusive` carries the
+pauses while the pointer is on it; arrows move by hand. Every card names its source (Cloud18, MariaDB, PostgreSQL); a card of kind `exclusive` also carries the
 "★ Exclusive" badge and an orange frame. 3 columns on a wide screen, 2 below 1100 px, 1 below
 640 px. Only the cards of the row on screen are counted as seen.

@@ -22,10 +22,11 @@ const LANES = [
   { key: 'postgresql', title: 'PostgreSQL' }
 ]
 const laneOf = (kind) => (kind === 'mariadb' || kind === 'postgresql' ? kind : 'cloud18')
+const laneTitle = Object.fromEntries(LANES.map((l) => [l.key, l.title]))
+const laneColor = { cloud18: 'blue', mariadb: 'teal', postgresql: 'cyan' }
 const ROW_INTERVAL = 10000
 
 const VIEWED_KEY = 'news-viewed' // sessionStorage: the cards already counted this browser session
-const kindColor = { blog: 'blue', release: 'green', ad: 'purple', cloud18: 'purple', mariadb: 'teal', postgresql: 'cyan' }
 
 // A view is counted once per card per browser session: the card on screen while the panel is open.
 // The server counts distinct users per card per day, counts only (POST /api/news/views).
@@ -190,10 +191,12 @@ function NewsPanel({ enabled }) {
                           Sponsored
                         </Text>
                       </>
-                    ) : isExclusive ? (
-                      <TagPill size='sm' colorScheme='orange' text='★ Exclusive' />
                     ) : (
-                      card.kind && <TagPill size='sm' colorScheme={kindColor[card.kind] || 'gray'} text={card.kind} />
+                      <>
+                        {/* every card names its source, ours included: Cloud18, MariaDB, PostgreSQL */}
+                        <TagPill size='sm' colorScheme={laneColor[laneOf(card.kind)]} text={laneTitle[laneOf(card.kind)]} />
+                        {isExclusive && <TagPill size='sm' colorScheme='orange' text='★ Exclusive' />}
+                      </>
                     )}
                     {card.date && (
                       <Text as='span' fontSize='xs' className={styles.newsDate}>
