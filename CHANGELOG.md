@@ -5,7 +5,9 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.0.5] - Unreleased
+## [4.0.5] - 2026-12-15
+
+A fix release of the 4.0 line for active/passive pairs: the standby sees the master the active sees, the active restarted after its peer failed over alone monitors the elected master, the arbitrator's SQLite store keeps answering under load, and the switchover releases its read lock on its own session. Also plugin delivery to running plugins, and a news panel on the cluster list.
 
 ### Fixed
 - Active/passive: the active that starts again after its standby failed over alone monitors the master the
