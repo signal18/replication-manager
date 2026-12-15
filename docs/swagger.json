@@ -27714,6 +27714,99 @@
                 }
             }
         },
+        "/api/news": {
+            "get": {
+                "description": "The News panel of the cluster list: Signal18 blog posts and announcements, images\nembedded as data URIs. The newer (by generated date) of the panel shipped in this\nbinary and the one the back office delivers in the -pull repository (news.json), its\ncards outside their from/until window left out. An empty object when the news\nsetting is off. Read from local files only: nothing is fetched from the Internet.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Monitor"
+                ],
+                "summary": "The News panel",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The panel, or {} when news is off",
+                        "schema": {
+                            "$ref": "#/definitions/news.File"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/news/views": {
+            "post": {
+                "description": "The dashboard posts the ids of the News cards on screen while the panel is open, once\nper card per browser session. replication-manager counts the distinct users per card\nper UTC day (a salted hash of the user, in memory, for the current day only), keeps 35\ndays, and reports counts only, never a user, login or address (news-views.json in the\ninstance's config repository, harvested by the back office). Ids that are not cards of\nthe panel shown are ignored, at most 20. Nothing is counted when the news setting is off.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Monitor"
+                ],
+                "summary": "Count the News cards a user saw",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "The ids of the cards seen",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.newsViewsRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "counted: the views counted",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "integer"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Body does not decode",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/peers": {
             "get": {
                 "description": "This endpoint retrieves the status of all peer nodes.",
@@ -31401,19 +31494,24 @@
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "bau": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "bku": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "dbu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "gwu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "overPct": {
                     "type": "integer"
@@ -31924,7 +32022,8 @@
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number"
+                            "type": "number",
+                            "format": "float64"
                         }
                     }
                 },
@@ -37401,6 +37500,9 @@
                 "mysqlrouterWritePort": {
                     "type": "integer"
                 },
+                "news": {
+                    "type": "boolean"
+                },
                 "onpremiseSsh": {
                     "type": "boolean"
                 },
@@ -39006,7 +39108,8 @@
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "extension": {
                     "type": "string"
@@ -39041,7 +39144,8 @@
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "fileIds": {
                     "type": "array",
@@ -39088,6 +39192,76 @@
                     "type": "string"
                 },
                 "text": {
+                    "type": "string"
+                }
+            }
+        },
+        "news.Card": {
+            "type": "object",
+            "properties": {
+                "cta": {
+                    "type": "string"
+                },
+                "date": {
+                    "type": "string"
+                },
+                "from": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "image": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "link": {
+                    "type": "string"
+                },
+                "sponsor_label": {
+                    "description": "SponsorLabel names the sponsor of a card of kind sponsor (e.g. a foundation): the GUI shows it\nas the card's badge, the card always as sponsored. Required for that kind, refused on another.",
+                    "type": "string"
+                },
+                "text": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "until": {
+                    "type": "string"
+                }
+            }
+        },
+        "news.File": {
+            "type": "object",
+            "properties": {
+                "generated": {
+                    "type": "string"
+                },
+                "panel": {
+                    "$ref": "#/definitions/news.Panel"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "news.Panel": {
+            "type": "object",
+            "properties": {
+                "cards": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/news.Card"
+                    }
+                },
+                "title": {
                     "type": "string"
                 }
             }
@@ -41208,6 +41382,17 @@
             "properties": {
                 "path": {
                     "type": "string"
+                }
+            }
+        },
+        "server.newsViewsRequest": {
+            "type": "object",
+            "properties": {
+                "cards": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

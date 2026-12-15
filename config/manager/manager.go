@@ -325,6 +325,10 @@ func NewConfigManager(logger *config.LogrusWrapper) *ConfigManager {
 // only at a credential change or rotation (T17); the standby reads it from the pull (#2227).
 var ClusterStagedJSONFiles = []string{"queryrules.json", "clusterstate.json", "secret_store.json"}
 
+// InstanceNewsViewsFile is the News view counts at the root of the config repository (T25: written by
+// the global save callback only, staged here).
+const InstanceNewsViewsFile = "news-views.json"
+
 // gitAgentsSyncInterval throttles how often agents.json is staged for commit.
 // agents.json is re-serialized every monitoring cycle (agent load/status), so
 // staging it on every git push previously dominated .git history (~288
@@ -1626,6 +1630,12 @@ func (cm *ConfigManager) PushConfigToGit(conf *config.Config, clusterList []stri
 	defaultToml := "default.toml"
 	if _, err := os.Stat(filepath.Join(path, defaultToml)); !os.IsNotExist(err) {
 		stage("default", defaultToml)
+	}
+
+	// the News view counts of the instance (news-views.json, counts only), written by the global
+	// save callback at most once a day (server/server_news.go), harvested by the back office
+	if _, err := os.Stat(filepath.Join(path, InstanceNewsViewsFile)); !os.IsNotExist(err) {
+		stage("default", InstanceNewsViewsFile)
 	}
 
 	// Add this instance's config event log (event-changed.<id>.log): peers
