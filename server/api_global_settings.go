@@ -697,6 +697,9 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 		repman.Conf.APISecretReveal = isactive
 	case "api-secret-reveal-admin-login":
 		repman.Conf.APISecretRevealAdminLogin = isactive
+	case "news":
+		// scope:"server": the News panel of the cluster list, read at each request of /api/news
+		repman.Conf.News = isactive
 	case "mcp-server":
 		repman.Conf.MCPServ = isactive
 		repman.restartMCPServer()
@@ -923,6 +926,9 @@ func (repman *ReplicationManager) switchRepmanSetting(name string) error {
 		repman.Conf.APISecretReveal = !repman.Conf.APISecretReveal
 	case "api-secret-reveal-admin-login":
 		repman.Conf.APISecretRevealAdminLogin = !repman.Conf.APISecretRevealAdminLogin
+	case "news":
+		// scope:"server": the News panel of the cluster list, read at each request of /api/news
+		repman.Conf.News = !repman.Conf.News
 	case "mcp-server":
 		repman.Conf.MCPServ = !repman.Conf.MCPServ
 		repman.restartMCPServer()

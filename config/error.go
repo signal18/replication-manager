@@ -534,4 +534,5 @@ var GlobalError = map[string]string{
 	"GINF003": "ReplicationManager has %d unmonitored cluster(s): %s",
 	"GINF004": "ReplicationManager registered on Cloud18 as %s (plan %s)",
 	"GINF005": "Support chat connected",
+	"GINF006": "News panel: the news.json delivered by the back office is refused, the panel of %s (%s) is shown: %s",
 }

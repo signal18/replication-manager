@@ -101,6 +101,7 @@ function GlobalSettings({ config, cards }) {
   const hSaveConfig = `**Save Config**\n\nWhen enabled, a setting changed through the API or the GUI is written at once to the configuration files of this replication-manager (each cluster's and the instance's).\nWhen disabled, changes apply at runtime only and are lost on the next restart.\n\nAn instance setting: it applies to every cluster.\n\nConfig: \`monitoring-save-config\``
 
   const hPluginUpgrade = `**Plugin Upgrade**\n\nWhen a plugin running as a process (a replication plugin: a CDC link, an index) takes a new build of its binary that the delivery installed. A plugin run at each check (monitoring, log) takes it at its next run whatever this setting.\n\n- **auto** (default): it restarts on the new build at once, stopped cleanly at its checkpoint, as for a change of its settings. It waits while a restart would lose work (a restore feeding it, an index's initial load or rebuild), and it never restarts on a build that speaks another wire version than this replication-manager, or that does not say it (state CINF0044 says what it waits for).\n- **restart**: it keeps its build until its next restart (a crash, a change of its settings, a stop and start of the link).\n- **request** (planned): when an operator asks for it.\n\nAn instance setting: it applies to every cluster.\n\nConfig: \`plugin-upgrade\``
+  const hNews = `**News**\n\nThe News panel at the top of the cluster list: Signal18 blog posts and announcements.\n\nIts content is the panel shipped in this replication-manager, or a newer one the back office delivers with the plugins (news.json in the pull repository). Nothing is fetched from the Internet: the images are inside the file.\n\nOff: no panel, the API /api/news answers an empty object.\n\nAn instance setting: it applies to every user.\n\nConfig: \`news\``
 
   const generalData = [
     {
@@ -131,6 +132,18 @@ function GlobalSettings({ config, cards }) {
           showConfirmModal={true}
           confirmTitle={`Confirm change 'backup-concurrent-slots' to: `}
           onConfirm={(value) => dispatch(setGlobalSetting({ setting: 'backup-concurrent-slots', value: value }))}
+        />
+      )
+    },
+    {
+      globalSetting: 'news',
+      key: 'News',
+      help: h(hNews, 'News'),
+      value: (
+        <RMSwitch
+          confirmTitle='Confirm switch global settings for news?'
+          onChange={(_v, setRefresh) => dispatch(switchGlobalSetting({ setting: 'news', setRefresh }))}
+          isChecked={config?.news}
         />
       )
     },

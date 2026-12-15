@@ -334,13 +334,14 @@ func (cluster *Cluster) SizeArchive(name string) error {
 		defer cancel()
 		stdout, stderr, err := rm.RunCommandWithContext(ctx, backupmgr.ResticStatsArgs(), logrus.DebugLevel, true)
 		if err != nil {
-			msg := strings.TrimSpace(string(stderr))
+			msg := strings.TrimSpace(string(stderr)) // the end of stderr; markers on the complete stream (#2542)
+			facts := backupmgr.ResticStderrFacts(err, stderr)
 			switch {
-			case resticExitCode(err) == resticExitRepoMissing || strings.Contains(msg, "Is there a repository at the following location"):
+			case resticExitCode(err) == resticExitRepoMissing || facts.IsThereARepository:
 				msg = "no repository at " + rm.GetRepoPath()
-			case resticExitCode(err) == resticExitWrongPassword || strings.Contains(msg, "wrong password"):
+			case resticExitCode(err) == resticExitWrongPassword || facts.WrongPassword:
 				msg = "the password does not open the repository"
-			case msg == "":
+			case facts.Blank: // the complete stderr was white space only (the kept end may hold a cut marker)
 				msg = err.Error()
 			}
 			cluster.finishArchiveSizing(name, "size failed: "+msg)

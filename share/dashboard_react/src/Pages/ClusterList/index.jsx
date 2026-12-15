@@ -21,6 +21,7 @@ import DynamicClusterGitImportModal from '../../components/Modals/DynamicCluster
 import SearchBox from '../../components/SearchBox'
 import AccordionComponent from '../../components/AccordionComponent'
 import { isCloud18PlanEligible } from '../../utils/cloud18'
+import NewsPanel from './NewsPanel'
 
 const columnHelper = createColumnHelper()
 
@@ -208,6 +209,8 @@ function ClusterList({ onClick, emptyLink }) {
 
   return (
     <>
+      {/* the News panel, off with the instance setting news (Global Settings) */}
+      <NewsPanel enabled={monitor?.config?.news !== false && !!monitor?.config} />
       <AccordionComponent
         heading={'Clusters'}
         headerActions={

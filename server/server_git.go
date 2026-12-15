@@ -876,6 +876,9 @@ func (repman *ReplicationManager) applyPullDir(pullDir string, withCloud18Config
 	// Copy global plugin data files (e.g. enterprise-security-issues.json)
 	// from pull repo root plugins/data/ → ShareDir/plugins/data/.
 	repman.syncPluginDataFromPull(pullDir)
+
+	// the News panel the back office delivers to this instance (server_news.go)
+	repman.loadNewsFromPull()
 }
 
 // syncPluginsFromPull copies plugin binaries from the pull repo root
@@ -1429,6 +1432,11 @@ const pullJSONMaxBytes = 8 << 20
 // decode) is logged once and read again only when the back-office pushes another one. An absent
 // file answers an error for which os.IsNotExist holds.
 func (repman *ReplicationManager) readPullJSON(name, key string) ([]byte, hash.Hash, error) {
+	return repman.readPullJSONMax(name, key, pullJSONMaxBytes)
+}
+
+// readPullJSONMax is readPullJSON for a file with its own bound, maxBytes (news.json: 2 MB).
+func (repman *ReplicationManager) readPullJSONMax(name, key string, maxBytes int64) ([]byte, hash.Hash, error) {
 	filePath := filepath.Join(repman.Conf.WorkingDir, ".pull", name)
 	fstat, err := os.Stat(filePath)
 	if err != nil {
@@ -1439,8 +1447,8 @@ func (repman *ReplicationManager) readPullJSON(name, key string) ([]byte, hash.H
 		return nil, nil, nil // No changes in the file modification time
 	}
 	repman.ModTimes[key] = modTime
-	if fstat.Size() > pullJSONMaxBytes {
-		return nil, nil, fmt.Errorf("%s is %d bytes, more than %d", name, fstat.Size(), pullJSONMaxBytes)
+	if fstat.Size() > maxBytes {
+		return nil, nil, fmt.Errorf("%s is %d bytes, more than %d", name, fstat.Size(), maxBytes)
 	}
 	content, err := os.ReadFile(filePath)
 	if err != nil {

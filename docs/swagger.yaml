@@ -5795,6 +5795,8 @@ definitions:
         type: string
       mysqlrouterWritePort:
         type: integer
+      news:
+        type: boolean
       onpremiseSsh:
         type: boolean
       onpremiseSshCredential:
@@ -6974,6 +6976,54 @@ definitions:
       meetName:
         type: string
       text:
+        type: string
+    type: object
+  news.Card:
+    properties:
+      cta:
+        type: string
+      date:
+        type: string
+      from:
+        type: string
+      id:
+        type: string
+      image:
+        type: string
+      kind:
+        type: string
+      link:
+        type: string
+      sponsor_label:
+        description: |-
+          SponsorLabel names the sponsor of a card of kind sponsor (e.g. a foundation): the GUI shows it
+          as the card's badge, the card always as sponsored. Required for that kind, refused on another.
+        type: string
+      text:
+        type: string
+      title:
+        type: string
+      until:
+        type: string
+    type: object
+  news.File:
+    properties:
+      generated:
+        type: string
+      panel:
+        $ref: '#/definitions/news.Panel'
+      source:
+        type: string
+      version:
+        type: integer
+    type: object
+  news.Panel:
+    properties:
+      cards:
+        items:
+          $ref: '#/definitions/news.Card'
+        type: array
+      title:
         type: string
     type: object
   opensvc.DaemonNodeStats:
@@ -8509,6 +8559,13 @@ definitions:
     properties:
       path:
         type: string
+    type: object
+  server.newsViewsRequest:
+    properties:
+      cards:
+        items:
+          type: string
+        type: array
     type: object
   server.pfsJoinLink:
     properties:
@@ -28325,6 +28382,79 @@ paths:
       summary: Handles replication manager requests
       tags:
       - Public
+  /api/news:
+    get:
+      description: |-
+        The News panel of the cluster list: Signal18 blog posts and announcements, images
+        embedded as data URIs. The newer (by generated date) of the panel shipped in this
+        binary and the one the back office delivers in the -pull repository (news.json), its
+        cards outside their from/until window left out. An empty object when the news
+        setting is off. Read from local files only: nothing is fetched from the Internet.
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The panel, or {} when news is off
+          schema:
+            $ref: '#/definitions/news.File'
+        "401":
+          description: Unauthenticated
+          schema:
+            type: string
+      summary: The News panel
+      tags:
+      - Monitor
+  /api/news/views:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        The dashboard posts the ids of the News cards on screen while the panel is open, once
+        per card per browser session. replication-manager counts the distinct users per card
+        per UTC day (a salted hash of the user, in memory, for the current day only), keeps 35
+        days, and reports counts only, never a user, login or address (news-views.json in the
+        instance's config repository, harvested by the back office). Ids that are not cards of
+        the panel shown are ignored, at most 20. Nothing is counted when the news setting is off.
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: The ids of the cards seen
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/server.newsViewsRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 'counted: the views counted'
+          schema:
+            additionalProperties:
+              type: integer
+            type: object
+        "400":
+          description: Body does not decode
+          schema:
+            type: string
+        "401":
+          description: Unauthenticated
+          schema:
+            type: string
+      summary: Count the News cards a user saw
+      tags:
+      - Monitor
   /api/peers:
     get:
       description: This endpoint retrieves the status of all peer nodes.
