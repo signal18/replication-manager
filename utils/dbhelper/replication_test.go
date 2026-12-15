@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -35,7 +36,7 @@ func TestCheckSlavePrerequisites(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := CheckSlavePrerequisites(db, tt.setting, version)
+			result := CheckSlavePrerequisites(db, tt.setting, version, 5*time.Second)
 			// Just verify it returns a boolean without error
 			t.Logf("CheckSlavePrerequisites(%s) = %v", tt.setting, result)
 		})
