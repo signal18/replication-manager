@@ -41,13 +41,15 @@
 }
 
 // the News panel (NewsPanel.jsx)
+// the cards side by side, as many columns as the width holds (one on a phone)
 .newsList {
-  flex-wrap: wrap;
+  display: grid !important;
+  grid-template-columns: repeat(auto-fit, minmax(rem(240), 1fr));
   gap: rem(12);
 }
 .newsCard {
-  width: rem(280);
-  max-width: 100%;
+  width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--gray-color);
