@@ -183,6 +183,9 @@ func PostgresExecReadWrite(db *sqlx.DB, stmts ...string) error {
 
 // PostgresExecReadWriteContext is PostgresExecReadWrite bounded by ctx; the session reset that ends it runs in the
 // background context, so that a statement that ran out of time still leaves the session to the server's default.
+// With lib/pq a new connection is bounded by the DSN's connect_timeout (the monitor's PostgreSQL DSN sets it to
+// db-servers-connect-timeout), and a statement on an open one that runs out of time is cancelled through a cancel
+// request, which lib/pq bounds by 10 s.
 func PostgresExecReadWriteContext(ctx context.Context, db *sqlx.DB, stmts ...string) error {
 	if db == nil {
 		return errors.New("no connection to the server")

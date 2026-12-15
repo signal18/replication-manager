@@ -115,7 +115,9 @@ func TestTickCallsReturnWithinDeadline(t *testing.T) {
 	})
 	within(t, "PostgresSetDefaultReadOnlyContext", bound, func() {
 		host, port, _ := net.SplitHostPort(silentServer(t))
-		db, err := sqlx.Open("postgres", "host="+host+" port="+port+" user=u password=p dbname=d sslmode=disable")
+		// connect_timeout as in the monitor's PostgreSQL DSN (db-servers-connect-timeout): lib/pq bounds its connect by
+		// it, not by the context
+		db, err := sqlx.Open("postgres", "host="+host+" port="+port+" user=u password=p dbname=d sslmode=disable connect_timeout=1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -128,7 +130,9 @@ func TestTickCallsReturnWithinDeadline(t *testing.T) {
 	})
 	within(t, "CheckSlavePrerequisites (PostgreSQL)", bound, func() {
 		host, port, _ := net.SplitHostPort(silentServer(t))
-		db, err := sqlx.Open("postgres", "host="+host+" port="+port+" user=u password=p dbname=d sslmode=disable")
+		// connect_timeout as in the monitor's PostgreSQL DSN (db-servers-connect-timeout): lib/pq bounds its connect by
+		// it, not by the context
+		db, err := sqlx.Open("postgres", "host="+host+" port="+port+" user=u password=p dbname=d sslmode=disable connect_timeout=1")
 		if err != nil {
 			t.Fatal(err)
 		}
