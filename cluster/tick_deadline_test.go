@@ -134,6 +134,20 @@ func TestTickCallsBoundedByConnectTimeout(t *testing.T) {
 			t.Error("no WARN0237 on the StandAlone server: not fresh, not connected")
 		}
 	})
+	t.Run("a check that connected and returned early clears a Failed verdict only", func(t *testing.T) {
+		_, _, b := setup()
+		for _, c := range []struct{ last, want int32 }{
+			{serverCheckFailed, serverCheckUnread}, // connected: no longer failed, so not skipped
+			{serverCheckRead, serverCheckNone},     // the last read stays (answeredLastCheck unchanged)
+			{serverCheckUnread, serverCheckNone},
+			{serverCheckNone, serverCheckNone},
+		} {
+			b.lastCheck.Store(c.last)
+			if got := b.connectedNotRead(); got != c.want {
+				t.Errorf("last verdict %d: verdict %d, want %d", c.last, got, c.want)
+			}
+		}
+	})
 	t.Run("minority fail-safe", func(t *testing.T) {
 		cl, _, _ := setup()
 		returnsWithin(t, "arbitratorMinorityFailSafe", 3*time.Second, func() {

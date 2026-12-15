@@ -55,6 +55,12 @@ replica came back in the same tick. The check's verdict is split:
 Only `serverCheckFailed` skips the ping. A replica that was connected but not read is pinged as before,
 bounded. `answeredLastCheck` (`serverCheckRead`) is unchanged.
 
+Some checks connect and then return before reading the server: the pool was just assigned, or a failover
+is running. Before, such a check kept the last verdict. It now turns a `serverCheckFailed` verdict into
+`serverCheckUnread` (`connectedNotRead`) and leaves any other verdict as it was. So a replica that answers
+again is pinged by the election from its first connecting check on, a failover included. A replica whose
+checks still cannot connect is skipped until one connects.
+
 ### Why the fresh-node check skips the same servers
 
 When the minority fail-safe cannot reach the cluster's master, it still leaves that master StandAlone
