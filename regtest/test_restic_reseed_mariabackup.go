@@ -106,7 +106,7 @@ func (regtest *RegTest) TestResticReseedMariabackup(cl *clusterpkg.Cluster, conf
 	}
 
 	// Wait for compressed snapshot ID
-	compressedSnapshotID := waitResticSnapshot(cl, compressedRun, 2*time.Minute)
+	compressedSnapshotID := waitResticSnapshot(cl, master, compressedRun, 2*time.Minute)
 	if compressedSnapshotID == "" {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Compressed snapshot ID not available after backup")
 		return false
@@ -151,7 +151,7 @@ func (regtest *RegTest) TestResticReseedMariabackup(cl *clusterpkg.Cluster, conf
 	}
 
 	// Wait for uncompressed snapshot ID
-	uncompressedSnapshotID := waitResticSnapshot(cl, uncompressedRun, 2*time.Minute)
+	uncompressedSnapshotID := waitResticSnapshot(cl, master, uncompressedRun, 2*time.Minute)
 	if uncompressedSnapshotID == "" {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Uncompressed snapshot ID not available after backup")
 		return false

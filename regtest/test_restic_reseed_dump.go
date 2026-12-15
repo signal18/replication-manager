@@ -69,7 +69,7 @@ func (regtest *RegTest) TestResticReseedDump(cl *clusterpkg.Cluster, conf string
 	}
 
 	// Wait for restic snapshot ID to be available.
-	snapshotID := waitResticSnapshot(cl, run, 2*time.Minute)
+	snapshotID := waitResticSnapshot(cl, master, run, 2*time.Minute)
 	if snapshotID == "" {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Restic snapshot ID not available after backup")
 		return false
