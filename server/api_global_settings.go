@@ -867,6 +867,19 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 	case "mcp-advertise-address":
 		repman.Conf.MCPAdvertiseAddr = value
 		repman.restartMCPServer()
+	case "plugin-upgrade":
+		switch value {
+		case config.PluginUpgradeAuto, config.PluginUpgradeRestart:
+			// an instance setting: every cluster's supervisor reads it from its own Conf
+			repman.Conf.PluginUpgrade = value
+			for _, cl := range repman.Clusters {
+				cl.Conf.PluginUpgrade = value
+			}
+		case config.PluginUpgradeRequest:
+			return fmt.Errorf("%s = %s is not available yet: the upgrade on the operator's request is planned; use auto or restart", name, value)
+		default:
+			return fmt.Errorf("invalid value for %s: %q, expected auto or restart", name, value)
+		}
 	case "cloud18-peer-health-mode":
 		if value == "peering" || value == "smart" || value == "pulling" {
 			// scope:"server" — persisted to default.toml by SaveDynamic (value != default).

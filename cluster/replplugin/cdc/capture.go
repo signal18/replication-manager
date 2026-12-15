@@ -751,7 +751,12 @@ func MainSource(dest Destination, src Source) {
 	configPath := flag.String("config", "", "the plugin's TOML (<cluster datadir>/replication-plugins/<name>.toml)")
 	create := flag.Bool("create", false, "make the tables of the rules the destination's on the target, print one JSON line per table, exit")
 	drop := flag.Bool("drop", false, "remove what the capture source created on the source server for this feed (its State's owned objects), exit")
+	wireVersion := flag.Bool("wire", false, "print the wire version this build speaks and exit (replication-manager checks it before it restarts a running plugin on a new build)")
 	flag.Parse()
+	if *wireVersion {
+		fmt.Println(wire.WireVersion)
+		os.Exit(0)
+	}
 	if *configPath == "" {
 		fail(nil, fmt.Errorf("-config is required"))
 	}

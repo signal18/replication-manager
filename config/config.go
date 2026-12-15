@@ -66,6 +66,7 @@ type Config struct {
 	WorkingDir                               string                       `scope:"server" mapstructure:"monitoring-datadir" toml:"monitoring-datadir" json:"monitoringDatadir"`
 	ShareDir                                 string                       `mapstructure:"monitoring-sharedir" toml:"monitoring-sharedir" json:"monitoringSharedir"`
 	PluginSigningPublicKey                   string                       `scope:"server" mapstructure:"plugin-signing-public-key" toml:"plugin-signing-public-key" json:"pluginSigningPublicKey"`
+	PluginUpgrade                            string                       `scope:"server" mapstructure:"plugin-upgrade" toml:"plugin-upgrade" json:"pluginUpgrade"`
 	ConfDir                                  string                       `scope:"server" mapstructure:"monitoring-confdir" toml:"monitoring-confdir" json:"monitoringConfdir"`
 	ConfDirBackup                            string                       `scope:"server" mapstructure:"monitoring-confdir-backup" toml:"monitoring-confdir-backup" json:"monitoringConfdirBackup"`
 	ConfDirExtra                             string                       `scope:"server" mapstructure:"monitoring-confdir-extra" toml:"monitoring-confdir-extra" json:"monitoringConfdirExtra"`
@@ -2155,6 +2156,32 @@ func (conf *Config) JobsExecRemoteIgnored() (ignored []string, allowed []string)
 /*
 This is the list of graphite template
 */
+// plugin-upgrade (an instance setting, like the plugins' delivery): when a plugin takes a new
+// build of its binary that the pull sync installed. A plugin run at each check (a monitoring or
+// log plugin) takes it at its next run whatever the mode; the mode governs a plugin that runs as a
+// long-lived process (a replication plugin). auto: at once, restarted cleanly at its checkpoint
+// once no load, rebuild or restore would be lost; restart: at its next restart (a crash, a config
+// change, a stop and start); request: when the operator asks for it (planned: the API refuses it
+// until the upgrade action exists).
+const (
+	PluginUpgradeAuto    = "auto"
+	PluginUpgradeRestart = "restart"
+	PluginUpgradeRequest = "request"
+)
+
+// PluginUpgradeMode is plugin-upgrade as it applies: auto when unset; any other value is a mode
+// that never restarts a running plugin by itself.
+func (conf *Config) PluginUpgradeMode() string {
+	switch conf.PluginUpgrade {
+	case "", PluginUpgradeAuto:
+		return PluginUpgradeAuto
+	case PluginUpgradeRequest:
+		return PluginUpgradeRequest
+	default:
+		return PluginUpgradeRestart
+	}
+}
+
 const (
 	ConstGraphiteTemplateNone    = "none"
 	ConstGraphiteTemplateMinimal = "minimal"

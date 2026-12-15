@@ -37592,6 +37592,9 @@ const docTemplate = `{
                 "pluginSigningPublicKey": {
                     "type": "string"
                 },
+                "pluginUpgrade": {
+                    "type": "string"
+                },
                 "printDelayStat": {
                     "type": "boolean"
                 },
