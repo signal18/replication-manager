@@ -87,10 +87,12 @@ tick. A partition that starts between that check and one of these calls holds th
 the heal or the read timeout. Two examples:
 
 - the fresh-node reads of a StandAlone server that answered;
-- the read-only switches of `TopologyDiscover` on the master.
+- the read-only switches of `TopologyDiscover` on the master;
+- the ProxySQL refresh of the tick, whose admin calls wait for the ProxySQL client's 5 s dial and 15 s read
+  once its connect succeeded (seen once in the lab, see below).
 
 A server whose check failed is never read this way. Bounding every call of the tick, for example with one
-context per tick, is a separate change.
+context per tick, is a separate change: #2619.
 
 **3.1 only.** `TopologyDiscover` waits for the server checks of the tick without a deadline (`wg.Wait`).
 The 4.0 line waits for each check at most until its deadline. On 3.1, a server cut off while its check is
@@ -127,36 +129,31 @@ The lab is a two-site pair (main and DR monitors, an arbitrator on the DR side, 
 0.5 s). The main site is isolated for 61 s with iptables. Goroutine dumps of the isolated monitor were
 taken every 2 s from 20 to 44 s into the split.
 
-Results on the final code, two runs per line. The 4.0.5 and 3.1.57 release heads carry the fix.
+Results on the final code, three runs per line. The 4.0.5 and 3.1.57 release heads carry the fix. Runs 1 and 2 predate the last code commit (the stale-verdict fix), which does not change this scenario.
 
-| Line | Run | Tick goroutines in IO wait (20 dumps, 20-62 s) | Fail-safe, tested cluster / cut cluster | Both writable during the split | Both writable after the heal | Acknowledged writes lost |
+| Line | Run | Tick goroutines in IO wait (20 dumps, 20-62 s) | Fail-safe: tested cluster / cut cluster | Both writable during the split | Both writable after the heal | Acknowledged writes lost |
 |---|---|---|---|---|---|---|
 | 4.0.5 + fix | 1 | none | +50 s / +43 s | 9.3 s | 0 s | 0 |
 | 4.0.5 + fix | 2 | none | +52 s / +43 s | 11.7 s | 0 s | 0 |
+| 4.0.5 + fix | 3 | none | +47 s / +39 s | 6.7 s | 0 s | 0 |
 | 3.1.57 + fix | 1 | none | +46 s / +38 s | 6.0 s | 0 s | 0 |
 | 3.1.57 + fix | 2 | none | +45 s / +39 s | 5.0 s | 0 s | 0 |
+| 3.1.57 + fix | 3 | the election ping, 2 dumps (bounded, 5 s) | after the split / +39 s | 21.4 s | not ended | 135 on the DR's master only |
 
-- **The tick.** In every dump, each tick goroutine is either sleeping between ticks or waiting for work of its
-  own tick, all of it bounded (the checks, the arbitration). The goroutines seen in IO wait across consecutive
-  dumps are all bounded connects:
-  - the server check's connect (connect timeout);
-  - a ProxySQL connect inside a server check (its own 5 s dial and 15 s read timeouts);
-  - an on-premise SSH connect (connect timeout).
-
-  Each cluster made an arbitration attempt at least every 12-19 s of the split, the heal included. Before
-  the fresh-node skip, the cut cluster's tick made none from its fail-safe to the heal (23 s).
-- **During the split.** The DR promotes its master 40-41 s after the cut. The isolated monitor sets its
-  master read-only 45-52 s after the cut. That time is the split-brain detection (20-29 s after the cut)
-  plus three unreachable arbitrator answers, at the pace of the isolated tick (6-9 s, most of it the bounded
-  checks of the cut servers). Closing those 5-12 s would mean changing that timing, which is not this
-  change.
-- **At the heal.** In all four runs the old master stays read-only and out of the writer hostgroup. The
-  main takes Active back and takes the DR's master. In one 4.0.5 run, the active knew no master at the end
-  of the observation (the standby's view was used). The old master is not rejoined in this lab: there is no
-  backup to reseed from, and its position is invalid on the new master. The transaction found on it alone
-  is captured as lost events and was never acknowledged.
-- **Before the fix**, same harness: both writable 16-25 s during the split, and the fail-safe never ran
-  during it. At the heal there were two writable masters that never ended, on 4.0.4, 4.0.5, 3.1.49,
-  3.1.50 and 3.1.57.
-- **The heal reconciliation (#1591)** is not changed. One intermediate 3.1.57 run, with the fail-safe
-  working, still ended with the main keeping its old master and opening it again after the heal.
+- **The tick.**
+  - In every dump, each tick goroutine is either sleeping between ticks, waiting for bounded work of its own tick, or, once, in the bounded election ping.
+  - The goroutines seen in IO wait across consecutive dumps are bounded connects only: the server check's connect, a ProxySQL connect inside a server check (5 s dial and 15 s read), and an on-premise SSH connect.
+  - Each cluster made an arbitration attempt at least every 12-19 s of the split, up to the heal. Before the fresh-node skip, the cut cluster made none from its fail-safe to the heal (23 s).
+- **During the split.**
+  - The DR promotes 40-41 s after the cut. The isolated monitor sets its master read-only 45-52 s after the cut.
+  - That delay is the split-brain detection (20-29 s) plus three unreachable arbitrator answers, at the pace of the isolated tick (6-9 s, most of it the bounded checks of the cut servers).
+  - Closing those 5-12 s would mean changing that timing, which is not this change.
+- **3.1.57 run 3.** The tested cluster's first tick after the cut was held about 35 s by its ProxySQL refresh. That refresh had connected just before the cut, and each of its admin calls then waited for the ProxySQL client's own 15 s read timeout and 5 s dial.
+  - The split brain was seen at +49 s, the fail-safe came after the split, and the heal ended as before the fix: two writable masters.
+  - This is the remaining exposure described above (a call made after a successful connect in the same tick), here bounded by ProxySQL's timeouts and not by the read timeout. It is tracked in #2619.
+- **At the heal.**
+  - In the other five runs, the old master stays read-only and out of the writer hostgroup, and the main takes Active back with the DR's master. In one 4.0.5 run, the active knew no master at the end of the observation.
+  - The old master is not always rejoined in this lab: there is no backup to reseed from, and its position can be invalid on the new master.
+  - A transaction found on the old master alone is captured as lost events and was never acknowledged.
+- **Before the fix** (same harness): both writable 16-25 s during the split, and the fail-safe never ran during it. At the heal there were two writable masters that never ended, on 4.0.4, 4.0.5, 3.1.49, 3.1.50 and 3.1.57.
+- **The heal reconciliation (#1591)** is not changed. One intermediate 3.1.57 run, with the fail-safe working, still ended with the main keeping its old master and opening it again after the heal.
