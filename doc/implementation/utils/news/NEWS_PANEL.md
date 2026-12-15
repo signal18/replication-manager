@@ -92,7 +92,7 @@ when `news` is off or no panel is valid.
 ## Off switch
 
 `news` (bool, default `true`, `scope:"server"`): an instance setting, changed by the local admin in
-Global Settings (`switchRepmanSetting` / `setRepmanSetting`), persisted like the other global
+Global Settings (`switchRepmanSetting` / `setRepmanSetting`; the row is in the HTTP & API tab), persisted like the other global
 settings, immutable when set in the configuration file under `/etc`. Off: no panel, no pill, the
 API answers `{}`, no GINF006. The delivered file is still read at each pull (cheap, bounded), so
 switching it on shows the right panel at once.
