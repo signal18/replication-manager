@@ -95,9 +95,19 @@ func TestTickCallsBoundedByConnectTimeout(t *testing.T) {
 	}
 	t.Run("candidate election", func(t *testing.T) {
 		cl, _, b := setup()
+		b.lastCheck.Store(serverCheckRead) // it answered its last check: pinged, within the connect timeout
 		returnsWithin(t, "isSlaveElectable", 3*time.Second, func() {
 			if cl.isSlaveElectable(b, false) {
 				t.Error("a replica that never answers taken as electable")
+			}
+		})
+	})
+	t.Run("candidate election, replica whose last check failed", func(t *testing.T) {
+		cl, _, b := setup()
+		b.lastCheck.Store(serverCheckFailed) // not pinged again: no wait at all
+		returnsWithin(t, "isSlaveElectable", 500*time.Millisecond, func() {
+			if cl.isSlaveElectable(b, false) {
+				t.Error("a replica whose last check failed taken as electable")
 			}
 		})
 	})
