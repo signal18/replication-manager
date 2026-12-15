@@ -22,7 +22,7 @@ browser fetches nothing either.
   "version": 1,
   "generated": "2026-12-15T10:00:00Z",
   "panel": {
-    "title": "Cloud18 News",
+    "title": "Partner News",
     "cards": [
       {"id": "blog-analytics-401", "kind": "blog", "title": "...", "text": "...",
        "image": "data:image/webp;base64,...", "link": "https://www.signal18.io/blog/...",
@@ -189,7 +189,7 @@ when it has one. No invented announcement: at most one generic card for Cloud18.
 
 ## Layout (2026-12-15, maintainer's choice)
 
-The panel is titled "Cloud18 News" (the panel title of the JSON; "Cloud18 News" when absent). It
+The panel is titled "Partner News" (the panel title of the JSON; "Partner News" when absent). It
 shows one row of three columns, by the card's `kind`:
 
 | Column | Kinds |

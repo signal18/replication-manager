@@ -150,7 +150,7 @@ function NewsPanel({ enabled }) {
     <AccordionComponent
       heading={
         <HStack spacing='2'>
-          <Text as='span'>{panel?.title || 'Cloud18 News'}</Text>
+          <Text as='span'>{panel?.title || 'Partner News'}</Text>
           {unread.length > 0 && <TagPill colorScheme='red' text={`${unread.length} new`} />}
         </HStack>
       }
