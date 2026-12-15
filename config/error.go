@@ -112,7 +112,7 @@ var ClusterError = map[string]string{
 	"WARN0382":  "Configurator tag refused: %s -- the holder drops it, or the consumer asks for the same one",
 	"WARN0386":  "Replication plugin %s of %s: its store repaired itself for %s: %s -- give the store more memory (an evicted document is a cache miss of your application)",
 	"WARN0388":  "Replication plugin %s of %s: index %s: %s",
-	"WARN0389":  "Old master %s, replaced by %s in the arbitration peer's last election: fenced read-only and rejoined under the elected master when it answers",
+	"WARN0389":  "Old master %s, replaced by %s in the arbitration peer's last election: pinned Failed until it answers, then fenced read-only and %s",
 	"WARN0387":  "Replication plugin %s of %s: the store of index %s lost it: %s -- replication-manager loads the index again from its source; a store that keeps losing it needs persistence or more memory",
 	"WARN0385":  "Replication plugin %s of %s: index %s is not sorted whole by its sort-key in this build: %s -- raise replication-plugin-sort-key-memory-mb, lower replication-plugin-restore-batch-gb, or fix the index's sort-key; the next reload takes it",
 	"WARN0384":  "Volume grow or creation refused by the orchestrator: %s -- the volume keeps its size, or a volume the definition gained is not made (never reprovisioned: it is data or memory in use); the next push of the service definition (update-opensvc-template, update-opensvc-config) asks again",

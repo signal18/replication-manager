@@ -1117,7 +1117,7 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 	var ss dbhelper.SlaveStatus
 	ss, _, errss := server.ReplicationLink().Status()
 	if errss == nil {
-		// it replicates again (its rejoin went through): the pin of the peer's election is settled, WARN0389 closes (#2612)
+		// it replicates (rejoined, by its edge or by hand): no old master to fence any more, WARN0389 closes (#2612)
 		server.peerCrashPin.Store(false)
 	}
 	// We have no replicatieon can this be the old master
@@ -1199,6 +1199,8 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 				// fix) — a refusal here just defers to the next topology pass. The
 				// standby behaves as 2.x/3.0 always did: fence read-only, never rejoin.
 			}
+			// an old master pinned on the peer's election: its edge is consumed here (#2612)
+			server.consumePeerCrashPin()
 
 		} else if server.State != stateMaster && server.PrevState != stateUnconn && server.State == stateUnconn {
 			// Master will never get discovery in topology if it does not get unconnected first it default to suspect

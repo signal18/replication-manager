@@ -90,10 +90,23 @@ func (server *ServerMonitor) SetState(state string) {
 // however soon it comes back (#2612). Before, the next failed check, its failure count below
 // failover-falsepositive-ping-counter in a restarted process, set it Suspect again, and an old master back
 // within seconds stayed StandAlone and writable, never rejoined.
+//
+// The flag is set first: a failed check running meanwhile (the end-of-split path runs next to the checks) finds
+// it set and leaves the state Failed; the designation path runs once the checks of the pass are done.
 func (server *ServerMonitor) pinFailedOnPeerCrash() {
 	server.peerCrashPin.Store(true)
 	server.SetState(stateFailed)
 	server.SetPrevState(stateFailed)
+}
+
+// consumePeerCrashPin ends the pin at the server's Failed->up edge on the active, which has just fenced it
+// read-only and started its rejoin (or logged why not): from then on the rejoin's own states report, and a
+// later failed check of the server is a failed check like any other (#2612). A standby keeps nothing to
+// consume: it is never pinned.
+func (server *ServerMonitor) consumePeerCrashPin() {
+	if server.ClusterGroup != nil && server.ClusterGroup.IsActive() {
+		server.peerCrashPin.Store(false)
+	}
 }
 
 // setSuspectUnlessPinned is the Suspect state of a failed check below the failure count, except for a server

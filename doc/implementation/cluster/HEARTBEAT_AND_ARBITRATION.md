@@ -328,7 +328,9 @@ end of a split only kept the crash for the old master's rejoin: it designated no
   operator chooses (switchover, bootstrap replication), as before. The one exception is the old master the
   election replaced, started again since it (`oldMasterBackSince`: the server of the crash, replicating from no
   server, its database uptime shorter than the election's age): the elected master is taken all the same and the
-  old master is pinned with it (below).
+  old master is pinned with it (below). The start must follow the election by more than two monitoring ticks and
+  5 s (`oldMasterBackMargin`): the uptime was read by the last check, up to a tick earlier, and the election's
+  time is the peer's clock. The margin is deliberate, the safe side is refusal.
 - **The old master is fenced and rejoined, however soon it comes back** (#2612). `materializePeerCrash` pins it
   Failed (`pinFailedOnPeerCrash`): its state and its previous state, and the pin holds through its failed checks
   (`setSuspectUnlessPinned`). Its next answer is therefore the Failed->up edge of the server check
@@ -343,10 +345,19 @@ end of a split only kept the crash for the old master's rejoin: it designated no
   timing. With a ProxySQL that places servers by `read_only` (the replication hostgroups of the provisioned
   configuration), the writable old master joined the writer hostgroup next to the elected one, and writes were
   split between them (lab, 24 of 40). Up to 4.0.4 / 3.1.56 the standby fenced a server back from Failed; since
-  #2544 a standby writes nothing, so the active does it. WARN0389 (cluster, HA, the server named) stays open while
-  the pin holds and closes when the server replicates again (`assertPeerCrashPins`); a pinned server made master
-  since (a switchover) loses its pin. Nothing changes on a standby, and no link is reset (T27): the rejoin is the
-  existing one.
+  #2544 a standby writes nothing, so the active does it. The pin is the active's only (`materializePeerCrash`
+  pins nothing on a standby) and ends with its edge (`consumePeerCrashPin`): from then on the rejoin's own states
+  report (its result, a reseed in progress, a refusal), and a later failed check is one like any other. WARN0389
+  (cluster, HA, the server named) is open from the pin to that edge (`assertPeerCrashPins`); with autorejoin off
+  it says the rejoin is the operator's. A pinned server made master since (a switchover), or a monitor that is no
+  longer active, drops the pin. No link operation is added (T27): the rejoin the edge starts is the existing one,
+  with its own divergence rules (the crash's GTID position, a flashback or a reseed when configured, else the
+  server left in error with its states, never a replay of the old master's lost transactions).
+- **What the fence does not cover.** Between the old master's database accepting connections again and the
+  active's next check (one monitoring tick, plus the start of the database), the old master is writable: a
+  ProxySQL that places servers by `read_only` and still lists it in the writer hostgroup may send writes to it in
+  that window. This is the same for every old master that comes back after a failover, before this change too;
+  closing it is a proxy matter (the old master out of the writer hostgroup while it is Failed), not this fix's.
 
 Tests: `cluster/cluster_topo_peer_election_test.go` (the conditions one by one, the once-per-change log, the
 answer kept, cleared or left by the ask and nothing else changed, the peer's current master, an election older

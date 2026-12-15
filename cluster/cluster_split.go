@@ -416,8 +416,9 @@ func (cl *Cluster) materializePeerCrash(last *Crash) {
 		// answer, now or after any time down, is that edge (previous state Failed, kept
 		// through its failed checks): the active fences it read-only and starts
 		// RejoinMaster (pinFailedOnPeerCrash, #2612). Guarded on !IsMaster so the
-		// elected new master is never demoted.
-		if srv := cl.GetServerFromURL(mat.URL); srv != nil && !srv.IsMaster() {
+		// elected new master is never demoted, and on the active: a standby never
+		// fences nor rejoins, so it pins nothing.
+		if srv := cl.GetServerFromURL(mat.URL); srv != nil && !srv.IsMaster() && cl.IsActive() {
 			srv.pinFailedOnPeerCrash()
 			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Pinned %s to Failed on crash materialization so its rejoin edge fires on this (active) node: fenced read-only and rejoined under %s when it answers", mat.URL, mat.ElectedMasterURL)
 		}
