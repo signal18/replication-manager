@@ -327,11 +327,12 @@ func PostgresExecReadWrite(db *sqlx.DB, stmts ...string) error {
 	return PostgresExecReadWriteContext(context.Background(), db, stmts...)
 }
 
-// PostgresExecReadWriteContext is PostgresExecReadWrite bounded by ctx; the session reset that ends it runs in the
-// background context, so that a statement that ran out of time still leaves the session to the server's default.
-// With lib/pq a new connection is bounded by the DSN's connect_timeout (the monitor's PostgreSQL DSN sets it to
-// db-servers-connect-timeout), and a statement on an open one that runs out of time is cancelled through a cancel
-// request, which lib/pq bounds by 10 s.
+// PostgresExecReadWriteContext is PostgresExecReadWrite bounded by ctx, the session reset that ends it included.
+// What ctx bounds with lib/pq: a new connection (and the DSN's connect_timeout, which the monitor's PostgreSQL DSN sets
+// to db-servers-connect-timeout), and the wait for a connection of the pool. A statement in flight on an open
+// connection is not interrupted at the deadline: lib/pq marks the connection bad and sends a cancel request on a new
+// connection (its dial bounded by 10 s), and the statement returns when the server answers or the TCP stack gives up,
+// which a network partition can make long. The MySQL driver closes the socket at the deadline instead.
 func PostgresExecReadWriteContext(ctx context.Context, db *sqlx.DB, stmts ...string) error {
 	if db == nil {
 		return errors.New("no connection to the server")
@@ -346,8 +347,14 @@ func PostgresExecReadWriteContext(ctx context.Context, db *sqlx.DB, stmts ...str
 	}
 	// the session goes back to the server's default before the connection returns to the
 	// pool: a session-level SET would hide the server value from the monitor's reads
-	// (pg_settings shows the session's value) and the read-only enforcement looped
-	defer conn.ExecContext(context.Background(), "RESET default_transaction_read_only")
+	// (pg_settings shows the session's value) and the read-only enforcement looped. Bounded
+	// by ctx like the statements; not sent once ctx ran out: lib/pq then closes the
+	// connection of the cancelled statement, which never returns to the pool read-write
+	defer func() {
+		if ctx.Err() == nil {
+			conn.ExecContext(ctx, "RESET default_transaction_read_only")
+		}
+	}()
 	for _, stmt := range stmts {
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			return err
