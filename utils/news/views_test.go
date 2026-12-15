@@ -114,3 +114,16 @@ func TestViewsLoad(t *testing.T) {
 		t.Fatalf("loaded %+v", r.Days)
 	}
 }
+
+// A clock stepped back never drops the days recorded "ahead" of it, and the days stay bounded.
+func TestViewsClockBack(t *testing.T) {
+	v := NewViews()
+	allowed := map[string]bool{"a": true}
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	v.Record(now, "u", []string{"a"}, allowed)
+	back := now.AddDate(0, 0, -2)
+	v.Record(back, "u", []string{"a"}, allowed)
+	if r := v.Snapshot(back); len(r.Days) != 2 || r.Days[1].Date != "2026-12-15" {
+		t.Fatalf("days after a clock step back: %+v", r.Days)
+	}
+}

@@ -70,7 +70,8 @@ Lengths are counted in characters (runes), not bytes.
   `news.json` with `readPullJSONMax` (the change detection by modification time and checksum the
   other `.pull` JSON files use, with the 2 MB bound instead of 8 MB).
   - valid: it becomes the delivered panel (`atomic.Pointer`, read by the API without a lock);
-  - refused (too large, does not decode, breaks a rule): the delivered panel read before is kept
+  - refused (too large, does not decode, breaks a rule, or `generated` more than 24 hours ahead of
+    the server's clock: such a date would win over the embedded panel of every later release): the delivered panel read before is kept
     (or the embedded one), the reason is kept for GINF006, the checksum is dropped so that the next
     version, even the last valid one again, is read;
   - gone: no delivered panel, the embedded one is shown.
@@ -115,8 +116,17 @@ already harvests:
   write of a day carries the day before complete. At a clean stop (`flushOnSave`, set before the
   last synchronous save) the counts not written yet are written whatever the day, so a restart
   loses nothing but the current day's dedupe.
-- Read back at the first use after a start (bounded to 1 MB): the past days survive a restart; the
-  day of its `generated` date counts as already written.
+- Read back at the first use after a start (bounded to 1 MB; a file that does not decode is a WARN
+  line and the counts start empty): the past days survive a restart; the day of its `generated`
+  date counts as already written.
+- What the trade-offs cost: the back office sees a day about a day late; a crash or a kill (no
+  clean stop) loses the counts since the last write, up to a day; a restart forgets the current
+  day's dedupe, so a user who saw a card before and after a restart that day counts twice (at most
+  one extra view per user and card per restart); a saturated day counts raw. A clock stepped back
+  keeps the days recorded ahead of it (still 35 days at most, the oldest dropped first).
+- Default on: `news` is on by default, so an instance shows the panel and counts views unless the
+  admin turns it off; the release notes say so. Counting has no switch of its own: `news` off
+  stops both.
 - The config-sync gate runs on the active replication-manager only: views counted on a standby
   are not reported.
 

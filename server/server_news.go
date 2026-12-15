@@ -25,6 +25,8 @@ import (
 const (
 	newsPullFile = "news.json"
 	newsPullKey  = "news"
+	// newsMaxFutureGenerated: a delivered panel dated further ahead is refused
+	newsMaxFutureGenerated = 24 * time.Hour
 )
 
 // newsFileRef holds the last valid delivered panel: the pull replaces it, the API reads it.
@@ -60,6 +62,10 @@ func (repman *ReplicationManager) loadNewsFromPull() {
 		return // unchanged
 	}
 	f, err := news.Parse(content)
+	if err == nil && f.GeneratedAt().After(time.Now().Add(newsMaxFutureGenerated)) {
+		// a date far ahead would win over the panel of every later release for good
+		err = fmt.Errorf("generated %s is more than %s ahead of this server's clock", f.Generated, newsMaxFutureGenerated)
+	}
 	if err != nil {
 		repman.refuseNews(err)
 		return
@@ -127,11 +133,10 @@ func (repman *ReplicationManager) ProduceNewsState() {
 // @Failure 401 {string} string "Unauthenticated"
 // @Router /api/news [get]
 func (repman *ReplicationManager) handlerMuxNews(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 	f, source := repman.currentNews()
 	if f == nil {
-		w.Write([]byte("{}"))
+		_, _ = w.Write([]byte("{}")) // nothing to do when the client is gone
 		return
 	}
 	out, err := json.Marshal(f.Visible(time.Now(), source))
@@ -139,7 +144,7 @@ func (repman *ReplicationManager) handlerMuxNews(w http.ResponseWriter, r *http.
 		http.Error(w, "Error encoding the news panel", http.StatusInternalServerError)
 		return
 	}
-	w.Write(out)
+	_, _ = w.Write(out)
 }
 
 // newsViewsFile is the view counts of the News panel, at the root of the instance's config
@@ -179,7 +184,9 @@ func (repman *ReplicationManager) newsViews() *news.Views {
 			return
 		}
 		var r news.ViewsReport
-		if json.Unmarshal(b, &r) != nil {
+		if err := json.Unmarshal(b, &r); err != nil {
+			// started empty; the file is written again at the next write
+			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "News views: %s does not decode, the counts start empty: %s", newsViewsFile, err)
 			return
 		}
 		s.views.Load(r, time.Now())
@@ -215,7 +222,6 @@ type newsViewsRequest struct {
 // @Failure 401 {string} string "Unauthenticated"
 // @Router /api/news/views [post]
 func (repman *ReplicationManager) handlerMuxNewsViews(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Type", "application/json")
 	var req newsViewsRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, newsViewsMaxBody)).Decode(&req); err != nil {
@@ -223,7 +229,7 @@ func (repman *ReplicationManager) handlerMuxNewsViews(w http.ResponseWriter, r *
 		return
 	}
 	counted := repman.recordNewsViews(repman.GetUserFromRequest(r), req.Cards, time.Now())
-	fmt.Fprintf(w, `{"counted":%d}`, counted)
+	_, _ = fmt.Fprintf(w, `{"counted":%d}`, counted)
 }
 
 // recordNewsViews counts the cards of the panel shown that the user saw; none when news is off or

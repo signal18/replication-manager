@@ -76,9 +76,20 @@ func (v *Views) prune(today string) {
 	t, _ := time.Parse(dateLayout, today)
 	oldest := t.AddDate(0, 0, -(ViewsDays - 1)).Format(dateLayout)
 	for d := range v.days {
-		if d < oldest || d > today {
+		if d < oldest {
 			delete(v.days, d)
 		}
+	}
+	// a clock stepped back keeps the days recorded "ahead" of it (never dropped silently), still
+	// at most ViewsDays days: the oldest go first
+	for len(v.days) > ViewsDays {
+		first := ""
+		for d := range v.days {
+			if first == "" || d < first {
+				first = d
+			}
+		}
+		delete(v.days, first)
 	}
 }
 

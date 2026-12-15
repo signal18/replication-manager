@@ -52,6 +52,9 @@ func newsTestRepman(t *testing.T) (*ReplicationManager, func(content string)) {
 	return repman, write
 }
 
+// soon is a generated date newer than the embedded panel and within the day ahead allowed.
+func soon() string { return time.Now().Add(time.Hour).UTC().Format(time.RFC3339) }
+
 func newsJSON(generated, cardID string) string {
 	return fmt.Sprintf(`{"version":1,"generated":%q,"panel":{"title":"Signal18 news","cards":[{"id":%q,"kind":"blog","title":"A post","link":"https://www.signal18.io/blog/a"}]}}`, generated, cardID)
 }
@@ -101,7 +104,7 @@ func TestNewsDeliveredSelection(t *testing.T) {
 	}
 
 	// a newer one: shown
-	write(newsJSON("2099-01-01T00:00:00Z", "new-card"))
+	write(newsJSON(soon(), "new-card"))
 	repman.loadNewsFromPull()
 	if out := getNews(t, repman); out["source"] != news.SourceDelivered || firstCardID(out) != "new-card" {
 		t.Fatalf("newer delivered panel not shown: %v %s", out["source"], firstCardID(out))
@@ -127,8 +130,15 @@ func TestNewsDeliveredSelection(t *testing.T) {
 		}
 	}
 
+	// a panel dated far ahead of the clock: refused, it would win over every later release
+	write(newsJSON(time.Now().Add(72*time.Hour).UTC().Format(time.RFC3339), "future"))
+	repman.loadNewsFromPull()
+	if out := getNews(t, repman); firstCardID(out) != "new-card" || repman.newsRefused.Load() == nil {
+		t.Fatalf("future generated date accepted: %s", firstCardID(out))
+	}
+
 	// the valid file delivered again after a refusal: read again, the refusal gone
-	write(newsJSON("2099-01-01T00:00:00Z", "new-card"))
+	write(newsJSON(soon(), "new-card"))
 	repman.loadNewsFromPull()
 	if repman.newsRefused.Load() != nil {
 		t.Fatal("the same valid file after a refusal is not read again")
@@ -145,7 +155,7 @@ func TestNewsDeliveredSelection(t *testing.T) {
 // news off: no panel, the API answers an empty object, no state; the global setting switches it.
 func TestNewsOffSwitch(t *testing.T) {
 	repman, write := newsTestRepman(t)
-	write(newsJSON("2099-01-01T00:00:00Z", "new-card"))
+	write(newsJSON(soon(), "new-card"))
 	repman.loadNewsFromPull()
 
 	if err := repman.switchRepmanSetting("news"); err != nil {
@@ -176,7 +186,7 @@ func TestNewsOffSwitch(t *testing.T) {
 // save callback at most once a day, again on a new day or at a clean stop; read back at a restart.
 func TestNewsViewsCountAndWrite(t *testing.T) {
 	repman, write := newsTestRepman(t)
-	write(newsJSON("2099-01-01T00:00:00Z", "new-card"))
+	write(newsJSON(soon(), "new-card"))
 	repman.loadNewsFromPull()
 	// days in the past: a restart reads the file back relative to the real clock
 	day := time.Now().UTC().Truncate(24 * time.Hour).AddDate(0, 0, -3).Add(10 * time.Hour)
