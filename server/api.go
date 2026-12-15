@@ -429,6 +429,10 @@ func (repman *ReplicationManager) apiserver() {
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxNews)),
 	)).Methods(http.MethodGet)
+	router.Handle("/api/news/views", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxNewsViews)),
+	)).Methods(http.MethodPost)
 
 	router.Handle("/api/billing/personal", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),

@@ -27761,6 +27761,63 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/news/views": {
+            "post": {
+                "description": "The dashboard posts the ids of the News cards on screen while the panel is open, once\nper card per browser session. replication-manager counts the distinct users per card\nper UTC day (a salted hash of the user, in memory, for the current day only), keeps 35\ndays, and reports counts only, never a user, login or address (news-views.json in the\ninstance's config repository, harvested by the back office). Ids that are not cards of\nthe panel shown are ignored, at most 20. Nothing is counted when the news setting is off.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Monitor"
+                ],
+                "summary": "Count the News cards a user saw",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "The ids of the cards seen",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.newsViewsRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "counted: the views counted",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "integer"
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Body does not decode",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/peers": {
             "get": {
                 "description": "This endpoint retrieves the status of all peer nodes.",
@@ -39174,6 +39231,10 @@ const docTemplate = `{
                 "link": {
                     "type": "string"
                 },
+                "sponsor_label": {
+                    "description": "SponsorLabel names the sponsor of a card of kind sponsor (e.g. a foundation): the GUI shows it\nas the card's badge, the card always as sponsored. Required for that kind, refused on another.",
+                    "type": "string"
+                },
                 "text": {
                     "type": "string"
                 },
@@ -41332,6 +41393,17 @@ const docTemplate = `{
             "properties": {
                 "path": {
                     "type": "string"
+                }
+            }
+        },
+        "server.newsViewsRequest": {
+            "type": "object",
+            "properties": {
+                "cards": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

@@ -32,7 +32,11 @@ browser fetches nothing either.
 }
 ```
 
-- `kind` is a label and a style only. The GUI colours `blog`, `release`, `ad`, `cloud18`; any other
+- `kind: "sponsor"` is a sponsored card: it carries `sponsor_label` (required for that kind, 40
+  characters, refused on any other kind). The GUI shows the label as the card's badge, a "Sponsored"
+  mention and a dashed border: a sponsored card is never shown as a Signal18 card. The back office
+  decides everything else (targeting, slots, review); repman only renders it.
+- `kind` is otherwise a label and a style only. The GUI colours `blog`, `release`, `ad`, `cloud18`; any other
   kind is a generic card. Adding a kind needs no change in replication-manager.
 - `from` / `until`: `YYYY-MM-DD`, UTC, both days included; a card outside its window is left out of
   the API answer (`File.Visible`, at each request). `until` before `from` refuses the file.
@@ -74,6 +78,48 @@ Lengths are counted in characters (runes), not bytes.
   the binary. Nothing accumulates.
 - Nothing runs in the monitor loop but `ProduceNewsState`, which only reads two pointers.
 
+## View counts
+
+A view is one signed-in user seeing a card: the panel open and the card on screen (half of it, an
+`IntersectionObserver`). The GUI posts the ids seen, once per card per browser session
+(sessionStorage `news-viewed`), batched, to `POST /api/news/views {"cards": [...]}`.
+
+`news.Views` (`utils/news/views.go`) counts the **distinct users per card per UTC day**:
+
+- only ids of the panel shown (its visible cards), at most 20 per request and 20 cards per day;
+- a user is told apart by a SHA-256 of a random per-process salt, the user name and the card id,
+  kept in memory for the current day only (the set of a past day is freed at the day change), at
+  most `ViewsDedupeMax` (10 000) entries. When the set is full the day is marked `dedupe_saturated`
+  and further views are counted raw (one per card per browser session);
+- 35 days kept (`ViewsDays`), older ones dropped at each call;
+- nothing is counted when `news` is off, or for a request without a user;
+- the handler only does a few map operations under one mutex: nothing touches the monitor loop.
+
+No user name, login, IP or hash is ever written or reported: the report holds counts only.
+
+### news-views.json (the report to the back office)
+
+At the root of the instance's config repository (next to `default.toml`), which the back office
+already harvests:
+
+```json
+{"version": 1, "generated": "2026-12-16T00:01:00Z",
+ "days": [{"date": "2026-12-15", "cards": {"blog-x": {"views": 12}}, "dedupe_saturated": false}]}
+```
+
+- Written **only by the global save callback** (`SaveGlobalConfigs` → `writeNewsViewsFile`, T25)
+  and staged with `default.toml` by the config-sync push (`manager.InstanceNewsViewsFile`). Never
+  from the HTTP handler.
+- **At most once a day** (T17): the gate runs the save callback every cycle; the file is written
+  only when views were counted since the last write and the UTC day changed since it. The first
+  write of a day carries the day before complete. At a clean stop (`flushOnSave`, set before the
+  last synchronous save) the counts not written yet are written whatever the day, so a restart
+  loses nothing but the current day's dedupe.
+- Read back at the first use after a start (bounded to 1 MB): the past days survive a restart; the
+  day of its `generated` date counts as already written.
+- The config-sync gate runs on the active replication-manager only: views counted on a standby
+  are not reported.
+
 ## State
 
 `GINF006` (instance level, INFO, never an alert): the delivered `news.json` is refused; it names the
@@ -82,6 +128,10 @@ is the one in the pull repository and the setting is on. A refused news file is 
 fault and asks nothing of the operator, so it is an information, not a warning (T3, T4).
 
 ## API
+
+`POST /api/news/views` (body at most 4 KB): same middleware and same reasoning as the GET below;
+any signed-in user may post. Answer `{"counted": N}`.
+
 
 `GET /api/news` (HTTP dashboard and HTTPS API routers), behind `validateTokenMiddleware`: any
 signed-in user, as `/api/whoami`. It is a read with no grant: no rule in `cluster_acl_rules.go`,
@@ -94,7 +144,7 @@ when `news` is off or no panel is valid.
 `news` (bool, default `true`, `scope:"server"`): an instance setting, changed by the local admin in
 Global Settings (`switchRepmanSetting` / `setRepmanSetting`; the row is in the HTTP & API tab), persisted like the other global
 settings, immutable when set in the configuration file under `/etc`. Off: no panel, no pill, the
-API answers `{}`, no GINF006. The delivered file is still read at each pull (cheap, bounded), so
+API answers `{}`, no GINF006, and no view is counted. The delivered file is still read at each pull (cheap, bounded), so
 switching it on shows the right panel at once.
 
 ## GUI
@@ -118,6 +168,11 @@ when it has one. No invented announcement: at most one generic card for Cloud18.
 - `utils/news/news_test.go`: valid files (every image type, unknown kind), every refusal (sizes,
   lengths, SVG, GIF, remote image, type mismatch, http and javascript links, dates, duplicates, 21
   cards, oversized file), newer-wins, the from/until window, the embedded panel valid.
-- `server/server_news_test.go`: newer-wins between embedded and delivered through the pull, an
+- `utils/news/views_test.go`: the sponsor card rules, distinct users per day, no identity in the
+  report, the 20-card, dedupe (saturation, raw count) and 35-day bounds, the past day's set freed,
+  the counts read back.
+- `server/server_news_test.go`: views only for the panel's cards, none with news off or without a
+  user, news-views.json written once a day, again the next day and at a clean stop, read back at a
+  restart; newer-wins between embedded and delivered through the pull, an
   invalid delivered file keeps the previous panel, the same valid file read again after a refusal,
   the file gone, the off switch (switch and set, API `{}`, scope server).

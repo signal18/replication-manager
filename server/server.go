@@ -109,6 +109,7 @@ type ReplicationManager struct {
 	marketplaceCatalogue         marketplaceCatalogueRef            `json:"-"` // the back-office's S3 and archive offers (LoadMarketplaceCatalogue)
 	newsDelivered                newsFileRef                        `json:"-"` // the last valid news.json the back office delivered (loadNewsFromPull)
 	newsRefused                  newsRefusalRef                     `json:"-"` // the delivered news.json refused, and why (GINF006)
+	newsViewsState               newsViewsState                     `json:"-"` // the News view counts (news-views.json)
 	Partner                      config.Partner                     `json:"partner"`
 	Agents                       []opensvc.Host                     `json:"agents"`
 	UUID                         string                             `json:"uuid"`
@@ -4731,6 +4732,8 @@ func (repman *ReplicationManager) Stop() {
 		repman.Logrus.Infof("Shutdown: waited %s for in-flight save", d)
 	}
 
+	// the News view counts not written yet go with this last save (writeNewsViewsFile)
+	repman.newsViewsState.flushOnSave.Store(true)
 	if repman.HasActiveCluster() {
 		st := time.Now()
 		repman.ConfigManager.SaveConfig(repman, true)
@@ -5340,6 +5343,9 @@ func (repman *ReplicationManager) SaveGlobalConfigs() error {
 	// the server secrets' versioned file, pushed with default.toml (logged on a failure; the
 	// version store stays dirty for the next save)
 	repman.writeServerSecretFile()
+
+	// the News view counts, at most once a day and at a clean stop (server_news.go)
+	repman.writeNewsViewsFile(time.Now())
 
 	has_changed := false
 

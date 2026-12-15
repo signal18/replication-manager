@@ -171,3 +171,85 @@ func TestNewsOffSwitch(t *testing.T) {
 		t.Fatal("news is not an instance (scope server) setting")
 	}
 }
+
+// Views: only the cards of the panel shown, none when news is off; news-views.json written by the
+// save callback at most once a day, again on a new day or at a clean stop; read back at a restart.
+func TestNewsViewsCountAndWrite(t *testing.T) {
+	repman, write := newsTestRepman(t)
+	write(newsJSON("2099-01-01T00:00:00Z", "new-card"))
+	repman.loadNewsFromPull()
+	day := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	file := filepath.Join(repman.Conf.WorkingDir, newsViewsFile)
+
+	if n := repman.recordNewsViews("alice", []string{"new-card", "not-in-panel"}, day); n != 1 {
+		t.Fatalf("counted %d", n)
+	}
+	if n := repman.recordNewsViews("", []string{"new-card"}, day); n != 0 {
+		t.Fatal("an unknown user counted")
+	}
+	repman.Conf.News = false
+	if n := repman.recordNewsViews("bob", []string{"new-card"}, day); n != 0 {
+		t.Fatal("counted with news off")
+	}
+	repman.Conf.News = true
+
+	readViews := func() news.ViewsReport {
+		t.Helper()
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r news.ViewsReport
+		if err := json.Unmarshal(b, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	repman.writeNewsViewsFile(day)
+	if r := readViews(); len(r.Days) != 1 || r.Days[0].Cards["new-card"].Views != 1 {
+		t.Fatalf("written %+v", r)
+	}
+	// more views the same day: not written again (T17)
+	repman.recordNewsViews("bob", []string{"new-card"}, day.Add(time.Hour))
+	repman.writeNewsViewsFile(day.Add(time.Hour))
+	if r := readViews(); r.Days[0].Cards["new-card"].Views != 1 {
+		t.Fatal("written twice the same day")
+	}
+	// the next day: written, with the day before complete
+	repman.writeNewsViewsFile(day.Add(24 * time.Hour))
+	if r := readViews(); r.Days[0].Cards["new-card"].Views != 2 {
+		t.Fatalf("next day: %+v", r.Days)
+	}
+	// a clean stop writes what was counted since, the same day
+	repman.recordNewsViews("carol", []string{"new-card"}, day.Add(25*time.Hour))
+	repman.newsViewsState.flushOnSave.Store(true)
+	repman.writeNewsViewsFile(day.Add(25 * time.Hour))
+	if r := readViews(); len(r.Days) != 2 || r.Days[1].Cards["new-card"].Views != 1 {
+		t.Fatalf("stop flush: %+v", r.Days)
+	}
+	b, _ := os.ReadFile(file)
+	for _, who := range []string{"alice", "bob", "carol"} {
+		if strings.Contains(string(b), who) {
+			t.Fatalf("%s in news-views.json", who)
+		}
+	}
+
+	// a restart reads the counts back
+	again, _ := newsTestRepman(t)
+	again.Conf.WorkingDir = repman.Conf.WorkingDir
+	r := again.newsViews().Snapshot(time.Now())
+	total := 0
+	for _, d := range r.Days {
+		total += d.Cards["new-card"].Views
+	}
+	if total != 3 && time.Now().UTC().Before(day.AddDate(0, 0, news.ViewsDays-1)) {
+		t.Fatalf("read back %d views", total)
+	}
+
+	// the handler refuses a body that does not decode
+	rec := httptest.NewRecorder()
+	repman.handlerMuxNewsViews(rec, httptest.NewRequest("POST", "/api/news/views", strings.NewReader("{")))
+	if rec.Code != 400 {
+		t.Fatalf("bad body: %d", rec.Code)
+	}
+}

@@ -41,6 +41,7 @@ const (
 	MaxTitleLen      = 120
 	MaxTextLen       = 600
 	MaxCTALen        = 40
+	MaxSponsorLabel  = 40
 	MaxLinkLen       = 2048
 
 	dateLayout = "2006-01-02"
@@ -60,7 +61,13 @@ type Card struct {
 	CTA   string `json:"cta,omitempty"`
 	From  string `json:"from,omitempty"`
 	Until string `json:"until,omitempty"`
+	// SponsorLabel names the sponsor of a card of kind sponsor (e.g. a foundation): the GUI shows it
+	// as the card's badge, the card always as sponsored. Required for that kind, refused on another.
+	SponsorLabel string `json:"sponsor_label,omitempty"`
 }
+
+// KindSponsor is the kind of a sponsored card: chosen and placed by the back office, only shown here.
+const KindSponsor = "sponsor"
 
 // Panel is the titled list of cards.
 type Panel struct {
@@ -153,6 +160,12 @@ func (c *Card) validate() error {
 	}
 	if err := checkText("cta", c.CTA, MaxCTALen, false); err != nil {
 		return err
+	}
+	if err := checkText("sponsor_label", c.SponsorLabel, MaxSponsorLabel, c.Kind == KindSponsor); err != nil {
+		return err
+	}
+	if c.Kind != KindSponsor && c.SponsorLabel != "" {
+		return errors.New("sponsor_label on a card that is not of kind sponsor")
 	}
 	if c.Link != "" {
 		if err := checkLink(c.Link); err != nil {

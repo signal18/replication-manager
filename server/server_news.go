@@ -9,10 +9,13 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/config/manager"
 	"github.com/signal18/replication-manager/utils/news"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -137,4 +140,135 @@ func (repman *ReplicationManager) handlerMuxNews(w http.ResponseWriter, r *http.
 		return
 	}
 	w.Write(out)
+}
+
+// newsViewsFile is the view counts of the News panel, at the root of the instance's config
+// repository (next to default.toml), harvested by the back office. Written by the save callback
+// only (T25, writeNewsViewsFile), at most once a day plus at a clean stop (T17).
+const (
+	newsViewsFile     = manager.InstanceNewsViewsFile
+	newsViewsMaxBytes = 1 << 20 // read back at the first use, never beyond (35 days of 20 counts: a few KB)
+	newsViewsMaxBody  = 4 << 10 // a POST of at most 20 card ids
+)
+
+// newsViewsState holds the counter of the News views and the day of its last write.
+type newsViewsState struct {
+	once        sync.Once
+	views       *news.Views
+	mu          sync.Mutex
+	writtenDay  string      // the UTC day of the last news-views.json written (or read at start)
+	flushOnSave atomic.Bool // set at a clean stop: the last save writes counts not written yet
+}
+
+// newsViews is the counter, created at its first use with the counts of news-views.json written
+// before (a restart keeps the past days; the current day's dedupe starts again).
+func (repman *ReplicationManager) newsViews() *news.Views {
+	s := &repman.newsViewsState
+	s.once.Do(func() {
+		s.views = news.NewViews()
+		if repman.Conf == nil {
+			return
+		}
+		p := filepath.Join(repman.Conf.WorkingDir, newsViewsFile)
+		fi, err := os.Stat(p)
+		if err != nil || fi.Size() > newsViewsMaxBytes {
+			return
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return
+		}
+		var r news.ViewsReport
+		if json.Unmarshal(b, &r) != nil {
+			return
+		}
+		s.views.Load(r, time.Now())
+		if t, err := time.Parse(time.RFC3339, r.Generated); err == nil {
+			s.mu.Lock()
+			s.writtenDay = t.UTC().Format("2006-01-02")
+			s.mu.Unlock()
+		}
+	})
+	return s.views
+}
+
+// newsViewsRequest is the body of POST /api/news/views.
+type newsViewsRequest struct {
+	Cards []string `json:"cards"`
+}
+
+// handlerMuxNewsViews counts the cards of the News panel a user saw.
+// @Summary Count the News cards a user saw
+// @Description The dashboard posts the ids of the News cards on screen while the panel is open, once
+// @Description per card per browser session. replication-manager counts the distinct users per card
+// @Description per UTC day (a salted hash of the user, in memory, for the current day only), keeps 35
+// @Description days, and reports counts only, never a user, login or address (news-views.json in the
+// @Description instance's config repository, harvested by the back office). Ids that are not cards of
+// @Description the panel shown are ignored, at most 20. Nothing is counted when the news setting is off.
+// @Tags Monitor
+// @Accept json
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param body body newsViewsRequest true "The ids of the cards seen"
+// @Success 200 {object} map[string]int "counted: the views counted"
+// @Failure 400 {string} string "Body does not decode"
+// @Failure 401 {string} string "Unauthenticated"
+// @Router /api/news/views [post]
+func (repman *ReplicationManager) handlerMuxNewsViews(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Content-Type", "application/json")
+	var req newsViewsRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, newsViewsMaxBody)).Decode(&req); err != nil {
+		http.Error(w, "Body does not decode", http.StatusBadRequest)
+		return
+	}
+	counted := repman.recordNewsViews(repman.GetUserFromRequest(r), req.Cards, time.Now())
+	fmt.Fprintf(w, `{"counted":%d}`, counted)
+}
+
+// recordNewsViews counts the cards of the panel shown that the user saw; none when news is off or
+// the user is unknown.
+func (repman *ReplicationManager) recordNewsViews(user string, ids []string, now time.Time) int {
+	f, _ := repman.currentNews()
+	if f == nil || user == "" {
+		return 0
+	}
+	allowed := map[string]bool{}
+	for _, c := range f.Visible(now, "").Panel.Cards {
+		allowed[c.ID] = true
+	}
+	return repman.newsViews().Record(now, user, ids, allowed)
+}
+
+// writeNewsViewsFile writes news-views.json from the save callback (SaveGlobalConfigs, T25) when
+// views were counted since the last write and the UTC day changed since it, or at a clean stop
+// (flushOnSave): at most one write a day, never one per view (T17).
+func (repman *ReplicationManager) writeNewsViewsFile(now time.Time) {
+	s := &repman.newsViewsState
+	if repman.Conf == nil {
+		return
+	}
+	v := repman.newsViews()
+	if !v.Dirty() {
+		return
+	}
+	today := now.UTC().Format("2006-01-02")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.writtenDay == today && !s.flushOnSave.Load() {
+		return
+	}
+	b, err := json.MarshalIndent(v.Snapshot(now), "", " ")
+	if err == nil {
+		p := filepath.Join(repman.Conf.WorkingDir, newsViewsFile)
+		if err = os.WriteFile(p+".tmp", append(b, '\n'), 0644); err == nil {
+			err = os.Rename(p+".tmp", p)
+		}
+	}
+	if err != nil {
+		v.MarkDirty()
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "News views: %s not written: %s", newsViewsFile, err)
+		return
+	}
+	s.writtenDay = today
 }
