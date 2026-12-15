@@ -1344,14 +1344,19 @@ definitions:
   cluster.BillingPrices:
     properties:
       apu:
+        format: float64
         type: number
       bau:
+        format: float64
         type: number
       bku:
+        format: float64
         type: number
       dbu:
+        format: float64
         type: number
       gwu:
+        format: float64
         type: number
       overPct:
         type: integer
@@ -1815,6 +1820,7 @@ definitions:
       accrued:
         additionalProperties:
           items:
+            format: float64
             type: number
           type: array
         description: |-
@@ -5789,6 +5795,8 @@ definitions:
         type: string
       mysqlrouterWritePort:
         type: integer
+      news:
+        type: boolean
       onpremiseSsh:
         type: boolean
       onpremiseSshCredential:
@@ -6910,6 +6918,7 @@ definitions:
       channelID:
         type: string
       createAt:
+        format: int64
         type: integer
       extension:
         type: string
@@ -6933,6 +6942,7 @@ definitions:
       channelID:
         type: string
       createAt:
+        format: int64
         type: integer
       fileIds:
         items:
@@ -6964,6 +6974,49 @@ definitions:
       meetName:
         type: string
       text:
+        type: string
+    type: object
+  news.Card:
+    properties:
+      cta:
+        type: string
+      date:
+        type: string
+      from:
+        type: string
+      id:
+        type: string
+      image:
+        type: string
+      kind:
+        type: string
+      link:
+        type: string
+      text:
+        type: string
+      title:
+        type: string
+      until:
+        type: string
+    type: object
+  news.File:
+    properties:
+      generated:
+        type: string
+      panel:
+        $ref: '#/definitions/news.Panel'
+      source:
+        type: string
+      version:
+        type: integer
+    type: object
+  news.Panel:
+    properties:
+      cards:
+        items:
+          $ref: '#/definitions/news.Card'
+        type: array
+      title:
         type: string
     type: object
   opensvc.DaemonNodeStats:
@@ -28315,6 +28368,35 @@ paths:
       summary: Handles replication manager requests
       tags:
       - Public
+  /api/news:
+    get:
+      description: |-
+        The News panel of the cluster list: Signal18 blog posts and announcements, images
+        embedded as data URIs. The newer (by generated date) of the panel shipped in this
+        binary and the one the back office delivers in the -pull repository (news.json), its
+        cards outside their from/until window left out. An empty object when the news
+        setting is off. Read from local files only: nothing is fetched from the Internet.
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The panel, or {} when news is off
+          schema:
+            $ref: '#/definitions/news.File'
+        "401":
+          description: Unauthenticated
+          schema:
+            type: string
+      summary: The News panel
+      tags:
+      - Monitor
   /api/peers:
     get:
       description: This endpoint retrieves the status of all peer nodes.

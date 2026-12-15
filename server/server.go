@@ -107,6 +107,8 @@ type ReplicationManager struct {
 	PeerManager                  *peer.PeerManager                  `json:"-"`
 	Partners                     []config.Partner                   `json:"partners"`
 	marketplaceCatalogue         marketplaceCatalogueRef            `json:"-"` // the back-office's S3 and archive offers (LoadMarketplaceCatalogue)
+	newsDelivered                newsFileRef                        `json:"-"` // the last valid news.json the back office delivered (loadNewsFromPull)
+	newsRefused                  newsRefusalRef                     `json:"-"` // the delivered news.json refused, and why (GINF006)
 	Partner                      config.Partner                     `json:"partner"`
 	Agents                       []opensvc.Host                     `json:"agents"`
 	UUID                         string                             `json:"uuid"`
@@ -992,6 +994,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	}
 
 	flags.BoolVar(&conf.HttpUseReact, "http-use-react", true, "Use React instead of Angular")
+	flags.BoolVar(&conf.News, "news", true, "Show the News panel (Signal18 blog posts and announcements) on the cluster list: read from the panel shipped in this binary or a newer one the back office delivers in the -pull repository, never fetched from the Internet")
 	flags.IntVar(&conf.HttpRefreshInterval, "http-refresh-interval", 4000, "Http refresh interval in ms")
 	flags.IntVar(&conf.SessionLifeTime, "http-session-lifetime", 3600, "Http Session life time ")
 
@@ -3541,6 +3544,7 @@ func (repman *ReplicationManager) Run() error {
 		repman.ProduceContractedCapacityState()
 		repman.ProduceLicensePullState()
 		repman.ProducePluginKeyStates()
+		repman.ProduceNewsState()
 		repman.ProduceLicenceState()
 		if counter%60 == 0 {
 			repman.ProduceCloud18ConnectivityStates()

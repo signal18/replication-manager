@@ -260,6 +260,11 @@ func (repman *ReplicationManager) httpserver() {
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxWhoAmI)),
 	))
+	// the News panel of the cluster list, for every signed-in user (server_news.go)
+	router.Handle("/api/news", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxNews)),
+	)).Methods(http.MethodGet)
 
 	router.Handle("/api/billing/personal", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),

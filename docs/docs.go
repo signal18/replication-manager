@@ -27725,6 +27725,42 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/news": {
+            "get": {
+                "description": "The News panel of the cluster list: Signal18 blog posts and announcements, images\nembedded as data URIs. The newer (by generated date) of the panel shipped in this\nbinary and the one the back office delivers in the -pull repository (news.json), its\ncards outside their from/until window left out. An empty object when the news\nsetting is off. Read from local files only: nothing is fetched from the Internet.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Monitor"
+                ],
+                "summary": "The News panel",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The panel, or {} when news is off",
+                        "schema": {
+                            "$ref": "#/definitions/news.File"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/peers": {
             "get": {
                 "description": "This endpoint retrieves the status of all peer nodes.",
@@ -31412,19 +31448,24 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "bau": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "bku": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "dbu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "gwu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "overPct": {
                     "type": "integer"
@@ -31935,7 +31976,8 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number"
+                            "type": "number",
+                            "format": "float64"
                         }
                     }
                 },
@@ -37412,6 +37454,9 @@ const docTemplate = `{
                 "mysqlrouterWritePort": {
                     "type": "integer"
                 },
+                "news": {
+                    "type": "boolean"
+                },
                 "onpremiseSsh": {
                     "type": "boolean"
                 },
@@ -39017,7 +39062,8 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "extension": {
                     "type": "string"
@@ -39052,7 +39098,8 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "fileIds": {
                     "type": "array",
@@ -39099,6 +39146,72 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "text": {
+                    "type": "string"
+                }
+            }
+        },
+        "news.Card": {
+            "type": "object",
+            "properties": {
+                "cta": {
+                    "type": "string"
+                },
+                "date": {
+                    "type": "string"
+                },
+                "from": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "image": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "link": {
+                    "type": "string"
+                },
+                "text": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "until": {
+                    "type": "string"
+                }
+            }
+        },
+        "news.File": {
+            "type": "object",
+            "properties": {
+                "generated": {
+                    "type": "string"
+                },
+                "panel": {
+                    "$ref": "#/definitions/news.Panel"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "integer"
+                }
+            }
+        },
+        "news.Panel": {
+            "type": "object",
+            "properties": {
+                "cards": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/news.Card"
+                    }
+                },
+                "title": {
                     "type": "string"
                 }
             }

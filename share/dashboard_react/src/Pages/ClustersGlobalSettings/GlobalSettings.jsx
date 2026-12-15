@@ -99,6 +99,8 @@ function GlobalSettings({ config, cards }) {
   // Save Config: an instance setting (scope server), for every cluster of this repman (#2268)
   const hSaveConfig = `**Save Config**\n\nWhen enabled, a setting changed through the API or the GUI is written at once to the configuration files of this replication-manager (each cluster's and the instance's).\nWhen disabled, changes apply at runtime only and are lost on the next restart.\n\nAn instance setting: it applies to every cluster.\n\nConfig: \`monitoring-save-config\``
 
+  const hNews = `**News**\n\nThe News panel at the top of the cluster list: Signal18 blog posts and announcements.\n\nIts content is the panel shipped in this replication-manager, or a newer one the back office delivers with the plugins (news.json in the pull repository). Nothing is fetched from the Internet: the images are inside the file.\n\nOff: no panel, the API /api/news answers an empty object.\n\nAn instance setting: it applies to every user.\n\nConfig: \`news\``
+
   const generalData = [
     {
       globalSetting: 'backup-concurrent-slots',
@@ -112,6 +114,18 @@ function GlobalSettings({ config, cards }) {
           showConfirmModal={true}
           confirmTitle={`Confirm change 'backup-concurrent-slots' to: `}
           onConfirm={(value) => dispatch(setGlobalSetting({ setting: 'backup-concurrent-slots', value: value }))}
+        />
+      )
+    },
+    {
+      globalSetting: 'news',
+      key: 'News',
+      help: h(hNews, 'News'),
+      value: (
+        <RMSwitch
+          confirmTitle='Confirm switch global settings for news?'
+          onChange={(_v, setRefresh) => dispatch(switchGlobalSetting({ setting: 'news', setRefresh }))}
+          isChecked={config?.news}
         />
       )
     },

@@ -1,0 +1,150 @@
+import React, { useEffect, useMemo, useState } from 'react'
+import { Box, Button, Flex, HStack, Image, Link, Text } from '@chakra-ui/react'
+import { HiExternalLink } from 'react-icons/hi'
+import AccordionComponent from '../../components/AccordionComponent'
+import TagPill from '../../components/TagPill'
+import { localApi } from '../../services/apiHelper'
+import styles from './styles.module.scss'
+
+// The News panel (server/server_news.go): Signal18 blog posts and announcements, served by
+// /api/news from the panel shipped in replication-manager or a newer one the back office delivers.
+// Everything is rendered as text (never HTML); the images are the data URIs of the JSON, so the
+// browser fetches nothing; links open in a new tab without referrer or opener.
+
+const READ_KEY = 'news-read' // the ids of the cards this browser has read
+const OPEN_KEY = 'news-open' // the panel left open or closed
+const MAX_READ_IDS = 200
+
+const kindColor = { blog: 'blue', release: 'green', ad: 'purple', cloud18: 'purple' }
+
+const loadJSON = (key, fallback) => {
+  try {
+    const v = JSON.parse(localStorage.getItem(key))
+    return v ?? fallback
+  } catch (e) {
+    return fallback
+  }
+}
+
+const saveJSON = (key, value) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value))
+  } catch (e) {
+    // private window or storage refused: the read state lasts this page only
+  }
+}
+
+// only https links are served (the server refuses any other); checked again here
+const safeLink = (link) => (typeof link === 'string' && link.startsWith('https://') ? link : null)
+const safeImage = (img) =>
+  typeof img === 'string' && /^data:image\/(png|jpeg|webp);base64,/i.test(img) ? img : null
+
+function NewsPanel({ enabled }) {
+  const [panel, setPanel] = useState(null)
+  const [readIds, setReadIds] = useState(() => loadJSON(READ_KEY, []))
+  const [isOpen, setIsOpen] = useState(() => loadJSON(OPEN_KEY, null))
+
+  useEffect(() => {
+    if (!enabled) {
+      setPanel(null)
+      return
+    }
+    let cancelled = false
+    localApi
+      .get('news')
+      .then(({ data, status }) => {
+        if (!cancelled && status === 200 && data && data.panel) setPanel(data.panel)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [enabled])
+
+  const cards = useMemo(() => (Array.isArray(panel?.cards) ? panel.cards : []), [panel])
+  const unread = cards.filter((c) => !readIds.includes(c.id))
+
+  if (!enabled || cards.length === 0) return null
+
+  const markRead = (ids) => {
+    // only the ids of the cards still shown are kept, at most MAX_READ_IDS
+    const shown = new Set(cards.map((c) => c.id))
+    const next = Array.from(new Set([...readIds.filter((id) => shown.has(id)), ...ids])).slice(-MAX_READ_IDS)
+    setReadIds(next)
+    saveJSON(READ_KEY, next)
+  }
+
+  // open while a card is unread, unless the user closed it
+  const open = isOpen === null ? unread.length > 0 : isOpen
+  const toggle = () => {
+    setIsOpen(!open)
+    saveJSON(OPEN_KEY, !open)
+  }
+
+  return (
+    <AccordionComponent
+      heading={
+        <HStack spacing='2'>
+          <Text as='span'>{panel?.title || 'News'}</Text>
+          {unread.length > 0 && <TagPill colorScheme='red' text={`${unread.length} new`} />}
+        </HStack>
+      }
+      isOpen={open}
+      onToggle={toggle}
+      headerActions={
+        unread.length > 0 && open ? (
+          <Button size='xs' variant='outline' onClick={() => markRead(cards.map((c) => c.id))}>
+            Mark all read
+          </Button>
+        ) : null
+      }
+      body={
+        <Flex className={styles.newsList}>
+          {cards.map((card) => {
+            const link = safeLink(card.link)
+            const image = safeImage(card.image)
+            const isUnread = !readIds.includes(card.id)
+            return (
+              <Box key={card.id} className={`${styles.newsCard} ${isUnread ? styles.newsUnread : ''}`}>
+                {image && <Image src={image} alt='' className={styles.newsImage} />}
+                <Box className={styles.newsBody}>
+                  <HStack spacing='2' mb='1'>
+                    {card.kind && <TagPill size='sm' colorScheme={kindColor[card.kind] || 'gray'} text={card.kind} />}
+                    {card.date && (
+                      <Text as='span' fontSize='xs' className={styles.newsDate}>
+                        {card.date}
+                      </Text>
+                    )}
+                  </HStack>
+                  <Text fontWeight='bold' className={styles.newsTitle}>
+                    {card.title}
+                  </Text>
+                  {card.text && (
+                    <Text fontSize='sm' className={styles.newsText}>
+                      {card.text}
+                    </Text>
+                  )}
+                  {link && (
+                    <Link
+                      href={link}
+                      rel='noopener noreferrer'
+                      target='_blank'
+                      onClick={() => markRead([card.id])}
+                      className={styles.newsLink}>
+                      <HStack as='span' spacing='1'>
+                        <Text as='span'>{card.cta || 'Read more'}</Text>
+                        <HiExternalLink />
+                      </HStack>
+                    </Link>
+                  )}
+                </Box>
+              </Box>
+            )
+          })}
+        </Flex>
+      }
+    />
+  )
+}
+
+export default NewsPanel
