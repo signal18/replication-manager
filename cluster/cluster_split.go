@@ -412,13 +412,14 @@ func (cl *Cluster) materializePeerCrash(last *Crash) {
 		// This fetch only runs on the ACTIVE node, so the node that will drive the
 		// rejoin is guaranteed to hold the Failed->up edge — closing the active-handoff
 		// race where the winner that witnessed the failure yielded active (calm-yield)
-		// before the edge landed and the new active never saw the failure. The server
-		// is reachable (parked StandAlone), so it recovers next tick with PrevState=
-		// Failed, which triggers RejoinMaster. Guarded on !IsMaster so the elected new
-		// master is never demoted.
+		// before the edge landed and the new active never saw the failure. Its next
+		// answer, now or after any time down, is that edge (previous state Failed, kept
+		// through its failed checks): the active fences it read-only and starts
+		// RejoinMaster (pinFailedOnPeerCrash, #2612). Guarded on !IsMaster so the
+		// elected new master is never demoted.
 		if srv := cl.GetServerFromURL(mat.URL); srv != nil && !srv.IsMaster() {
-			srv.SetState(stateFailed)
-			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Pinned %s to Failed on crash materialization so its rejoin edge fires on this (active) node", mat.URL)
+			srv.pinFailedOnPeerCrash()
+			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModArbitration, config.LvlInfo, "Pinned %s to Failed on crash materialization so its rejoin edge fires on this (active) node: fenced read-only and rejoined under %s when it answers", mat.URL, mat.ElectedMasterURL)
 		}
 	}
 }

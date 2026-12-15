@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 // The master the arbitration peer elected, for a monitor that knows no master (#2538).
@@ -119,7 +120,7 @@ func (cluster *Cluster) setMasterFromPeerElection() bool {
 		return false
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo,
-		"Server %s was set master: the arbitration peer elected it in place of %s, it answers, replicates from no server, and no other server answers", m.URL, pe.crash.URL)
+		"Server %s was set master: the arbitration peer elected it in place of %s, it answers, replicates from no server, and no other server answers but the old master started again since", m.URL, pe.crash.URL)
 	cluster.materializePeerCrash(pe.crash)
 	cluster.master = m
 	cluster.master.SetMaster()
@@ -139,10 +140,12 @@ func (cluster *Cluster) setMasterFromPeerElection() bool {
 //     own outdates the peer's election;
 //   - the elected server is a server of the cluster, not ignored, answered its last check and replicates
 //     from no server;
-//   - no other server answered its last check: another server answering could be a writable master too
-//     (the old master back on its own), and the peer's word does not tell them apart. When the old master
-//     comes back, its rejoin takes the peer's crash and settles it (RejoinMaster); any other case is the
-//     operator's.
+//   - no other server answered its last check: another server answering could be a writable master too,
+//     and the peer's word does not tell them apart. The one exception is the old master the election
+//     replaced, started again since it (oldMasterBackSince): pinned Failed with the election, it is
+//     fenced read-only and rejoined under the elected master by the active (#2612). Whenever the old
+//     master comes back, its rejoin takes the peer's crash and settles it (RejoinMaster); any other case is
+//     the operator's.
 //
 // It designates only: nothing is written on a server (the active opens its master at the next pass, as it
 // does for any master it keeps; a standby never does) and no replication link changes (T27).
@@ -191,12 +194,32 @@ func (cluster *Cluster) checkPeerElection(pe *peerElection) (*ServerMonitor, str
 	case m.IsSlave:
 		return nil, "it replicates from a server"
 	}
+	now := time.Now()
 	for _, s := range cluster.Servers {
 		if s != nil && s != m && s.answeredLastCheck() {
+			if oldMasterBackSince(s, pe.crash, now) {
+				// the server the peer replaced, started again since the election: the designation pins
+				// it Failed, the active fences it read-only and rejoins it (#2612)
+				continue
+			}
 			return nil, s.URL + " answers too"
 		}
 	}
 	return m, ""
+}
+
+// oldMasterBackSince: s is the old master the peer's election replaced (crash.URL), it replicates from no
+// server, and its database started after that election (its uptime is shorter than the election's age): the
+// old master back after its failover (#2612). The elected master is taken all the same and the old master is
+// pinned Failed with it (materializePeerCrash), so the active fences it read-only and rejoins it under the
+// elected master. A server that ran through the election (an old master cut off that may have taken writes)
+// or whose uptime is unknown is not: two possible masters, the operator's case, as before.
+func oldMasterBackSince(s *ServerMonitor, crash *Crash, now time.Time) bool {
+	if s == nil || crash == nil || s.URL != crash.URL || s.IsSlave {
+		return false
+	}
+	up := s.GetDatabaseUptime()
+	return up > 0 && now.Unix()-up > crash.UnixTimestamp
 }
 
 // hintPeerElection logs why the peer's election is not taken, once per change.
@@ -208,4 +231,24 @@ func (cluster *Cluster) hintPeerElection(pe *peerElection, refused string) {
 	cluster.peerElectionHint = hint
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo,
 		"No master known: the arbitration peer elected %s in place of %s, not set master: %s", pe.crash.ElectedMasterURL, pe.crash.URL, refused)
+}
+
+// assertPeerCrashPins keeps WARN0389 open, per server, for each old master the active pinned on the peer's
+// election (pinFailedOnPeerCrash) until it replicates again: the server and the action are a state, not only
+// a log line (#2612). A pinned server made master since (an operator's switchover) is no old master any more.
+func (cluster *Cluster) assertPeerCrashPins() {
+	for _, s := range cluster.Servers {
+		if s == nil || !s.peerCrashPin.Load() {
+			continue
+		}
+		if s.IsMaster() {
+			s.peerCrashPin.Store(false)
+			continue
+		}
+		elected := "the elected master"
+		if cr := cluster.getCrashFromJoiner(s.URL); cr != nil && cr.ElectedMasterURL != "" {
+			elected = cr.ElectedMasterURL
+		}
+		cluster.SetState("WARN0389", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0389"], s.URL, elected), ErrFrom: "TOPO", ServerUrl: s.URL})
+	}
 }

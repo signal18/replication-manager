@@ -197,6 +197,7 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 	cluster.assertLostEventsStates()
 	cluster.reconcileDeferredRejoinReseeds()
 	cluster.assertRejoinResultStates()
+	cluster.assertPeerCrashPins()
 	cluster.assertReseedProgressStates()
 	if cluster.Conf.Arbitration {
 		if !cluster.IsActive() {

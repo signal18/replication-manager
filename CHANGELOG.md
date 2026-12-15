@@ -26,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   last failover or switchover, and takes the elected master when the servers agree: it answers, it replicates
   from no server, no other server answers, and no replica proves another master. Nothing is written on a server
   and no replication link changes; the old master rejoins under the elected master when it comes back, as before.
+- Active/passive: the old master of the peer's failover is fenced read-only and rejoined however soon it comes
+  back (#2612). The active started again after its standby failed over alone takes the elected master (#2538) and
+  pins the old master Failed for its rejoin; that pin was lost at the old master's next failed check while the
+  restarted process had not counted `failover-falsepositive-ping-counter` failures of it, so an old master back
+  within seconds stayed StandAlone and writable, never rejoined (with a ProxySQL that places servers by
+  `read_only`, writes went to both masters). The pin now holds until it answers, and the active sets it read-only
+  and rejoins it with the peer's crash, through the existing paths. An old master that answers before the elected
+  master was taken no longer stops it from being taken, when its database started again after the election.
+  WARN0389 names it until it replicates again. The standby still writes nothing.
 - Active/passive: on the standby, a master whose check failed for a moment is Master again when it answers
   (#2544, a regression of 3.1.43). A failed check of the master (a name lookup timeout, a refused connection)
   moves it to Suspect until it answers again or `failover-falsepositive-ping-counter` checks have failed. Since

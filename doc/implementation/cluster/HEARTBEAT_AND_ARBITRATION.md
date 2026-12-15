@@ -323,14 +323,37 @@ end of a split only kept the crash for the old master's rejoin: it designated no
   Why the election is not taken is logged once per change.
 - **Nothing is written and no link changes** (T27): the active opens its master at the next pass as for any
   master it keeps (it was opened by the failover that elected it); a standby never asks and never designates.
-- **Another server answering** (the old master back on its own, a server reset by hand): two writable servers
-  are not told apart by the peer's word, so nothing is designated and nothing is kept: the operator chooses
-  (switchover, bootstrap replication), as before.
+- **Another server answering** (a server reset by hand, an old master cut off that ran through the election):
+  two writable servers are not told apart by the peer's word, so nothing is designated and nothing is kept: the
+  operator chooses (switchover, bootstrap replication), as before. The one exception is the old master the
+  election replaced, started again since it (`oldMasterBackSince`: the server of the crash, replicating from no
+  server, its database uptime shorter than the election's age): the elected master is taken all the same and the
+  old master is pinned with it (below).
+- **The old master is fenced and rejoined, however soon it comes back** (#2612). `materializePeerCrash` pins it
+  Failed (`pinFailedOnPeerCrash`): its state and its previous state, and the pin holds through its failed checks
+  (`setSuspectUnlessPinned`). Its next answer is therefore the Failed->up edge of the server check
+  (`cluster/srv.go`, `PrevState == stateFailed`), where the active sets it read-only (`SetReadOnly`, the path of
+  any server back from Failed) and starts its rejoin under the elected master with the peer's crash
+  (`ReplicationLink().Rejoin()`, `RejoinMaster`). Before, the pin set the state only: in the restarted process the
+  old master's failure count starts at 0, and a failed check below `failover-falsepositive-ping-counter` set it
+  Suspect again, which became its previous state; an old master back within seconds of the restart answered with
+  a previous state Suspect, so no edge: StandAlone, `read_only=0`, never rejoined, and nothing else picks it up
+  (the extra-master branch of the discovery needs binary-log dump threads or the Master state). Kept down longer,
+  the check declared it Failed itself (the failure count reaching the ping counter) and the edge came: hence a
+  timing. With a ProxySQL that places servers by `read_only` (the replication hostgroups of the provisioned
+  configuration), the writable old master joined the writer hostgroup next to the elected one, and writes were
+  split between them (lab, 24 of 40). Up to 4.0.4 / 3.1.56 the standby fenced a server back from Failed; since
+  #2544 a standby writes nothing, so the active does it. WARN0389 (cluster, HA, the server named) stays open while
+  the pin holds and closes when the server replicates again (`assertPeerCrashPins`); a pinned server made master
+  since (a switchover) loses its pin. Nothing changes on a standby, and no link is reset (T27): the rejoin is the
+  existing one.
 
 Tests: `cluster/cluster_topo_peer_election_test.go` (the conditions one by one, the once-per-change log, the
 answer kept, cleared or left by the ask and nothing else changed, the peer's current master, an election older
 than a master change here, the crash kept once the master is set, `fetchMasterFromPeer` unchanged for its
-callers, the gates of the ask); regtest
+callers, the gates of the ask); `cluster/cluster_topo_peer_election_pin_test.go` (#2612: the old master back since
+the election taken, one that ran through it, an unknown uptime or another answering server refused; the pin on
+both states, kept by a failed check, never on the master; WARN0389 opened and closed); regtest
 `testActiveRestartAfterPeerFailover`, run by name on the active of an arbitrated pair (two servers): this
 instance stops with its master (monitoring paused, heartbeat dark, arbitrator link cut, master stopped), the
 peer fails over alone, this instance starts again (links back, `ReloadConfig`), and must be active with the

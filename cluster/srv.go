@@ -377,6 +377,7 @@ type ServerMonitor struct {
 	released                    atomic.Bool                        // Release ran: the monitor left its cluster, its goroutines are stopped
 	tunnelListener              net.Listener                       // the local end of the SSH tunnel, closed by Release
 	rejoinInProgress            atomic.Bool                        // guards RejoinMaster re-entrancy so it runs async (a reseed can take hours/days; it must never block the monitor loop)
+	peerCrashPin                atomic.Bool                        // the old master of the arbitration peer's last election, pinned Failed by the active that takes the elected master (pinFailedOnPeerCrash, #2612): Failed until it answers, then fenced read-only and rejoined
 	reseedFromRejoin            atomic.Bool                        // set when a rejoin armed an ASYNC reseed; reconcileDeferredRejoinReseeds records finishRejoin from observed health once the reseed completes (IsReseeding clears), and RejoinMaster holds the one-shot while it is set
 	rejoinReseedStart           atomic.Int64                       // unix-nanos when the rejoin armed its reseed; drives the generic "rejoin reseed in progress, started T" state (WARN0189) for methods without byte instrumentation
 	reseedFailedAt              atomic.Int64                       // unix-nanos of the last reseed job that reported a failure (#1866): a reseed armed before it is reconciled as FAILED whatever the replica looks like
@@ -1015,8 +1016,8 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 						server.Replications = nil
 					}
 				} else {
-					server.SetState(stateSuspect)
-					////////
+					// Suspect, unless pinned Failed on the peer's election: it stays Failed until it answers (#2612)
+					server.setSuspectUnlessPinned()
 				}
 			}
 		}
@@ -1115,6 +1116,10 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 	//	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral,LvlInfo, "niac %s: %s", server.URL, server.DBVersion)
 	var ss dbhelper.SlaveStatus
 	ss, _, errss := server.ReplicationLink().Status()
+	if errss == nil {
+		// it replicates again (its rejoin went through): the pin of the peer's election is settled, WARN0389 closes (#2612)
+		server.peerCrashPin.Store(false)
+	}
 	// We have no replicatieon can this be the old master
 	//  1617 is no multi source channel found
 	noChannel := false

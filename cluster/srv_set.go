@@ -83,6 +83,28 @@ func (server *ServerMonitor) SetState(state string) {
 	server.State = state
 }
 
+// pinFailedOnPeerCrash pins the old master of the arbitration peer's last election Failed, its state and
+// its previous state, on the active that keeps the peer's crash (materializePeerCrash). The pin holds until
+// the server answers (setSuspectUnlessPinned): that answer is the Failed->up edge of the server check, where
+// the active fences it read-only and starts its rejoin under the elected master with the peer's crash,
+// however soon it comes back (#2612). Before, the next failed check, its failure count below
+// failover-falsepositive-ping-counter in a restarted process, set it Suspect again, and an old master back
+// within seconds stayed StandAlone and writable, never rejoined.
+func (server *ServerMonitor) pinFailedOnPeerCrash() {
+	server.peerCrashPin.Store(true)
+	server.SetState(stateFailed)
+	server.SetPrevState(stateFailed)
+}
+
+// setSuspectUnlessPinned is the Suspect state of a failed check below the failure count, except for a server
+// pinned Failed on the peer's election (pinFailedOnPeerCrash): it stays Failed until it answers (#2612).
+func (server *ServerMonitor) setSuspectUnlessPinned() {
+	if server.peerCrashPin.Load() {
+		return
+	}
+	server.SetState(stateSuspect)
+}
+
 func (server *ServerMonitor) SetPrevState(state string) {
 	cluster := server.ClusterGroup
 	if state == "" {
