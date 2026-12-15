@@ -168,7 +168,7 @@ again that a link is https and an image a PNG/JPEG/WebP data URI.
 
 ## The embedded panel
 
-`utils/news/default.json`, refreshed at each release from the latest posts of the blog RSS feed:
+`utils/news/default.json`, refreshed at each release from the 2 latest posts of the blog RSS feed (the back office delivers 2 too):
 title, a one-line text, the link, an image made small (WebP, 480 px wide) from the post's own image
 when it has one. No invented announcement: at most one generic card for Cloud18.
 `TestEmbeddedIsValid` fails the build of a release whose embedded panel does not validate.
