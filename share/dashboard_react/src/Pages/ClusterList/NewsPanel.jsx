@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Button, Flex, HStack, Image, Link, Text } from '@chakra-ui/react'
-import { HiExternalLink } from 'react-icons/hi'
+import { HiChevronLeft, HiChevronRight, HiExternalLink } from 'react-icons/hi'
 import AccordionComponent from '../../components/AccordionComponent'
 import TagPill from '../../components/TagPill'
 import { localApi } from '../../services/apiHelper'
@@ -14,6 +14,7 @@ import styles from './styles.module.scss'
 const READ_KEY = 'news-read' // the ids of the cards this browser has read
 const OPEN_KEY = 'news-open' // the panel left open or closed
 const MAX_READ_IDS = 200
+const PAGE_SIZE = 3 // cards per page: one row of the 3-column grid
 
 const VIEWED_KEY = 'news-viewed' // sessionStorage: the cards already counted this browser session
 const kindColor = { blog: 'blue', release: 'green', ad: 'purple', cloud18: 'purple' }
@@ -98,6 +99,10 @@ function NewsPanel({ enabled }) {
   // open while a card is unread, unless the user closed it
   const open = isOpen === null ? unread.length > 0 : isOpen
   const cardRefs = useRef({})
+  const [page, setPage] = useState(0)
+  const pages = Math.max(1, Math.ceil(cards.length / PAGE_SIZE))
+  const current = Math.min(page, pages - 1)
+  const pageCards = cards.slice(current * PAGE_SIZE, current * PAGE_SIZE + PAGE_SIZE)
 
   // the cards on screen while the panel is open are counted as seen (once per session)
   useEffect(() => {
@@ -108,7 +113,7 @@ function NewsPanel({ enabled }) {
     )
     Object.values(cardRefs.current).forEach((el) => el && observer.observe(el))
     return () => observer.disconnect()
-  }, [enabled, open, cards])
+  }, [enabled, open, cards, current])
 
   if (!enabled || cards.length === 0) return null
 
@@ -143,8 +148,9 @@ function NewsPanel({ enabled }) {
         ) : null
       }
       body={
+        <Box>
         <Flex className={styles.newsList}>
-          {cards.map((card) => {
+          {pageCards.map((card) => {
             const link = safeLink(card.link)
             const image = safeImage(card.image)
             const isUnread = !readIds.includes(card.id)
@@ -201,6 +207,20 @@ function NewsPanel({ enabled }) {
             )
           })}
         </Flex>
+        {pages > 1 && (
+          <HStack spacing='2' justify='center' mt='2'>
+            <Button size='xs' variant='ghost' aria-label='Previous page' isDisabled={current === 0} onClick={() => setPage(current - 1)}>
+              <HiChevronLeft />
+            </Button>
+            <Text as='span' fontSize='xs'>
+              {current + 1} / {pages}
+            </Text>
+            <Button size='xs' variant='ghost' aria-label='Next page' isDisabled={current >= pages - 1} onClick={() => setPage(current + 1)}>
+              <HiChevronRight />
+            </Button>
+          </HStack>
+        )}
+        </Box>
       }
     />
   )
