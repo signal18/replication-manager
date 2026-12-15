@@ -1341,11 +1341,12 @@ func SetDefaultMasterConn(db *sqlx.DB, dmc string, myver *version.Version) (stri
 }
 
 // CheckSlavePrerequisites tells whether replica s can be elected: it answers and, on MariaDB, MySQL and Percona, its
-// binary log is on. Both reads are bounded by timeout (the caller's db-servers-connect-timeout): the failover check runs
-// this at every monitoring tick on every replica, and a replica a network partition cut off made the ping wait for the
-// read timeout of its pool (db-servers-read-timeout, an hour by default): the tick of the isolated monitor stopped for
-// the whole split, its arbitration and its minority fail-safe with it. A read that fails or runs out of time makes the
-// replica not electable. PostgreSQL: the ping only, a standby has no binary log to check.
+// binary log is not reported OFF. Both reads are bounded by timeout (the caller's db-servers-connect-timeout): the
+// failover check runs this at every monitoring tick on every replica, and a replica a network partition cut off made
+// the ping wait for the read timeout of its pool (db-servers-read-timeout, an hour by default): the tick of the isolated
+// monitor stopped for the whole split, its arbitration and its minority fail-safe with it. The binary log is read from
+// the same variables table as before, one row instead of all of them, and a read that fails or runs out of time says
+// nothing, as before (the replica stays electable). PostgreSQL: the ping only, as before (its settings have no LOG_BIN).
 func CheckSlavePrerequisites(db *sqlx.DB, s string, myver *version.Version, timeout time.Duration) bool {
 	if debug {
 		log.Printf("CheckSlavePrerequisites called") // remove those warnings !!
@@ -1363,12 +1364,8 @@ func CheckSlavePrerequisites(db *sqlx.DB, s string, myver *version.Version, time
 	if myver.IsPostgreSQL() {
 		return true
 	}
-	var logBin string
-	if err := db.QueryRowxContext(ctx, "SELECT @@GLOBAL.log_bin").Scan(&logBin); err != nil {
-		log.Printf("WARN : Slave %s binary log not read: %s. Skipping", s, err)
-		return false
-	}
-	return logBin != "0" && !strings.EqualFold(logBin, "OFF")
+	logBin, _, err := GetVariableByNameToUpperContext(ctx, db, "LOG_BIN", myver)
+	return err != nil || logBin != "OFF"
 }
 
 func CheckBinlogFilters(m *sqlx.DB, s *sqlx.DB, myver *version.Version) (bool, string, error) {

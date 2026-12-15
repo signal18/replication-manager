@@ -6,11 +6,13 @@ package dbhelper
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 	_ "github.com/lib/pq"
@@ -143,5 +145,46 @@ func TestTickCallsReturnWithinDeadline(t *testing.T) {
 	})
 	if CheckSlavePrerequisites(nil, "none", mariadb, deadline) {
 		t.Error("a replica without a pool taken as electable")
+	}
+}
+
+// The binary log check reads the same variables row as before and keeps its meaning: OFF is not electable, ON is, and a
+// read that fails says nothing (electable), as the full variables read it replaces. PostgreSQL: the ping only.
+func TestCheckSlavePrerequisitesLogBin(t *testing.T) {
+	mariadb, _ := version.NewVersion("MariaDB", 10, 11, 0)
+	pg, _ := version.NewVersion("PostgreSQL", 16, 0, 0)
+	for _, c := range []struct {
+		name  string
+		ver   *version.Version
+		value string
+		err   error
+		want  bool
+	}{
+		{"log_bin ON", mariadb, "ON", nil, true},
+		{"log_bin OFF", mariadb, "OFF", nil, false},
+		{"read failed", mariadb, "", errors.New("read failed"), true},
+		{"PostgreSQL", pg, "", nil, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			mdb, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mdb.Close()
+			if !c.ver.IsPostgreSQL() {
+				q := mock.ExpectQuery("information_schema.global_variables WHERE Variable_Name").WithArgs("LOG_BIN")
+				if c.err != nil {
+					q.WillReturnError(c.err)
+				} else {
+					q.WillReturnRows(sqlmock.NewRows([]string{"Value"}).AddRow(c.value))
+				}
+			}
+			if got := CheckSlavePrerequisites(sqlx.NewDb(mdb, "sqlmock"), "r", c.ver, time.Second); got != c.want {
+				t.Errorf("electable %v, want %v", got, c.want)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }
