@@ -178,7 +178,8 @@ func TestNewsViewsCountAndWrite(t *testing.T) {
 	repman, write := newsTestRepman(t)
 	write(newsJSON("2099-01-01T00:00:00Z", "new-card"))
 	repman.loadNewsFromPull()
-	day := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	// days in the past: a restart reads the file back relative to the real clock
+	day := time.Now().UTC().Truncate(24 * time.Hour).AddDate(0, 0, -3).Add(10 * time.Hour)
 	file := filepath.Join(repman.Conf.WorkingDir, newsViewsFile)
 
 	if n := repman.recordNewsViews("alice", []string{"new-card", "not-in-panel"}, day); n != 1 {
@@ -242,7 +243,7 @@ func TestNewsViewsCountAndWrite(t *testing.T) {
 	for _, d := range r.Days {
 		total += d.Cards["new-card"].Views
 	}
-	if total != 3 && time.Now().UTC().Before(day.AddDate(0, 0, news.ViewsDays-1)) {
+	if total != 3 {
 		t.Fatalf("read back %d views", total)
 	}
 
