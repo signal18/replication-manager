@@ -96,3 +96,11 @@
 .newsSponsor {
   border-style: dashed;
 }
+
+// an exclusive offer: an orange frame; an empty column keeps its place in the row
+.newsExclusive {
+  border: 2px solid var(--chakra-colors-orange-400, #ed8936);
+}
+.newsEmpty {
+  min-height: rem(1);
+}
