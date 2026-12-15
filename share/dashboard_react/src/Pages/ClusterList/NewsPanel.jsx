@@ -14,10 +14,10 @@ import styles from './styles.module.scss'
 const READ_KEY = 'news-read' // the ids of the cards this browser has read
 const OPEN_KEY = 'news-open' // the panel left open or closed
 const MAX_READ_IDS = 200
-// One row of three columns: Cloud18 (our posts, offers, announcements), MariaDB, PostgreSQL. The
+// One row of three columns: Signal18 (our posts, offers, announcements), MariaDB, PostgreSQL. The
 // row shown advances every ROW_INTERVAL ms while the panel is open (arrows to move by hand).
 const LANES = [
-  { key: 'cloud18', title: 'Cloud18' },
+  { key: 'cloud18', title: 'Signal18' },
   { key: 'mariadb', title: 'MariaDB' },
   { key: 'postgresql', title: 'PostgreSQL' }
 ]
@@ -193,7 +193,7 @@ function NewsPanel({ enabled }) {
                       </>
                     ) : (
                       <>
-                        {/* every card names its source, ours included: Cloud18, MariaDB, PostgreSQL */}
+                        {/* every card names its source, ours included: Signal18, MariaDB, PostgreSQL */}
                         <TagPill size='sm' colorScheme={laneColor[laneOf(card.kind)]} text={laneTitle[laneOf(card.kind)]} />
                         {isExclusive && <TagPill size='sm' colorScheme='orange' text='★ Exclusive' />}
                       </>
