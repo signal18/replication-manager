@@ -9,6 +9,7 @@
 package dbhelper
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -1420,21 +1421,34 @@ func SetDefaultMasterConn(db *sqlx.DB, dmc string, myver *version.Version) (stri
 	return "", nil
 }
 
-func CheckSlavePrerequisites(db *sqlx.DB, s string, myver *version.Version) bool {
+// CheckSlavePrerequisites tells whether replica s can be elected: it answers and, on MariaDB, MySQL and Percona, its
+// binary log is not reported OFF. Both reads are bounded by timeout (the caller's db-servers-connect-timeout): the
+// failover check runs this at every monitoring tick on every replica, and a replica a network partition cut off made
+// the ping wait for the read timeout of its pool (db-servers-read-timeout, an hour by default): the tick of the isolated
+// monitor stopped for the whole split, its arbitration and its minority fail-safe with it. The binary log is read from
+// the same variables table as before, one row instead of all of them, and a read that fails or runs out of time says
+// nothing, as before (the replica stays electable). PostgreSQL: the ping only, as before (its settings have no LOG_BIN);
+// see PostgresExecReadWriteContext for what a deadline bounds with lib/pq. timeout must be positive: zero or less fails
+// at once. A replica without a pool or a version (never read) is not electable.
+func CheckSlavePrerequisites(db *sqlx.DB, s string, myver *version.Version, timeout time.Duration) bool {
 	if debug {
 		log.Printf("CheckSlavePrerequisites called") // remove those warnings !!
 	}
-	err := db.Ping()
+	if db == nil || myver == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	/* If slave is not online, skip to next iteration */
-	if err != nil {
+	if err := db.PingContext(ctx); err != nil {
 		log.Printf("WARN : Slave %s is offline. Skipping", s)
 		return false
 	}
-	vars, _, _ := GetVariables(db, myver)
-	if vars["LOG_BIN"] == "OFF" {
-		return false
+	if myver.IsPostgreSQL() {
+		return true
 	}
-	return true
+	logBin, _, err := GetVariableByNameToUpperContext(ctx, db, "LOG_BIN", myver)
+	return err != nil || logBin != "OFF"
 }
 
 func CheckBinlogFilters(m *sqlx.DB, s *sqlx.DB, myver *version.Version) (bool, string, error) {
