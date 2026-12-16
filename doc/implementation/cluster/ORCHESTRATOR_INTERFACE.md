@@ -1427,6 +1427,76 @@ and where it differs from 10.4:
 
 ---
 
+### 10.6 The Proxmox backend creates the VMs (#2624)
+
+The host facet of 10.4 drives a VM the operator made. For a cluster provisioned on Proxmox,
+the backend now creates the VM of a server that has none, at its provisioning, and destroys
+it at its unprovisioning. Decisions, with the maintainer's choices:
+
+- **The facet grows two methods,** `ProvisionHost` and `UnprovisionHost` on
+  `HostOrchestrator`: the other backends answer `ErrOrchestratorNotSupported` through
+  `unsupportedOrchestrator`, the matrix test has the two rows. The provisioning paths keep
+  their dispatch (no new dispatch line): `OnPremiseProvisionDatabaseService` first asks the
+  server's backend for its host (`provisionHostFirst`, only when `Traits().HasHost`), and
+  `OnPremiseUnprovisionDatabaseService`, which did nothing, now reports
+  `unprovisionHostAfter`. The switch of `prov.go` and the proxmox adapter (which embeds the
+  on-premise one) reach them unchanged.
+- **One new setting, `prov-db-host-template`** (`node/vmid`, empty: off, T14). The image is
+  not downloaded by repman: the template is the operator's step, once per Proxmox (the user
+  doc gives it from the Debian `genericcloud` image). Downloading would need an image URL and
+  object-store credentials, and Proxmox's download-url fetches only a URL without
+  credentials.
+- **The network is the Proxmox SDN, the equivalent of OpenSVC's CNI**, and reuses its
+  settings: `prov-net-cni` (the VM's card on the SDN VNet; required for the creation) and
+  `prov-net-cni-cluster` (the VNet). Proxmox VE 8 gives addresses by DHCP (dnsmasq) from the
+  zone's IPAM in Simple zones only; the address is allocated at the VM's start (the IPAM
+  entry by MAC, then the DHCP mapping) and released at its destruction, with the DNS records
+  the zone's PowerDNS plugin writes (`<VM name>.<dnszoneprefix>.<dnszone>`). repman reads the
+  address from `/cluster/sdn/ipams/<ipam>/status` (vmid and VNet), not from the guest agent.
+  A static address (from `db-servers-hosts`, `prov-db-net-mask`, `prov-db-net-gateway`) was
+  the first version and was refused: the provider's network owns the addresses.
+- **The servers are reached by name, as on OpenSVC.** A server's name is its identity in
+  repman (its URL, its working directory, its cookies), built when the topology loads: it
+  cannot wait for an API call. So the domain is a setting, the existing
+  `prov-orchestrator-cluster`, as on OpenSVC: `GetDomain()` gives
+  `.<cluster>.<prov-orchestrator-cluster>` (OpenSVC: `.<cluster>.svc.<prov-orchestrator-cluster>`)
+  when `prov-net-cni` and `prov-db-host-template` are both set and the backend has hosts, so an
+  existing Proxmox cluster keeps its servers' names. The VM is named `<server>.<cluster>`, and
+  each creation checks (F5) that the VNet's subnet publishes under `prov-orchestrator-cluster`
+  (its `dnszoneprefix` and its zone's `dnszone`), and that the server already carries that
+  name (the settings come before the servers).
+- **The creation** (`provisionHostVM`): the checks (the template is a template with a
+  cloud-init drive; the VNet's zone has an IPAM, DHCP, a DNS and a dnszone; the server's name
+  does not resolve, so a live host is never duplicated); the next free id and the full clone
+  under `hostVMCreateMutex` (two clones asked at once would get the same id); the entry in
+  `prov-db-host-vmids` written as soon as the clone is asked (`recordHostVM`, under
+  `hostVMsMutex`, saved through `ConfigManager.SaveConfig`, refused when the key is set under
+  `/etc`); the configuration (cores, memory, `net0` on the VNet with the clone's MAC,
+  `ipconfig0=ip=dhcp`, `ciuser`, `sshkeys` = the public half of the on-premise key, tags
+  `repman;repman-<cluster>`, `onboot`, `ciupgrade=1` when the template turned it off); the disk
+  grown to `prov-db-disk-size`; the start; the address from the IPAM; SSH; `cloud-init status`
+  until done (the on-premise provisioning installs packages and would collide with the first
+  boot's upgrade; `error` or `degraded` is a WARNING and the provisioning goes on); the name
+  resolving to the address. One deadline, `prov-db-host-reboot-timeout`, for all of it: no new
+  setting for the first boot, the doc says to raise it. Each step logs the `pvesh` command
+  that reproduces it (F11), never the token (F10).
+- **Nothing is deleted half-way** (as T27 says of links): a VM whose creation fails stays
+  recorded and tagged, the error says so, the unprovisioning removes it.
+- **The destruction** (`unprovisionHostVM`) reads the VM from Proxmox (F5) and destroys it only
+  if it carries `repman-<cluster>` and is not a template: shutdown (bounded at two minutes),
+  then the hard stop the host actions never use (the VM is being destroyed), then
+  `DELETE ...?purge=1&destroy-unreferenced-disks=1`, then the entry. A VM without the tag is
+  the operator's: kept with its entry. A VM already gone loses its entry.
+- **Privileges** of the token, on top of 10.4's: `VM.Allocate`, `VM.Clone`, `VM.Config.*`
+  (Disk, CPU, Memory, Network, Cloudinit, Options), `Datastore.AllocateSpace`,
+  `Datastore.Audit`, and `SDN.Use` + `SDN.Audit` on the zone of the VNet.
+- **Tests.** `utils/proxmox` (the form bodies, the 400 parameter errors, the SDN and IPAM
+  answers); `prov_proxmox_host_test.go` against a fake Proxmox with an SDN: the whole creation,
+  each refusal before any clone, a start without a free address keeping the record, the
+  destruction of a tagged VM only, the domain gate. The T13 run is on the lab Proxmox: a
+  two-server cluster created through the API, replication up, names resolving, then the
+  unprovisioning (results in the PR).
+
 ## 11. The secret facet on every backend: on-premise first
 
 ### 11.1 The rule

@@ -233,18 +233,6 @@ func (o *proxmoxOrchestrator) UnprovisionHost(server *ServerMonitor) error {
 	return o.cluster.unprovisionHostVM(o, server)
 }
 
-// ProvisionDatabaseService creates the server's VM when it has none (ProvisionHost), then
-// provisions the database in the guest over SSH, as on-premise.
-func (o *proxmoxOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.OnPremiseProvisionDatabaseServiceWithHost(server) })
-}
-
-// UnprovisionDatabaseService unprovisions the database as on-premise, then destroys the VM
-// this backend created for the server (UnprovisionHost).
-func (o *proxmoxOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.OnPremiseUnprovisionDatabaseServiceWithHost(server) })
-}
-
 // parseHostTemplate reads prov-db-host-template: node/vmid, the template a server's VM is
 // cloned from.
 func parseHostTemplate(value string) (proxmoxVM, error) {

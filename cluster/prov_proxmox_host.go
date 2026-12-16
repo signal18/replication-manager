@@ -727,31 +727,30 @@ func vmGone(err error) bool {
 	return apiErr.StatusCode == 404 || strings.Contains(apiErr.Message, "does not exist")
 }
 
-// OnPremiseProvisionDatabaseServiceWithHost is the on-premise provisioning of a database with
-// the host first: on a backend that drives the hosts, the server's VM is created when it has
-// none (ProvisionHost), then the database is provisioned in it over SSH. It reports through
-// errorChan as the other provisioning methods.
-func (cluster *Cluster) OnPremiseProvisionDatabaseServiceWithHost(server *ServerMonitor) {
-	if orch := cluster.orchestrator(server); orch.Traits().HasHost {
-		if err := orch.ProvisionHost(server); err != nil {
-			cluster.logHostVM(config.LvlErr, "%s", err)
-			cluster.errorChan <- err
-			return
-		}
+// provisionHostFirst creates the VM of server before its on-premise provisioning, on a backend
+// that drives the hosts (ProvisionHost: nil when there is nothing to create).
+func (cluster *Cluster) provisionHostFirst(server *ServerMonitor) error {
+	orch := cluster.orchestrator(server)
+	if !orch.Traits().HasHost {
+		return nil
 	}
-	cluster.OnPremiseProvisionDatabaseService(server)
+	if err := orch.ProvisionHost(server); err != nil {
+		cluster.logHostVM(config.LvlErr, "%s", err)
+		return err
+	}
+	return nil
 }
 
-// OnPremiseUnprovisionDatabaseServiceWithHost is the on-premise unprovisioning of a database,
-// then, on a backend that drives the hosts, the destruction of the VM it created for the
-// server (UnprovisionHost). It reports through errorChan as the other provisioning methods.
-func (cluster *Cluster) OnPremiseUnprovisionDatabaseServiceWithHost(server *ServerMonitor) {
-	if orch := cluster.orchestrator(server); orch.Traits().HasHost {
-		if err := orch.UnprovisionHost(server); err != nil {
-			cluster.logHostVM(config.LvlErr, "%s", err)
-			cluster.errorChan <- err
-			return
-		}
+// unprovisionHostAfter destroys the VM the backend created for server, after its on-premise
+// unprovisioning, on a backend that drives the hosts (UnprovisionHost).
+func (cluster *Cluster) unprovisionHostAfter(server *ServerMonitor) error {
+	orch := cluster.orchestrator(server)
+	if !orch.Traits().HasHost {
+		return nil
 	}
-	cluster.OnPremiseUnprovisionDatabaseService(server)
+	if err := orch.UnprovisionHost(server); err != nil {
+		cluster.logHostVM(config.LvlErr, "%s", err)
+		return err
+	}
+	return nil
 }

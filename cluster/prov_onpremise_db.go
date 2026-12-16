@@ -30,12 +30,14 @@ func (cluster *Cluster) OnPremiseGetSSHKey() string {
 	// 		repmanuser = "/home/" + user
 	// 	}
 	// }
-	key := cluster.OsUser.HomeDir + "/.ssh/id_rsa"
-
 	if cluster.Conf.OnPremiseSSHPrivateKey != "" {
-		key = cluster.Conf.OnPremiseSSHPrivateKey
+		return cluster.Conf.OnPremiseSSHPrivateKey
 	}
-	return key
+	home := ""
+	if cluster.OsUser != nil {
+		home = cluster.OsUser.HomeDir
+	}
+	return home + "/.ssh/id_rsa"
 }
 
 func (cluster *Cluster) OnPremiseConnect(server *ServerMonitor) (*sshclient.Client, error) {
@@ -202,6 +204,11 @@ func onPremiseSSHOutput(client *ssh.Client, cmd string) (string, error) {
 }
 
 func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor) {
+	// a backend that drives the hosts creates the server's VM first (prov_proxmox_host.go)
+	if err := cluster.provisionHostFirst(server); err != nil {
+		cluster.errorChan <- err
+		return
+	}
 	client, err := cluster.OnPremiseConnect(server)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provision database failed to connect : %s", err)
@@ -233,9 +240,8 @@ func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor)
 }
 
 func (cluster *Cluster) OnPremiseUnprovisionDatabaseService(server *ServerMonitor) {
-
-	cluster.errorChan <- nil
-
+	// a backend that drives the hosts destroys the VM it created for the server (prov_proxmox_host.go)
+	cluster.errorChan <- cluster.unprovisionHostAfter(server)
 }
 
 func (cluster *Cluster) OnPremiseStopDatabaseService(server *ServerMonitor) error {
