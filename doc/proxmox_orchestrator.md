@@ -164,10 +164,13 @@ replication-manager reaches every server by name.
    ```
 
    Or boot a VM from the image once, install them, then clean it before
-   `qm template`: `cloud-init clean --logs --machine-id` and
-   `rm /etc/netplan/50-cloud-init.yaml`. That file binds the network to the
-   first VM's MAC address: left in the template, the clones never ask DHCP
-   for an address.
+   `qm template`: `cloud-init clean --logs`, `rm /etc/netplan/50-cloud-init.yaml`
+   and `truncate -s 0 /etc/machine-id`. The netplan file binds the network to
+   the first VM's MAC address; and the Debian 12 cloud-init's
+   `clean --machine-id` deletes `/etc/machine-id`, without which
+   systemd-networkd cannot start its DHCP client ("Failed to configure
+   DHCPv4 client: No such file or directory"). Either way the clones never
+   get an address.
 
    Its network card is on the VNet the VMs use (below): Proxmox checks
    `SDN.Use` on the template's bridge at each clone, so a template on `vmbr0`
