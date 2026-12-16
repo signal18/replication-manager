@@ -6045,6 +6045,8 @@ definitions:
         type: integer
       provDbHostRebootTimeout:
         type: integer
+      provDbHostTemplate:
+        type: string
       provDbHostUpgradeScript:
         type: string
       provDbHostVmids:

@@ -170,14 +170,25 @@ replication-manager reaches every server by name.
 2. **The DNS.** A PowerDNS authoritative server with its HTTP API (the DNS
    server of our own deployments), a zone for the VMs (`db.example.com`), and
    a resolver that answers for that zone to replication-manager and to the
-   VMs (a PowerDNS recursor forwarding the zone, for example). Keep the
-   zone's negative TTL (the SOA minimum) short, a minute: a name looked up
-   before its VM exists is otherwise cached as missing for that long. In
-   Proxmox: Datacenter, SDN, Options, DNS, add `powerdns` with its URL and
-   API key.
+   VMs. The SDN's dnsmasq can be that resolver on the VNet: a file in
+   `/etc/dnsmasq.d/<zone>/` with `server=/db.example.com/<PowerDNS address>`,
+   `server=<your resolver>`, `no-resolv`, `no-negcache`. Keep the zone's
+   negative TTL (the SOA minimum) short, a minute: a name looked up before its
+   VM exists is otherwise cached as missing for that long. A zone created
+   with `pdnsutil` is served only after PowerDNS refreshes its zone cache
+   (`zone-cache-refresh-interval`, 5 minutes) or restarts; one created
+   through its API at once. In Proxmox: Datacenter, SDN, Options, DNS, add
+   `powerdns` with its URL and API key.
 
 3. **The SDN network.** `apt install dnsmasq` on each node, then
-   `systemctl disable --now dnsmasq` (the SDN starts its own instances).
+   `systemctl disable --now dnsmasq` (the SDN starts its own instances,
+   `dnsmasq@<zone>`). With the Debian 12 dnsmasq package of 2026, those
+   instances fail to start with "DBus error: ... not allowed to own the
+   service uk.org.thekelleys.dnsmasq.<zone>": its DBus policy allows the
+   plain name only. Add a policy that allows the prefix
+   (`/etc/dbus-1/system.d/dnsmasq-sdn.conf` with
+   `<allow own_prefix="uk.org.thekelleys.dnsmasq"/>` for the users `root`
+   and `dnsmasq`), then `systemctl reload dbus`.
    A **Simple** zone with IPAM `pve`, DHCP `dnsmasq`, the DNS server above
    and its `dnszone`; a VNet in it; a subnet with its gateway, a DHCP range,
    the DHCP DNS server (the resolver above), SNAT if the VMs reach the

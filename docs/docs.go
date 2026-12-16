@@ -37858,6 +37858,9 @@ const docTemplate = `{
                 "provDbHostRebootTimeout": {
                     "type": "integer"
                 },
+                "provDbHostTemplate": {
+                    "type": "string"
+                },
                 "provDbHostUpgradeScript": {
                     "type": "string"
                 },
