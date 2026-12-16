@@ -146,14 +146,20 @@ replication-manager reaches every server by name.
 
 ### What the operator prepares, once per Proxmox
 
-1. **The template.** A VM made from a Debian cloud image (we use the official
+1. **The template** (after the SDN network of step 3 exists). A VM made from a Debian cloud image (we use the official
    Debian 12 `genericcloud` qcow2), converted to a template, with a
    cloud-init drive. Put the cloud-init drive on SCSI: the cloud kernel of
    that image has no driver for the IDE CD-ROM Proxmox uses by default.
 
+   Its network card is on the VNet the VMs use (below): Proxmox checks
+   `SDN.Use` on the template's bridge at each clone, so a template on `vmbr0`
+   would need that privilege on the host bridge too. The template takes one
+   address of the subnet (and a DNS name) for its card, though it never
+   starts.
+
    ```sh
    qm create 9000 --name debian12-db --memory 1024 --cores 1 --cpu host \
-     --net0 virtio,bridge=vmbr0 --scsihw virtio-scsi-single --ostype l26 \
+     --net0 virtio,bridge=dbnet --scsihw virtio-scsi-single --ostype l26 \
      --serial0 socket --vga serial0 \
      --scsi0 local:0,import-from=/root/debian-12-genericcloud-amd64.qcow2 \
      --scsi1 local:cloudinit --boot order=scsi0
@@ -188,7 +194,11 @@ replication-manager reaches every server by name.
    plain name only. Add a policy that allows the prefix
    (`/etc/dbus-1/system.d/dnsmasq-sdn.conf` with
    `<allow own_prefix="uk.org.thekelleys.dnsmasq"/>` for the users `root`
-   and `dnsmasq`), then `systemctl reload dbus`.
+   and `dnsmasq`), then `systemctl reload dbus`. The directory `/etc/dnsmasq.d/<zone>/`
+   must stay readable by the `dnsmasq` user (0755, files 0644): an SDN
+   apply run under a restrictive umask creates it 0700, and dnsmasq, which
+   drops root after its start, then ignores every DHCP request ("cannot read
+   .../ethers: Permission denied").
    A **Simple** zone with IPAM `pve`, DHCP `dnsmasq`, the DNS server above
    and its `dnszone`; a VNet in it; a subnet with its gateway, a DHCP range,
    the DHCP DNS server (the resolver above), SNAT if the VMs reach the
