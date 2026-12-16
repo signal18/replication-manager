@@ -1,0 +1,125 @@
+package cluster
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/config/manager"
+	"golang.org/x/crypto/ssh"
+)
+
+// The tag carries the cluster's name as is when it can; otherwise a hash of the real name keeps
+// two clusters apart (the unprovisioning destroys only a VM with its own cluster's tag).
+func TestHostVMTagDistinct(t *testing.T) {
+	tag := func(name string) string { return (&Cluster{Name: name}).hostVMTag() }
+	if got := tag("rmc1"); got != "repman-rmc1" {
+		t.Fatalf("%q", got)
+	}
+	if tag("a_b") == tag("a.b") {
+		t.Fatal("a_b and a.b share a tag")
+	}
+	long := strings.Repeat("x", 60)
+	if tag(long+"1") == tag(long+"2") {
+		t.Fatal("two long names share a tag")
+	}
+	if !hasTag("repman;repman-c1", "repman-c1") || hasTag("repman;repman-c10", "repman-c1") {
+		t.Error("hasTag")
+	}
+	for _, bad := range []string{"pve1", "pve1/", "/9000", "pve1/90a0", "pve1/9/0"} {
+		if _, err := parseHostTemplate(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func hostContractCluster(t *testing.T, typ string) (*Cluster, *ServerMonitor) {
+	t.Helper()
+	cl, server := newTestClusterServer(t)
+	cl.ConfigManager = &manager.ConfigManager{}
+	cl.Conf.ProvOrchestrator = typ
+	cl.Conf.ProvDbHostTemplate = "pve1/9000"
+	cl.Conf.ProvCores, cl.Conf.ProvMem, cl.Conf.ProvDisk = "2", "1024", "10G"
+	cl.Conf.ImmuableFlagMap = map[string]interface{}{}
+	cl.Conf.DynamicFlagMap = map[string]interface{}{}
+	server.Name, server.Host, server.URL = "db1", "10.0.0.9", "10.0.0.9:3306"
+	return cl, server
+}
+
+// Proxmox VM creation is the delivered orchestrator-proxmox's: without it, a cluster that asks
+// for a VM (a template set) stops its provisioning and says why; without a template nothing is
+// asked; a recorded VM is kept at the unprovisioning.
+func TestProxmoxVMCreationNeedsDeliveredExecutable(t *testing.T) {
+	cl, server := hostContractCluster(t, config.ConstOrchestratorProxmox)
+	o := cl.Orchestrator().(*proxmoxOrchestrator)
+	err := o.ProvisionHost(server)
+	if err == nil || !strings.Contains(err.Error(), "orchestrator-proxmox") {
+		t.Fatalf("no executable: %v", err)
+	}
+	cl.Conf.ProvDbHostTemplate = ""
+	if err := o.ProvisionHost(server); err != nil {
+		t.Fatalf("no template, nothing to create: %v", err)
+	}
+	cl.Conf.ProvDbHostVmids = server.URL + "=pve1/101"
+	if err := o.UnprovisionHost(server); err != nil || cl.Conf.ProvDbHostVmids == "" {
+		t.Fatalf("kept without its executable: %v %q", err, cl.Conf.ProvDbHostVmids)
+	}
+}
+
+// provision-host through the contract: a VM created then failed stays recorded for the
+// unprovisioning; unprovision-host removes the entry only for a VM destroyed or absent.
+func TestHostContractRecordAndUnprovision(t *testing.T) {
+	cl, server := hostContractCluster(t, config.ConstOrchestratorScript)
+	dir := t.TempDir()
+	cl.Conf.ProvOrchestratorScript = fakeOrchestratorScript(t, dir, `case "$1" in
+provision-host) echo '{"vmid":"205","node":"region1"}'; echo "quota exceeded" >&2; exit 1 ;;
+unprovision-host) echo '{"state":"kept"}' ;;
+esac
+exit 0`)
+	o := cl.Orchestrator().(*scriptOrchestrator)
+	// the spec needs the on-premise SSH key: give the guest spec a key file
+	cl.Conf.OnPremiseSSHPrivateKey = writeTestSSHKey(t)
+	err := cl.provisionHostThroughContract(o, server)
+	if err == nil || !strings.Contains(err.Error(), "quota exceeded") || !strings.Contains(err.Error(), "left for the unprovisioning") {
+		t.Fatalf("failed creation: %v", err)
+	}
+	if cl.Conf.ProvDbHostVmids != server.URL+"=region1/205" {
+		t.Fatalf("not recorded: %q", cl.Conf.ProvDbHostVmids)
+	}
+	if err := cl.unprovisionHostThroughContract(o, server); err != nil || cl.Conf.ProvDbHostVmids == "" {
+		t.Fatalf("a kept VM keeps its entry: %v %q", err, cl.Conf.ProvDbHostVmids)
+	}
+	cl.Conf.ProvOrchestratorScript = fakeOrchestratorScript(t, dir, `[ "$1" = unprovision-host ] && echo '{"state":"destroyed"}'; exit 0`)
+	if err := cl.unprovisionHostThroughContract(o, server); err != nil || cl.Conf.ProvDbHostVmids != "" {
+		t.Fatalf("a destroyed VM loses its entry: %v %q", err, cl.Conf.ProvDbHostVmids)
+	}
+	// /etc pins prov-db-host-vmids: no VM created
+	cl.Conf.ImmuableFlagMap = map[string]interface{}{"prov-db-host-vmids": ""}
+	if err := cl.provisionHostThroughContract(o, server); err == nil || errors.Is(err, ErrOrchestratorNotSupported) {
+		t.Fatalf("immutable entry: %v", err)
+	}
+}
+
+// writeTestSSHKey writes an ed25519 private key in OpenSSH form and answers its path.
+func writeTestSSHKey(t *testing.T) string {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "id_ed25519")
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}

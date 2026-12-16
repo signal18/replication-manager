@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -105,24 +107,48 @@ func (o *scriptOrchestrator) errScriptNotSupported(action string) error {
 }
 
 // executable is the program the contract runs: prov-orchestrator-script for type script, the
-// delivered orchestrator-<type> otherwise; "" when there is none (every action an exit 3).
-func (o *scriptOrchestrator) executable() string {
+// delivered orchestrator-<type> otherwise; an error saying why there is none (every action then
+// answers not supported).
+func (o *scriptOrchestrator) executable() (string, error) {
 	if o.typ == config.ConstOrchestratorScript {
-		return strings.TrimSpace(o.cluster.Conf.ProvOrchestratorScript)
+		if p := strings.TrimSpace(o.cluster.Conf.ProvOrchestratorScript); p != "" {
+			return p, nil
+		}
+		return "", errors.New("prov-orchestrator-script is empty")
 	}
 	return o.cluster.deliveredOrchestratorExecutable(o.typ)
 }
 
-// deliveredOrchestratorExecutable is the delivered executable of a commercial orchestrator
-// type (orchestrator-openstack, orchestrator-proxmox), "" while none is delivered: the type's
-// actions then answer not supported.
-var deliveredOrchestratorExecutableHook func(cluster *Cluster, typ string) string
+// deliveredOrchestratorExecutableHook replaces the lookup in the tests.
+var deliveredOrchestratorExecutableHook func(cluster *Cluster, typ string) (string, error)
 
-func (cluster *Cluster) deliveredOrchestratorExecutable(typ string) string {
+// deliveredOrchestratorExecutable is the delivered executable of a commercial orchestrator type
+// (orchestrator-openstack, orchestrator-proxmox): found where the back office delivers the
+// plugins (<WorkingDir>/plugins, then beside this binary), its signature checked, and started
+// only with a licence of this instance (T34), as the commercial replication plugins.
+func (cluster *Cluster) deliveredOrchestratorExecutable(typ string) (string, error) {
 	if deliveredOrchestratorExecutableHook != nil {
 		return deliveredOrchestratorExecutableHook(cluster, typ)
 	}
-	return ""
+	name := "orchestrator-" + typ
+	bin := ""
+	for _, d := range cluster.replPluginDirs() {
+		p := filepath.Join(d, name)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			bin = p
+			break
+		}
+	}
+	if bin == "" {
+		return "", fmt.Errorf("%s is a commercial orchestrator, not installed on this replication-manager: the back office delivers it with a Cloud18 licence of this instance", name)
+	}
+	if err := cluster.verifyPluginBinary(bin); err != nil {
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	if err := config.CommercialPluginsLicensed(time.Now()); err != nil {
+		return "", fmt.Errorf("commercial orchestrator %s not started: %w", name, err)
+	}
+	return bin, nil
 }
 
 // scriptTimeout is prov-orchestrator-script-timeout for provision, unprovision and the host
@@ -224,9 +250,9 @@ func (o *scriptOrchestrator) scriptStdin(c scriptCall) []byte {
 // the host and the last stderr line.
 func (o *scriptOrchestrator) run(c scriptCall) ([]byte, error) {
 	cluster := o.cluster
-	exe := o.executable()
-	if exe == "" {
-		return nil, o.errScriptNotSupported(c.action)
+	exe, xerr := o.executable()
+	if xerr != nil {
+		return nil, fmt.Errorf("%w: %s", o.errScriptNotSupported(c.action), xerr)
 	}
 	args := []string{c.action, c.kind, c.host, c.port, cluster.Name}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,

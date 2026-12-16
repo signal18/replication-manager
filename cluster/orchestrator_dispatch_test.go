@@ -35,7 +35,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/orchestrator_localhost.go": 10,
 	"cluster/orchestrator_onpremise.go": 12,
 	"cluster/orchestrator_opensvc.go":   36, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped; +1: AppConfigCurrent
-	"cluster/orchestrator_proxmox.go":   1,  // step 3b: its Type()
+	"cluster/orchestrator_proxmox.go":   2,  // step 3b: its Type(); the delivered orchestrator-proxmox of the VM creation
 	"cluster/orchestrator_registry.go":  9,  // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
 	"cluster/orchestrator_script.go":    1,  // the script contract: the client's executable for type script, a delivered one otherwise
 	"cluster/orchestrator_slapos.go":    8,

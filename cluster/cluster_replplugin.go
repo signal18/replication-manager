@@ -463,16 +463,25 @@ func (cluster *Cluster) verifiedReplPlugin(plugin string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := cluster.verifyPluginBinary(bin); err != nil {
+		return "", err
+	}
+	return bin, nil
+}
+
+// verifyPluginBinary checks a delivered binary's signature like the log plugins' (when the key
+// is there, a valid signature): the replication plugins, the delivered orchestrators.
+func (cluster *Cluster) verifyPluginBinary(bin string) error {
 	if key := cluster.Conf.PluginSigningPublicKey; key != "" {
 		if _, serr := os.Stat(key); serr == nil {
 			err := logplugin.VerifyPluginSignature(bin, filepath.Join(cluster.Conf.ShareDir, "plugins"), key)
 			notePluginVerification(bin, err)
 			if err != nil {
-				return "", fmt.Errorf("signature: %w", err)
+				return fmt.Errorf("signature: %w", err)
 			}
 		}
 	}
-	return bin, nil
+	return nil
 }
 
 // replPluginEnv is a plugin's minimal environment: the passwords, the wire version, the plan,
