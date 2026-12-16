@@ -151,6 +151,11 @@ replication-manager reaches every server by name.
    cloud-init drive. Put the cloud-init drive on SCSI: the cloud kernel of
    that image has no driver for the IDE CD-ROM Proxmox uses by default.
 
+   The on-premise provisioning downloads its bootstrap with `wget`, which
+   the `genericcloud` image lacks: add it to the image once, before the
+   import (`virt-customize -a debian-12-genericcloud-amd64.qcow2 --install
+   wget`, from the `libguestfs-tools` package).
+
    Its network card is on the VNet the VMs use (below): Proxmox checks
    `SDN.Use` on the template's bridge at each clone, so a template on `vmbr0`
    would need that privilege on the host bridge too. The template takes one
