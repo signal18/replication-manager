@@ -148,8 +148,9 @@ replication-manager reaches every server by name.
 
 1. **The template** (after the SDN network of step 3 exists). A VM made from a Debian cloud image (we use the official
    Debian 12 `genericcloud` qcow2), converted to a template, with a
-   cloud-init drive. Put the cloud-init drive on SCSI: the cloud kernel of
-   that image has no driver for the IDE CD-ROM Proxmox uses by default.
+   cloud-init drive. We put the cloud-init drive on SCSI (`scsi1`), which
+   is what was tested with this image; the IDE drive Proxmox proposes by
+   default was not.
 
    The on-premise provisioning configures and initialises the database the
    host already has (it does not install it), and downloads its bootstrap
@@ -168,14 +169,14 @@ replication-manager reaches every server by name.
    replaces a `my.cnf` it did not write (it keeps it and leaves its own as
    `my.cnf.new`), and Debian's binds the database to 127.0.0.1.
 
-   Or boot a VM from the image once, install them, then clean it before
-   `qm template`: `cloud-init clean --logs`, `rm /etc/netplan/50-cloud-init.yaml`
-   and `truncate -s 0 /etc/machine-id`. The netplan file binds the network to
-   the first VM's MAC address; and the Debian 12 cloud-init's
-   `clean --machine-id` deletes `/etc/machine-id`, without which
-   systemd-networkd cannot start its DHCP client ("Failed to configure
-   DHCPv4 client: No such file or directory"). Either way the clones never
-   get an address.
+   Or boot a VM from the image once, install them (and remove `my.cnf`
+   likewise), then clean it before `qm template`: `cloud-init clean --logs`,
+   `rm /etc/netplan/50-cloud-init.yaml` and `truncate -s 0 /etc/machine-id`.
+   Without the last two the clones never get an address: the netplan file
+   binds the network to the first VM's MAC address, and without
+   `/etc/machine-id` (which the Debian 12 cloud-init's `clean --machine-id`
+   deletes instead of emptying) systemd-networkd cannot start its DHCP client
+   ("Failed to configure DHCPv4 client: No such file or directory").
 
    Its network card is on the VNet the VMs use (below): Proxmox checks
    `SDN.Use` on the template's bridge at each clone, so a template on `vmbr0`
