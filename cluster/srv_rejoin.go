@@ -191,6 +191,15 @@ func (server *ServerMonitor) rejoinMaster() error {
 					// is one-shot and its outcome is visible in history.
 					cluster.SetState("ERR00066", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00066"], server.URL, cluster.master.URL), ErrFrom: "REJOIN"})
 					if cluster.oldMaster != nil && cluster.oldMaster.URL == server.URL {
+						// Remembered, not proven fresh: with no crash record this restore is the
+						// automatic one, and it overwrites the node (a former primary whose data
+						// was never wiped, #2579). Same gate as ReseedMasterSST. This branch
+						// dispatches no restore and attaches nothing; the rejoin hooks and the
+						// fencing that ran before it are unchanged.
+						if err := server.refuseRestoreIfNotFresh(); err != nil {
+							cluster.finishRejoin(server.URL, RejoinResultRestoreRefused)
+							return nil
+						}
 						err := server.RejoinMasterSST()
 						cluster.finishRejoin(server.URL, rejoinResultOf(err))
 						return nil
@@ -393,10 +402,8 @@ func (server *ServerMonitor) ReseedMasterSST() error {
 	// The automatic reseed overwrites the node: it only ever fills a node proven fresh, a
 	// node with data (a 1 TB replica misread as new) is never restored behind the
 	// client's back (F1, #1979). Checked here so that no caller can skip it.
-	if fn := server.CheckFreshNode(); !fn.Fresh {
-		server.ClusterGroup.LogModulePrintf(server.ClusterGroup.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-			"Automatic restore refused on %s: not a fresh node, %s", server.URL, fn.Reason)
-		return errRestoreRefused
+	if err := server.refuseRestoreIfNotFresh(); err != nil {
+		return err
 	}
 	cluster := server.ClusterGroup
 	server.DelWaitBackupCookie()

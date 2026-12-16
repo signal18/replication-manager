@@ -103,6 +103,20 @@ func (server *ServerMonitor) monitorSeesAllSchemas() (bool, string) {
 // errRestoreRefused: an automatic reseed asked on a node not proven fresh.
 var errRestoreRefused = errors.New("automatic restore refused: not a fresh node")
 
+// refuseRestoreIfNotFresh is the fail-closed gate of an automatic restore nobody asked for
+// (F1, #1979, #2579): it returns nil only for a node proven fresh, and errRestoreRefused,
+// after logging why, for every other node. It decides nothing about HOW a node is restored.
+// The callers that are an operator's or a crash record's own decision (an explicit method,
+// the incremental-failure fallback) do not call it.
+func (server *ServerMonitor) refuseRestoreIfNotFresh() error {
+	if fn := server.CheckFreshNode(); !fn.Fresh {
+		server.ClusterGroup.LogModulePrintf(server.ClusterGroup.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
+			"Automatic restore refused on %s: not a fresh node, %s", server.URL, fn.Reason)
+		return errRestoreRefused
+	}
+	return nil
+}
+
 // checkFreshNodeStates, every tick, on each StandAlone server (the node an automatic reseed
 // may fill; a running master or replica is never read): CINF0013 when it is proven
 // fresh, WARN0237 when it is not and the automatic reseed is on, with the observed reason.

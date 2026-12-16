@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"database/sql"
 	"errors"
 	"strconv"
 	"strings"
@@ -14,11 +15,19 @@ import (
 	"github.com/signal18/replication-manager/utils/version"
 )
 
+// newFreshMock is sqlmock.New, with the query matcher when one is given.
+func newFreshMock(matcher []sqlmock.QueryMatcher) (*sql.DB, sqlmock.Sqlmock, error) {
+	if len(matcher) > 0 {
+		return sqlmock.New(sqlmock.QueryMatcherOption(matcher[0]))
+	}
+	return sqlmock.New()
+}
+
 // freshTestServer is a MariaDB node answering the fresh-node reads: install age vs uptime,
 // the monitoring account's global SELECT, its schemas.
-func freshTestServer(t *testing.T, install, up int64, selectPriv string, schemas []string, ageErr error) (*ServerMonitor, sqlmock.Sqlmock) {
+func freshTestServer(t *testing.T, install, up int64, selectPriv string, schemas []string, ageErr error, matcher ...sqlmock.QueryMatcher) (*ServerMonitor, sqlmock.Sqlmock) {
 	t.Helper()
-	db, mock, err := sqlmock.New()
+	db, mock, err := newFreshMock(matcher)
 	if err != nil {
 		t.Fatal(err)
 	}
