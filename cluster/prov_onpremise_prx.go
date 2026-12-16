@@ -8,6 +8,7 @@ package cluster
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/helloyi/go-sshclient"
 	"github.com/signal18/replication-manager/cluster/configurator"
@@ -70,10 +71,14 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 		}
 		srv.ClusterGroup = cluster
 		// sends nothing: this proxy's result is its one send below (#2628); the Refresh is the check
-		if perr := cluster.onPremiseProvisionDatabase(srv); perr != nil {
+		perr := cluster.onPremiseProvisionDatabase(srv)
+		if perr != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster provisioning: %s", perr)
 		}
 		err = srv.Refresh()
+		if err != nil && perr != nil {
+			err = fmt.Errorf("%w (its provisioning failed: %v)", err, perr)
+		}
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster Failed")
 			cluster.errorChan <- err
