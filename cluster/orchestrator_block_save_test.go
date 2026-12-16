@@ -8,6 +8,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/manager"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 // A cluster on an [orchestrator.<name>] block: in memory prov-orchestrator is the block's type,
@@ -83,5 +84,25 @@ func TestClusterOnOrchestratorBlockSave(t *testing.T) {
 	}
 	if err := cl.SetProvOrchestrator("nowhere"); err == nil {
 		t.Fatal("an unknown orchestrator must be refused")
+	}
+}
+
+// ERR00148 (config, cluster level) is open while prov-orchestrator names neither a block nor a
+// type, and not otherwise.
+func TestOrchestratorUnresolvedState(t *testing.T) {
+	cl, _ := newTestClusterServer(t)
+	if cl.ConfigStateMachine == nil {
+		cl.ConfigStateMachine = new(state.StateMachine)
+		cl.ConfigStateMachine.Init()
+	}
+	cl.Conf.ProvOrchestrator = config.ConstOrchestratorOnPremise
+	cl.CheckOrchestratorResolved()
+	if cl.ConfigStateMachine.IsInState("ERR00148") {
+		t.Fatal("a type is resolved")
+	}
+	cl.Conf.ProvOrchestrator = "gone"
+	cl.CheckOrchestratorResolved()
+	if !cl.ConfigStateMachine.IsInState("ERR00148") {
+		t.Fatal("an unknown orchestrator must open ERR00148")
 	}
 }

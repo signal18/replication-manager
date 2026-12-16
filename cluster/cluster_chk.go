@@ -1633,6 +1633,18 @@ func (cluster *Cluster) JobsCheckSchedulerTable() {
 	}
 }
 
+// CheckOrchestratorResolved opens ERR00148 (config domain, cluster level) while prov-orchestrator
+// names neither an [orchestrator.<name>] block nor a type: the cluster loads, monitors, and has
+// no provisioning action until someone names an orchestrator (ORCHESTRATOR_INTERFACE.md 3.4).
+// Checked every tick (a string compare): the state closes on the first tick it resolves.
+func (cluster *Cluster) CheckOrchestratorResolved() {
+	if cluster.Conf == nil || cluster.Conf.ProvOrchestratorName != "" || config.IsOrchestratorType(cluster.Conf.ProvOrchestrator) {
+		return
+	}
+	cluster.ConfigStateMachine.AddState("ERR00148", state.State{ErrType: config.LvlErr, ErrKey: "ERR00148",
+		ErrDesc: fmt.Sprintf(clusterError["ERR00148"], cluster.Name, cluster.Conf.ProvOrchestrator), ErrFrom: "CONF"})
+}
+
 func (cluster *Cluster) CheckGlobalDeprecatedKeys() {
 	gkeys := cluster.GetGlobalDeprecatedKeys()
 	if len(gkeys) > 0 {

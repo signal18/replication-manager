@@ -1670,6 +1670,7 @@ func (cluster *Cluster) tickBody() {
 				if heartbeats%60 != 0 {
 					cluster.ConfigStateMachine.PreserveState("WARN0369") // the engines bundle, checked with the plugins (%60)
 				}
+				cluster.CheckOrchestratorResolved() // ERR00148 while prov-orchestrator names nothing known
 				cluster.checkTagRefusals()          // WARN0382 while a tag refusal stands
 				cluster.checkVolumeResizeRefusals() // WARN0384 while a volume grow refusal stands
 				if heartbeats%3600 != 0 {
