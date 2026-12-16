@@ -160,8 +160,13 @@ replication-manager reaches every server by name.
 
    ```sh
    virt-customize -a debian-12-genericcloud-amd64.qcow2 \
-     --install wget,mariadb-server --run-command 'systemctl disable mariadb'
+     --install wget,mariadb-server \
+     --run-command 'systemctl disable mariadb; rm /etc/mysql/my.cnf'
    ```
+
+   Remove the distribution's `/etc/mysql/my.cnf`: the bootstrap never
+   replaces a `my.cnf` it did not write (it keeps it and leaves its own as
+   `my.cnf.new`), and Debian's binds the database to 127.0.0.1.
 
    Or boot a VM from the image once, install them, then clean it before
    `qm template`: `cloud-init clean --logs`, `rm /etc/netplan/50-cloud-init.yaml`
