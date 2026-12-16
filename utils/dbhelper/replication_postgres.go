@@ -480,8 +480,11 @@ BEGIN
     IF current_setting('replication_manager.applying_ddl', true) = 'on' THEN RETURN; END IF;
     -- a subscriber of replication-manager never logs: its DDL is local administration, and its
     -- log table is the replicated copy of the publisher's (its own sequence would collide with
-    -- the ids). Another subscription of the server (the client's own) does not stop the log.
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_subscription s JOIN pg_catalog.pg_roles r ON r.oid = s.subowner WHERE r.rolname = 'replication_manager') THEN RETURN; END IF;
+    -- the ids). It is one whose subscription is owned by the replication_manager role, or one that
+    -- receives the log table (a subscription made before that ownership, never re-owned). Another
+    -- subscription of the server (the client's own) does not stop the log.
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_subscription s JOIN pg_catalog.pg_roles r ON r.oid = s.subowner WHERE r.rolname = 'replication_manager')
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_subscription_rel sr WHERE sr.srrelid = to_regclass('replication_manager_schema.ddl_log')) THEN RETURN; END IF;
     IF tg_tag IN ('CREATE SUBSCRIPTION', 'ALTER SUBSCRIPTION', 'DROP SUBSCRIPTION', 'CREATE PUBLICATION', 'ALTER PUBLICATION', 'DROP PUBLICATION', 'CREATE EVENT TRIGGER', 'ALTER EVENT TRIGGER', 'DROP EVENT TRIGGER') THEN RETURN; END IF;
     q := current_query();
     IF q IS NULL OR q ~* 'replication_manager_schema\.ddl_log' OR q ~* '^\s*(create|alter|drop)\s+(temp|temporary)\s' THEN RETURN; END IF;

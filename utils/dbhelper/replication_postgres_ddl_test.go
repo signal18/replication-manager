@@ -20,7 +20,7 @@ func TestPostgresDDLCaptureSplit(t *testing.T) {
 			t.Errorf("the capture holds %q", never)
 		}
 	}
-	for _, must := range []string{"CREATE TABLE IF NOT EXISTS replication_manager_schema.ddl_log", "CREATE EVENT TRIGGER " + PostgresDDLTrigger, "CREATE EVENT TRIGGER " + PostgresDDLTriggerOnDrops, "rolname = 'replication_manager'"} {
+	for _, must := range []string{"CREATE TABLE IF NOT EXISTS replication_manager_schema.ddl_log", "CREATE EVENT TRIGGER " + PostgresDDLTrigger, "CREATE EVENT TRIGGER " + PostgresDDLTriggerOnDrops, "rolname = 'replication_manager'", "pg_subscription_rel sr WHERE sr.srrelid = to_regclass('replication_manager_schema.ddl_log')"} {
 		if !strings.Contains(capture, must) {
 			t.Errorf("the capture lacks %q", must)
 		}
