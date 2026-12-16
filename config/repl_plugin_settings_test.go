@@ -87,3 +87,40 @@ func TestReplPluginNoEntry(t *testing.T) {
 		t.Fatalf("%v", env)
 	}
 }
+
+// PutReplPluginSettings: typed by the manifest, an undeclared name refused, a secret stored
+// encrypted, an empty secret keeping the one held, unset back to the default; ReplPluginBool reads
+// the cluster's value else the caller's default (a compatibility key).
+func TestPutReplPluginSettings(t *testing.T) {
+	conf := &Config{SecretKey: []byte("0123456789abcdef")}
+	ss := append(PluginSettings{{Name: "capture", Type: ConstArchiveSettingTypeBool, Default: "false"}}, testReplSettings...)
+	if err := conf.PutReplPluginSettings("p", ss, map[string]interface{}{"nope": "x"}, nil); err == nil {
+		t.Fatal("an undeclared setting was stored")
+	}
+	if err := conf.PutReplPluginSettings("p", ss, map[string]interface{}{"mode": "a\nb"}, nil); err == nil {
+		t.Fatal("a line break was stored")
+	}
+	if err := conf.PutReplPluginSettings("p", ss, map[string]interface{}{"capture": "true", "token": "s3cr3t"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	e := conf.ReplPluginEntryOf("p")
+	if tok, _ := e.Settings["token"].(string); !strings.HasPrefix(tok, "hash_") {
+		t.Fatalf("secret not encrypted: %v", e.Settings["token"])
+	}
+	if !conf.ReplPluginBool("capture", false, "p") {
+		t.Fatal("the cluster's value not read")
+	}
+	if err := conf.PutReplPluginSettings("p", ss, map[string]interface{}{"token": ""}, []string{"capture"}); err != nil {
+		t.Fatal(err)
+	}
+	e = conf.ReplPluginEntryOf("p")
+	if _, held := e.Settings["token"]; !held {
+		t.Fatal("an empty secret removed the one held")
+	}
+	if conf.ReplPluginBool("capture", false, "p") || !conf.ReplPluginBool("capture", true, "p") {
+		t.Fatal("unset: the caller's default (the compatibility key) is not used")
+	}
+	if err := (&Config{}).PutReplPluginSettings("p", ss, map[string]interface{}{"token": "x"}, nil); err == nil {
+		t.Fatal("a secret stored without a key")
+	}
+}
