@@ -216,14 +216,6 @@ func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor)
 		return
 	}
 	defer client.Close()
-	err = cluster.OnPremiseSetEnv(client, server)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provision database failed in env setup : %s", err)
-		// one report per provisioning: a second send has no reader and leaks this goroutine,
-		// or is read by the next provisioning as its own answer (#1769)
-		cluster.errorChan <- err
-		return
-	}
 	dbtype := "mariadb"
 	path := "repository/debian/" + dbtype
 	if cluster.Configurator.HaveTag(configurator.TypeDB, "rpm") {
@@ -234,14 +226,45 @@ func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor)
 	}
 	cmd := onPremiseBootstrapCommand(path) // main URL, then the DR ones (bootstrap_dr.go)
 
-	out, err := client.Cmd(cmd).SmartOutput()
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provisioning of %s failed: %s, output: %s", server.URL, err, string(out))
+	// The environment and the bootstrap go to one shell, on its input (as runGuestScript and
+	// the start script do): exported in a first session (OnPremiseSetEnv), it was gone in the
+	// session that ran the bootstrap, which then stopped at its check of
+	// REPLICATION_MANAGER_URL. On the input, the secrets never show in the guest's process list.
+	in := io.MultiReader(strings.NewReader(server.GetSshEnv()), strings.NewReader(cmd+"\n"))
+	var stdout, stderr bytes.Buffer
+	if err := client.Shell().SetStdio(in, &stdout, &stderr).Start(); err != nil {
+		// the bootstrap traces its commands (set -x), the credentials among them: masked (F10)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provisioning of %s failed: %s, last output: %s",
+			server.URL, err, cluster.redactGuestOutput(server, lastLines(stderr.String(), 15)))
 		cluster.errorChan <- err
 		return
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning  : %s", string(out))
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning of %s done: %s", server.URL, cluster.redactGuestOutput(server, lastLines(stdout.String(), 5)))
 	cluster.errorChan <- nil
+}
+
+// redactGuestOutput masks, in what a guest script printed, the secrets GetSshEnv gave it: the
+// database password, the API password, the jobs key (F10).
+func (cluster *Cluster) redactGuestOutput(server *ServerMonitor, out string) string {
+	secrets := []string{server.Pass, cluster.GetJobsKey()}
+	if user, ok := cluster.GetAPIUsers()["admin"]; ok {
+		secrets = append(secrets, user.Password)
+	}
+	for _, s := range secrets {
+		if len(s) >= 4 {
+			out = strings.ReplaceAll(out, s, "****")
+		}
+	}
+	return out
+}
+
+// lastLines is the last n lines of s.
+func lastLines(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (cluster *Cluster) OnPremiseUnprovisionDatabaseService(server *ServerMonitor) {

@@ -304,3 +304,17 @@ func TestOnPremiseSSHRunCapsTheOutput(t *testing.T) {
 		t.Fatalf("an output above the cap must fail the read, got %d outputs, %v", len(big1), err)
 	}
 }
+
+// The bootstrap's trace (set -x) carries the credentials GetSshEnv gave it: the log of a
+// failed provisioning masks them (F10) and keeps the last lines only.
+func TestRedactGuestOutput(t *testing.T) {
+	cl := &Cluster{Name: "c1", Conf: &config.Config{}}
+	srv := &ServerMonitor{Pass: "dbsecret1", ClusterGroup: cl}
+	out := "+ AUTH_DATA='{\"password\": \"dbsecret1\"}'\n+ wget ... done"
+	if got := cl.redactGuestOutput(srv, out); strings.Contains(got, "dbsecret1") || !strings.Contains(got, "****") {
+		t.Fatalf("not masked: %q", got)
+	}
+	if got := lastLines("a\nb\nc\nd\n", 2); got != "c\nd" {
+		t.Fatalf("lastLines %q", got)
+	}
+}
