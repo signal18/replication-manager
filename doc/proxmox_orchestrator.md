@@ -288,7 +288,10 @@ Steps 2 to 4 are bounded together by `prov-db-host-reboot-timeout` (600
 seconds by default): raise it if the first boot with its package upgrade
 takes longer. Each step is logged in the orchestrator log with the `pvesh`
 command that reproduces it. A VM whose creation fails half-way stays,
-recorded and tagged: the unprovisioning removes it. A subnet without a free
+recorded and tagged (the tag is its first change after the clone): the
+unprovisioning removes it. A new provisioning does not finish a half-made
+VM (the server has its VM in `prov-db-host-vmids`, nothing is created): after
+a failed creation, unprovision the server first, then provision it again. A subnet without a free
 address makes the start fail, with Proxmox's message.
 
 The unprovisioning of the server (or the cluster) destroys its VM only if it
