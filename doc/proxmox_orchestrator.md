@@ -272,7 +272,11 @@ address makes the start fail, with Proxmox's message.
 The unprovisioning of the server (or the cluster) destroys its VM only if it
 carries the tag `repman-<cluster>`: a clean shutdown, a power-off if the
 guest does not stop within two minutes, then the deletion with its disks.
-Proxmox releases its address and its DNS records with it. A VM the operator
+Proxmox releases its address and its DNS records with it. A provisioning asked
+again right after an unprovisioning may be refused for the record's TTL
+("already resolves to ..."): resolvers still hold the removed name for that
+long (60 seconds with the TTL of the Proxmox DNS entry), and a name that
+resolves is never given a second VM. A VM the operator
 created and named in `prov-db-host-vmids` is never destroyed.
 
 Turning it off: empty `prov-db-host-template`. The VMs already created stay,
