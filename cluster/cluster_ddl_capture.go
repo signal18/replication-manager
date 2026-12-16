@@ -73,8 +73,10 @@ func (cluster *Cluster) reconcileDDLCapture(server *ServerMonitor) {
 	cluster.LogSQL(logs, err, server.URL, "Bootstrap", config.LvlWarn, "Could not set the DDL capture active=%t on %s (feeds that want it: %s): %s", active, server.URL, strings.Join(feeds, ","), err)
 }
 
-// ReconcileDDLCapture applies reconcileDDLCapture on every server of the cluster that answers, one
-// run at a time on this replication-manager (the settings of either plugin, a feed's source change).
+// ReconcileDDLCapture applies reconcileDDLCapture on every server of the cluster that answers: the
+// changes of either plugin's setting and of a feed's source run one at a time; the bootstrap,
+// subscription and promotion paths call reconcileDDLCapture without this lock (a hung server never
+// holds them), harmless since every path is idempotent and reads the consumers at run time.
 func (cluster *Cluster) ReconcileDDLCapture() {
 	if cluster == nil {
 		return

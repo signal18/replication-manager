@@ -108,7 +108,7 @@ func (cluster *Cluster) SetReplicationPluginSettings(plugin string, spec Replica
 		// (reconcileDDLCapture): this cluster's own (the native logical replication) or the source
 		// a feed of this cluster reads; on the servers, out of the API request, one run at a time
 		go func() {
-			// ReconcileDDLCapture takes pgCaptureApplyMu: one run at a time, whatever the path
+			// ReconcileDDLCapture takes pgCaptureApplyMu: the setting and source changes one at a time
 			if m.Name == ReplicationPluginPostgreSQLNative {
 				cluster.ReconcileDDLCapture()
 			} else {

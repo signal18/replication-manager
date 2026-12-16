@@ -194,8 +194,11 @@ feed wants it and disabled when nobody does. A feed with its consent installs th
 missing and enables it when it is disabled, at its start: the consent turned on while the feed runs
 reaches it at its next start (stop and start the link), and until then the capture may be missing
 (enabled at once when it is installed). On a physical (streaming) source only the primary is set:
-its standbys follow it by replication and refuse a change in recovery. One run at a time
-(`pgCaptureApplyMu`), whatever the path.
+its standbys follow it by replication and refuse a change in recovery. The changes of a setting
+(either plugin's) and of a feed's source run one at a time (`pgCaptureApplyMu`); the bootstrap,
+subscription and promotion paths are not serialized with them (no global lock in those paths: a
+hung server must never hold them), which is harmless: every path is idempotent and reads the
+consumers at run time, so the end state converges.
 
 **The capture on a feed source (F1).** Installing an event trigger and a table in the client's
 database is a change of it: only with the setting on. The plugin installs the capture part only
