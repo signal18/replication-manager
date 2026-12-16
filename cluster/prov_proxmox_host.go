@@ -405,8 +405,18 @@ func (cluster *Cluster) provisionHostVM(o *proxmoxOrchestrator, server *ServerMo
 	if vm, ok, err := cluster.hostVM(server); err != nil {
 		return err
 	} else if ok {
-		cluster.logHostVM(config.LvlInfo, "%s has the VM %s/%s in prov-db-host-vmids, no VM created", server.URL, vm.Node, vm.VMID)
-		return nil
+		// F5: the entry is checked against Proxmox. One left behind by an unprovisioning whose
+		// configuration save did not land (repman stopped right after) names a VM that no longer
+		// exists: it is dropped and a VM created, instead of an SSH bootstrap against nothing.
+		gone, err := o.hostVMGone(vm)
+		if err != nil || !gone {
+			cluster.logHostVM(config.LvlInfo, "%s has the VM %s/%s in prov-db-host-vmids, no VM created", server.URL, vm.Node, vm.VMID)
+			return nil
+		}
+		cluster.logHostVM(config.LvlWarn, "the VM %s/%s of %s in prov-db-host-vmids no longer exists in Proxmox: its entry is removed and a VM is created", vm.Node, vm.VMID, server.URL)
+		if err := cluster.recordHostVM(server, nil); err != nil {
+			return err
+		}
 	}
 	tpl, err := parseHostTemplate(template)
 	if err != nil {
@@ -764,6 +774,23 @@ func (cluster *Cluster) unprovisionHostVM(o *proxmoxOrchestrator, server *Server
 	}
 	cluster.logHostVM(config.LvlInfo, "the VM %s/%s of %s is destroyed", vm.Node, vm.VMID, server.URL)
 	return cluster.recordHostVM(server, nil)
+}
+
+// hostVMGone tells whether Proxmox says the VM does not exist; an error when it cannot tell.
+func (o *proxmoxOrchestrator) hostVMGone(vm proxmoxVM) (bool, error) {
+	client, err := o.client()
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), proxmox.DefaultTimeout)
+	defer cancel()
+	if _, err := client.VMConfig(ctx, vm.Node, vm.VMID); err != nil {
+		if vmGone(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
 }
 
 // vmGone tells whether the API says the VM does not exist (a 500 "does not exist" on the

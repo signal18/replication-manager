@@ -292,7 +292,10 @@ func TestProvisionHostVMRefusals(t *testing.T) {
 		want  string // "" = nothing created and no error
 	}{
 		{"no template", func(cl *Cluster, _ *fakePVECreate) { cl.Conf.ProvDbHostTemplate = "" }, ""},
-		{"VM already named", func(cl *Cluster, _ *fakePVECreate) { cl.Conf.ProvDbHostVmids = "db1=pve1/101" }, ""},
+		{"VM already named", func(cl *Cluster, f *fakePVECreate) {
+			cl.Conf.ProvDbHostVmids = "db1=pve1/101"
+			f.vms["101"] = map[string]interface{}{"name": "db1"}
+		}, ""},
 		{"no SDN", func(cl *Cluster, _ *fakePVECreate) { cl.Conf.ProvNetCNI = false }, "prov-net-cni"},
 		{"no DHCP", func(_ *Cluster, f *fakePVECreate) { f.zone["dhcp"] = "" }, "DHCP"},
 		{"no DNS", func(_ *Cluster, f *fakePVECreate) { f.zone["dns"] = "" }, "publishes no name"},
@@ -469,5 +472,23 @@ func TestProvisionHostVMTagFailure(t *testing.T) {
 	}
 	if _, ok := f.vms["105"]; !ok || cl.Conf.ProvDbHostVmids == "" {
 		t.Fatal("an untagged VM must be kept with its entry")
+	}
+}
+
+// F5: an entry naming a VM Proxmox no longer has (an unprovisioning whose save did not land) is
+// dropped and the VM created.
+func TestProvisionHostVMStaleEntry(t *testing.T) {
+	f := newFakePVECreate()
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	cl := createTestCluster(t, srv.URL)
+	stubGuest(t, f)
+	db1 := createTestServer(cl, "db1")
+	cl.Conf.ProvDbHostVmids = db1.URL + "=pve1/100"
+	if err := cl.Orchestrator().ProvisionHost(db1); err != nil {
+		t.Fatal(err)
+	}
+	if cl.Conf.ProvDbHostVmids != db1.URL+"=pve1/105" || !f.called("POST /nodes/pve1/qemu/9000/clone") {
+		t.Fatalf("the stale entry must be replaced by the created VM: %q", cl.Conf.ProvDbHostVmids)
 	}
 }

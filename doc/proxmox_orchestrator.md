@@ -291,7 +291,10 @@ command that reproduces it. A VM whose creation fails half-way stays,
 recorded and tagged (the tag is its first change after the clone): the
 unprovisioning removes it. A new provisioning does not finish a half-made
 VM (the server has its VM in `prov-db-host-vmids`, nothing is created): after
-a failed creation, unprovision the server first, then provision it again. A subnet without a free
+a failed creation, unprovision the server first, then provision it again. An
+entry whose VM no longer exists in Proxmox (an unprovisioning whose
+configuration save did not land before replication-manager stopped) is
+dropped at the next provisioning and a VM created. A subnet without a free
 address makes the start fail, with Proxmox's message.
 
 The unprovisioning of the server (or the cluster) destroys its VM only if it
