@@ -329,12 +329,25 @@ func countErrorChanSends(body *ast.BlockStmt) int {
 // with a send or a return. Statement lists of blocks, case and select clauses are all checked.
 // seen gets the exceptions met with their sends.
 func errorChanPathProblems(fset *token.FileSet, files []*ast.File, exceptions map[string]string, seen map[string]int) []string {
+	// a delegation is a call to a function that sends as its contract: not an exception, and
+	// a name no other function of the package carries (a call is matched by name only)
 	senders := map[string]bool{}
+	declared := map[string]int{}
 	for _, f := range files {
 		for _, d := range f.Decls {
-			if fn, ok := d.(*ast.FuncDecl); ok && fn.Body != nil && countErrorChanSends(fn.Body) > 0 {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			declared[fn.Name.Name]++
+			if _, excepted := exceptions[funcKey(fn)]; !excepted && countErrorChanSends(fn.Body) > 0 {
 				senders[fn.Name.Name] = true
 			}
+		}
+	}
+	for name := range senders {
+		if declared[name] > 1 {
+			delete(senders, name)
 		}
 	}
 	delegates := func(st ast.Stmt) bool {
@@ -370,9 +383,9 @@ func errorChanPathProblems(fset *token.FileSet, files []*ast.File, exceptions ma
 					if _, ret := st.(*ast.ReturnStmt); ret && (i == 0 || !(isErrorChanSend(list[i-1]) || delegates(list[i-1]))) {
 						problems = append(problems, fmt.Sprintf("%s: %s returns without a send on errorChan just before", fset.Position(st.Pos()), name))
 					}
-					// a send goes on to a return, unless it ends the function: a send that the
-					// function goes on after is a second send on the same operation
-					if isErrorChanSend(st) && !(isBody && i == len(list)-1) {
+					// a send, or a delegation, goes on to a return, unless it ends the function: a
+					// send that the function goes on after is a second send on the same operation
+					if (isErrorChanSend(st) || delegates(st)) && !(isBody && i == len(list)-1) {
 						if i+1 >= len(list) {
 							problems = append(problems, fmt.Sprintf("%s: %s sends on errorChan and goes on", fset.Position(st.Pos()), name))
 						} else if _, ret := list[i+1].(*ast.ReturnStmt); !ret {
@@ -471,6 +484,21 @@ func (c *Cluster) delegates(x bool) {
 	}
 	c.errorChan <- nil
 }
+func (c *Cluster) notADelegation(x bool) {
+	if x {
+		c.log()
+		return
+	}
+	c.errorChan <- nil
+}
+func (c *Cluster) delegatesThenSends(x bool) {
+	if x {
+		c.sendsOnce(1)
+		c.errorChan <- nil
+		return
+	}
+	c.errorChan <- nil
+}
 `
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "fixture.go", src, 0)
@@ -478,12 +506,13 @@ func (c *Cluster) delegates(x bool) {
 		t.Fatal(err)
 	}
 	got := strings.Join(errorChanPathProblems(fset, []*ast.File{f}, nil, map[string]int{}), "\n")
-	for _, want := range []string{"fixture.go:8:3: sendsOnce returns without a send", "goesOn sends on errorChan and goes on", "noEnd ends without a send"} {
+	for _, want := range []string{"fixture.go:8:3: sendsOnce returns without a send", "goesOn sends on errorChan and goes on", "noEnd ends without a send",
+		"notADelegation returns without a send", "delegatesThenSends sends on errorChan and goes on"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "delegates") {
+	if strings.Contains(got, ": delegates ") {
 		t.Errorf("a delegation to a sender was reported:\n%s", got)
 	}
 }
