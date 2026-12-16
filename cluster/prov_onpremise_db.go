@@ -240,6 +240,13 @@ func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor)
 		return
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning of %s done: %s", server.URL, cluster.redactGuestOutput(server, lastLines(stdout.String(), 5)))
+	// the replication user on this server, on a connection to it, as the localhost
+	// provisioning does (#2627): the cluster-level step after the provisioning skips it
+	if err := cluster.provisionReplicationUser(server); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provisioning of %s: %s", server.URL, err)
+		cluster.errorChan <- err
+		return
+	}
 	cluster.errorChan <- nil
 }
 

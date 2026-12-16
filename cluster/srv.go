@@ -53,6 +53,7 @@ type ServerMonitor struct {
 	// the binary log the flashback rejoin reset (positionAfterFlashback): WARN0364 until the server's next backup
 	monitorPhase         atomic.Int32 // the phase of the check in flight (serverPhase*), read by CheckLate
 	lastCheck            atomic.Int32 // the outcome of the last check that reached a verdict (serverCheck*): answeredLastCheck
+	replUserAtProvision  atomic.Bool  // the replication user created by this server's own provisioning, on a connection to it (on-premise, prov_replication_user.go)
 	flashbackBinlogReset atomic.Pointer[flashbackBinlogReset]
 	// the last binlog drop the flashback rejoin refused, with the guard that failed: WARN0365 for a day
 	flashbackDropRefused atomic.Pointer[flashbackDropRefusal]

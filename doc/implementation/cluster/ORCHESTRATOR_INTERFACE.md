@@ -1495,6 +1495,20 @@ it at its unprovisioning. Decisions, with the maintainer's choices:
   RedHat repository bootstraps create the `db-servers-credential` account for any host in one
   `GRANT ... IDENTIFIED BY` (they left root on the local socket only). The trace of a failed
   bootstrap is logged with the passwords, the jobs key and the bearer tokens masked (F10).
+- **The replication user on premise, per server (#2627).** `OnPremiseProvisionDatabaseService`
+  creates it after the SSH bootstrap, on a real connection to the server, retried while the
+  database starts within the budget of `WaitDatabaseCanConn` (`replicationUserWait`), through
+  the same `server.createReplicationUser` / `dbhelper.CreateReplicationUser` as the cluster-level
+  step (outside the binary log, the replication grant only, #2360), as the localhost provisioning
+  does. A failure is that server's provisioning error, naming it. The server is then marked in
+  memory (`replUserAtProvision`) and the cluster-level `createReplicationUser` after the
+  provisioning skips it: for these servers the per-server provision marker file is never the proof.
+  On a lab run the cluster-level step had found "0 of 0 provisioned servers" right after two
+  servers were provisioned (the cause is not established: the repman logs of that run were removed
+  with the lab cleanup; the per-server directories held only the full names and the marker was
+  present when looked at afterwards). The cluster-level step, still used by OpenSVC and
+  Kubernetes with the marker, now names the servers it leaves out for lack of a marker instead of
+  a silent count.
 - **One VM at a time** is cloned, configured and started, and deleted (`hostVMCreateMutex`):
   the next free id is the same for two clones at once, two starts at once on an SDN VNet timed
   out in Proxmox on the lab, and two deletions at once had the lab's PowerDNS (SQLite) answer

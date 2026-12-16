@@ -6,6 +6,8 @@ package cluster
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/signal18/replication-manager/config"
@@ -32,23 +34,22 @@ func (cluster *Cluster) createReplicationUser() {
 	if user == "" || user == cluster.GetDbUser() {
 		return // the database user replicates: it exists on every server
 	}
-	// the servers were just provisioned: a name may not resolve or a port not answer yet (seen
-	// on a dev instance, MySQL 8.0.41: db3 not in DNS 36 s after the provision began). Each server
-	// is tried again until it answers, within the budget of WaitDatabaseCanConn.
-	step := time.Duration(cluster.Conf.MonitoringTicker) * time.Second
-	if step <= 0 {
-		step = 2 * time.Second
-	}
-	wait := time.Duration(cluster.Conf.MonitorWaitRetry) * step
-	if wait <= 0 {
-		wait = 2 * time.Minute
-	}
+	wait, step := cluster.replicationUserWait()
 	// F1: only the servers this provisioning created (their provision cookie, set when their
-	// service was provisioned without error); never a relay or a MaxScale binlog server
-	var targets []*ServerMonitor
+	// service was provisioned without error); never a relay or a MaxScale binlog server. A server
+	// whose own provisioning created the user on a real connection to it (the on-premise path)
+	// is done already: the marker is never its proof.
+	var targets, unmarked []*ServerMonitor
+	done := 0
 	for _, s := range cluster.Servers {
-		if s != nil && s.HasProvisionCookie() && !s.IsRelay && !s.IsMaxscale {
+		switch {
+		case s == nil || s.IsRelay || s.IsMaxscale:
+		case s.replUserAtProvision.Load():
+			done++
+		case s.HasProvisionCookie():
 			targets = append(targets, s)
+		default:
+			unmarked = append(unmarked, s)
 		}
 	}
 	created := 0
@@ -60,7 +61,59 @@ func (cluster *Cluster) createReplicationUser() {
 		}
 		return retry
 	}, wait, step)
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication user %s created on %d of %d provisioned servers", user, created, len(targets))
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication user %s created on %d of %d provisioned servers (%d had it from their own provisioning)", user, created, len(targets), done)
+	if len(unmarked) > 0 {
+		// never a silent "0 of 0": name the servers left out
+		names := make([]string, 0, len(unmarked))
+		for _, s := range unmarked {
+			names = append(names, s.URL)
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Replication user %s not created on %s: no provision mark for this provisioning (ERR00007 follows if the user is missing there)", user, strings.Join(names, ", "))
+	}
+}
+
+// replicationUserWait is the budget of the replication user creation after a provisioning: the
+// servers were just provisioned, a name may not resolve or a port not answer yet (seen on a dev
+// instance, MySQL 8.0.41: db3 not in DNS 36 s after the provision began), so each is tried again
+// every monitoring tick within the budget of WaitDatabaseCanConn.
+func (cluster *Cluster) replicationUserWait() (wait, step time.Duration) {
+	step = time.Duration(cluster.Conf.MonitoringTicker) * time.Second
+	if step <= 0 {
+		step = 2 * time.Second
+	}
+	wait = time.Duration(cluster.Conf.MonitorWaitRetry) * step
+	if wait <= 0 {
+		wait = 2 * time.Minute
+	}
+	return wait, step
+}
+
+// provisionReplicationUser creates the replication user on server inside its own provisioning,
+// once its database answers, on a connection to it (server.createReplicationUser:
+// dbhelper.CreateReplicationUser, outside the binary log, the replication grant only, #2360), as
+// the localhost provisioning does. The proof is the account created on that connection, never a
+// marker file. nil when there is nothing to create (off, no separate replication user); an error
+// naming the server when it could not be created within the budget.
+func (cluster *Cluster) provisionReplicationUser(server *ServerMonitor) error {
+	if !cluster.Conf.ProvDBCreateReplicationUser {
+		return nil
+	}
+	user, pass := cluster.GetRplUser(), cluster.GetRplPass()
+	if user == "" || user == cluster.GetDbUser() {
+		return nil // the database user replicates: it exists on the server
+	}
+	wait, step := cluster.replicationUserWait()
+	ok := false
+	createReplicationUserOn([]*ServerMonitor{server}, func(s *ServerMonitor, last bool) bool {
+		retry, created := s.createReplicationUser(user, pass, last)
+		ok = created
+		return retry
+	}, wait, step)
+	if !ok {
+		return fmt.Errorf("the replication user %s could not be created on %s within %s (the reason is logged): its replicas would fail with error 1045", user, server.URL, wait)
+	}
+	server.replUserAtProvision.Store(true)
+	return nil
 }
 
 // createReplicationUserOn calls attempt on every server, then again on those it asks to retry,
