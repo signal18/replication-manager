@@ -49,6 +49,7 @@ func hostContractCluster(t *testing.T, typ string) (*Cluster, *ServerMonitor) {
 	cl.Conf.ImmuableFlagMap = map[string]interface{}{}
 	cl.Conf.DynamicFlagMap = map[string]interface{}{}
 	server.Name, server.Host, server.URL = "db1", "10.0.0.9", "10.0.0.9:3306"
+	server.SensitiveVariables = config.NewStringsMap() // as NewServerMonitor: the layout reads it
 	return cl, server
 }
 
@@ -122,4 +123,18 @@ func writeTestSSHKey(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// The guest of provision-host carries its data volume's filesystem and mount point and the SSH
+// port (a cloud whose guest formats the volume at its first boot and whose security group opens
+// the ports: section 14.3).
+func TestScriptHostEnvDataVolume(t *testing.T) {
+	cl, server := hostContractCluster(t, config.ConstOrchestratorScript)
+	cl.Conf.ProvDiskFS, cl.Conf.OnPremiseSSHPort = "xfs", 2222
+	env := strings.Join(cl.scriptHostEnv(server, hostGuestSpec{Name: "db1.c1"}), "\n")
+	for _, want := range []string{"REPLICATION_MANAGER_HOST_DATA_FS=xfs", "REPLICATION_MANAGER_HOST_DATA_DIR=/", "REPLICATION_MANAGER_HOST_SSH_PORT=2222", "REPLICATION_MANAGER_HOST_ADDRESS=10.0.0.9"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("no %s in\n%s", want, env)
+		}
+	}
 }

@@ -595,8 +595,13 @@ func (o *scriptOrchestrator) UnprovisionHost(server *ServerMonitor) error {
 }
 
 // scriptHostEnv is the guest the executable creates for server: its name, size, access, the
-// tag that marks it repman's, its DNS domain and the template or image to start from.
+// tag that marks it repman's, its DNS domain, the template or image to start from, and its data
+// volume (type, filesystem, mount point: a cloud whose guest formats it at the first boot).
 func (cluster *Cluster) scriptHostEnv(server *ServerMonitor, spec hostGuestSpec) []string {
+	datadir := cluster.databaseLayout(server).Datadir
+	if datadir == "" {
+		datadir = "/var/lib/mysql"
+	}
 	return []string{
 		"REPLICATION_MANAGER_HOST_NAME=" + spec.Name,
 		"REPLICATION_MANAGER_HOST_CORES=" + strconv.Itoa(spec.Cores),
@@ -610,6 +615,9 @@ func (cluster *Cluster) scriptHostEnv(server *ServerMonitor, spec hostGuestSpec)
 		"REPLICATION_MANAGER_HOST_TEMPLATE=" + strings.TrimSpace(cluster.Conf.ProvDbHostTemplate),
 		"REPLICATION_MANAGER_HOST_NETWORK=" + cluster.Conf.ProvNetCNICluster,
 		"REPLICATION_MANAGER_HOST_ADDRESS=" + misc.Unbracket(server.Host),
+		"REPLICATION_MANAGER_HOST_DATA_FS=" + cluster.Conf.ProvDiskFS,
+		"REPLICATION_MANAGER_HOST_DATA_DIR=" + datadir,
+		"REPLICATION_MANAGER_HOST_SSH_PORT=" + strconv.Itoa(cluster.Conf.OnPremiseSSHPort),
 	}
 }
 

@@ -503,7 +503,8 @@ func (cluster *Cluster) unprovisionHostThroughContract(o *scriptOrchestrator, se
 	ans, err := func() (HostAnswer, error) {
 		cluster.hostVMCreateMutex.Lock()
 		defer cluster.hostVMCreateMutex.Unlock()
-		return o.hostAction(scriptActionUnprovisionHost, server, true, "REPLICATION_MANAGER_HOST_TAG="+cluster.hostVMTag())
+		return o.hostAction(scriptActionUnprovisionHost, server, true, "REPLICATION_MANAGER_HOST_TAG="+cluster.hostVMTag(),
+			"REPLICATION_MANAGER_HOST_DOMAIN="+cluster.hostNetworkDomain())
 	}()
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		cluster.logHostVM(config.LvlInfo, "the VM %s/%s of %s is kept: orchestrator %s does not destroy it", vm.Node, vm.VMID, server.URL, o.name)

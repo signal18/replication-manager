@@ -1861,12 +1861,30 @@ database started, and inherits the step. It must not create the replication user
 
 | Action | Kind | Extra environment | Answer (one JSON object, the last line of stdout) | Exit 3 |
 |---|---|---|---|---|
-| `provision-host` | database | `REPLICATION_MANAGER_HOST_NAME`, `_CORES`, `_MEMORY_MB`, `_DISK_GB`, `_DATA_VOLUME_TYPE`, `_USER`, `_PUBLIC_KEY`, `_TAG`, `_DOMAIN`, `_TEMPLATE`, `_NETWORK`, `_ADDRESS` | `vmid`, `node`, `address` (and on a failure after the creation, `vmid` with a non-zero exit: the VM is recorded for the unprovisioning) | nothing to create |
-| `unprovision-host` | database | `_HOST_NODE`, `_HOST_VMID`, `_HOST_TAG` | `state`: `destroyed`, `absent` (the entry goes) or `kept` (a VM without the tag) | the VM and its entry kept |
+| `provision-host` | database | `REPLICATION_MANAGER_HOST_NAME`, `_CORES`, `_MEMORY_MB`, `_DISK_GB`, `_DATA_VOLUME_TYPE`, `_DATA_FS` (prov-db-disk-fs), `_DATA_DIR` (the data directory), `_SSH_PORT` (onpremise-ssh-port), `_USER`, `_PUBLIC_KEY`, `_TAG`, `_DOMAIN`, `_TEMPLATE`, `_NETWORK`, `_ADDRESS` | `vmid`, `node`, `address` (and on a failure after the creation, `vmid` with a non-zero exit: the VM is recorded for the unprovisioning) | nothing to create |
+| `unprovision-host` | database | `_HOST_NODE`, `_HOST_VMID`, `_HOST_TAG`, `_HOST_DOMAIN` (its DNS record) | `state`: `destroyed`, `absent` (the entry goes) or `kept` (a VM without the tag) | the VM and its entry kept |
 | `host-status` | database | `_HOST_NODE`, `_HOST_VMID` | `vmid`, `node`, `state` (`running`, `stopped`, `paused`, `absent`, `unknown`), `uptime` (s) | not supported (501) |
 | `host-start`, `host-stop`, `host-reboot` | database | `_HOST_NODE`, `_HOST_VMID` | nothing required | not supported (501) |
 | `resize-data-volume` | database | `_HOST_NODE`, `_HOST_VMID`, `REPLICATION_MANAGER_DISK_SIZE_GB` | `dataVolumeSerial`, `dataVolumeSizeGB`, `state` (`grown`, `unchanged`); a size above the one asked is a refused shrink (WARN0221) | the on-premise resize path |
 
 After a grown volume replication-manager grows the filesystem of the data directory over SSH
 (xfs_growfs, resize2fs), found by the volume's serial under `/dev/disk/by-id`.
+
+`_DATA_FS`, `_DATA_DIR` and `_SSH_PORT` were added when the OpenStack executable left the
+public tree: its guest formats and mounts the data volume at the first boot (cloud-init) and its
+security group opens the SSH and database ports, which the variables above did not carry; the
+domain on `unprovision-host` is where its DNS record goes. The answer comes as the last line of
+stdout; an executable answers the VM as soon as it exists (a line with `vmid`), so a failure or
+a kill at the timeout after still leaves it recorded for the unprovisioning.
+
+The two delivered executables (`orchestrator-proxmox`, `orchestrator-openstack`) are commercial:
+their source, tests and lab notes live in the plugin repository (`source/orchestrator-*`), built
+and signed by the plugin pipeline as the other enterprise plugins. `orchestrator-proxmox` answers
+`provision-host`, `unprovision-host`, `host-status` and the power actions (exit 3 for the rest:
+the cluster's own Proxmox backend keeps the host actions shipped since 4.0.1);
+`orchestrator-openstack` answers the seven host actions and `check` (a sign-in), exit 3 for the
+database and proxy services, which take the on-premise path over SSH. Its `host-status` uptime
+counts from the later of Nova's launch time and the boot it last asked (a `repman-boot` server
+metadata item): Nova keeps the launch time across a reboot, and the rolling host step compares the
+uptime before and after.
 
