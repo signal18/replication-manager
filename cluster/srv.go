@@ -1066,6 +1066,7 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 		server.Conn = conn
 		server.poolPort = connPort
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Assigning a global connection on server %s", server.URL)
+		verdict = server.connectedNotRead()
 		return
 	}
 	// The monitoring port changed: this connection becomes the global pool, not closed
@@ -1081,6 +1082,7 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 			conn.Close()
 		}
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Inside failover, skiping refresh")
+		verdict = server.connectedNotRead()
 		return
 	}
 	err = server.Refresh()
@@ -1098,7 +1100,7 @@ func (server *ServerMonitor) Ping(wg *sync.WaitGroup) {
 		server.Conn = conn
 		server.poolPort = connPort
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Server refresh failed but ping connect %s", err)
-		verdict = serverCheckFailed
+		verdict = serverCheckUnread
 		return
 	}
 	verdict = serverCheckRead
