@@ -294,7 +294,9 @@ VM (the server has its VM in `prov-db-host-vmids`, nothing is created): after
 a failed creation, unprovision the server first, then provision it again. An
 entry whose VM no longer exists in Proxmox (an unprovisioning whose
 configuration save did not land before replication-manager stopped) is
-dropped at the next provisioning and a VM created. A subnet without a free
+dropped at the next provisioning and a VM created. The VM is looked up on
+the node of its entry: a recorded VM must stay on that node (a VM migrated
+to another node would look gone there and get a second VM). A subnet without a free
 address makes the start fail, with Proxmox's message.
 
 The unprovisioning of the server (or the cluster) destroys its VM only if it

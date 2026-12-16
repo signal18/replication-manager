@@ -38,7 +38,8 @@ type fakePVECreate struct {
 	nextID   int
 	zone     map[string]interface{}
 	startErr bool
-	tagErr   bool // the first configuration change of a clone (its tag) fails
+	tagErr   bool            // the first configuration change of a clone (its tag) fails
+	denied   map[string]bool // vmids whose configuration the token may not read (403)
 }
 
 func newFakePVECreate() *fakePVECreate {
@@ -102,6 +103,9 @@ func (f *fakePVECreate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.status[newid] = "stopped"
 		f.nextID++
 		write("UPID:pve1:clone:" + newid)
+	case len(parts) == 6 && parts[5] == "config" && r.Method == http.MethodGet && f.denied[parts[4]]:
+		w.WriteHeader(http.StatusForbidden)
+		json.NewEncoder(w).Encode(map[string]string{"message": "Permission check failed (/vms/" + parts[4] + ", VM.Audit)"})
 	case len(parts) == 6 && parts[5] == "config" && r.Method == http.MethodGet:
 		cfg, ok := f.vms[parts[4]]
 		if !ok {
@@ -490,5 +494,24 @@ func TestProvisionHostVMStaleEntry(t *testing.T) {
 	}
 	if cl.Conf.ProvDbHostVmids != db1.URL+"=pve1/105" || !f.called("POST /nodes/pve1/qemu/9000/clone") {
 		t.Fatalf("the stale entry must be replaced by the created VM: %q", cl.Conf.ProvDbHostVmids)
+	}
+}
+
+// F5, the other side: when Proxmox cannot say whether the recorded VM exists (here a refused
+// read), the entry is kept and nothing is created.
+func TestProvisionHostVMEntryUnknownKept(t *testing.T) {
+	f := newFakePVECreate()
+	f.denied = map[string]bool{"100": true}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	cl := createTestCluster(t, srv.URL)
+	stubGuest(t, f)
+	db1 := createTestServer(cl, "db1")
+	cl.Conf.ProvDbHostVmids = db1.URL + "=pve1/100"
+	if err := cl.Orchestrator().ProvisionHost(db1); err != nil {
+		t.Fatal(err)
+	}
+	if cl.Conf.ProvDbHostVmids != db1.URL+"=pve1/100" || f.called("POST /nodes/pve1/qemu/9000/clone") {
+		t.Fatalf("an entry Proxmox cannot confirm gone must be kept: %q", cl.Conf.ProvDbHostVmids)
 	}
 }

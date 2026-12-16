@@ -204,6 +204,8 @@ func onPremiseSSHOutput(client *ssh.Client, cmd string) (string, error) {
 }
 
 func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor) {
+	// a new provisioning: the replication user of a previous one proves nothing for this one
+	server.replUserAtProvision.Store(false)
 	// a backend that drives the hosts creates the server's VM first (prov_proxmox_host.go)
 	if err := cluster.provisionHostFirst(server); err != nil {
 		cluster.errorChan <- err
@@ -270,6 +272,7 @@ func (cluster *Cluster) redactGuestOutput(server *ServerMonitor, out string) str
 }
 
 func (cluster *Cluster) OnPremiseUnprovisionDatabaseService(server *ServerMonitor) {
+	server.replUserAtProvision.Store(false)
 	// a backend that drives the hosts destroys the VM it created for the server (prov_proxmox_host.go)
 	cluster.errorChan <- cluster.unprovisionHostAfter(server)
 }
