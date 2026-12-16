@@ -115,10 +115,10 @@ DB_PASS="${REPLICATION_MANAGER_HOST_PASSWORD:-$MYSQL_ROOT_PASSWORD}"
 if [ -n "$DB_PASS" ]; then
 	for i in $(seq 1 60); do mysql -e 'SELECT 1' >/dev/null 2>&1 && break; sleep 1; done
 	DB_PASS_SQL=$(printf '%s' "$DB_PASS" | sed "s/'/''/g")
+	# one statement: the account never exists without its privileges (a session opened in
+	# between keeps none, MariaDB checks the global privileges at the connection)
 	mysql <<SQL
-CREATE USER IF NOT EXISTS '$DB_USER'@'%' IDENTIFIED BY '$DB_PASS_SQL';
-ALTER USER '$DB_USER'@'%' IDENTIFIED BY '$DB_PASS_SQL';
-GRANT ALL PRIVILEGES ON *.* TO '$DB_USER'@'%' WITH GRANT OPTION;
+GRANT ALL PRIVILEGES ON *.* TO '$DB_USER'@'%' IDENTIFIED BY '$DB_PASS_SQL' WITH GRANT OPTION;
 SQL
 	echo "bootstrap: account $DB_USER@% set: $?"
 fi
