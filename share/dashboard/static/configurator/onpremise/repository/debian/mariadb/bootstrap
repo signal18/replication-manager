@@ -104,3 +104,20 @@ fi
 
 /usr/bin/mysql_install_db --user=mysql --datadir=/var/lib/mysql --force
 systemctl start mysql
+
+# The account replication-manager monitors with, on the fresh datadir just initialised (as the
+# database images' entrypoints do with MYSQL_ROOT_PASSWORD): mysql_install_db creates root for
+# the local socket only. Not traced (set +x): the password goes to the client on its input.
+set +x
+DB_USER="${REPLICATION_MANAGER_HOST_USER:-root}"
+DB_PASS="${REPLICATION_MANAGER_HOST_PASSWORD:-$MYSQL_ROOT_PASSWORD}"
+if [ -n "$DB_PASS" ]; then
+	for i in $(seq 1 60); do mysql -e 'SELECT 1' >/dev/null 2>&1 && break; sleep 1; done
+	DB_PASS_SQL=$(printf '%s' "$DB_PASS" | sed "s/'/''/g")
+	mysql <<SQL
+CREATE USER IF NOT EXISTS '$DB_USER'@'%' IDENTIFIED BY '$DB_PASS_SQL';
+ALTER USER '$DB_USER'@'%' IDENTIFIED BY '$DB_PASS_SQL';
+GRANT ALL PRIVILEGES ON *.* TO '$DB_USER'@'%' WITH GRANT OPTION;
+SQL
+	echo "bootstrap: account $DB_USER@% set: $?"
+fi
