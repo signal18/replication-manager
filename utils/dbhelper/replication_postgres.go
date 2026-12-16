@@ -565,23 +565,33 @@ const (
 	PostgresDDLTriggerOnDrops = "replication_manager_log_ddl_drop"
 )
 
-// PostgresDropDDLCaptureSQL removes the logging: the two event triggers (the off switch), and
-// with all the function, the log table and the schema when nothing else is left in it.
-func PostgresDropDDLCaptureSQL(all bool) []string {
-	q := []string{"DROP EVENT TRIGGER IF EXISTS " + PostgresDDLTrigger, "DROP EVENT TRIGGER IF EXISTS " + PostgresDDLTriggerOnDrops}
-	if all {
-		q = append(q, "DROP FUNCTION IF EXISTS "+PostgresDDLLogSchema+"."+PostgresDDLLogFunction+"()",
-			"DROP TABLE IF EXISTS "+PostgresDDLLogSchema+"."+PostgresDDLLogTable,
-			"DROP SCHEMA IF EXISTS "+PostgresDDLLogSchema+" RESTRICT")
-	}
-	return q
+// PostgresDropDDLCaptureSQL removes the DDL capture: an explicit removal only (a feed's -drop of
+// what it installed), never a setting turned off (PostgresSetDDLCaptureEnabledSQL): the two event
+// triggers, the function, the log table and the schema when nothing else is left in it.
+func PostgresDropDDLCaptureSQL() []string {
+	return []string{"DROP EVENT TRIGGER IF EXISTS " + PostgresDDLTrigger, "DROP EVENT TRIGGER IF EXISTS " + PostgresDDLTriggerOnDrops,
+		"DROP FUNCTION IF EXISTS " + PostgresDDLLogSchema + "." + PostgresDDLLogFunction + "()",
+		"DROP TABLE IF EXISTS " + PostgresDDLLogSchema + "." + PostgresDDLLogTable,
+		"DROP SCHEMA IF EXISTS " + PostgresDDLLogSchema + " RESTRICT"}
 }
 
-// PostgresDropDDLReplication removes the publisher-side logging (the off-switch); the log
-// table and the apply trigger stay, harmless without new rows.
-func PostgresDropDDLReplication(db *sqlx.DB) (string, error) {
-	q := PostgresDropDDLCaptureSQL(false)
-	return strings.Join(q, "; "), PostgresExecReadWrite(db, q...)
+// PostgresSetDDLCaptureEnabledSQL makes the DDL capture active (its event triggers enabled) or not
+// (disabled: nothing is logged), its objects kept either way; the event triggers that do not
+// exist are left alone (nothing to make active: the install makes them).
+func PostgresSetDDLCaptureEnabledSQL(enabled bool) string {
+	state := "DISABLE"
+	if enabled {
+		state = "ENABLE"
+	}
+	return "DO $d$ DECLARE t text; BEGIN FOREACH t IN ARRAY ARRAY['" + PostgresDDLTrigger + "', '" + PostgresDDLTriggerOnDrops + "'] LOOP " +
+		"IF EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger WHERE evtname = t) THEN EXECUTE format('ALTER EVENT TRIGGER %I " + state + "', t); END IF; " +
+		"END LOOP; END $d$"
+}
+
+// PostgresSetDDLCaptureEnabled is PostgresSetDDLCaptureEnabledSQL on a server.
+func PostgresSetDDLCaptureEnabled(db *sqlx.DB, enabled bool) (string, error) {
+	q := PostgresSetDDLCaptureEnabledSQL(enabled)
+	return q, PostgresExecReadWrite(db, q)
 }
 
 // PostgresDDLLogMaxID is the id of the last DDL logged (replicated) on a server, 0 when none

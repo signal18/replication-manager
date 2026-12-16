@@ -38,7 +38,7 @@ var postgresqlNativeManifest = ReplicationManifest{
 		ReplicationActionPromote, ReplicationActionRejoin,
 	},
 	Settings: config.PluginSettings{captureDDLSetting("true",
-		"Logical replication: carry the DDL of the publisher to the subscribers. An event trigger logs each DDL statement into replication_manager_schema.ddl_log, a published table, and a trigger on the subscribers runs it. Off: the event triggers are dropped, the subscribers keep their schema. Replaces replication-pg-logical-ddl, still read when this setting is not set.")},
+		"Logical replication: carry the DDL of the publisher to the subscribers. An event trigger logs each DDL statement into replication_manager_schema.ddl_log, a published table, and a trigger on the subscribers runs it. Off: the event triggers are disabled (never dropped), unless a CDC feed reading this cluster with its own consent still needs them; the subscribers keep their schema. Replaces replication-pg-logical-ddl, still read when this setting is not set.")},
 }
 
 // ReplPluginSettingCaptureDDL is the setting of the replication plugins that carry the DDL of a

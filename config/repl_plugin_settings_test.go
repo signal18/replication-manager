@@ -6,6 +6,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -120,7 +121,7 @@ func TestPutReplPluginSettings(t *testing.T) {
 	if conf.ReplPluginBool("capture", false, "p") || !conf.ReplPluginBool("capture", true, "p") {
 		t.Fatal("unset: the caller's default (the compatibility key) is not used")
 	}
-	if err := (&Config{}).PutReplPluginSettings("p", ss, map[string]interface{}{"token": "x"}, nil); err == nil {
-		t.Fatal("a secret stored without a key")
+	if err := (&Config{MonitoringKeyPath: t.TempDir() + "/no.key"}).PutReplPluginSettings("p", ss, map[string]interface{}{"token": "x"}, nil); !errors.Is(err, ErrReplSecretNoKey) {
+		t.Fatalf("a secret without a key: %v, want ErrReplSecretNoKey (the API's 500)", err)
 	}
 }

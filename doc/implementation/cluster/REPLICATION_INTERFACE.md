@@ -586,7 +586,9 @@ brokers = "..."
   the native PostgreSQL plugin (default true) and by the PostgreSQL to MariaDB feed (default false).
   The native one is read by repman itself (`postgresCaptureDDL`): the cluster's value, else the old
   key `replication-pg-logical-ddl` (deprecated, kept as its alias: a config holding it keeps working);
-  a change takes effect at once on the servers of the logical replication.
+  a change takes effect at once on the servers. The capture is active while at least one consumer
+  (this replication, a feed with its consent) wants it and disabled, never dropped, when none does
+  (CDC_SOURCES.md "Schema changes").
 - **Nothing existing breaks: no key is removed, renamed or rewritten** (T16: many are set under
   `/etc`, immutable). Today's keys (`force-slave-*`, `replication-delayed-hosts`,
   `replication-delayed-time`, `replication-source-name`, `replication-master-connect-retry`,

@@ -31,10 +31,18 @@ func TestPostgresDDLCaptureSplit(t *testing.T) {
 	if postgresDDLReplicationInstall != postgresDDLNotLogged+postgresDDLCaptureInstall+postgresDDLApplyInstall+postgresDDLLoggedAgain || strings.Count(postgresDDLReplicationInstall, "\nCREATE EVENT TRIGGER ") != 2 {
 		t.Error("the native install is not the capture plus the apply")
 	}
-	if q := PostgresDropDDLCaptureSQL(false); len(q) != 2 || !strings.Contains(q[0], PostgresDDLTrigger) {
-		t.Errorf("off switch: %v", q)
+	// a setting turned off disables, never drops; only the explicit removal drops
+	for _, on := range []bool{true, false} {
+		q := PostgresSetDDLCaptureEnabledSQL(on)
+		want, never := "ENABLE", "DISABLE"
+		if !on {
+			want, never = "DISABLE", "ENABLE"
+		}
+		if !strings.Contains(q, "ALTER EVENT TRIGGER %I "+want) || strings.Contains(q, never+"'") || strings.Contains(q, "DROP") || !strings.Contains(q, PostgresDDLTrigger) || !strings.Contains(q, PostgresDDLTriggerOnDrops) {
+			t.Errorf("enabled=%v: %s", on, q)
+		}
 	}
-	if q := PostgresDropDDLCaptureSQL(true); len(q) != 5 || !strings.HasSuffix(q[4], "RESTRICT") {
+	if q := PostgresDropDDLCaptureSQL(); len(q) != 5 || !strings.HasSuffix(q[4], "RESTRICT") {
 		t.Errorf("removal: %v", q)
 	}
 }

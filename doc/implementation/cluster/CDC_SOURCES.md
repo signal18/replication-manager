@@ -178,8 +178,20 @@ way:
 
 Both declare the setting in their manifest (`ReplicationManifest.Settings`); repman shows and stores
 it per cluster (`[[repl-plugin]]`, Settings, High Availability, Replication Plugins) and hands it
-over (a CDC plugin's environment `REPMAN_REPL_SETTING_REPLICATION_PLUGIN_CAPTURE_DDL`) without
-knowing what it means.
+over (a CDC plugin's environment `REPMAN_REPL_SETTING_REPLICATION_PLUGIN_CAPTURE_DDL`).
+
+**Active while one consumer wants it (Stéphane, 16/12).** The capture of a source has several
+consumers: its own logical replication (the native setting, else `replication-pg-logical-ddl`) and
+every feed of this replication-manager that reads it with its consent. It is ACTIVE (its event
+triggers enabled) while at least one wants it, and INACTIVE (`ALTER EVENT TRIGGER ... DISABLE`:
+nothing logged) when none does. A setting turned off never drops its objects; they go only with an
+explicit removal (the feed's `-drop` of what it installed). One place decides,
+`reconcileDDLCapture` (`cluster/cluster_ddl_capture.go`): run on each server of the source at the
+native bootstrap, subscription and promotion, when either plugin's setting changes, and when a
+feed's source cluster changes (the former and the new source). The native replication wanting it
+installs it whole (capture and replay, enabled); otherwise its event triggers are enabled when a
+feed wants it and disabled when nobody does. A feed with its consent installs the capture when it is
+missing and enables it when it is disabled; a feed without consent touches nothing.
 
 **The capture on a feed source (F1).** Installing an event trigger and a table in the client's
 database is a change of it: only with the setting on. The plugin installs the capture part only
@@ -187,9 +199,10 @@ database is a change of it: only with the setting on. The plugin installs the ca
 the log, puts the log in the feed's own publication (`ALTER PUBLICATION ... ADD TABLE`, or in the
 publication it creates). A publication that is not the feed's is never changed: a warning gives the
 statement. A source where the install fails (an event trigger needs a superuser) is a warning
-(WARN0360): the feed runs as before. Switched off, the plugin drops the event triggers it installed;
-`-drop` (the operator's removal of the feed's source objects) also drops the function, the log and
-the schema, unless another publication carries the log (the native replication's): then it stays.
+(WARN0360): the feed runs as before. Switched off, the capture stays installed, disabled when no
+other consumer wants it (above); `-drop` (the operator's removal of the feed's source objects) drops
+the event triggers, the function, the log and the schema the feed installed, unless another
+publication carries the log (the native replication's): then it stays.
 The guard of `log_ddl()` that keeps a subscriber from logging now only looks at subscriptions
 owned by the `replication_manager` role (repman's own): a client's server that subscribes to
 something else still logs.

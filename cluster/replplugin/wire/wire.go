@@ -1209,7 +1209,8 @@ type State struct {
 	// index whose definition changed since is computed in both until its new version is switched in
 	LiveIndexes []Index `json:"liveIndexes,omitempty"`
 	// TxCuts: a capture source's DDL elements published from inside a source transaction
-	// ("<transaction>:<n>", the source's id of the transaction and the number of its DDL elements
+	// ("<transaction>:<n>", the source's id of the transaction, unique over the stream (PostgreSQL:
+	// the commit LSN, never the xid, which wraps), and the number of its DDL elements
 	// published), kept until another transaction's DDL replaces it. After a restart from a position
 	// before that transaction, the source reads it again from its start and skips what precedes its
 	// n-th DDL: the rows before a DDL are never applied again after it (a dropped column). A restart
