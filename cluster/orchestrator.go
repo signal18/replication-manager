@@ -253,6 +253,13 @@ type HostOrchestrator interface {
 	// RebootHost reboots the VM: a clean shutdown, then a start.
 	RebootHost(server *ServerMonitor) error
 	HostStatus(server *ServerMonitor) (HostStatus, error)
+	// ProvisionHost creates the VM of a server that has none, from the backend's template,
+	// before the database service is provisioned in it; nil when there is nothing to create
+	// (no template set, the server already has a VM).
+	ProvisionHost(server *ServerMonitor) error
+	// UnprovisionHost destroys the VM of a server after its database service is
+	// unprovisioned, only when the backend created it; a VM it did not create is kept.
+	UnprovisionHost(server *ServerMonitor) error
 }
 
 // HostStatus is what the hypervisor says of the VM under a server.

@@ -367,7 +367,9 @@ func (cluster *Cluster) GetMysqlServerBinaryPath() string {
 // Service (k8sHeadlessServiceName) for a real per-pod address. Each branch
 // checks its own orchestrator explicitly so the flag can never leak a
 // domain for a cluster using the other orchestrator (or a third one
-// inheriting the flag from [DEFAULT]).
+// inheriting the flag from [DEFAULT]). A proxmox cluster gets one only when
+// it creates its VMs on the SDN (proxmoxNetworkDomain): an existing proxmox
+// cluster keeps its servers' names.
 func (cluster *Cluster) GetDomain() string {
 	if cluster.GetOrchestrator() == config.ConstOrchestratorKubernetes {
 		if cluster.Conf.ProvNetCNI {
@@ -377,6 +379,11 @@ func (cluster *Cluster) GetDomain() string {
 	}
 	if cluster.Conf.ProvNetCNI && cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
 		return "." + cluster.Name + ".svc." + cluster.Conf.ProvOrchestratorCluster
+	}
+	// a backend that creates the servers' VMs on its SDN (proxmox, with prov-db-host-template and
+	// prov-net-cni): .<cluster>.<prov-orchestrator-cluster>, the domain the VNet publishes them under
+	if d := cluster.proxmoxNetworkDomain(); d != "" && cluster.Orchestrator().Traits().HasHost {
+		return d
 	}
 	return ""
 }

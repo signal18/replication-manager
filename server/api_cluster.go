@@ -4559,6 +4559,7 @@ var base64LogValueSettings = map[string]struct{}{
 	"onpremise-ssh-upgrade-db-script":     {},
 	"prov-db-host-upgrade-script":         {},
 	"prov-db-host-vmids":                  {},
+	"prov-db-host-template":               {},
 	"proxmox-api-url":                     {},
 	"topology-staging-post-detach-script": {},
 	"topology-staging-refresh-script":     {},
@@ -5294,7 +5295,7 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.SetProvDbDiskFS(value)
 	case "prov-db-disk-pool":
 		mycluster.SetProvDbDiskPool(value)
-	case "proxmox-api-url", "prov-db-host-vmids", "prov-db-host-upgrade-script":
+	case "proxmox-api-url", "prov-db-host-vmids", "prov-db-host-template", "prov-db-host-upgrade-script":
 		// base64 like every value that may hold a slash (a URL, node/vmid, a path)
 		val, err := base64.StdEncoding.DecodeString(value)
 		if err != nil {

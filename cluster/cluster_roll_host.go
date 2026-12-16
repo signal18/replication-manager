@@ -168,7 +168,7 @@ func (cluster *Cluster) waitHostBack(server *ServerMonitor, orch Orchestrator, b
 				last = "the guest does not answer on " + address + ": " + err.Error()
 			} else {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-					"Rolling upgrade: the host of %s is back on a new boot (node %s, vmid %s, uptime %s)", server.URL, st.Node, st.VMID, st.Uptime)
+					"Proxmox: the host of %s is up on a new boot (node %s, vmid %s, uptime %s)", server.URL, st.Node, st.VMID, st.Uptime)
 				return nil
 			}
 		}

@@ -104,3 +104,26 @@ fi
 
 /usr/bin/mysql_install_db --user=mysql --datadir=/var/lib/mysql --force
 systemctl start mysql
+
+# The account replication-manager monitors with, on the fresh datadir just initialised (as the
+# database images' entrypoints do with MYSQL_ROOT_PASSWORD): mysql_install_db creates root for
+# the local socket only. Not traced (set +x): the password goes to the client on its input.
+set +x
+DB_USER="${REPLICATION_MANAGER_HOST_USER:-root}"
+DB_PASS="${REPLICATION_MANAGER_HOST_PASSWORD:-$MYSQL_ROOT_PASSWORD}"
+if [ -n "$DB_PASS" ]; then
+	for i in $(seq 1 60); do mysql -e 'SELECT 1' >/dev/null 2>&1 && break; sleep 1; done
+	# SQL string literals: backslash then quote escaped
+	sql_quote() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e "s/'/''/g"; }
+	DB_USER_SQL=$(sql_quote "$DB_USER")
+	DB_PASS_SQL=$(sql_quote "$DB_PASS")
+	# one statement: the account never exists without its privileges (a session opened in
+	# between keeps none, MariaDB checks the global privileges at the connection)
+	mysql <<SQL
+GRANT ALL PRIVILEGES ON *.* TO '$DB_USER_SQL'@'%' IDENTIFIED BY '$DB_PASS_SQL' WITH GRANT OPTION;
+SQL
+	echo "bootstrap: account $DB_USER@% set: $?"
+else
+	echo "bootstrap: no password for $DB_USER (db-servers-credential): no account for replication-manager created, it cannot log in over the network" >&2
+fi
+set -x

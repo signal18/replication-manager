@@ -51,10 +51,11 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_localhost_haproxy.go":  2,
 	"cluster/prov_localhost_prx.go":      8, // #2628: the shard proxy paths call the database functions that send nothing
 	"cluster/prov_localhost_proxysql.go": 2,
-	"cluster/prov_onpremise_db.go":       6,
+	"cluster/prov_onpremise_db.go":       5, // #2624: the bootstrap no longer calls OnPremiseSetEnv
 	"cluster/prov_onpremise_haproxy.go":  4,
 	"cluster/prov_onpremise_prx.go":      9, // #2628: the shard proxy paths call the database functions that send nothing
 	"cluster/prov_onpremise_proxysql.go": 4,
+	"cluster/prov_proxmox_host.go":       2, // #2624: the VM creation reaches the guest with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun)
 	"cluster/prov_opensvc.go":            7,
 	"cluster/prov_opensvc_app.go":        48, // +2: the app maps marker (openSVCMarkAppMaps, OpenSVCAppConfigCurrent); +1: openSVCResizeAppDisk, moved from app_resize_disk.go (the app's live disk move is OpenSVC backend code)
 	"cluster/prov_opensvc_db.go":         49,

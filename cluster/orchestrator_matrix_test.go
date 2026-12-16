@@ -103,12 +103,16 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"StartHost":  allBackends(notSupportedS),
 	"RebootHost": allBackends(notSupportedS),
 	"HostStatus": allBackends(notSupportedS),
+	// the VM creation and destruction at provisioning (prov_proxmox_host.go)
+	"ProvisionHost":   allBackends(notSupportedS),
+	"UnprovisionHost": allBackends(notSupportedS),
 }
 
 // The proxmox column: the on-premise backend's cells (it embeds the on-premise adapter for
 // the services, design 10.4) and the host facet implemented.
 func init() {
-	hostMethods := map[string]bool{"StopHost": true, "StartHost": true, "RebootHost": true, "HostStatus": true}
+	hostMethods := map[string]bool{"StopHost": true, "StartHost": true, "RebootHost": true, "HostStatus": true,
+		"ProvisionHost": true, "UnprovisionHost": true}
 	for method, row := range orchestratorMatrix {
 		if hostMethods[method] {
 			row[config.ConstOrchestratorProxmox] = implemented

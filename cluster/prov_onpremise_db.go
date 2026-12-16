@@ -30,12 +30,14 @@ func (cluster *Cluster) OnPremiseGetSSHKey() string {
 	// 		repmanuser = "/home/" + user
 	// 	}
 	// }
-	key := cluster.OsUser.HomeDir + "/.ssh/id_rsa"
-
 	if cluster.Conf.OnPremiseSSHPrivateKey != "" {
-		key = cluster.Conf.OnPremiseSSHPrivateKey
+		return cluster.Conf.OnPremiseSSHPrivateKey
 	}
-	return key
+	home := ""
+	if cluster.OsUser != nil {
+		home = cluster.OsUser.HomeDir
+	}
+	return home + "/.ssh/id_rsa"
 }
 
 func (cluster *Cluster) OnPremiseConnect(server *ServerMonitor) (*sshclient.Client, error) {
@@ -210,21 +212,18 @@ func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor)
 }
 
 // onPremiseProvisionDatabase runs the bootstrap of a database server over SSH; it returns its
-// error and sends nothing on errorChan. A failed environment setup or bootstrap is the result,
-// as the first of the two or three sends it made before was (the others were read by the next
-// provisioning operation of the cluster, #1769).
+// error and sends nothing on errorChan. On a backend that drives the hosts the server's VM is
+// created first (provisionHostFirst, prov_proxmox_host.go).
 func (cluster *Cluster) onPremiseProvisionDatabase(server *ServerMonitor) error {
+	if err := cluster.provisionHostFirst(server); err != nil {
+		return err
+	}
 	client, err := cluster.OnPremiseConnect(server)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provision database failed to connect : %s", err)
 		return err
 	}
 	defer client.Close()
-	err = cluster.OnPremiseSetEnv(client, server)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provision database failed in env setup : %s", err)
-		return err
-	}
 	dbtype := "mariadb"
 	path := "repository/debian/" + dbtype
 	if cluster.Configurator.HaveTag(configurator.TypeDB, "rpm") {
@@ -235,15 +234,46 @@ func (cluster *Cluster) onPremiseProvisionDatabase(server *ServerMonitor) error 
 	}
 	cmd := onPremiseBootstrapCommand(path) // main URL, then the DR ones (bootstrap_dr.go)
 
-	out, err := client.Cmd(cmd).SmartOutput()
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning  : %s", string(out))
-	return err
+	// The environment and the bootstrap go to one shell, on its input (as runGuestScript and
+	// the start script do): exported in a first session (OnPremiseSetEnv), it was gone in the
+	// session that ran the bootstrap, which then stopped at its check of
+	// REPLICATION_MANAGER_URL. On the input, the secrets never show in the guest's process list.
+	in := io.MultiReader(strings.NewReader(server.GetSshEnv()), strings.NewReader(cmd+"\n"))
+	var stdout, stderr bytes.Buffer
+	if err := client.Shell().SetStdio(in, &stdout, &stderr).Start(); err != nil {
+		// the bootstrap traces its commands (set -x), the credentials among them: masked (F10)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provisioning of %s failed: %s, last output: %s",
+			server.URL, err, cluster.redactGuestOutput(server, lastLines(stderr.String(), 15)))
+		return err
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning of %s done: %s", server.URL, cluster.redactGuestOutput(server, lastLines(stdout.String(), 5)))
+	return nil
+}
+
+// guestBearer is an API token a guest script traced (the bootstrap's set -x prints its calls).
+var guestBearer = regexp.MustCompile(`Bearer [^\s'"]+`)
+
+// redactGuestOutput masks, in what a guest script printed, the secrets GetSshEnv gave it: the
+// database password, the API password, the jobs key, and the API tokens it got with them (F10).
+func (cluster *Cluster) redactGuestOutput(server *ServerMonitor, out string) string {
+	out = guestBearer.ReplaceAllString(out, "Bearer ****")
+	secrets := []string{server.Pass, cluster.GetJobsKey()}
+	if user, ok := cluster.GetAPIUsers()["admin"]; ok {
+		secrets = append(secrets, user.Password)
+	}
+	for _, s := range secrets {
+		if len(s) >= 4 {
+			out = strings.ReplaceAll(out, s, "****")
+		}
+	}
+	return out
 }
 
 // OnPremiseUnprovisionDatabaseService reports one result on errorChan: an on-premise host keeps
-// its database, nothing is removed.
+// its database; on a backend that drives the hosts, the VM it created for the server is destroyed
+// (unprovisionHostAfter, prov_proxmox_host.go).
 func (cluster *Cluster) OnPremiseUnprovisionDatabaseService(server *ServerMonitor) {
-	cluster.errorChan <- nil
+	cluster.errorChan <- cluster.unprovisionHostAfter(server)
 }
 
 func (cluster *Cluster) OnPremiseStopDatabaseService(server *ServerMonitor) error {
