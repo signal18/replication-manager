@@ -413,7 +413,7 @@ backend logs today. New states, numbered after the last ones (WARN0324, ERR00121
 
 | State | Level | Severity | When | Clears |
 |---|---|---|---|---|
-| ERR00122 | server | ERROR | an orchestrator operation the monitor or the user asked for failed on this server (provision, start, refresh): the service cannot do its job until someone acts. Text: `Orchestrator %s: %s of %s failed: %s` | the next successful operation of the same kind on the server |
+| ERR00149 | server (cluster for a cluster action) | ERROR | an orchestrator operation the monitor or the user asked for failed on this server (provision, start, refresh): the service cannot do its job until someone acts. Text: `Orchestrator %s: %s of %s failed (%s): %s`, the exit code or the kill at the timeout, the last line of the error with every secret of the environment masked. ERR00122 was this state's first number: the licence plugin uses it, one code keeps one meaning | the next successful operation of the same kind on the server |
 | WARN0326 | cluster | WARNING | `Check()` of a configured orchestrator fails (unreachable, bad credentials, script missing or not executable): every provisioning action of the cluster will fail. Text: `Orchestrator %s (%s) unreachable: %s` | the next successful check |
 | WARN0327 | cluster | WARNING | a configuration names an orchestrator that does not exist, or a server names one of another type than the cluster's and the operation needs the cluster's (3.3). Text: `Server %s names orchestrator %s: %s` | the configuration is fixed |
 | WARN0342 | server | WARNING | the server is frozen for a rolling operation on a backend without a freeze of its own (the frozen flag, 2.5): the monitor rejoins, restarts and reprovisions nothing on it. Text: `Server %s frozen for a rolling operation: no rejoin, restart or reprovision until unfrozen` | `UnfreezeDatabaseService` |
@@ -458,7 +458,7 @@ terminal, 6 the configuration model (section 5).
 | `DatabaseServiceImage` | today | step 4: the pod spec's image (`k8sFindDatabasePod`) | step 2: `server.DBVersion` when up, `mysqld --version` over the session when down | step 2: the same locally | step 3: the partition's binary version | hook `service-image` |
 | `DatabaseWorkingNode` | today | step 2: the pod's node (`k8sFindDatabasePod`) | step 2: the host (`server.Host`) | step 2: the monitor host | step 3: the partition's host | hook `working-node` |
 | `AbortDatabaseService` | today (v3) | step 2: cancel the in-flight wait (`K8SWaitRolloutComplete`, `k8sWaitDeploymentGone` contexts) | step 2: close the session running the operation (the SSH command dies) | step 2: kill the in-flight local command | step 3 | hook `abort` |
-| `ClearDatabaseInstanceState` | today (v3) | step 2: delete the failing pod, the Deployment recreates it | step 2: the restart and wait cookies removed, ERR00122 cleared, the start script run again | step 2 | step 3 | hook `clear` |
+| `ClearDatabaseInstanceState` | today (v3) | step 2: delete the failing pod, the Deployment recreates it | step 2: the restart and wait cookies removed, ERR00149 cleared, the start script run again | step 2 | step 3 | hook `clear` |
 | `ProvisionProxyService` | today | today | today for HAProxy and ProxySQL (`OnPremiseProvisionHaProxyService`, `OnPremiseProvisionProxySQLService`, `OnPremiseProvisionBootsrapProxy`); step 3: MaxScale and the shard proxy, the packages from the distribution repositories, the configuration from `GetProxyConfig` | today for HAProxy and ProxySQL (`LocalhostProvisionHaProxyService`, `LocalhostProvisionProxySQLService`); step 3: MaxScale and the shard proxy as local processes | step 3: the two empty methods filled: the partition's proxy configured from `GetProxyConfig` and started through the host session, the error returned | hook |
 | `UnprovisionProxyService` | today | today | today HAProxy/ProxySQL; step 3 the others | today HAProxy/ProxySQL; step 3 the others | step 3 | hook |
 | `StartProxyService`, `StopProxyService` | today | today | today | today | today (cookie), step 3: the partition's service | hook |
@@ -520,7 +520,7 @@ set of codes for all backends, in the existing numbering, the existing ones reus
 | Condition | State | Level | Opened by the dispatch layer when | Cleared when |
 |---|---|---|---|---|
 | running | WARN0329 (INFO) | server, proxy, app, cluster | an operation starts: `Orchestrator %s: %s of %s running since %s` (the start time kept in the state) | the operation returns |
-| failed | ERR00122 (ERROR) | the target | the backend returned an error: `Orchestrator %s: %s of %s failed: %s`, the backend's error text | the next successful operation of the same kind on the target |
+| failed | ERR00149 (ERROR) | the target | the backend returned an error: `Orchestrator %s: %s of %s failed: %s`, the backend's error text | the next successful operation of the same kind on the target |
 | refused, not supported | WARN0331 (WARNING) | the target | a caller depended on an operation the backend answers `ErrOrchestratorNotSupported` to (2.3, pattern 3): `Orchestrator %s: %s not supported on %s, %s` (what the caller did instead) | the caller no longer needs it, or the configuration changes |
 | slow | WARN0330 (WARNING) | the target | an operation runs past its threshold (`prov-orchestrator-slow-threshold`, seconds, default 300, T16): `Orchestrator %s: %s of %s running for %s, threshold %s` | the operation returns |
 | unreachable | WARN0326 (WARNING) | cluster | `Check()` fails (2.4) | `Check()` succeeds |
@@ -530,7 +530,7 @@ set of codes for all backends, in the existing numbering, the existing ones reus
 | proxy drift | WARN0328 (WARNING) | proxy | the proxy's runtime differs from its configuration (12.2) | they agree |
 
 The dispatch layer wraps each call: it opens WARN0329 before, measures, opens WARN0330 past
-the threshold, maps the return to ERR00122 or WARN0331 or clears, and logs the one line that
+the threshold, maps the return to ERR00149 or WARN0331 or clears, and logs the one line that
 names the backend, the target, the operation and the duration (module `orchestrator`). The
 GUI's orchestrator view reads these states per target: what is running, since when, what
 failed and why, what the backend cannot do here, what drifted. An operator never has to open
@@ -776,7 +776,7 @@ of `ServiceLayout`; `check` nothing. **Standard error** is logged at WARNING lin
 
 **Exit codes**: `0` success; `3` not supported (`ErrOrchestratorNotSupported`: the caller
 takes its generic path or refuses, 2.3); any other non-zero, or a kill on timeout, is a
-failure: the error carries the action, the host and the last stderr line, state ERR00122
+failure: the error carries the action, the host and the last stderr line, state ERR00149
 opens on the server (2.4), and the operation reports the error to its caller exactly as a
 Kubernetes API error would.
 
@@ -966,7 +966,7 @@ allowed list equal to today's inventory. It references #333 (T9).
 | `cluster/orchestrator_onpremise.go` | `type onPremiseOrchestrator struct{ cluster *Cluster }`; `OnPremise*` methods, `UpgradeDatabaseService` from `OnPremiseUpgradeDatabaseService`, `TerminalCommand` from `OnPremiseGetSSHKey` and the SSH command of `server_tty.go` (moved as a helper, the handler still builds its own in this step); the rest `notSupported`. |
 | `cluster/orchestrator_localhost.go` | `type localhostOrchestrator struct{ cluster *Cluster }`; `Localhost*` methods; `StopDatabaseService` calls `LocalhostStopDatabaseService` (the adapter is correct; the switch keeps calling the on-premise stop until step 2, so no behaviour changes in this step: the discrepancy is a row of the matrix test marked `legacyDiffers`). |
 | `cluster/orchestrator_slapos.go` | `type slapOSOrchestrator struct{ ... }`; the `SlapOS*` database methods and the proxy start and stop; the proxy provision and unprovision are not declared: today's methods are empty and never report (2.5). |
-| `config/error.go` | ERR00122, WARN0326, WARN0327 texts (2.4). Not raised by anything in this step. |
+| `config/error.go` | ERR00149, WARN0326, WARN0327 texts (2.4). Not raised by anything in this step. |
 | `cluster/cluster.go` | the `Orchestrators` field and its mutex; the `newOrchestratorList()` call in `Init` beside `newProxyList()`. |
 | `server/server_tty.go` | its three `terminalTarget*` constants read `cluster.TerminalTarget*` (the one cross-package move). |
 | `cluster/orchestrator_matrix_test.go` | `TestOrchestratorMatrix`, `TestOrchestratorNullAnswersEveryMethod` (9.3). |
@@ -1171,7 +1171,7 @@ itself and no backend touches: the order and the switchover, the maintenance fla
 server (set before, cleared after, restored on every error path as today), the waits
 (`WaitDatabaseFailed`, `WaitDatabaseStart`, `WaitRejoin`, `WaitSyncToMaster`,
 `waitRollingReseed`, the binlog backup), the failover state of the cluster, the states of
-the servers (ERR00122 on a failed step, 2.4), the client hooks of `prov_scripts.go` around
+the servers (ERR00149 on a failed step, 2.4), the client hooks of `prov_scripts.go` around
 each backend call, the cookies, the logs. A backend sees one server at a time and the
 action asked of it; it never sees the cluster's order.
 
@@ -1184,7 +1184,7 @@ is then their playbook behind five actions:
 | Action the script receives | When, in 10.2 | What the client's playbook does | Exit 3 (not supported) means |
 |---|---|---|---|
 | `freeze` | before the stop | nothing to freeze on a plain host: exit 3 | repman goes on unfrozen, as on Kubernetes |
-| `stop` | after the maintenance flag and the binlog wait; `upgrade` mode: after repman's SQL prelude (`innodb_fast_shutdown = 0`, `SHUTDOWN WAIT FOR ALL SLAVES` on a master) | stop the database service on the host | not allowed here: a `stop` that cannot be done fails the server's step (ERR00122), the rolling stops at this server with its maintenance flag on |
+| `stop` | after the maintenance flag and the binlog wait; `upgrade` mode: after repman's SQL prelude (`innodb_fast_shutdown = 0`, `SHUTDOWN WAIT FOR ALL SLAVES` on a master) | stop the database service on the host | not allowed here: a `stop` that cannot be done fails the server's step (ERR00149), the rolling stops at this server with its maintenance flag on |
 | `upgrade` | `upgrade` mode only, once the monitor sees the server down | **the host step**: upgrade the kernel and the packages, reboot the VM (through Proxmox, Ansible, anything), wait for the host to be back, upgrade the database packages, start the database, run the upgrade tool. The server must be reachable on its port when the playbook returns: `WaitDatabaseStart` is repman's check | repman runs the container backends' two-phase pull: not what this client wants; their script answers 0 |
 | `refresh-service-definition` | `restart` mode only, once the server is down | exit 3: a host has no service definition to push | repman goes on |
 | `start` | after the upgrade step, or right after the stop in `restart` mode | start the database service if the upgrade step did not | repman's check is the same wait: a `start` that answers 0 on an already running server is right |
@@ -1296,7 +1296,7 @@ Without the host step (the setting off, or a backend without hosts) the sequence
 of 10.2. The host step is a feature with its own off-switch (T14: `prov-db-rolling-upgrade-host`,
 default `false`), and the host upgrade itself is the client's script (F6): repman reboots,
 it does not patch a kernel. A `RebootHost` that fails, or a host that does not come back
-within the timeout, is ERR00122 on the server, the rolling stops at it with its maintenance
+within the timeout, is ERR00149 on the server, the rolling stops at it with its maintenance
 flag on, as any failed step.
 
 **The backend.** `orchestrator_proxmox.go`, `type proxmoxOrchestrator`, embedding the
@@ -1543,7 +1543,7 @@ whatever the backend:
   the superseded value kept as `<KEY>_OLD` (as `openSVCStore` and `k8sStore` do);
 - a drift between that place and replication-manager's reference is a state (WARN0275),
   rewritten at every tick until it clears; a failed write, a failed removal, a failed read is
-  a state (ERR00122 on the server, WARN0326 on the orchestrator), never a log line alone
+  a state (ERR00149 on the server, WARN0326 on the orchestrator), never a log line alone
   (F7, T5);
 - an unprovision removes it.
 
@@ -1568,7 +1568,7 @@ does the init container for its login. The on-premise backend gives the host the
   `JOBS_API_KEY`, `REPLICATION_MANAGER_PASSWORD` (the login the config fetch uses, as the
   OpenSVC init container's), and the `<KEY>_OLD` files of a rotation. Setting
   `onpremise-credentials-dir` (T16, T19: the `onpremise-` family), default as above; a
-  host where it cannot be created (not root, read-only) is ERR00122 on the server at provision.
+  host where it cannot be created (not root, read-only) is ERR00149 on the server at provision.
 - **How it is written:** over the SSH session the on-premise provisioning already opens,
   `OnPremiseConnect(server)` (`prov_onpremise_db.go:36`, `go-sshclient`, key or password from
   `onpremise-ssh-credential`), the one `JobRunViaSSH` (`srv_job.go:1543`) runs the jobs script
@@ -1630,7 +1630,7 @@ does the init container for its login. The on-premise backend gives the host the
   (`<partition>/etc/replication-manager/credentials/`, from `slapos-db-partitions`) over its own
   channel: the SlapOS backend has no SSH session today (its methods are cookies and a SQL
   shutdown), so step 2 gives it the on-premise session when `onpremise-ssh` is on for the
-  cluster, and records ERR00122 on the server otherwise. SlapOS is not on any client's path; it
+  cluster, and records ERR00149 on the server otherwise. SlapOS is not on any client's path; it
   gets the facet because the rule has no exception, not because a client waits.
 
 ### 11.4 What step 2 ships for the secret facet

@@ -106,6 +106,9 @@ type Cluster struct {
 	// read through Orchestrator() and orchestrator(server), never directly.
 	Orchestrators      map[string]Orchestrator `json:"-"`
 	orchestratorsMutex sync.RWMutex            `json:"-"`
+	// orchestratorFailures are the orchestrator actions that failed, by target@action, until the
+	// same action succeeds (ERR00149, orchestrator_script.go)
+	orchestratorFailures sync.Map `json:"-"`
 	// ReplicationPlugins are the cluster's replication plugins by name
 	// (newReplicationPluginList); read through ReplicationPlugin(name), never directly.
 	ReplicationPlugins      map[string]ReplicationPlugin `json:"-"`
@@ -1671,6 +1674,7 @@ func (cluster *Cluster) tickBody() {
 					cluster.ConfigStateMachine.PreserveState("WARN0369") // the engines bundle, checked with the plugins (%60)
 				}
 				cluster.CheckOrchestratorResolved() // ERR00148 while prov-orchestrator names nothing known
+				cluster.CheckOrchestratorFailures() // ERR00149 while an orchestrator action failed and has not succeeded since
 				cluster.checkTagRefusals()          // WARN0382 while a tag refusal stands
 				cluster.checkVolumeResizeRefusals() // WARN0384 while a volume grow refusal stands
 				if heartbeats%3600 != 0 {

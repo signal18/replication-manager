@@ -17,6 +17,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 // scriptOrchestrator is the backend of the script contract (ORCHESTRATOR_INTERFACE.md section
@@ -240,32 +241,102 @@ func (o *scriptOrchestrator) run(c scriptCall) ([]byte, error) {
 	stdout, stderr := &scriptOutput{max: scriptStdoutMax}, &scriptOutput{max: scriptStdoutMax}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	err := cmd.Run()
+	// the executable's output may echo a secret of its environment: masked in every line kept
+	redact := scriptRedactor(cmd.Env)
 	lastErr := ""
 	misc.ReadLines(bytes.NewReader(stderr.Bytes()), 0, func(line string, _ bool) {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = strings.TrimSpace(redact(line)); line != "" {
 			lastErr = line
 			o.log(c, config.LvlWarn, line)
 		}
 	})
 	misc.ReadLines(bytes.NewReader(stdout.Bytes()), 0, func(line string, _ bool) {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = strings.TrimSpace(redact(line)); line != "" {
 			o.log(c, config.LvlDbg, line)
 		}
 	})
+	target := c.target(cluster)
 	if err == nil {
+		cluster.clearOrchestratorFailure(target, c.action)
 		return stdout.Bytes(), nil
 	}
+	exit := "not started"
+	if cmd.ProcessState != nil {
+		exit = "exit " + strconv.Itoa(cmd.ProcessState.ExitCode())
+	}
 	if ctx.Err() == context.DeadlineExceeded {
-		return stdout.Bytes(), fmt.Errorf("orchestrator %s: %s of %s killed after %s (prov-orchestrator-script-timeout)", o.name, c.action, c.host, cluster.scriptTimeout(c.long))
+		exit = "killed after " + cluster.scriptTimeout(c.long).String() + ", prov-orchestrator-script-timeout"
 	}
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == scriptExitNotSupported {
+	if ctx.Err() == nil && errors.As(err, &exitErr) && exitErr.ExitCode() == scriptExitNotSupported {
 		return stdout.Bytes(), o.errScriptNotSupported(c.action)
 	}
-	if lastErr != "" {
-		return stdout.Bytes(), fmt.Errorf("orchestrator %s: %s of %s failed: %w: %s", o.name, c.action, c.host, err, lastErr)
+	if lastErr == "" {
+		lastErr = err.Error()
 	}
-	return stdout.Bytes(), fmt.Errorf("orchestrator %s: %s of %s failed: %w", o.name, c.action, c.host, err)
+	cluster.setOrchestratorFailure(target, c.action, fmt.Sprintf(clusterError["ERR00149"], o.name, c.action, target, exit, lastErr), c.server != nil || c.proxy != nil)
+	return stdout.Bytes(), fmt.Errorf("orchestrator %s: %s of %s failed (%s): %s", o.name, c.action, target, exit, lastErr)
+}
+
+// target is what an action acts on, as the state names it: the server, the proxy, the cluster.
+func (c scriptCall) target(cluster *Cluster) string {
+	switch {
+	case c.server != nil:
+		return c.server.URL
+	case c.proxy != nil:
+		return c.proxy.GetURL()
+	}
+	return cluster.Name
+}
+
+// scriptRedactor masks, in a line of the executable's output, every secret its environment
+// carries (the database and proxy passwords, the API password, the type's credentials: F10).
+func scriptRedactor(env []string) func(string) string {
+	var secrets []string
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || len(v) < 4 || !strings.HasPrefix(k, "REPLICATION_MANAGER_") {
+			continue
+		}
+		if strings.HasSuffix(k, "_PASSWORD") || strings.HasSuffix(k, "_TOKEN") || strings.HasSuffix(k, "_CREDENTIAL") {
+			secrets = append(secrets, v)
+		}
+	}
+	return func(line string) string {
+		for _, s := range secrets {
+			line = strings.ReplaceAll(line, s, "*****")
+		}
+		return line
+	}
+}
+
+// setOrchestratorFailure records the failure of action on target: ERR00149 stays open, at the
+// server's level for a service, the cluster's otherwise, until the same action succeeds on it
+// (CheckOrchestratorFailures, per tick).
+func (cluster *Cluster) setOrchestratorFailure(target, action, text string, service bool) {
+	url := ""
+	if service {
+		url = target
+	}
+	cluster.orchestratorFailures.Store(target+"@"+action, state.State{ErrType: config.LvlErr, ErrKey: "ERR00149", ErrDesc: text, ErrFrom: "PROV", ServerUrl: url})
+	cluster.CheckOrchestratorFailures()
+}
+
+// clearOrchestratorFailure: action succeeded on target, its ERR00149 closes at the next tick.
+func (cluster *Cluster) clearOrchestratorFailure(target, action string) {
+	cluster.orchestratorFailures.Delete(target + "@" + action)
+}
+
+// CheckOrchestratorFailures opens ERR00149 for each orchestrator action that failed and has not
+// succeeded since. The entries are one per target and action: bounded by the cluster's services.
+func (cluster *Cluster) CheckOrchestratorFailures() {
+	if strings.Contains(cluster.Conf.MonitorIgnoreErrors, "ERR00149") {
+		return
+	}
+	cluster.orchestratorFailures.Range(func(k, v interface{}) bool {
+		cluster.StateMachine.AddState("ERR00149@"+k.(string), v.(state.State))
+		return true
+	})
 }
 
 // log writes one output line of a run, the server's when there is one.

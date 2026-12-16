@@ -53,7 +53,7 @@ func readScriptOut(t *testing.T, path string) string {
 func TestScriptOrchestratorContract(t *testing.T) {
 	cl, server, o, dir := newScriptTestCluster(t, `case "$1" in
 freeze) exit 3 ;;
-unfreeze) echo "it broke badly" >&2; exit 1 ;;
+unfreeze) echo "it broke badly with $REPLICATION_MANAGER_DB_PASSWORD" >&2; exit 1 ;;
 upgrade) sleep 30 ;;
 host-status) echo progress; echo '{"vmid":"101","node":"pve1","state":"running","uptime":42}' ;;
 provision-host) exit 3 ;;
@@ -91,8 +91,19 @@ exit 0`)
 	if err := o.FreezeDatabaseService(server); !errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatalf("exit 3: %v", err)
 	}
-	if err := o.UnfreezeDatabaseService(server); err == nil || errors.Is(err, ErrOrchestratorNotSupported) || !strings.Contains(err.Error(), "it broke badly") {
+	err := o.UnfreezeDatabaseService(server)
+	if err == nil || errors.Is(err, ErrOrchestratorNotSupported) || !strings.Contains(err.Error(), "it broke badly") || !strings.Contains(err.Error(), "exit 1") {
 		t.Fatalf("exit 1: %v", err)
+	}
+	if strings.Contains(err.Error(), "s3cret-db-pass") {
+		t.Fatal("a secret of the environment in the error")
+	}
+	key := "ERR00149@" + server.URL + "@unfreeze"
+	if !cl.StateMachine.IsInState(key) {
+		t.Fatalf("ERR00149 not open: %v", cl.StateMachine.GetStates())
+	}
+	if strings.Contains(strings.Join(cl.StateMachine.GetStates(), " "), "s3cret-db-pass") {
+		t.Fatal("a secret in the state")
 	}
 	if img, err := o.DatabaseServiceImage(server); err != nil || img != "mariadb:11.4" {
 		t.Fatalf("image %q %v", img, err)
@@ -101,6 +112,23 @@ exit 0`)
 	if err := o.UpgradeDatabaseService(server); err == nil || !strings.Contains(err.Error(), "killed") {
 		t.Fatalf("timeout: %v", err)
 	}
+	// the same action succeeding closes it: the next tick does not open it again
+	cl.Conf.ProvOrchestratorScript = fakeOrchestratorScript(t, dir, "exit 0")
+	if err := o.UnfreezeDatabaseService(server); err != nil {
+		t.Fatal(err)
+	}
+	cl.StateMachine.ClearState()   // the end of the tick of the failure
+	cl.CheckOrchestratorFailures() // the next tick: nothing to open
+	cl.StateMachine.ClearState()   // the end of the tick: what was not opened again is resolved
+	if cl.StateMachine.IsInState(key) {
+		t.Fatal("ERR00149 stays open after a success")
+	}
+	cl.Conf.ProvOrchestratorScript = fakeOrchestratorScript(t, dir, `case "$1" in
+upgrade) sleep 30 ;;
+host-status) echo progress; echo '{"vmid":"101","node":"pve1","state":"running","uptime":42}' ;;
+provision-host) exit 3 ;;
+esac
+exit 0`)
 	st, err := o.HostStatus(server)
 	if err != nil || st.VMID != "101" || st.Node != "pve1" || st.State != "running" || st.Uptime.Seconds() != 42 {
 		t.Fatalf("host status %+v %v", st, err)
