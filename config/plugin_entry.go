@@ -21,6 +21,11 @@ import (
 // keys of each part sorted, an empty part left out.
 func writeEntryToml(b *strings.Builder, section, table string, parts ...map[string]interface{}) error {
 	b.WriteString("\n[[" + section + "." + table + "]]\n")
+	return writeTomlKeys(b, parts...)
+}
+
+// writeTomlKeys writes the keys of each part, sorted, one typed TOML line each.
+func writeTomlKeys(b *strings.Builder, parts ...map[string]interface{}) error {
 	for _, part := range parts {
 		if len(part) == 0 {
 			continue

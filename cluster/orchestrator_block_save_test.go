@@ -1,0 +1,87 @@
+package cluster
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/config/manager"
+)
+
+// A cluster on an [orchestrator.<name>] block: in memory prov-orchestrator is the block's type,
+// the block's keys and secret reach the configuration and the credential chain; the cluster's
+// save writes the block's NAME as prov-orchestrator and none of the block's keys (they belong
+// to the block, design 3.1); switching back to a type gives the keys their own value.
+func TestClusterOnOrchestratorBlockSave(t *testing.T) {
+	const token = "root@pam!repman=plain-token-value"
+	cl, _ := newTestClusterServer(t)
+	cl.ConfigManager = &manager.ConfigManager{}
+	cl.Conf.ConfRewrite = true
+	cl.Conf.SecretKey = []byte("0123456789abcdef")
+	cl.Conf.DefaultFlagMap = map[string]interface{}{"prov-orchestrator": "onpremise", "proxmox-api-url": "", "onpremise-ssh-port": 22}
+	cl.Conf.DynamicFlagMap = map[string]interface{}{}
+	cl.Conf.ImmuableFlagMap = map[string]interface{}{}
+	cl.Conf.ProvOrchestrator = config.ConstOrchestratorOnPremise
+
+	b := cl.Conf.NewOrchestratorConfig("pve1", config.ConstOrchestratorProxmox)
+	if err := config.ApplyOrchestratorSettings(b, map[string]string{"proxmox-api-url": "https://pve.example:8006", "proxmox-api-token": token, "onpremise-ssh-port": "2222"}); err != nil {
+		t.Fatal(err)
+	}
+	cl.Conf.EncryptOrchestratorBlockSecrets(b)
+	cl.CredentialChain() // the cache exists before the switch, as on a running cluster
+	if err := cl.SetOrchestratorBlocks(map[string]*config.OrchestratorConfig{"pve1": b}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.SetProvOrchestrator("pve1"); err != nil {
+		t.Fatal(err)
+	}
+	if cl.Conf.ProvOrchestrator != config.ConstOrchestratorProxmox || cl.Conf.ProvOrchestratorName != "pve1" {
+		t.Fatalf("type %q name %q", cl.Conf.ProvOrchestrator, cl.Conf.ProvOrchestratorName)
+	}
+	if cl.Conf.ProxmoxAPIURL != "https://pve.example:8006" || cl.Conf.OnPremiseSSHPort != 2222 {
+		t.Fatalf("keys not on the config: %q %d", cl.Conf.ProxmoxAPIURL, cl.Conf.OnPremiseSSHPort)
+	}
+	cl.CredentialChain().Refresh()
+	if got := cl.Conf.GetDecryptedValue("proxmox-api-token"); got != token {
+		t.Fatalf("token in the cache %q", got)
+	}
+	if o := cl.Orchestrator(); o.Name() != "pve1" || o.Type() != config.ConstOrchestratorProxmox {
+		t.Fatalf("orchestrator %s/%s", o.Name(), o.Type())
+	}
+
+	if err := os.MkdirAll(filepath.Join(cl.Conf.WorkingDir, cl.Name), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.SaveConfigFile(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(cl.Conf.WorkingDir, cl.Name, cl.Name+".toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, `prov-orchestrator = "pve1"`) {
+		t.Fatalf("the block name is not saved:\n%s", text)
+	}
+	for _, k := range []string{"proxmox-api-url", "proxmox-api-token", "onpremise-ssh-port", "plain-token"} {
+		if strings.Contains(text, k) {
+			t.Fatalf("%s saved in the cluster file:\n%s", k, text)
+		}
+	}
+
+	// back to a type: the keys take the cluster's own value again
+	if err := cl.SetProvOrchestrator(config.ConstOrchestratorOnPremise); err != nil {
+		t.Fatal(err)
+	}
+	if cl.Conf.ProvOrchestratorName != "" || cl.Conf.ProxmoxAPIURL != "" || cl.Conf.OnPremiseSSHPort != 22 {
+		t.Fatalf("not given back: name %q url %q port %d", cl.Conf.ProvOrchestratorName, cl.Conf.ProxmoxAPIURL, cl.Conf.OnPremiseSSHPort)
+	}
+	if cl.Conf.GetDecryptedValue("proxmox-api-token") == token {
+		t.Fatal("the block's token stayed in the cache")
+	}
+	if err := cl.SetProvOrchestrator("nowhere"); err == nil {
+		t.Fatal("an unknown orchestrator must be refused")
+	}
+}

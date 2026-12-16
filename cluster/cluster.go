@@ -1176,6 +1176,11 @@ func (cluster *Cluster) InitFromConf() {
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not set proxy list %s", err)
 	}
+	// prov-orchestrator names a block or a type, whatever path built this config (load, reload,
+	// a cluster added at runtime from the instance's defaults)
+	if rerr := cluster.Conf.ResolveOrchestrator(cluster.Conf.ConfiguredOrchestrator()); rerr != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s: no provisioning action until it names an orchestrator", rerr)
+	}
 	err = cluster.newOrchestratorList()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not set orchestrator list %s", err)
@@ -1237,7 +1242,10 @@ func (cluster *Cluster) initOrchetratorNodes() {
 	case config.ConstOrchestratorOnPremise:
 		cluster.Agents, cluster.errorInitNodes = cluster.OnPremiseGetNodes()
 	default:
-		log.Fatalln("prov-orchestrator not supported", cluster.Conf.ProvOrchestrator)
+		// an unknown orchestrator (a block removed, a typo) loads without provisioning: never
+		// a stop of the monitor (F2, ORCHESTRATOR_INTERFACE.md 3.4)
+		cluster.errorInitNodes = fmt.Errorf("prov-orchestrator %s not supported", cluster.Conf.ConfiguredOrchestrator())
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", cluster.errorInitNodes)
 	}
 
 	// Per-agent capacity (cpuCores/memBytes) is published through
@@ -2629,7 +2637,17 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 	var buf bytes.Buffer
 	buf.WriteString(header)
 
+	// a cluster on an [orchestrator.<name>] block: prov-orchestrator is saved as the block's
+	// name (in memory it holds the type), and the keys the block sets are never saved here
+	if cluster.Conf.ProvOrchestratorName != "" {
+		s.Set("prov-orchestrator", cluster.Conf.ProvOrchestratorName)
+	}
+
 	for _, key := range keys {
+		if cluster.Conf.OrchestratorBlockOwns(key) {
+			s.Delete(key)
+			continue
+		}
 		_, ok := cluster.Conf.GetImmuableFlag(key)
 		if ok && isDynamicResourceKey(key) {
 			// a resource set in /etc is saved too: the start keeps the /etc value while it is

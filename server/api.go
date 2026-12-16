@@ -2135,8 +2135,10 @@ func (repman *ReplicationManager) createCluster(name string, cForm cluster.Clust
 	cl.SaveAcls()
 
 	// Adjust cluster based on selected orchestrator
-	if cForm.Orchestrator != "" && cForm.Orchestrator != cl.Conf.ProvOrchestrator {
-		cl.SetProvOrchestrator(cForm.Orchestrator)
+	if cForm.Orchestrator != "" && cForm.Orchestrator != cl.Conf.ConfiguredOrchestrator() {
+		if err := cl.SetProvOrchestrator(cForm.Orchestrator); err != nil {
+			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s: the cluster keeps %s", err, cl.Conf.ConfiguredOrchestrator())
+		}
 	}
 	// on OpenSVC with the ZFS storage template, the split path layout (never on an existing cluster)
 	if cl.SplitPathAtCreation() {

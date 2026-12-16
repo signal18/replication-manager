@@ -27807,6 +27807,212 @@
                 }
             }
         },
+        "/api/orchestrators": {
+            "get": {
+                "description": "The [orchestrator.\u003cname\u003e] blocks of the instance (ORCHESTRATOR_INTERFACE.md section 3): each one's type, its keys (secrets never returned, their names listed in secretsSet), whether a configuration file sets it (immutable) and the clusters using it; and, per type, the keys a block may set.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GlobalSetting"
+                ],
+                "summary": "List the named orchestrators",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/server.OrchestratorListResult"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/orchestrators/{orchestratorName}": {
+            "get": {
+                "description": "One [orchestrator.\u003cname\u003e] block: its type, its keys (secrets never returned, their names listed in secretsSet), whether a configuration file sets it and the clusters using it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GlobalSetting"
+                ],
+                "summary": "Show a named orchestrator",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Orchestrator name",
+                        "name": "orchestratorName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/server.OrchestratorBlockView"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such orchestrator",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "Creates the [orchestrator.\u003cname\u003e] block, or changes it: type, keys to set (the keys of the flat configuration of that type, under the same names; an empty secret keeps the one held), keys to clear. The name is lowercase letters, digits, - and _, never a type. A block of a configuration file is refused. The clusters using it take the change at once; the block is saved in the instance's default.toml, its secrets encrypted with the local key. Only the local admin account changes it.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GlobalSetting"
+                ],
+                "summary": "Create or change a named orchestrator",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Orchestrator name",
+                        "name": "orchestratorName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "type, keys, unset",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.OrchestratorSpec"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/server.OrchestratorBlockView"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid orchestrator",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL, or not the local admin account",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "Set in a configuration file",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "Removes the [orchestrator.\u003cname\u003e] block. Refused for a block of a configuration file and for a block a cluster uses. Only the local admin account removes it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GlobalSetting"
+                ],
+                "summary": "Remove a named orchestrator",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Orchestrator name",
+                        "name": "orchestratorName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "name",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL, or not the local admin account",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such orchestrator",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "Set in a configuration file, or used by a cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/peers": {
             "get": {
                 "description": "This endpoint retrieves the status of all peer nodes.",
@@ -38022,6 +38228,20 @@
                 "provOrchestratorEnable": {
                     "type": "string"
                 },
+                "provOrchestratorName": {
+                    "description": "ProvOrchestratorName is the [orchestrator.\u003cname\u003e] block prov-orchestrator names, empty for\nthe flat form; ProvOrchestrator then holds the block's type (orchestrator_block.go)",
+                    "type": "string"
+                },
+                "provOrchestratorScript": {
+                    "description": "the script contract (ORCHESTRATOR_INTERFACE.md section 4.1)",
+                    "type": "string"
+                },
+                "provOrchestratorScriptEnv": {
+                    "type": "string"
+                },
+                "provOrchestratorScriptTimeout": {
+                    "type": "integer"
+                },
                 "provPhpTags": {
                     "type": "string"
                 },
@@ -40362,6 +40582,96 @@
             "properties": {
                 "message": {
                     "type": "string"
+                }
+            }
+        },
+        "server.OrchestratorBlockView": {
+            "type": "object",
+            "properties": {
+                "clusters": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "immutable": {
+                    "type": "boolean"
+                },
+                "keys": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "secretsSet": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "server.OrchestratorKeyInfo": {
+            "type": "object",
+            "properties": {
+                "default": {
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "secret": {
+                    "type": "boolean"
+                },
+                "type": {
+                    "description": "secret, bool, int or string",
+                    "type": "string"
+                }
+            }
+        },
+        "server.OrchestratorListResult": {
+            "type": "object",
+            "properties": {
+                "orchestrators": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/server.OrchestratorBlockView"
+                    }
+                },
+                "types": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/definitions/server.OrchestratorKeyInfo"
+                        }
+                    }
+                }
+            }
+        },
+        "server.OrchestratorSpec": {
+            "type": "object",
+            "properties": {
+                "keys": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "type": {
+                    "type": "string"
+                },
+                "unset": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

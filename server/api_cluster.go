@@ -540,6 +540,8 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxCloud18Identity)),
 	)).Methods(http.MethodGet)
+	// the named orchestrators (ORCHESTRATOR_INTERFACE.md section 3)
+	repman.apiOrchestratorsHandler(router)
 	// the server credential stores: the server secrets' vault entries (CREDENTIAL_STORES.md "Two levels")
 	router.Handle("/api/clusters/settings/actions/server-secret-kv", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
@@ -4689,6 +4691,11 @@ func immutableClusterSetting(mycluster *cluster.Cluster, name string) error {
 	if onPremiseSSHSettings[name] && mycluster.Conf.IsVariableImmutable(name) {
 		return fmt.Errorf("%s: %w", name, errImmutableGlobalSetting)
 	}
+	// a key the cluster's orchestrator block sets is the block's: changed in the block
+	// (ORCHESTRATOR_INTERFACE.md 3.1), never per cluster
+	if mycluster.Conf.OrchestratorBlockOwns(name) {
+		return fmt.Errorf("%s is set by orchestrator %s, change it there: %w", name, mycluster.Conf.ProvOrchestratorName, errImmutableGlobalSetting)
+	}
 	return nil
 }
 
@@ -5268,7 +5275,7 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 	case "prov-proxy-agents":
 		mycluster.SetProvProxyAgents(value)
 	case "prov-orchestrator":
-		mycluster.SetProvOrchestrator(value)
+		err = mycluster.SetProvOrchestrator(value)
 	case "prov-sphinx-img":
 		mycluster.SetProvSphinxImage(value)
 	case "prov-sphinx-index-name":

@@ -220,6 +220,8 @@ var appACLRules = []ACLRule{
 
 // clusterACLRules defines ACL rules for general cluster-level endpoints
 var clusterACLRules = []ACLRule{
+	// the named orchestrators, a server-scope setting (ORCHESTRATOR_INTERFACE.md 3.1)
+	{"/api/orchestrators", nil, []string{config.GrantGlobalSettings, config.GrantGlobalAdminConf}},
 	// the snapshot plugins of the cluster and their settings, never a secret (#2456): read
 	// as the volume snapshots are
 	{"/volume-snapshot-plugins", nil, []string{config.GrantClusterShowBackups, config.GrantDBBackup, config.GrantGlobalSettings}},

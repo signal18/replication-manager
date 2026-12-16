@@ -2255,18 +2255,20 @@ func (cluster *Cluster) SetDbServerHosts(value string) error {
 /*
 Set Prov Orchestrator. Log Module: Orchestrator
 */
+// SetProvOrchestrator points the cluster at an orchestrator: a type of the list, or an
+// [orchestrator.<name>] block (ORCHESTRATOR_INTERFACE.md 3.1). Anything else is refused and
+// changes nothing.
 func (cluster *Cluster) SetProvOrchestrator(value string) error {
-	orchetrators := cluster.Conf.GetOrchestratorsProv()
-	for _, orch := range orchetrators {
+	for _, orch := range cluster.Conf.GetOrchestratorsProv() {
 		if orch.Name == value {
+			if err := cluster.applyOrchestrator(value); err != nil {
+				return err
+			}
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Cluster orchestrator set to %s", orch.Name)
-			cluster.Conf.ProvOrchestrator = value
 			return nil
 		}
 	}
-	cluster.Conf.ProvOrchestrator = config.ConstOrchestratorOnPremise
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cluster orchestrator set to default %s", config.ConstOrchestratorOnPremise)
-	return nil
+	return fmt.Errorf("prov-orchestrator %q: not an orchestrator of this instance", value)
 }
 
 // SetProvDBImage declares the database image. A pinned image (prov-db-docker-img in the

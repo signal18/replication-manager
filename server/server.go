@@ -84,6 +84,7 @@ var RepMan *ReplicationManager
 type ReplicationManager struct {
 	credChain                    *credstore.Chain // CredentialChain (#2075)
 	credChainMu                  sync.Mutex
+	orchestratorBlocksMu         sync.Mutex                         // serializes the orchestrators API changes (api_orchestrators.go)
 	serverSecrets                serverSecrets                      // the server level's versions and file (server_secret_level.go)
 	serverSecretKv               serverSecretKv                     // the server level's credential stores (server_secret_kv.go)
 	selfServiceMu                sync.Mutex                         // guards selfServiceSnap and selfServiceVerdicts
@@ -1440,6 +1441,9 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.ProxmoxAPIURL, "proxmox-api-url", "", "Proxmox VE API endpoint, https://host:8006")
 	flags.StringVar(&conf.ProxmoxAPIToken, "proxmox-api-token", "", "Proxmox VE API token user@realm!tokenid=secret (a secret: encrypted in the config, never logged)")
 	flags.BoolVar(&conf.ProxmoxAPIInsecure, "proxmox-api-insecure", false, "Accept the Proxmox VE API certificate without verification (a lab only)")
+	flags.StringVar(&conf.ProvOrchestratorScript, "prov-orchestrator-script", "", "Executable of the script orchestrator: <script> <action> <kind> <host> <port> <cluster>, secrets in its environment only")
+	flags.IntVar(&conf.ProvOrchestratorScriptTimeout, "prov-orchestrator-script-timeout", 600, "Seconds one run of the orchestrator executable may take (provision, unprovision, host provision); the other actions a third of it")
+	flags.StringVar(&conf.ProvOrchestratorScriptEnv, "prov-orchestrator-script-env", "", "KEY=VALUE,KEY=VALUE added to the orchestrator executable's environment, never a secret")
 	flags.StringVar(&conf.ProvDbHostVmids, "prov-db-host-vmids", "", "The VM under each database server, host=node/vmid pairs comma separated (db1=pve1/101,db2=pve2/102)")
 	flags.StringVar(&conf.ProvDbHostTemplate, "prov-db-host-template", "", "The Proxmox template (node/vmid) a database server's VM is cloned from at its provisioning when the server has no VM in prov-db-host-vmids; empty: no VM is created")
 	flags.BoolVar(&conf.ProvDbRollingUpgradeHost, "prov-db-rolling-upgrade-host", false, "Rolling upgrade reboots the host (VM) of each server between the database stop and its upgrade, on an orchestrator that drives the hosts")
@@ -1705,7 +1709,8 @@ func (repman *ReplicationManager) DiscoverClusters(FirstRead *viper.Viper) strin
 
 		if strings.Contains(k, ".") {
 			mycluster := strings.Split(k, ".")[0]
-			defaults := []string{"default", "saved-default", "overwrite-default"}
+			// the orchestrator blocks' table is never a cluster (ORCHESTRATOR_INTERFACE.md 3.1)
+			defaults := []string{"default", "saved-default", "overwrite-default", config.OrchestratorConfigTable}
 			lowername := strings.ToLower(mycluster)
 			if !slices.Contains(defaults, lowername) {
 				mycluster = strings.TrimPrefix(mycluster, "saved-")
@@ -2157,6 +2162,10 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 		repman.Logrus.Debug("No include directory in default section")
 	}
 
+	// the orchestrator blocks of the configuration files: read-only (T16), before the working
+	// directory's saved file adds the blocks set at runtime
+	etcOrchestrators, orchErrs := repman.orchestratorDefaults().ReadOrchestratorBlocks(firstRead, true)
+
 	repman.ImmutableClusterList = strings.Split(repman.DiscoverClusters(firstRead), ",")
 
 	for _, clusterName := range repman.ImmutableClusterList {
@@ -2415,6 +2424,11 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 	repman.PeerManager.SetPeerBearer(repman.instancePeerLogin)
 	repman.PeerManager.SetApiPublicURL(conf.APIPublicURL)
 
+	// the orchestrator blocks: those of the configuration files, then those set at runtime
+	// (default.toml), their secrets held encrypted (F9)
+	conf.SetOrchestratorBlocks(repman.loadOrchestratorBlocks(&conf, firstRead, etcOrchestrators, orchErrs))
+	*repman.Conf = conf
+
 	//add config from cluster to the config map
 	for _, cl := range repman.ClusterList {
 		//vipersave := backupvipersave
@@ -2591,6 +2605,10 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 	}
 	// a cluster never holds the server's credential stores, whatever its section says
 	clusterconf.ServerSecretKvs = nil
+	// prov-orchestrator names a block or a type (ORCHESTRATOR_INTERFACE.md 3.2)
+	if err := clusterconf.ResolveOrchestrator(clusterconf.ProvOrchestrator); err != nil {
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Cluster %s: %s: no provisioning action until it names an orchestrator", cluster, err)
+	}
 	return clusterconf
 }
 
@@ -5206,6 +5224,14 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 		}
 		file.WriteString(kvs)
 	}
+	// the orchestrator blocks set at runtime, top-level [orchestrator.<name>] tables, their
+	// secrets encrypted (F9); those of the configuration files are never written (T16)
+	blocks, err := repman.Conf.OrchestratorBlocksToml()
+	if err != nil {
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Error rendering the orchestrator blocks: %s", err)
+		return false, err
+	}
+	file.WriteString(blocks)
 	if err := misc.WriteFileDurable(filePath, file.Bytes(), 0o640, ".default.toml-*.tmp"); err != nil {
 		if os.IsPermission(err) {
 			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "File permission denied: %s", filePath)

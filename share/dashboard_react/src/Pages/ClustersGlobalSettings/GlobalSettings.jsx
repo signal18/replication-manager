@@ -22,6 +22,7 @@ import remarkGfm from 'remark-gfm'
 import { HiQuestionMarkCircle } from 'react-icons/hi'
 import SectionFrame from '../../components/SectionFrame'
 import SecretKvEntries from '../Settings/SecretKvEntries'
+import OrchestratorBlocks from '../Settings/OrchestratorBlocks'
 
 // cards (#2268): which of its cards to show, by title (Monitoring Units, HTTP & API, Alerts, Logs, AI
 // Assistant (MCP)); none = all. The Alerts card is shown in Cloud18 > Support.
@@ -194,6 +195,11 @@ function GlobalSettings({ config, cards }) {
       key: 'Server Credential Stores',
       help: h(`**Server Credential Stores**\n\nThe stores that keep every version of this instance's server secrets (the API users' list api-credentials, the SMTP and GitLab passwords...). A store is a vault (path-prefix/system/repman/<instance name>), the OpenSVC secret system/sec/repman or a Kubernetes Secret repman-system (keys <instance name>_<key>), the last two through the connection of a cluster on that orchestrator. They are never copied to a cluster's stores, which a cluster's sponsor may switch on. Only the sysops and extsysops of this instance see and change them (the server credentials grant on every cluster). Nothing is written until the instance is named: its name is Cloud18 Domain / Cloud18 Sub Domain / Cloud18 Sub Domain Zone, registered or not, set by a sysops or extsysops; changing it moves every server secret to the new name. A store behind shows a state here and on every cluster.`, 'Server Credential Stores'),
       value: <SecretKvEntries level='server' />
+    },
+    {
+      key: 'Orchestrators',
+      help: h(`**Orchestrators**\n\nNamed orchestrators, shared by clusters: each is a type (opensvc, kube, onpremise, local, slapos, proxmox, script, openstack) and the settings that type uses, under the names of the cluster settings. A cluster's orchestrator setting (prov-orchestrator) names one of them, or a type alone to keep its own settings. A setting the orchestrator sets is changed here, not on the cluster. An orchestrator set in a configuration file is read-only here; one a cluster uses cannot be removed. Saved in the instance's configuration, its secrets encrypted with the local key, never shown again. Only the local admin account changes them.\n\nConfig: \`[orchestrator.<name>]\``, 'Orchestrators'),
+      value: <OrchestratorBlocks />
     },
     {
       globalSetting: 'api-token-timeout',

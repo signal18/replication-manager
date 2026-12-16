@@ -80,7 +80,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/cluster_sec_galera_sst.go":    1,
 	"cluster/cluster_sec_job_login.go":     2,
 	"cluster/cluster_secret_kv.go":         3,
-	"cluster/cluster_set.go":               15,
+	"cluster/cluster_set.go":               13,
 	"cluster/cluster_tst.go":               2,
 	"cluster/cluster_user_rotate.go":       2,
 	"cluster/configurator/configurator.go": 4,
