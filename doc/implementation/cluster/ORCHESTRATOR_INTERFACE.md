@@ -1488,31 +1488,17 @@ it at its unprovisioning. Decisions, with the maintainer's choices:
   `DELETE ...?purge=1&destroy-unreferenced-disks=1`, then the entry. A VM without the tag is
   the operator's: kept with its entry. A VM already gone loses its entry.
 - **The on-premise provisioning, fixed on the way** (the lab ran it end to end on a fresh
-  Debian 12 guest for the first time): one report per server on `errorChan` (an error then
-  `nil` leaked a goroutine and crossed the servers' answers); the environment and the bootstrap
-  in one shell on its input (`OnPremiseSetEnv` exported it in a session the bootstrap never
-  saw); the bootstrap run with `bash` (its shebang; `sh` is dash on Debian); the Debian and
-  RedHat repository bootstraps create the `db-servers-credential` account for any host in one
-  `GRANT ... IDENTIFIED BY` (they left root on the local socket only). The trace of a failed
-  bootstrap is logged with the passwords, the jobs key and the bearer tokens masked (F10).
-- **The replication user on premise, per server (#2627).** `OnPremiseProvisionDatabaseService`
-  creates it after the SSH bootstrap, on a real connection to the server, retried while the
-  database starts within the budget of `WaitDatabaseCanConn` (`replicationUserWait`), through
-  the same `server.createReplicationUser` / `dbhelper.CreateReplicationUser` as the cluster-level
-  step (outside the binary log, the replication grant only, #2360), as the localhost provisioning
-  does. A failure is that server's provisioning error, naming it. The server is then marked in
-  memory (`replUserAtProvision`) and the cluster-level `createReplicationUser` after the
-  provisioning skips it: for these servers the per-server provision marker file is never the proof.
-  On a lab run the cluster-level step had found "0 of 0 provisioned servers" right after two
-  servers were provisioned. The cause is not the marker: a new `ServerMonitor` starts with
-  `IsMaxscale = true` ("consider all nodes are maxscale ... until discovered",
-  `newServerMonitor`), and servers the monitor has not refreshed successfully yet (just
-  provisioned, still Failed) are skipped by the step's "never a relay or a MaxScale binlog
-  server" test. The next run, with the per-server creation, logged the user created on both
-  servers by their provisioning and the cluster-level step again with an empty list. The same
-  test applies to the OpenSVC and Kubernetes provisionings, which rely on the cluster-level step
-  (reported, not changed here). The step counts the servers done at their own provisioning first
-  and names the servers it leaves out for lack of a marker.
+  Debian 12 guest for the first time). On the structure of section 13 (#2628: one send per
+  operation, `onPremiseProvisionDatabase` returns its error): the VM step first
+  (`provisionHostFirst`); the environment and the bootstrap in one shell on its input
+  (`OnPremiseSetEnv` exported it in a session the bootstrap never saw); the bootstrap run with
+  `bash` (its shebang; `sh` is dash on Debian); the trace of a failed bootstrap logged with the
+  passwords, the jobs key and the bearer tokens masked (F10). The Debian and RedHat repository
+  bootstraps create the `db-servers-credential` account for any host in one
+  `GRANT ... IDENTIFIED BY ... WITH GRANT OPTION` (they left root on the local socket only): the
+  common replication user step of section 13 (once, after `WaitDatabaseCanConn`, for every
+  backend, #2629) logs in with it. The unprovisioning sends once, the result of
+  `unprovisionHostAfter`.
 - **One VM at a time** is cloned, configured and started, and deleted (`hostVMCreateMutex`):
   the next free id is the same for two clones at once, two starts at once on an SDN VNet timed
   out in Proxmox on the lab, and two deletions at once had the lab's PowerDNS (SQLite) answer
@@ -1740,3 +1726,116 @@ hand (the container restarted), the route survives; with the hook unset: the swi
 route change on that proxy is refused, WARN0328 opens, the proxy keeps the old route and says
 so; with the switch on: replication-manager writes the file over SSH and the same restart
 keeps the route; a file altered by hand on the host opens WARN0328 at the next tick.
+
+---
+
+## 13. Step 2 as implemented: the provisioning through the interface (#2628)
+
+The interface of step 1 was in place from 2026-11-18, but `cluster/prov.go` kept its switch
+statements: no provisioning reached a backend through it, and a step every backend needs was
+written once per backend (the replication user: inside the localhost backend, in `Bootstrap()` for
+the others, a third copy on the way for on-premise). This step routes the provisioning through the
+interface and gives the common steps one place.
+
+### 13.1 What goes through the interface
+
+| prov.go function | Reaches the backend through |
+|---|---|
+| `ProvisionServices` (databases, then proxies) | `cluster.orchestrator(server).ProvisionDatabaseService`, `cluster.proxyOrchestrator(prx).ProvisionProxyService` |
+| `InitDatabaseService`, `UnprovisionDatabaseService` | `cluster.orchestrator(server)` |
+| `Unprovision` (proxies, databases, the cluster secret) | `proxyOrchestrator(prx).UnprovisionProxyService`, `orchestrator(server).UnprovisionDatabaseService`, `Orchestrator().UnprovisionSecret` |
+| `StartDatabaseService`, `StopDatabaseService` (and `StopDatabaseServiceClean`, `RestartDatabaseService`'s stop and start, which call them) | `cluster.orchestrator(server)` |
+| `InitProxyService`, `UnprovisionProxyService`, `StartProxyService`, `StopProxyService` | `cluster.proxyOrchestrator(prx)` |
+| `InitAppService` | `cluster.Orchestrator().ProvisionAppService` |
+
+`cluster.proxyOrchestrator(prx)` is the per-proxy resolution of 9.4: the localhost backend for an
+HAProxy in `haproxy-mode = standby` (`proxyRunsOnMonitor`), the cluster's otherwise.
+`TestProvisioningFunctionsHaveNoDispatch` (`cluster/prov_orchestrator_dispatch_test.go`) names these
+functions and fails on any dispatch line in them; the file lock's count for `prov.go` drops.
+
+Still dispatching on the type in `prov.go`, for a later step: the atomic restart (`RestartDatabaseService`
+with a resource id, the Kubernetes pod replacement), `UpgradeDatabaseService`, `UpdateDatabaseServiceConfig`,
+`UpgradeDatabaseDeploymentOnStart` (step 4), the test bootstrap's jobs table.
+
+### 13.2 What did not change
+
+- **The backends keep their `errorChan` contract.** Each provisioning method of a backend still
+  reports by a send on `cluster.errorChan`; the adapter reads it (`awaitProvisioning`). prov.go
+  starts each operation in a goroutine of its own (`startServiceOp`) that reports the adapter's
+  return on a channel local to the call, buffered for every operation started, and reads one result
+  per operation while it holds `provisioningMutex`. The contract is exact: one send per
+  operation, on every path, and none for an operation nobody reads (13.3 lists the paths that broke
+  it and are fixed). Moving the sends out of the backends (2.2) is left for its own change, with the
+  mid-flight sends of #1769 (`GetDatabaseServiceConfig`, `OpenSVCGetDBEnvSection`).
+- **The localhost stop.** The localhost adapter's `StopDatabaseService` calls the on-premise stop (the
+  SQL shutdown), which is what prov.go always ran for a localhost server (1.1). Switching to
+  `LocalhostStopDatabaseService`, which also stops the replication link and returns the shutdown's
+  error, changes a stop path and waits for its own decision.
+- **Scripts and cookies.** The client hooks (`prov-db-*-script`, the proxy ones) run at the same
+  place; the cookies are set and removed at the same places, with one exception (13.3).
+- **Not supported.** An operation a backend does not have answers `ErrOrchestratorNotSupported`:
+  for a provision or unprovision of a proxy or an app, a logged skip (9.4), never a failure; for a
+  start or a stop, the "No valid orchestrator" error the switch's default returned.
+
+### 13.3 What changed, and why
+
+- **The proxies' results in `ProvisionServices` are read.** The old loop read `errorChan` only for
+  proxies of type `*Proxy`, which no proxy is (`*HaproxyProxy`, `*ProxySQLProxy`, ...): no result
+  was read, each proxy's provisioning goroutine stayed blocked on its send, and the next provisioning
+  operation of the cluster (an unprovision, an added server) read those stale results instead of its
+  own (#1769's cross-talk, since 2021). Every proxy's result is now read before the mutex is
+  released; a proxy reported done gets its provision cookie, as `InitProxyService` always gave it.
+  The bootstrap now waits for the proxies' provisioning. One OpenSVC path (v2 daemon API, ProxySQL
+  template error) returned without a send: it sends now, so the wait cannot hang on it.
+- **An unknown orchestrator type** fails the provisioning operations with the sentinel instead of
+  blocking forever on `errorChan` (the switch launched nothing and then waited); SlapOS proxies, whose
+  provision and unprovision are empty and never sent, are a logged skip instead of a hang.
+- **One send per operation** on the paths the provisioning now waits for (each extra send stayed
+  blocked until the next provisioning operation of the cluster read it as its own result; each
+  missing one would block the wait for good, with the mutex held):
+  - the on-premise and localhost HAProxy and ProxySQL provision and removal helpers sent, then their
+    one caller sent again: the helpers return their error and send nothing, the caller sends once;
+  - the localhost database provisioning had a path without a send (the copy of the initial datadir)
+    and the on-premise one paths with two or three (environment setup, bootstrap): each is now a
+    function that returns its error (`localhostProvisionDatabase`, `localhostUnprovisionDatabase`,
+    `onPremiseProvisionDatabase`) behind a wrapper that sends exactly once; a failed environment
+    setup now stops the on-premise provisioning instead of running the bootstrap without it;
+  - the shard proxy paths ran a database provisioning (one more send) inside the proxy's: they call
+    the functions that send nothing;
+  - `LocalhostStartProxyService` and `OnPremiseStartProxyService` sent on `errorChan`, which nothing
+    reads for a start: the start blocked for good. They return their result only.
+- **The common post-provision step** (13.5).
+
+### 13.4 Known, unchanged, for the `errorChan` change
+
+- A result is not reliably the one of the server it is logged for: the backends' sends carry no
+  identity, and several adapters wait on the shared channel at once. prov.go logs results in its own
+  order, as before. The common step does not depend on it (it connects to every server).
+- The wait has no bound of its own: a backend path that never sends would hold the wait, and the
+  mutex. The paths were audited for it (13.3); a bound would be a new setting, which waits for the
+  change that makes the methods return their error (2.2).
+- The localhost adapter's stop is the on-premise SQL shutdown (13.2): any caller of the interface's
+  `StopDatabaseService` on localhost gets it, not `LocalhostStopDatabaseService`, which only the
+  localhost database removal still calls.
+
+### 13.5 The common post-provision steps
+
+A backend only gets the machine or container up and the database started, then reports done.
+`ProvisionServices` then runs, once and for every backend: `WaitDatabaseCanConn` (bounded), then
+`afterDatabasesProvisioned(servers)`: the replication user on a real connection to each database
+server this provisioning brought up (`dbhelper.CreateReplicationUser`, outside the binary log, the
+replication grant only), retried while it starts, a failure kept as WARN0390 on that server
+(`doc/implementation/cluster/PROVISION_REPLICATION_USER.md`). The provision cookie stays where it was
+(set when the backend reports the server done), then the proxies, then `Bootstrap()`'s replication
+bootstrap. The servers are passed in, never re-derived from a marker or from the monitor's view: right
+after a provisioning the monitor has not read them (`IsMaxscale` until the first read, the failover
+state of the provisioning), which made the old cluster-level step skip every server (#2627). The
+localhost backend's own copy is gone; the database user of a localhost server gets the grant option
+on every host so the common step can grant.
+
+A new backend (the Proxmox VM creation, the script backend of section 4) gets the machine up and the
+database started, and inherits the step. It must not create the replication user itself.
+
+| State | Level | Severity | When | Clears |
+|---|---|---|---|---|
+| WARN0390 | server | WARNING | the provisioning could not create the replication user on the server. Text: `Replication user %s not created on %s by its provisioning: %s -- ...` | a later provisioning creates it; the server is unprovisioned; the monitor sees the account with its replication grant (`CheckPrivileges`) |

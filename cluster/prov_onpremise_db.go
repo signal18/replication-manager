@@ -203,19 +203,25 @@ func onPremiseSSHOutput(client *ssh.Client, cmd string) (string, error) {
 	return string(out), nil
 }
 
+// OnPremiseProvisionDatabaseService provisions an on-premise database server and reports the
+// result on errorChan exactly once (#2628): the adapter reads one result per operation. The
+// work is onPremiseProvisionDatabase, which sends nothing: the shard proxy provisioning calls
+// it directly.
 func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor) {
-	// a new provisioning: the replication user of a previous one proves nothing for this one
-	server.replUserAtProvision.Store(false)
-	// a backend that drives the hosts creates the server's VM first (prov_proxmox_host.go)
+	cluster.errorChan <- cluster.onPremiseProvisionDatabase(server)
+}
+
+// onPremiseProvisionDatabase runs the bootstrap of a database server over SSH; it returns its
+// error and sends nothing on errorChan. On a backend that drives the hosts the server's VM is
+// created first (provisionHostFirst, prov_proxmox_host.go).
+func (cluster *Cluster) onPremiseProvisionDatabase(server *ServerMonitor) error {
 	if err := cluster.provisionHostFirst(server); err != nil {
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	client, err := cluster.OnPremiseConnect(server)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provision database failed to connect : %s", err)
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	defer client.Close()
 	dbtype := "mariadb"
@@ -238,18 +244,10 @@ func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor)
 		// the bootstrap traces its commands (set -x), the credentials among them: masked (F10)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provisioning of %s failed: %s, last output: %s",
 			server.URL, err, cluster.redactGuestOutput(server, lastLines(stderr.String(), 15)))
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning of %s done: %s", server.URL, cluster.redactGuestOutput(server, lastLines(stdout.String(), 5)))
-	// the replication user on this server, on a connection to it, as the localhost
-	// provisioning does (#2627): the cluster-level step after the provisioning skips it
-	if err := cluster.provisionReplicationUser(server); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provisioning of %s: %s", server.URL, err)
-		cluster.errorChan <- err
-		return
-	}
-	cluster.errorChan <- nil
+	return nil
 }
 
 // guestBearer is an API token a guest script traced (the bootstrap's set -x prints its calls).
@@ -271,9 +269,10 @@ func (cluster *Cluster) redactGuestOutput(server *ServerMonitor, out string) str
 	return out
 }
 
+// OnPremiseUnprovisionDatabaseService reports one result on errorChan: an on-premise host keeps
+// its database; on a backend that drives the hosts, the VM it created for the server is destroyed
+// (unprovisionHostAfter, prov_proxmox_host.go).
 func (cluster *Cluster) OnPremiseUnprovisionDatabaseService(server *ServerMonitor) {
-	server.replUserAtProvision.Store(false)
-	// a backend that drives the hosts destroys the VM it created for the server (prov_proxmox_host.go)
 	cluster.errorChan <- cluster.unprovisionHostAfter(server)
 }
 

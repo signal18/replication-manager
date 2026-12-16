@@ -10,32 +10,30 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
+// OnPremiseProvisionProxySQLService: its one caller reports the proxy's result on errorChan, once; this
+// sends nothing (#2628).
 func (cluster *Cluster) OnPremiseProvisionProxySQLService(prx *ProxySQLProxy) error {
 	client, err := cluster.OnPremiseConnectProxy(prx)
 	if err != nil {
-		cluster.errorChan <- err
 		return err
 	}
 	defer client.Close()
 	err = cluster.OnPremiseProvisionBootsrapProxy(prx, client)
 	if err != nil {
-		cluster.errorChan <- err
 		return err
 	}
 	out, err := client.Cmd("rm -f /etc/proxysql.cnf").Cmd("cp -rp /bootstrap/etc/proxysql.cnf /etc").Cmd("proxysql –initial ").SmartOutput()
 	if err != nil {
-		cluster.errorChan <- err
 		return err
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning  : %s", string(out))
-	cluster.errorChan <- nil
 	return nil
 }
 
+// OnPremiseUnprovisionProxySQLService: its one caller reports the proxy's result on errorChan, once; this
+// sends nothing (#2628).
 func (cluster *Cluster) OnPremiseUnprovisionProxySQLService(prx *ProxySQLProxy) {
-
-	cluster.errorChan <- nil
-
+	// nothing to remove on the host
 }
 
 func (cluster *Cluster) OnPremiseStopProxySQLService(server DatabaseProxy) error {

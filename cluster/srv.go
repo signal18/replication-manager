@@ -53,7 +53,6 @@ type ServerMonitor struct {
 	// the binary log the flashback rejoin reset (positionAfterFlashback): WARN0364 until the server's next backup
 	monitorPhase         atomic.Int32 // the phase of the check in flight (serverPhase*), read by CheckLate
 	lastCheck            atomic.Int32 // the outcome of the last check that reached a verdict (serverCheck*): answeredLastCheck
-	replUserAtProvision  atomic.Bool  // the replication user created by this server's own provisioning, on a connection to it (on-premise, prov_replication_user.go)
 	flashbackBinlogReset atomic.Pointer[flashbackBinlogReset]
 	// the last binlog drop the flashback rejoin refused, with the guard that failed: WARN0365 for a day
 	flashbackDropRefused atomic.Pointer[flashbackDropRefusal]
@@ -394,6 +393,7 @@ type ServerMonitor struct {
 	linkChangesMu               sync.Mutex                         // guards linkChanges: the links record, the refresh drops (#2093)
 	linkChanges                 []linkChange                       // the replication links repman stopped, reset or repointed and that do not run again: WARN0252 (reseed), WARN0352 (srv_link_change.go)
 	linkActionErrs              linkActionErrs                     // an operator's failed stop or start of a channel: WARN0373 (srv_operator_link.go)
+	replicationUserErr          atomic.Pointer[string]             // why the provisioning could not create the replication user here: WARN0390 (prov_replication_user.go)
 	pendingTag                  pendingTagVars                     // the variables of a tag that changed, kept out of the delta until they converge (srv_cnf_pending_tag.go)
 	logicalRestoreGate          atomic.Pointer[logicalRestoreGate] // the pause of a restore writing to the binlog, WARN0254 while paused (#2124)
 	checksumWait                atomic.Pointer[string]             // what a table checksum waits for on this replica, WARN0086 while set (#2465)
@@ -1877,6 +1877,7 @@ func (server *ServerMonitor) Refresh() error {
 	server.ReplicationHealth = server.CheckReplication()
 	server.checkLinkChanges()        // WARN0252, WARN0352: links repman stopped, reset or repointed and that do not run (T27, #2093)
 	server.checkLinkActionErrs()     // WARN0373: an operator's stop or start that failed
+	server.checkReplicationUserErr() // WARN0390: the provisioning could not create the replication user here
 	server.checkFilters()            // WARN0374: filters that differ from the master's refuse it as a candidate
 	server.checkLogicalRestoreGate() // WARN0254: a restore with the binlog on paused for its replicas (#2124)
 	server.checkChecksumWait()       // WARN0086: a table checksum waiting for this replica (#2465)

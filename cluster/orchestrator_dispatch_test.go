@@ -49,11 +49,11 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_k8s_prx.go":            18,
 	"cluster/prov_localhost_db.go":       4,
 	"cluster/prov_localhost_haproxy.go":  2,
-	"cluster/prov_localhost_prx.go":      10,
+	"cluster/prov_localhost_prx.go":      8, // #2628: the shard proxy paths call the database functions that send nothing
 	"cluster/prov_localhost_proxysql.go": 2,
 	"cluster/prov_onpremise_db.go":       5, // #2624: the bootstrap no longer calls OnPremiseSetEnv
 	"cluster/prov_onpremise_haproxy.go":  4,
-	"cluster/prov_onpremise_prx.go":      11,
+	"cluster/prov_onpremise_prx.go":      9, // #2628: the shard proxy paths call the database functions that send nothing
 	"cluster/prov_onpremise_proxysql.go": 4,
 	"cluster/prov_proxmox_host.go":       2, // #2624: the VM creation reaches the guest with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun)
 	"cluster/prov_opensvc.go":            7,
@@ -85,7 +85,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/cluster_user_rotate.go":       2,
 	"cluster/configurator/configurator.go": 4,
 	"cluster/configurator/distribution.go": 2,
-	"cluster/prov.go":                      156,
+	"cluster/prov.go":                      34, // step 2 (#2628): the provisioning, unprovisioning, start and stop of the databases, proxies and apps go through the interface
 	"cluster/prx.go":                       2,
 	"cluster/prx_get.go":                   4,
 	"cluster/prx_haproxy.go":               2,

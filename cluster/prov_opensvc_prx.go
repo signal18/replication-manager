@@ -413,6 +413,8 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 		if !cluster.Conf.ProvOpensvcUseCollectorAPI {
 			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
 			if err != nil {
+				// reported like every other path: the provisioning waits for one result (#2628)
+				cluster.errorChan <- err
 				return err
 			}
 			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
