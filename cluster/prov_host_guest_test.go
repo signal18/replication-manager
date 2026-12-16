@@ -151,3 +151,24 @@ func TestHostTemplateSetterByBackend(t *testing.T) {
 		t.Fatalf("script: %v %q", err, cl.Conf.ProvDbHostTemplate)
 	}
 }
+
+// A delivered type (openstack) whose executable is not installed: with a template set the
+// provisioning stops and says why (no SSH bootstrap against a host never created); without a
+// template nothing is asked.
+func TestDeliveredVMCreationNeedsExecutable(t *testing.T) {
+	cl, server := hostContractCluster(t, config.ConstOrchestratorOpenStack)
+	cl.Conf.WorkingDir = t.TempDir() // no plugins there
+	cl.Conf.OnPremiseSSHPrivateKey = writeTestSSHKey(t)
+	o, ok := cl.Orchestrator().(*scriptOrchestrator)
+	if !ok {
+		t.Fatalf("openstack built %T", cl.Orchestrator())
+	}
+	cl.Conf.ProvDbHostTemplate = "debian-12-generic"
+	if err := o.ProvisionHost(server); err == nil || !strings.Contains(err.Error(), "orchestrator-openstack") {
+		t.Fatalf("no executable: %v", err)
+	}
+	cl.Conf.ProvDbHostTemplate = ""
+	if err := o.ProvisionHost(server); err != nil {
+		t.Fatalf("no template: %v", err)
+	}
+}

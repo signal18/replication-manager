@@ -586,6 +586,13 @@ func (o *scriptOrchestrator) HostStatus(server *ServerMonitor) (HostStatus, erro
 // ready for the on-premise provisioning (provisionHostThroughContract, prov_host_guest.go); an
 // exit 3 is nothing to create.
 func (o *scriptOrchestrator) ProvisionHost(server *ServerMonitor) error {
+	if strings.TrimSpace(o.cluster.Conf.ProvDbHostTemplate) != "" {
+		// a VM asked (a template set) and no executable to create it: the provisioning stops and
+		// says why, never an SSH bootstrap against a host that does not exist (as on Proxmox)
+		if _, err := o.executable(); err != nil {
+			return fmt.Errorf("no VM created for %s from prov-db-host-template: %w", server.URL, err)
+		}
+	}
 	return o.cluster.provisionHostThroughContract(o, server)
 }
 
