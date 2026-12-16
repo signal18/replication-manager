@@ -187,8 +187,10 @@ func (s *Sink) Commit(pos string, ts time.Time) error {
 	defer c.mu.Unlock()
 	c.inTx, c.txSize = false, 0
 	c.gtid = pos
-	// the DDL elements of the transaction are behind the position now
-	c.state.TxCuts = ""
+	// TxCuts is kept: it names its transaction, which a restart from a position past it never
+	// reads again (cleared here, a State written for an upload still in flight could name the
+	// position before the transaction without its count, and a crash then would apply its rows
+	// again after its DDL)
 	if !ts.IsZero() {
 		// the period's first transaction too: the link's delay counts from it (lagSeconds)
 		c.noteTS(uint32(ts.Unix()))
@@ -213,6 +215,9 @@ func (s *Sink) DDL(tx string, e wire.DDLElement) error {
 	defer c.mu.Unlock()
 	if len(e.Tables) == 0 {
 		return nil
+	}
+	if tx == "" {
+		return errors.New("a DDL element without its source transaction: the count of its cuts would match any transaction")
 	}
 	if e.Reason != "" {
 		// LastDDL is a DDL the destination does not follow (WARN0341): never a carried one

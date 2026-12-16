@@ -7,6 +7,7 @@ package cluster
 import (
 	"errors"
 	"strings"
+	"sync"
 
 	"github.com/signal18/replication-manager/config"
 )
@@ -102,12 +103,15 @@ func (cluster *Cluster) SetReplicationPluginSettings(plugin string, spec Replica
 	// the names only: a value may be a secret (F10)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication plugin %s settings changed: %s", m.Name, strings.Join(names, ", "))
 	cluster.Save()
-	if m.Name == ReplicationPluginPostgreSQLNative && cluster.isPostgresLogical() {
-		// on the servers, out of the API request (a slow server never holds it): each install or
-		// drop logged with its statements and its error (LogSQL); the next bootstrap, subscription
-		// or promotion runs it again in any case
+	if m.Name == ReplicationPluginPostgreSQLNative && cluster.isPostgresLogical() && specTouches(spec, ReplPluginSettingCaptureDDL) {
+		// on the servers, out of the API request (a slow server never holds it), one run at a
+		// time (two quick changes never install and drop in parallel: the last one reads the
+		// setting in force): each install or drop logged with its statements and its error
+		// (LogSQL); the next bootstrap, subscription or promotion runs it again in any case
 		servers := cluster.GetServers()
 		go func() {
+			pgCaptureApplyMu.Lock()
+			defer pgCaptureApplyMu.Unlock()
 			for _, s := range servers {
 				if s != nil && !s.IsDown() {
 					cluster.postgresInstallDDLReplication(s)
@@ -116,4 +120,20 @@ func (cluster *Cluster) SetReplicationPluginSettings(plugin string, spec Replica
 		}()
 	}
 	return nil
+}
+
+// pgCaptureApplyMu: one application of the native DDL capture setting at a time.
+var pgCaptureApplyMu sync.Mutex
+
+// specTouches: spec sets or unsets name.
+func specTouches(spec ReplicationPluginSettingsSpec, name string) bool {
+	if _, ok := spec.Settings[name]; ok {
+		return true
+	}
+	for _, n := range spec.Unset {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }

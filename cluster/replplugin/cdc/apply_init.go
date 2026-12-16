@@ -1332,6 +1332,8 @@ func cutLine(b []byte) ([]byte, []byte) {
 // applyDDL hands a DDL element to the destination for each index, copy and table of the rules it
 // touches; one the destination cannot map, or whose change the source does not carry
 // (e.Reason), is paused with the DDL as the reason (F7: a state, never a guess): ddlNotCarried.
+// ddlNotCarried returns nil today (pause the table, go on); failed and its guards are the path of
+// the other policy, "stop the whole feed", when it returns the error.
 func (a *applier) applyDDL(ctx context.Context, db *sqlx.DB, e wire.DDLElement, done *wire.Applied) error {
 	touched := func(schema, table string) bool {
 		return slices.ContainsFunc(e.Tables, func(t string) bool { return strings.EqualFold(t, schema+"."+table) })
