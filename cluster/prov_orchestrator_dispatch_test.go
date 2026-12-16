@@ -298,7 +298,8 @@ func isErrorChanSend(st ast.Stmt) bool {
 
 // #2628: the provisioning waits for exactly one errorChan send per operation. In every function
 // of the cluster package that sends on errorChan, each return is right after a send in the same
-// block, and the function ends with a send or a return: a return without a send leaves the
+// block, each send is right before a return (or ends the function), and the function ends with a
+// send or a return: a return without a send leaves the
 // adapter waiting forever with provisioningMutex held, a second send is read by the next
 // provisioning operation of the cluster as its own result (#1769).
 func TestErrorChanOneSendPerPath(t *testing.T) {
@@ -343,6 +344,15 @@ func TestErrorChanOneSendPerPath(t *testing.T) {
 				for i, st := range block.List {
 					if _, ret := st.(*ast.ReturnStmt); ret && (i == 0 || !isErrorChanSend(block.List[i-1])) {
 						t.Errorf("%s: %s returns without a send on errorChan just before", fset.Position(st.Pos()), fn.Name.Name)
+					}
+					// a send goes on to a return, unless it ends the function: a send that the
+					// function goes on after is a second send on the same operation
+					if isErrorChanSend(st) && !(block == fn.Body && i == len(block.List)-1) {
+						if i+1 >= len(block.List) {
+							t.Errorf("%s: %s sends on errorChan and goes on", fset.Position(st.Pos()), fn.Name.Name)
+						} else if _, ret := block.List[i+1].(*ast.ReturnStmt); !ret {
+							t.Errorf("%s: %s sends on errorChan and goes on", fset.Position(st.Pos()), fn.Name.Name)
+						}
 					}
 				}
 				return true
