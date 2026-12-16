@@ -5,7 +5,7 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.0.5] - 2026-12-15
+## [4.0.5] - 2026-12-16
 
 A fix release of the 4.0 line for active/passive pairs: the standby sees the master the active sees, the active restarted after its peer failed over alone monitors the elected master, the arbitrator's SQLite store keeps answering under load, and the switchover releases its read lock on its own session. Also plugin delivery to running plugins, and a news panel on the cluster list.
 
@@ -85,6 +85,13 @@ A fix release of the 4.0 line for active/passive pairs: the standby sees the mas
   measured DBU rounded up, at least 1, a down server 0, an unprovisioned cluster 0 (its whole plan is unused-plan
   credit), and a server not measured yet its share of the plan. The configured size is no longer read by unit
   monitoring; the CPU configuration and the resize clamp are unchanged.
+- Monitoring: during a network cut, the server check and the candidate election wait no longer than
+  `db-servers-connect-timeout` (5 s by default) (#2615). The replica check of the candidate election had no
+  deadline of its own and waited up to `db-servers-read-timeout` (3600 s by default) on a server cut off by the
+  network: the tick stopped, and with it the minority side's protection of the master in split brain. The election
+  now skips a replica the last check could not connect to (ERR00040) instead of trying it again. The other calls of
+  the tick that can still wait on a cut server (ProxySQL administration, post-check calls) are left for a later
+  release (#2619).
 
 ### Added
 - ERR00147: while no master is known and the replicas lead to different servers, the state names each of
