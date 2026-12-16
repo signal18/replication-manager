@@ -268,10 +268,12 @@ plugin-licence: $(PLUGIN_SIGNER_BIN) plugin-keys
 # a signer left by an older checkout stayed in a source tree and failed the new commands
 # (check-key, --build-version): plugin-sigs failed after the plugins were rebuilt, so every
 # public plugin of the build was left unsigned and refused, and no enterprise plugin was built.
+# It runs on the build machine: built for that machine's system, never for the package's target
+# (an arm64 package built on an x86 runner could not run it: Exec format error).
 .PHONY: $(PLUGIN_SIGNER_BIN)
 $(PLUGIN_SIGNER_BIN):
 	@mkdir -p $(dir $(PLUGIN_SIGNER_BIN))
-	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) \
+	env CGO_ENABLED=0 GOOS=$$(go env GOHOSTOS) GOARCH=$$(go env GOHOSTARCH) \
 	  go build -v -o $(PLUGIN_SIGNER_BIN) ./tools/plugin-signer/...
 
 # Bootstrap an empty signer repo: generate keypair, commit both keys, push.
