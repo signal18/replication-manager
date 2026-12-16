@@ -482,7 +482,10 @@ func (cluster *Cluster) UpgradeDatabaseService(server *ServerMonitor) error {
 	var err error
 	switch cluster.GetOrchestrator() {
 	case config.ConstOrchestratorOnPremise:
-		err = cluster.OnPremiseUpgradeDatabaseService(server)
+		// the backend's upgrade: the on-premise upgrade script, or the script contract's upgrade
+		// action (the client's host step, ORCHESTRATOR_INTERFACE.md 10.3) with the on-premise one
+		// on an exit 3
+		err = cluster.orchestrator(server).UpgradeDatabaseService(server)
 	default:
 		// Same two-phase pull/clean cycle RollingUpgrade (cluster_roll.go) runs
 		// per node, applied here to a single server via the shared

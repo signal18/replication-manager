@@ -59,6 +59,8 @@ func (cluster *Cluster) newOrchestrator(oc orchestratorConfig) (Orchestrator, bo
 		return newSlapOSOrchestrator(cluster, oc.Name), true
 	case config.ConstOrchestratorProxmox:
 		return newProxmoxOrchestrator(cluster, oc.Name), true
+	case config.ConstOrchestratorScript, config.ConstOrchestratorOpenStack:
+		return newScriptOrchestrator(cluster, oc.Name, oc.Type), true
 	}
 	return nil, false
 }

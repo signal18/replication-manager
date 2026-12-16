@@ -189,6 +189,19 @@ func OrchestratorBlockKeys(typ string) []string {
 	return keys
 }
 
+// OrchestratorOwnKeys are the settings only the type typ carries (its API and credentials: the
+// proxmox-api-* keys, the openstack-* keys), in field order: what the script contract exports
+// to the type's executable.
+func OrchestratorOwnKeys(typ string) []string {
+	var keys []string
+	for _, f := range orchestratorFields {
+		if len(f.types) == 1 && f.types[0] == typ {
+			keys = append(keys, f.key)
+		}
+	}
+	return keys
+}
+
 // IsOrchestratorBlockSecret: key is tagged secret:"true" on OrchestratorConfig.
 func IsOrchestratorBlockSecret(key string) bool {
 	f, ok := orchestratorFieldOf(key)

@@ -6,13 +6,9 @@ package cluster
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,7 +17,6 @@ import (
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/proxmox"
-	"golang.org/x/crypto/ssh"
 )
 
 // The VM of a database server, created by the proxmox orchestrator at the provisioning of the
@@ -35,72 +30,15 @@ import (
 // prov-db-host-vmids and tagged repman-<cluster>: the unprovisioning destroys only a VM that
 // carries that tag, never one the operator named.
 
-// hostVMTag is the Proxmox tag every VM created for the servers of a cluster carries, the
-// mark the unprovisioning checks before it destroys a VM. Proxmox tags are lower case
-// letters, digits, and - _ + .
-func (cluster *Cluster) hostVMTag() string {
-	label := proxmoxLabel(cluster.Name, 50)
-	if label != cluster.Name {
-		// a name the tag cannot carry as is (case, other characters, length) gets a short hash
-		// of the real name, so two clusters never share a tag (a_b and a.b, long prefixes)
-		sum := sha256.Sum256([]byte(cluster.Name))
-		label = strings.Trim(proxmoxLabel(cluster.Name, 40), "-") + "-" + hex.EncodeToString(sum[:4])
-	}
-	return "repman-" + label
-}
-
-var proxmoxLabelInvalid = regexp.MustCompile(`[^a-z0-9-]+`)
-
-// proxmoxLabel turns s into a DNS label of at most max characters (a VM name, the guest's
-// hostname, a tag): lower case letters, digits and dashes, no dash at either end.
-func proxmoxLabel(s string, max int) string {
-	l := proxmoxLabelInvalid.ReplaceAllString(strings.ToLower(s), "-")
-	if len(l) > max {
-		l = l[:max]
-	}
-	l = strings.Trim(l, "-")
-	if l == "" {
-		l = "db"
-	}
-	return l
-}
-
-// hostVMSpec is what the clone of a server's VM gets: its name, its network, its size and its
-// access.
+// hostVMSpec is what the clone of a server's VM gets: the common spec and its SDN VNet.
 type hostVMSpec struct {
-	Name      string // <server>.<cluster>: the VM's name, the guest's hostname, its DNS record
-	VNet      string // prov-net-cni-cluster: the SDN VNet of its network card
-	Cores     int
-	MemoryMB  int
-	DiskGB    int
-	User      string
-	PublicKey string
-}
-
-var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-
-// proxmoxNetworkDomain is the DNS suffix of the database servers of a cluster whose VMs
-// repman creates on the Proxmox SDN (prov-db-host-template and prov-net-cni set):
-// .<cluster>.<prov-orchestrator-cluster>, where prov-orchestrator-cluster is the DNS domain
-// the VNet's subnet publishes its VMs under (its dnszoneprefix and its zone's dnszone, checked
-// at each creation). The formula of OpenSVC's CNI (.<cluster>.svc.<prov-orchestrator-cluster>)
-// with the subnet's prefix in place of svc. "" otherwise: the servers keep their names.
-func (cluster *Cluster) proxmoxNetworkDomain() string {
-	conf := cluster.Conf
-	if conf == nil || !conf.ProvNetCNI || strings.TrimSpace(conf.ProvDbHostTemplate) == "" {
-		return ""
-	}
-	zone := strings.Trim(strings.TrimSpace(conf.ProvOrchestratorCluster), ".")
-	if zone == "" {
-		return ""
-	}
-	return "." + cluster.Name + "." + zone
+	hostGuestSpec
+	VNet string // prov-net-cni-cluster: the SDN VNet of its network card
 }
 
 // hostVMSpecFor builds the VM of server from the cluster's settings: prov-net-cni and
-// prov-net-cni-cluster (the SDN VNet), prov-orchestrator-cluster (the DNS domain), the server's
-// short name, prov-db-cpu-cores, prov-db-memory, prov-db-disk-size, the user of
-// onpremise-ssh-credential and the public half of the on-premise SSH key.
+// prov-net-cni-cluster (the SDN VNet), prov-orchestrator-cluster (the DNS domain), then the
+// common spec (hostGuestSpecFor).
 func (cluster *Cluster) hostVMSpecFor(server *ServerMonitor) (hostVMSpec, error) {
 	conf := cluster.Conf
 	var spec hostVMSpec
@@ -111,42 +49,15 @@ func (cluster *Cluster) hostVMSpecFor(server *ServerMonitor) (hostVMSpec, error)
 	if spec.VNet == "" {
 		return spec, errors.New("prov-net-cni-cluster must name the SDN VNet of the VMs")
 	}
-	if cluster.proxmoxNetworkDomain() == "" {
+	if cluster.hostNetworkDomain() == "" {
 		return spec, errors.New("prov-orchestrator-cluster must be the DNS domain the VNet publishes its VMs under (<dnszoneprefix>.<dnszone>)")
 	}
-	if want := server.Name + cluster.proxmoxNetworkDomain(); misc.Unbracket(server.Host) != want {
+	if want := server.Name + cluster.hostNetworkDomain(); misc.Unbracket(server.Host) != want {
 		return spec, fmt.Errorf("the server %s is not named %s: prov-net-cni, prov-net-cni-cluster, prov-orchestrator-cluster and prov-db-host-template are set before the servers are added (or the cluster is reloaded)", server.URL, want)
 	}
-	if !dnsLabel.MatchString(server.Name) || !dnsLabel.MatchString(cluster.Name) {
-		return spec, fmt.Errorf("a created VM is named <server>.<cluster> in DNS: %q and %q must be DNS labels (db-servers-hosts holds short names such as db1)", server.Name, cluster.Name)
-	}
-	spec.Name = server.Name + "." + cluster.Name
-	var err error
-	spec.Cores, err = strconv.Atoi(strings.TrimSpace(conf.ProvCores))
-	if err != nil || spec.Cores < 1 {
-		return spec, fmt.Errorf("prov-db-cpu-cores %q is not a number of cores", conf.ProvCores)
-	}
-	spec.MemoryMB, err = config.ParseUnitMeasurementToInt("M,bytes,required", conf.ProvMem, true)
-	if err != nil || spec.MemoryMB < 256 {
-		return spec, fmt.Errorf("prov-db-memory %q is not a memory size of at least 256M", conf.ProvMem)
-	}
-	spec.DiskGB, err = config.ParseUnitMeasurementToInt("G,bytes,required", conf.ProvDisk, true)
-	if err != nil || spec.DiskGB < 1 {
-		return spec, fmt.Errorf("prov-db-disk-size %q is not a disk size of at least 1G", conf.ProvDisk)
-	}
-	user, password := misc.SplitPair(conf.GetDecryptedValue("onpremise-ssh-credential"))
-	if strings.TrimSpace(user) == "" {
-		user = "root"
-	}
-	if password != "" {
-		return spec, errors.New("a created VM is reached with the on-premise SSH key: onpremise-ssh-credential must carry no password (user: only)")
-	}
-	spec.User = user
-	spec.PublicKey, err = sshPublicKeyOf(cluster.OnPremiseGetSSHKey())
-	if err != nil {
-		return spec, err
-	}
-	return spec, nil
+	guest, err := cluster.hostGuestSpecFor(server)
+	spec.hostGuestSpec = guest
+	return spec, err
 }
 
 // hostVMNetwork is the SDN network of a VNet as the VM creation needs it: its zone (whose IPAM
@@ -237,19 +148,6 @@ func withBridge(net0 string, bridge string) string {
 	return strings.Join(out, ",")
 }
 
-// sshPublicKeyOf is the public half of the private key file path, in the authorized_keys form.
-func sshPublicKeyOf(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("the on-premise SSH key %s, whose public half a created VM gets: %w", path, err)
-	}
-	signer, err := ssh.ParsePrivateKey(data)
-	if err != nil {
-		return "", fmt.Errorf("the on-premise SSH key %s, whose public half a created VM gets: %w", path, err)
-	}
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), nil
-}
-
 // proxmoxSSHKeysParam encodes an authorized_keys value as the API's sshkeys parameter wants
 // it: percent-encoded (spaces as %20), and then form-encoded like any parameter.
 func proxmoxSSHKeysParam(keys string) string {
@@ -330,59 +228,6 @@ func diskSizeGiB(v string) int {
 		return g
 	}
 	return 0
-}
-
-// hasTag tells whether the semicolon (or comma, space) separated tags hold tag.
-func hasTag(tags string, tag string) bool {
-	for _, t := range strings.FieldsFunc(tags, func(r rune) bool { return r == ';' || r == ',' || r == ' ' }) {
-		if t == tag {
-			return true
-		}
-	}
-	return false
-}
-
-// recordHostVM writes server=node/vmid into prov-db-host-vmids (the server's URL, host:port) and
-// saves the configuration, so the host facet, the rolling upgrade and the unprovisioning find
-// the VM; forget (vm empty) removes the server's entry.
-func (cluster *Cluster) recordHostVM(server *ServerMonitor, vm *proxmoxVM) error {
-	cluster.hostVMsMutex.Lock()
-	defer cluster.hostVMsMutex.Unlock()
-	if _, err := parseHostVMIDs(cluster.Conf.ProvDbHostVmids); err != nil {
-		return err
-	}
-	// the entry repman wrote (the URL) or its host:port form, never a bare name another
-	// server's entry may use
-	keys := map[string]bool{server.URL: true}
-	if vm == nil {
-		keys[misc.Unbracket(server.Host)+":"+server.Port] = true
-	}
-	var pairs []string
-	for _, pair := range strings.Split(cluster.Conf.ProvDbHostVmids, ",") {
-		pair = strings.TrimSpace(pair)
-		if pair == "" {
-			continue
-		}
-		host, _, _ := strings.Cut(pair, "=")
-		if keys[strings.TrimSpace(host)] {
-			continue
-		}
-		pairs = append(pairs, pair)
-	}
-	if vm != nil {
-		pairs = append(pairs, server.URL+"="+vm.Node+"/"+vm.VMID)
-	}
-	cluster.Conf.ProvDbHostVmids = strings.Join(pairs, ",")
-	if cluster.ConfigManager != nil {
-		cluster.ConfigManager.SaveConfig(cluster, false)
-	}
-	return nil
-}
-
-// logHostVM logs one step of the creation or destruction of a VM with the pvesh command that
-// reproduces it (F11); never the token (F10).
-func (cluster *Cluster) logHostVM(level string, format string, args ...interface{}) {
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, level, "Proxmox: "+format, args...)
 }
 
 // provisionHostVM creates the VM of server from prov-db-host-template, when the template is
@@ -467,7 +312,7 @@ func (cluster *Cluster) provisionHostVM(o *proxmoxOrchestrator, server *ServerMo
 	var ctx context.Context
 	cancel := context.CancelFunc(func() {})
 	defer func() { cancel() }()
-	vm, err := func() (proxmoxVM, error) {
+	vm, err := func() (hostVMRef, error) {
 		cluster.hostVMCreateMutex.Lock()
 		defer cluster.hostVMCreateMutex.Unlock()
 		ctx, cancel = context.WithTimeout(context.Background(), cluster.hostRebootTimeout())
@@ -542,17 +387,9 @@ func (cluster *Cluster) provisionHostVM(o *proxmoxOrchestrator, server *ServerMo
 	return nil
 }
 
-// hostVMPollInterval is the poll interval of the waits of the VM creation; a variable for the tests.
-var hostVMPollInterval = 3 * time.Second
-
-// hostResolve resolves a host name; a variable for the tests.
-var hostResolve = func(ctx context.Context, host string) ([]string, error) {
-	return net.DefaultResolver.LookupHost(ctx, host)
-}
-
 // waitHostVMAddress waits, until ctx ends, for the IPAM of the VNet's zone to hold the address
 // Proxmox gave the VM at its start.
-func (cluster *Cluster) waitHostVMAddress(ctx context.Context, client *proxmox.Client, network hostVMNetwork, vm proxmoxVM) (string, error) {
+func (cluster *Cluster) waitHostVMAddress(ctx context.Context, client *proxmox.Client, network hostVMNetwork, vm hostVMRef) (string, error) {
 	last := "no entry yet"
 	for {
 		entries, err := client.IPAMStatus(ctx, network.Zone.IPAM)
@@ -574,60 +411,14 @@ func (cluster *Cluster) waitHostVMAddress(ctx context.Context, client *proxmox.C
 	}
 }
 
-// waitGuestSSH waits, until ctx ends, for the guest to answer on its SSH port at ip.
-func (cluster *Cluster) waitGuestSSH(ctx context.Context, ip string) error {
-	address := net.JoinHostPort(ip, strconv.Itoa(cluster.Conf.OnPremiseSSHPort))
-	for {
-		err := hostGuestReachable(address, 5*time.Second)
-		if err == nil {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("the guest does not answer on %s within %s (prov-db-host-reboot-timeout): %w", address, cluster.hostRebootTimeout(), err)
-		case <-time.After(hostVMPollInterval):
-		}
-	}
-}
-
-// waitHostName waits, until ctx ends, for the server's name to resolve to the VM's address:
-// the record the SDN's DNS writes at the allocation, as repman and the other servers read it.
-func (cluster *Cluster) waitHostName(ctx context.Context, host string, ip string) error {
-	last := "no answer yet"
-	for {
-		addrs, err := hostResolve(ctx, host)
-		switch {
-		case err != nil:
-			last = err.Error()
-		default:
-			for _, a := range addrs {
-				if a == ip {
-					return nil
-				}
-			}
-			last = fmt.Sprintf("resolves to %v", addrs)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("%s does not resolve to %s within %s (prov-db-host-reboot-timeout; a negative answer cached by the resolver lasts the zone's SOA minimum): %s", host, ip, cluster.hostRebootTimeout(), last)
-		case <-time.After(hostVMPollInterval):
-		}
-	}
-}
-
-// hostVMKept names a VM whose creation failed: it stays for the unprovisioning to destroy.
-func hostVMKept(vm proxmoxVM, server *ServerMonitor) string {
-	return fmt.Sprintf("the VM %s/%s of %s (left for the unprovisioning to destroy)", vm.Node, vm.VMID, server.URL)
-}
-
 // cloneHostVM takes the next free id and clones the template into it (the caller holds
 // hostVMCreateMutex), and records the VM in prov-db-host-vmids as soon as it exists.
-func (cluster *Cluster) cloneHostVM(ctx context.Context, client *proxmox.Client, server *ServerMonitor, tpl proxmoxVM, name string) (proxmoxVM, error) {
+func (cluster *Cluster) cloneHostVM(ctx context.Context, client *proxmox.Client, server *ServerMonitor, tpl hostVMRef, name string) (hostVMRef, error) {
 	vmid, err := client.NextID(ctx)
 	if err != nil {
-		return proxmoxVM{}, fmt.Errorf("no VM created for %s: the next free id: %w", server.URL, err)
+		return hostVMRef{}, fmt.Errorf("no VM created for %s: the next free id: %w", server.URL, err)
 	}
-	vm := proxmoxVM{Node: tpl.Node, VMID: vmid}
+	vm := hostVMRef{Node: tpl.Node, VMID: vmid}
 	cluster.logHostVM(config.LvlInfo, "creating the VM of %s: pvesh create /nodes/%s/qemu/%s/clone --newid %s --name %s --full 1",
 		server.URL, tpl.Node, tpl.VMID, vmid, name)
 	upid, err := client.CloneVM(ctx, tpl.Node, tpl.VMID, vmid, name)
@@ -655,46 +446,6 @@ func (cluster *Cluster) cloneHostVM(ctx context.Context, client *proxmox.Client,
 			vm.Node, vm.VMID, server.URL, cluster.hostVMTag(), err)
 	}
 	return vm, nil
-}
-
-// guestCloudInitStatus reads cloud-init's status in the guest at address; a variable for the tests.
-var guestCloudInitStatus = func(cluster *Cluster, address string) (string, error) {
-	outs, err := cluster.OnPremiseSSHRun(address, "cloud-init status 2>/dev/null || true")
-	if err != nil {
-		return "", err
-	}
-	if len(outs) == 0 {
-		return "", nil
-	}
-	return outs[0], nil
-}
-
-// waitGuestCloudInit waits, until ctx ends, for the guest to accept repman's SSH key and for
-// cloud-init to end its first boot (the package upgrade among it): the on-premise provisioning
-// installs packages and would collide with the upgrade. A cloud-init that ended in error is a
-// warning: the guest answers, the provisioning goes on.
-func (cluster *Cluster) waitGuestCloudInit(ctx context.Context, server *ServerMonitor, address string) error {
-	last := "no answer yet"
-	for {
-		out, err := guestCloudInitStatus(cluster, address)
-		status := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "status:"))
-		switch {
-		case err != nil:
-			last = "SSH: " + err.Error()
-		case status == "" || strings.HasPrefix(status, "done") || strings.HasPrefix(status, "disabled"):
-			return nil
-		case strings.HasPrefix(status, "error"), strings.HasPrefix(status, "degraded"):
-			cluster.logHostVM(config.LvlWarn, "cloud-init ended with %q in the guest of %s (cloud-init status --long tells why): provisioning goes on", status, server.URL)
-			return nil
-		default:
-			last = "cloud-init is " + status
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("the guest is not ready within %s (prov-db-host-reboot-timeout, the first boot and its package upgrade included): %s", cluster.hostRebootTimeout(), last)
-		case <-time.After(hostVMPollInterval):
-		}
-	}
 }
 
 // unprovisionHostVM destroys the VM of server when repman created it: the VM in
@@ -777,7 +528,7 @@ func (cluster *Cluster) unprovisionHostVM(o *proxmoxOrchestrator, server *Server
 }
 
 // hostVMGone tells whether Proxmox says the VM does not exist; an error when it cannot tell.
-func (o *proxmoxOrchestrator) hostVMGone(vm proxmoxVM) (bool, error) {
+func (o *proxmoxOrchestrator) hostVMGone(vm hostVMRef) (bool, error) {
 	client, err := o.client()
 	if err != nil {
 		return false, err
@@ -801,32 +552,4 @@ func vmGone(err error) bool {
 		return false
 	}
 	return apiErr.StatusCode == 404 || strings.Contains(apiErr.Message, "does not exist")
-}
-
-// provisionHostFirst creates the VM of server before its on-premise provisioning, on a backend
-// that drives the hosts (ProvisionHost: nil when there is nothing to create).
-func (cluster *Cluster) provisionHostFirst(server *ServerMonitor) error {
-	orch := cluster.orchestrator(server)
-	if !orch.Traits().HasHost {
-		return nil
-	}
-	if err := orch.ProvisionHost(server); err != nil {
-		cluster.logHostVM(config.LvlErr, "%s", err)
-		return err
-	}
-	return nil
-}
-
-// unprovisionHostAfter destroys the VM the backend created for server, after its on-premise
-// unprovisioning, on a backend that drives the hosts (UnprovisionHost).
-func (cluster *Cluster) unprovisionHostAfter(server *ServerMonitor) error {
-	orch := cluster.orchestrator(server)
-	if !orch.Traits().HasHost {
-		return nil
-	}
-	if err := orch.UnprovisionHost(server); err != nil {
-		cluster.logHostVM(config.LvlErr, "%s", err)
-		return err
-	}
-	return nil
 }

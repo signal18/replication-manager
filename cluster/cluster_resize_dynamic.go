@@ -167,6 +167,11 @@ func (cluster *Cluster) resourceResizer() ResourceResizer {
 	if cluster.Conf.ProvDBDynamicResourceChangeScript != "" {
 		return scriptResizer{cluster}
 	}
+	if o, ok := cluster.Orchestrator().(*scriptOrchestrator); ok {
+		// the on-premise resizer plus the live grow of the data volume by the executable
+		// (resize-data-volume, orchestrator_script.go)
+		return contractResizer{scriptResizer{cluster}, o}
+	}
 	switch cluster.GetOrchestrator() {
 	case config.ConstOrchestratorOpenSVC:
 		return openSVCResizer{cluster}

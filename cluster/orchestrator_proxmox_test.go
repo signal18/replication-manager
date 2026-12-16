@@ -164,7 +164,7 @@ func TestProxmoxServiceDispatchIsOnPremise(t *testing.T) {
 
 func TestParseHostVMIDs(t *testing.T) {
 	vms, err := parseHostVMIDs(" db1=pve1/101 ,db2=pve2/102,")
-	if err != nil || len(vms) != 2 || vms["db2"] != (proxmoxVM{Node: "pve2", VMID: "102"}) {
+	if err != nil || len(vms) != 2 || vms["db2"] != (hostVMRef{Node: "pve2", VMID: "102"}) {
 		t.Fatalf("%+v %v", vms, err)
 	}
 	for _, bad := range []string{"db1", "db1=pve1", "db1=/101", "=pve1/101"} {

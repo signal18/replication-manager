@@ -36,7 +36,8 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/orchestrator_onpremise.go": 12,
 	"cluster/orchestrator_opensvc.go":   36, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped; +1: AppConfigCurrent
 	"cluster/orchestrator_proxmox.go":   1,  // step 3b: its Type()
-	"cluster/orchestrator_registry.go":  8,  // step 3b: the proxmox case, serviceOrchestratorType
+	"cluster/orchestrator_registry.go":  9,  // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
+	"cluster/orchestrator_script.go":    1,  // the script contract: the client's executable for type script, a delivered one otherwise
 	"cluster/orchestrator_slapos.go":    8,
 	// the backends themselves, until they move behind the adapters
 	"cluster/app_resize_dynamic.go":      8, // develop at the 2026-11-23 merge (app live resize, #2417); +1 reloadAppTask, the resize's reload split out for ReloadAppService
@@ -55,7 +56,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_onpremise_haproxy.go":  4,
 	"cluster/prov_onpremise_prx.go":      9, // #2628: the shard proxy paths call the database functions that send nothing
 	"cluster/prov_onpremise_proxysql.go": 4,
-	"cluster/prov_proxmox_host.go":       2, // #2624: the VM creation reaches the guest with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun)
+	"cluster/prov_host_guest.go":         3, // #2624: a created VM's guest is reached with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun)
 	"cluster/prov_opensvc.go":            7,
 	"cluster/prov_opensvc_app.go":        48, // +2: the app maps marker (openSVCMarkAppMaps, OpenSVCAppConfigCurrent); +1: openSVCResizeAppDisk, moved from app_resize_disk.go (the app's live disk move is OpenSVC backend code)
 	"cluster/prov_opensvc_db.go":         49,
@@ -85,7 +86,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/cluster_user_rotate.go":       2,
 	"cluster/configurator/configurator.go": 4,
 	"cluster/configurator/distribution.go": 2,
-	"cluster/prov.go":                      34, // step 2 (#2628): the provisioning, unprovisioning, start and stop of the databases, proxies and apps go through the interface
+	"cluster/prov.go":                      33, // step 2 (#2628): the provisioning, unprovisioning, start and stop of the databases, proxies and apps go through the interface
 	"cluster/prx.go":                       2,
 	"cluster/prx_get.go":                   4,
 	"cluster/prx_haproxy.go":               2,
