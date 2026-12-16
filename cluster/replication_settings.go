@@ -65,10 +65,16 @@ func (cluster *Cluster) ReplicationPluginSettings() ReplicationPluginSettingsLis
 	return out
 }
 
-// ReplicationPluginSettingHasSecret: spec sets a secret of plugin (the API asks one more grant).
+// ReplicationPluginSettingHasSecret: spec sets or unsets a secret of plugin (the API asks one
+// more grant: removing a secret is as much the admin's as setting it).
 func (cluster *Cluster) ReplicationPluginSettingHasSecret(plugin string, spec ReplicationPluginSettingsSpec) bool {
 	ss := cluster.ReplicationPlugin(plugin).Manifest().Settings
 	for k := range spec.Settings {
+		if ss.HasSecret(k) {
+			return true
+		}
+	}
+	for _, k := range spec.Unset {
 		if ss.HasSecret(k) {
 			return true
 		}
@@ -97,11 +103,17 @@ func (cluster *Cluster) SetReplicationPluginSettings(plugin string, spec Replica
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Replication plugin %s settings changed: %s", m.Name, strings.Join(names, ", "))
 	cluster.Save()
 	if m.Name == ReplicationPluginPostgreSQLNative && cluster.isPostgresLogical() {
-		for _, s := range cluster.GetServers() {
-			if s != nil && !s.IsDown() {
-				cluster.postgresInstallDDLReplication(s)
+		// on the servers, out of the API request (a slow server never holds it): each install or
+		// drop logged with its statements and its error (LogSQL); the next bootstrap, subscription
+		// or promotion runs it again in any case
+		servers := cluster.GetServers()
+		go func() {
+			for _, s := range servers {
+				if s != nil && !s.IsDown() {
+					cluster.postgresInstallDDLReplication(s)
+				}
 			}
-		}
+		}()
 	}
 	return nil
 }

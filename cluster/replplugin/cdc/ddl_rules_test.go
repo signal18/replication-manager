@@ -58,3 +58,32 @@ func TestDDLForKeepsTheTablesChanges(t *testing.T) {
 		t.Fatalf("ddlFor: %+v", got.Changes)
 	}
 }
+
+// An element applied again after a restart (or another one) on a paused table does nothing
+// more: the first reason stays, nothing is mapped (no ALTER on a table that stopped following);
+// a new Applied (the rejoin's new initial load) carries no pause.
+func TestDDLOnPausedTableIsNoop(t *testing.T) {
+	a := &applier{dest: InnoDB{}, cfg: wire.Config{Rules: []wire.Rule{{Schema: "app"}}}}
+	var done wire.Applied
+	first := wire.DDLElement{Statement: "DROP TABLE t1", Tables: []string{"app.t1"}, Reason: "the table dropped on the source"}
+	if err := a.applyDDL(context.Background(), nil, first, &done); err != nil {
+		t.Fatal(err)
+	}
+	why := done.Paused[tablePauseID("app", "t1")]
+	// a change with Changes would need a session: reaching MapDDL here would panic on the nil db
+	next := wire.DDLElement{Statement: "ALTER TABLE t1 ADD c int", Tables: []string{"app.t1"}, Changes: []wire.ColumnChange{{Op: wire.ColumnAdd, Table: "app.t1", Column: "c", Type: "INT", Nullable: true}}}
+	for i := 0; i < 2; i++ {
+		if err := a.applyDDL(context.Background(), nil, first, &done); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.applyDDL(context.Background(), nil, next, &done); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if done.Paused[tablePauseID("app", "t1")] != why || len(done.Paused) != 1 {
+		t.Fatalf("pause changed: %v", done.Paused)
+	}
+	if fresh := (wire.Applied{}); fresh.Paused[tablePauseID("app", "t1")] != "" {
+		t.Fatal("a new Applied holds the pause")
+	}
+}

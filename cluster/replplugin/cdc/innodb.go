@@ -317,8 +317,9 @@ func (InnoDB) MapDDL(ctx context.Context, conn *sqlx.Conn, e wire.DDLElement, sc
 	}
 	ran, err := dbhelper.AlterTableColumns(ctx, conn, schema, table, alters)
 	for _, q := range ran {
-		// F11: every statement run on the target, in the plugin's log
-		fmt.Fprintln(os.Stderr, "ran on the target: "+q)
+		// F11: every statement run on the target, in the plugin's log (its stderr is the log
+		// replication-manager keeps, logs/<toml>.stderr.log, bounded); an ALTER of one column
+		fmt.Fprintln(os.Stderr, "ran on the target: "+truncate(q, 1000))
 	}
 	return err
 }
