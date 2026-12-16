@@ -126,7 +126,7 @@ func TestOnPremiseBootstrapCommandAndEnvCarryDR(t *testing.T) {
 	for _, want := range []string{
 		"for u in $REPLICATION_MANAGER_URL $REPLICATION_MANAGER_URL_DR",
 		"$u/static/configurator/onpremise/repository/debian/mariadb/bootstrap",
-		"REPLICATION_MANAGER_URL=$u sh /tmp/replication-manager-bootstrap",
+		"REPLICATION_MANAGER_URL=$u bash /tmp/replication-manager-bootstrap",
 	} {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("command misses %q: %s", want, cmd)
