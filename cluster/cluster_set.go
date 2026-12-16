@@ -3124,7 +3124,9 @@ func (cluster *Cluster) SetProxmoxSetting(name string, value string) error {
 		}
 		cluster.Conf.ProvDbHostVmids = value
 	case "prov-db-host-template":
-		if value != "" {
+		// node/vmid on the Proxmox backend; for a delivered or client executable (openstack: the
+		// Glance image) what the executable reads, checked by it at each creation
+		if _, proxmox := cluster.Orchestrator().(*proxmoxOrchestrator); value != "" && proxmox {
 			if _, err := parseHostTemplate(value); err != nil {
 				return err
 			}

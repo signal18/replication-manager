@@ -138,3 +138,16 @@ func TestScriptHostEnvDataVolume(t *testing.T) {
 		}
 	}
 }
+
+// prov-db-host-template is node/vmid on the Proxmox backend only; for an executable (the
+// OpenStack image) it is what the executable reads.
+func TestHostTemplateSetterByBackend(t *testing.T) {
+	cl, _ := hostContractCluster(t, config.ConstOrchestratorProxmox)
+	if err := cl.SetProxmoxSetting("prov-db-host-template", "debian-12-generic"); err == nil {
+		t.Fatal("proxmox accepts a template that is not node/vmid")
+	}
+	cl, _ = hostContractCluster(t, config.ConstOrchestratorScript)
+	if err := cl.SetProxmoxSetting("prov-db-host-template", "debian-12-generic"); err != nil || cl.Conf.ProvDbHostTemplate != "debian-12-generic" {
+		t.Fatalf("script: %v %q", err, cl.Conf.ProvDbHostTemplate)
+	}
+}
