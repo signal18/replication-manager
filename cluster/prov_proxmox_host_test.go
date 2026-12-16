@@ -417,3 +417,19 @@ func TestHostVMHelpers(t *testing.T) {
 		}
 	}
 }
+
+// The tag carries the cluster's name as is when it can; otherwise a hash of the real name keeps
+// two clusters apart (the unprovisioning destroys only a VM with its own cluster's tag).
+func TestHostVMTagDistinct(t *testing.T) {
+	tag := func(name string) string { return (&Cluster{Name: name}).hostVMTag() }
+	if got := tag("rmc1"); got != "repman-rmc1" {
+		t.Fatalf("%q", got)
+	}
+	if tag("a_b") == tag("a.b") {
+		t.Fatal("a_b and a.b share a tag")
+	}
+	long := strings.Repeat("x", 60)
+	if tag(long+"1") == tag(long+"2") {
+		t.Fatal("two long names share a tag")
+	}
+}

@@ -6,6 +6,8 @@ package cluster
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -37,7 +39,14 @@ import (
 // mark the unprovisioning checks before it destroys a VM. Proxmox tags are lower case
 // letters, digits, and - _ + .
 func (cluster *Cluster) hostVMTag() string {
-	return "repman-" + proxmoxLabel(cluster.Name, 50)
+	label := proxmoxLabel(cluster.Name, 50)
+	if label != cluster.Name {
+		// a name the tag cannot carry as is (case, other characters, length) gets a short hash
+		// of the real name, so two clusters never share a tag (a_b and a.b, long prefixes)
+		sum := sha256.Sum256([]byte(cluster.Name))
+		label = strings.Trim(proxmoxLabel(cluster.Name, 40), "-") + "-" + hex.EncodeToString(sum[:4])
+	}
+	return "repman-" + label
 }
 
 var proxmoxLabelInvalid = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -510,10 +519,10 @@ func (cluster *Cluster) provisionHostVM(o *proxmoxOrchestrator, server *ServerMo
 		return fmt.Errorf("%s: %w", keep, err)
 	}
 	cluster.logHostVM(config.LvlInfo, "the VM %s/%s of %s got the address %s from the IPAM %s of the VNet %s", vm.Node, vm.VMID, server.URL, ip, network.Zone.IPAM, network.VNet)
-	if err := cluster.waitGuestSSH(ip, deadline); err != nil {
+	if err := cluster.waitGuestSSH(ctx, ip); err != nil {
 		return fmt.Errorf("%s: %w", keep, err)
 	}
-	if err := cluster.waitGuestCloudInit(server, ip, deadline); err != nil {
+	if err := cluster.waitGuestCloudInit(ctx, server, ip); err != nil {
 		return fmt.Errorf("%s: %w", keep, err)
 	}
 	if err := cluster.waitHostName(ctx, host, ip); err != nil {
@@ -555,18 +564,19 @@ func (cluster *Cluster) waitHostVMAddress(ctx context.Context, client *proxmox.C
 	}
 }
 
-// waitGuestSSH waits, until deadline, for the guest to answer on its SSH port at ip.
-func (cluster *Cluster) waitGuestSSH(ip string, deadline time.Time) error {
+// waitGuestSSH waits, until ctx ends, for the guest to answer on its SSH port at ip.
+func (cluster *Cluster) waitGuestSSH(ctx context.Context, ip string) error {
 	address := net.JoinHostPort(ip, strconv.Itoa(cluster.Conf.OnPremiseSSHPort))
 	for {
 		err := hostGuestReachable(address, 5*time.Second)
 		if err == nil {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-ctx.Done():
 			return fmt.Errorf("the guest does not answer on %s within %s (prov-db-host-reboot-timeout): %w", address, cluster.hostRebootTimeout(), err)
+		case <-time.After(hostVMPollInterval):
 		}
-		time.Sleep(hostVMPollInterval)
 	}
 }
 
@@ -637,11 +647,11 @@ var guestCloudInitStatus = func(cluster *Cluster, address string) (string, error
 	return outs[0], nil
 }
 
-// waitGuestCloudInit waits, until deadline, for the guest to accept repman's SSH key and for
+// waitGuestCloudInit waits, until ctx ends, for the guest to accept repman's SSH key and for
 // cloud-init to end its first boot (the package upgrade among it): the on-premise provisioning
 // installs packages and would collide with the upgrade. A cloud-init that ended in error is a
 // warning: the guest answers, the provisioning goes on.
-func (cluster *Cluster) waitGuestCloudInit(server *ServerMonitor, address string, deadline time.Time) error {
+func (cluster *Cluster) waitGuestCloudInit(ctx context.Context, server *ServerMonitor, address string) error {
 	last := "no answer yet"
 	for {
 		out, err := guestCloudInitStatus(cluster, address)
@@ -657,10 +667,11 @@ func (cluster *Cluster) waitGuestCloudInit(server *ServerMonitor, address string
 		default:
 			last = "cloud-init is " + status
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-ctx.Done():
 			return fmt.Errorf("the guest is not ready within %s (prov-db-host-reboot-timeout, the first boot and its package upgrade included): %s", cluster.hostRebootTimeout(), last)
+		case <-time.After(hostVMPollInterval):
 		}
-		time.Sleep(hostVMPollInterval)
 	}
 }
 
