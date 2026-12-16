@@ -1499,7 +1499,9 @@ it at its unprovisioning. Decisions, with the maintainer's choices:
   the next free id is the same for two clones at once, two starts at once on an SDN VNet timed
   out in Proxmox on the lab, and two deletions at once had the lab's PowerDNS (SQLite) answer
   500 to one record removal, which Proxmox only logs (the name kept resolving). The boot waits
-  run in parallel.
+  and the shutdowns before a deletion run in parallel. A creation and a deletion share the lock:
+  an unprovisioning asked during a provisioning waits for its clone, configuration and start.
+  Each locked step gets its own `prov-db-host-reboot-timeout` from when it holds the lock.
 - **Privileges** of the token, on top of 10.4's: `VM.Allocate`, `VM.Clone`, `VM.Config.*`
   (Disk, CPU, Memory, Network, Cloudinit, Options), `Datastore.AllocateSpace`,
   `Datastore.Audit`, and `SDN.Use` + `SDN.Audit` on the zone of the VNet.

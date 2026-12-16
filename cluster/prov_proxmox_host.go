@@ -749,9 +749,13 @@ func (cluster *Cluster) unprovisionHostVM(o *proxmoxOrchestrator, server *Server
 	err = func() error {
 		cluster.hostVMCreateMutex.Lock()
 		defer cluster.hostVMCreateMutex.Unlock()
-		upid, err := client.DeleteVM(ctx, vm.Node, vm.VMID)
+		// its own bound from when the lock is held: a deletion queued behind others (or behind
+		// a creation) is not charged their time
+		dctx, dcancel := context.WithTimeout(context.Background(), cluster.hostRebootTimeout())
+		defer dcancel()
+		upid, err := client.DeleteVM(dctx, vm.Node, vm.VMID)
 		if err == nil {
-			err = client.WaitTask(ctx, vm.Node, upid, 2*time.Second)
+			err = client.WaitTask(dctx, vm.Node, upid, 2*time.Second)
 		}
 		return err
 	}()
