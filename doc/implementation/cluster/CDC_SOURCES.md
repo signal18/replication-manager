@@ -232,11 +232,19 @@ applied after it.
 
 **The apply.** `applyDDL` gains the branch of the tables of the rules (a capture source's tables;
 before, an element reached the indexes and copies only), for an element with `Changes` or `Reason`
-(a MariaDB source's statement alone keeps WARN0341). The InnoDB destination implements `DDLMapper`
-with `dbhelper.AlterTableColumns`: one ALTER per change, each checked against the table's columns
-first (an added column there, a dropped or renamed one gone: skipped), so an element applied twice
-after a crash gives the same table. A denormalizing index whose source table changes columns is
-paused (its own table is the query's).
+(a MariaDB source's statement alone keeps WARN0341). A denormalizing index whose source table
+changes columns is paused (its own table is the query's).
+
+**Which edition translates (Stéphane, 16/12: every new implementation of an interface is commercial
+by default, only the contract is public).** The public core carries the contract only: the
+element (`Changes`, `Reason`), `Sink.DDL` and its cut counter, the `DDLMapper` interface, the
+rule-table branch and the per-table pause. The public InnoDB destination (`cdc.InnoDB`) does **not**
+implement `DDLMapper`: a DDL element there pauses the table, as before. The translation of the
+column changes into MariaDB ALTERs is the enterprise edition of that destination, in the
+PostgreSQL feed plugin (signer repository, `source/replplugin-postgresql`, signed and
+licence-gated): one ALTER per change, rendered with `dbhelper.ColumnDefSQL` and the dbhelper
+quoting, each checked against the table's columns first (an added column there, a dropped or
+renamed one gone: skipped), so an element applied twice after a crash gives the same table.
 
 **Pause: one decision, one place.** `ddlNotCarried` pauses the table (its key `table:<destination
 schema>.<table>` in `applied.json` Paused, beside the indexes'): its later rows are not applied, the

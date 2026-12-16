@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync/atomic"
 
@@ -288,40 +287,6 @@ func LoadRowsLocalWith(schema, table string, load func() (string, error)) (bool,
 func isLocalInfileRefused(err error) bool {
 	var me *mysql.MySQLError
 	return errors.As(err, &me) && (me.Number == 1148 || me.Number == 3948 || me.Number == 4166)
-}
-
-// MapDDL is DDLMapper: a capture source's column changes (e.Changes, in MariaDB types) made on
-// the destination table, one ALTER each, each skipped when already made (dbhelper.AlterTableColumns:
-// the element applied twice after a restart gives the same table). A DDL given as a statement
-// only (a MariaDB source) is not mapped: the index or the table is paused (applyDDL).
-func (InnoDB) MapDDL(ctx context.Context, conn *sqlx.Conn, e wire.DDLElement, schema, table string) error {
-	if len(e.Changes) == 0 {
-		return errors.New("only the column changes a capture source describes are mapped")
-	}
-	alters := make([]dbhelper.ColumnAlter, 0, len(e.Changes))
-	for _, c := range e.Changes {
-		a := dbhelper.ColumnAlter{Def: dbhelper.ColumnDef{Name: c.Column, Type: c.Type, Nullable: c.Nullable, Charset: c.Charset, Collation: c.Collation}, NewName: c.NewName, Default: c.Default}
-		switch c.Op {
-		case wire.ColumnAdd:
-			a.Op = dbhelper.AlterColumnAdd
-		case wire.ColumnDrop:
-			a.Op = dbhelper.AlterColumnDrop
-		case wire.ColumnRename:
-			a.Op = dbhelper.AlterColumnRename
-		case wire.ColumnType, wire.ColumnNull:
-			a.Op = dbhelper.AlterColumnModify
-		default:
-			return fmt.Errorf("column %s: change %q not mapped", c.Column, c.Op)
-		}
-		alters = append(alters, a)
-	}
-	ran, err := dbhelper.AlterTableColumns(ctx, conn, schema, table, alters)
-	for _, q := range ran {
-		// F11: every statement run on the target, in the plugin's log (its stderr is the log
-		// replication-manager keeps, logs/<toml>.stderr.log, bounded); an ALTER of one column
-		fmt.Fprintln(os.Stderr, "ran on the target: "+truncate(q, 1000))
-	}
-	return err
 }
 
 func (InnoDB) Truncate(ctx context.Context, conn *sqlx.Conn, schema, table string) error {

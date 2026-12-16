@@ -249,8 +249,10 @@ The transport carries **one ordered sequence of elements**, all with the same se
    A capture source that parses its own DDL (PostgreSQL, CDC_SOURCES.md "Schema changes") gives the
    change as a list (`DDLElement.Changes`, in MariaDB types) or the `Reason` it is not carried, through
    `Sink.DDL` (which may cut inside a source transaction, `State.TxCuts`); such an element also
-   reaches the tables of the rules, the InnoDB destination maps it (`DDLMapper`, one idempotent
-   ALTER per change), and one it cannot carry pauses that table only (`ddlNotCarried`).
+   reaches the tables of the rules; a destination that implements `DDLMapper` maps it (the
+   enterprise edition of the InnoDB destination, in the PostgreSQL feed plugin: one idempotent
+   ALTER per change; the public `cdc.InnoDB` does not), and one it cannot carry pauses that table
+   only (`ddlNotCarried`).
 
 ## Modes, init and the GTID start
 
