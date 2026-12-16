@@ -113,8 +113,9 @@ type Cluster struct {
 	// hostStepDeadlines: server URL -> the one deadline of a rolling host step (the reboot
 	// and the wait for the host share it, cluster_roll_host.go)
 	hostStepDeadlines sync.Map `json:"-"`
-	// hostVMCreateMutex serialises the creation of the VMs of the servers (prov_proxmox_host.go):
-	// the next free id of the hypervisor is the same for two clones asked at once.
+	// hostVMCreateMutex serialises the clone, configuration and start of the VMs of the servers
+	// (prov_proxmox_host.go): the next free id of the hypervisor is the same for two clones asked
+	// at once, and two starts at once on an SDN VNet contend for its IPAM and DHCP.
 	hostVMCreateMutex sync.Mutex `json:"-"`
 	// hostVMsMutex guards the read-modify-write of prov-db-host-vmids by the VM creation and
 	// destruction, which run for several servers at once.

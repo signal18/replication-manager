@@ -444,55 +444,67 @@ func (cluster *Cluster) provisionHostVM(o *proxmoxOrchestrator, server *ServerMo
 		return fmt.Errorf("prov-db-host-template %s/%s: %w", tpl.Node, tpl.VMID, err)
 	}
 
-	vm, err := cluster.cloneHostVM(ctx, client, server, tpl, spec.Name)
-	if err != nil {
-		return err
-	}
-	keep := fmt.Sprintf("the VM %s/%s of %s (left for the unprovisioning to destroy)", vm.Node, vm.VMID, server.URL)
-	vcfg, err := client.VMConfig(ctx, vm.Node, vm.VMID)
-	if err != nil {
-		return fmt.Errorf("%s: %w", keep, err)
-	}
-	net0 := withBridge(configString(vcfg, "net0"), network.VNet)
-	params := url.Values{}
-	params.Set("cores", strconv.Itoa(spec.Cores))
-	params.Set("memory", strconv.Itoa(spec.MemoryMB))
-	params.Set("net0", net0)
-	params.Set("ipconfig0", "ip=dhcp")
-	params.Set("ciuser", spec.User)
-	params.Set("sshkeys", proxmoxSSHKeysParam(spec.PublicKey))
-	params.Set("tags", "repman;"+cluster.hostVMTag())
-	params.Set("onboot", "1")
-	params.Set("description", fmt.Sprintf("Created by replication-manager for the database server %s of the cluster %s; destroyed by its unprovisioning.", server.URL, cluster.Name))
-	if configString(tcfg, "ciupgrade") == "0" {
-		// the packages are upgraded at the first boot (the Proxmox default, which the template turned off)
-		params.Set("ciupgrade", "1")
-	}
-	cluster.logHostVM(config.LvlInfo, "configuring the VM %s/%s of %s: pvesh set /nodes/%s/qemu/%s/config --cores %d --memory %d --net0 %s --ipconfig0 ip=dhcp --ciuser %s --sshkeys <repman's public key> --tags 'repman;%s' --onboot 1",
-		vm.Node, vm.VMID, server.URL, vm.Node, vm.VMID, spec.Cores, spec.MemoryMB, net0, spec.User, cluster.hostVMTag())
-	if err := client.SetVMConfig(ctx, vm.Node, vm.VMID, params); err != nil {
-		return fmt.Errorf("configuration of %s: %w", keep, err)
-	}
-	if spec.DiskGB > diskGiB {
-		size := strconv.Itoa(spec.DiskGB) + "G"
-		cluster.logHostVM(config.LvlInfo, "growing the disk %s of the VM %s/%s of %s to %s: pvesh set /nodes/%s/qemu/%s/resize --disk %s --size %s",
-			disk, vm.Node, vm.VMID, server.URL, size, vm.Node, vm.VMID, disk, size)
-		upid, err := client.ResizeDisk(ctx, vm.Node, vm.VMID, disk, size)
-		if err == nil && upid != "" {
+	// clone, configuration and start one VM at a time: the next free id is the same for two
+	// clones asked at once, and two starts at once on the VNet contend for its IPAM and DHCP
+	// (on the lab the second start timed out)
+	vm, err := func() (proxmoxVM, error) {
+		cluster.hostVMCreateMutex.Lock()
+		defer cluster.hostVMCreateMutex.Unlock()
+		vm, err := cluster.cloneHostVM(ctx, client, server, tpl, spec.Name)
+		if err != nil {
+			return vm, err
+		}
+		keep := hostVMKept(vm, server)
+		vcfg, err := client.VMConfig(ctx, vm.Node, vm.VMID)
+		if err != nil {
+			return vm, fmt.Errorf("%s: %w", keep, err)
+		}
+		net0 := withBridge(configString(vcfg, "net0"), network.VNet)
+		params := url.Values{}
+		params.Set("cores", strconv.Itoa(spec.Cores))
+		params.Set("memory", strconv.Itoa(spec.MemoryMB))
+		params.Set("net0", net0)
+		params.Set("ipconfig0", "ip=dhcp")
+		params.Set("ciuser", spec.User)
+		params.Set("sshkeys", proxmoxSSHKeysParam(spec.PublicKey))
+		params.Set("tags", "repman;"+cluster.hostVMTag())
+		params.Set("onboot", "1")
+		params.Set("description", fmt.Sprintf("Created by replication-manager for the database server %s of the cluster %s; destroyed by its unprovisioning.", server.URL, cluster.Name))
+		if configString(tcfg, "ciupgrade") == "0" {
+			// the packages are upgraded at the first boot (the Proxmox default, which the template turned off)
+			params.Set("ciupgrade", "1")
+		}
+		cluster.logHostVM(config.LvlInfo, "configuring the VM %s/%s of %s: pvesh set /nodes/%s/qemu/%s/config --cores %d --memory %d --net0 %s --ipconfig0 ip=dhcp --ciuser %s --sshkeys <repman's public key> --tags 'repman;%s' --onboot 1",
+			vm.Node, vm.VMID, server.URL, vm.Node, vm.VMID, spec.Cores, spec.MemoryMB, net0, spec.User, cluster.hostVMTag())
+		if err := client.SetVMConfig(ctx, vm.Node, vm.VMID, params); err != nil {
+			return vm, fmt.Errorf("configuration of %s: %w", keep, err)
+		}
+		if spec.DiskGB > diskGiB {
+			size := strconv.Itoa(spec.DiskGB) + "G"
+			cluster.logHostVM(config.LvlInfo, "growing the disk %s of the VM %s/%s of %s to %s: pvesh set /nodes/%s/qemu/%s/resize --disk %s --size %s",
+				disk, vm.Node, vm.VMID, server.URL, size, vm.Node, vm.VMID, disk, size)
+			upid, err := client.ResizeDisk(ctx, vm.Node, vm.VMID, disk, size)
+			if err == nil && upid != "" {
+				err = client.WaitTask(ctx, vm.Node, upid, 2*time.Second)
+			}
+			if err != nil {
+				return vm, fmt.Errorf("disk resize of %s: %w", keep, err)
+			}
+		}
+		cluster.logHostVM(config.LvlInfo, "starting the VM %s/%s of %s: pvesh create /nodes/%s/qemu/%s/status/start", vm.Node, vm.VMID, server.URL, vm.Node, vm.VMID)
+		upid, err := client.StartVM(ctx, vm.Node, vm.VMID)
+		if err == nil {
 			err = client.WaitTask(ctx, vm.Node, upid, 2*time.Second)
 		}
 		if err != nil {
-			return fmt.Errorf("disk resize of %s: %w", keep, err)
+			return vm, fmt.Errorf("start of %s (no free address left in the VNet %s's subnet makes the start fail too): %w", keep, network.VNet, err)
 		}
-	}
-	cluster.logHostVM(config.LvlInfo, "starting the VM %s/%s of %s: pvesh create /nodes/%s/qemu/%s/status/start", vm.Node, vm.VMID, server.URL, vm.Node, vm.VMID)
-	upid, err := client.StartVM(ctx, vm.Node, vm.VMID)
-	if err == nil {
-		err = client.WaitTask(ctx, vm.Node, upid, 2*time.Second)
-	}
+		return vm, nil
+	}()
 	if err != nil {
-		return fmt.Errorf("start of %s (no free address left in the VNet %s's subnet makes the start fail too): %w", keep, network.VNet, err)
+		return err
 	}
+	keep := hostVMKept(vm, server)
 	ip, err := cluster.waitHostVMAddress(ctx, client, network, vm)
 	if err != nil {
 		return fmt.Errorf("%s: %w", keep, err)
@@ -583,12 +595,14 @@ func (cluster *Cluster) waitHostName(ctx context.Context, host string, ip string
 	}
 }
 
-// cloneHostVM takes the next free id and clones the template into it, one creation at a time
-// per cluster (two clones asked at once would get the same id), and records the VM in
-// prov-db-host-vmids as soon as it exists.
+// hostVMKept names a VM whose creation failed: it stays for the unprovisioning to destroy.
+func hostVMKept(vm proxmoxVM, server *ServerMonitor) string {
+	return fmt.Sprintf("the VM %s/%s of %s (left for the unprovisioning to destroy)", vm.Node, vm.VMID, server.URL)
+}
+
+// cloneHostVM takes the next free id and clones the template into it (the caller holds
+// hostVMCreateMutex), and records the VM in prov-db-host-vmids as soon as it exists.
 func (cluster *Cluster) cloneHostVM(ctx context.Context, client *proxmox.Client, server *ServerMonitor, tpl proxmoxVM, name string) (proxmoxVM, error) {
-	cluster.hostVMCreateMutex.Lock()
-	defer cluster.hostVMCreateMutex.Unlock()
 	vmid, err := client.NextID(ctx)
 	if err != nil {
 		return proxmoxVM{}, fmt.Errorf("no VM created for %s: the next free id: %w", server.URL, err)
