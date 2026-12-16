@@ -219,7 +219,10 @@ func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor)
 	err = cluster.OnPremiseSetEnv(client, server)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provision database failed in env setup : %s", err)
+		// one report per provisioning: a second send has no reader and leaks this goroutine,
+		// or is read by the next provisioning as its own answer (#1769)
 		cluster.errorChan <- err
+		return
 	}
 	dbtype := "mariadb"
 	path := "repository/debian/" + dbtype
@@ -233,7 +236,9 @@ func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor)
 
 	out, err := client.Cmd(cmd).SmartOutput()
 	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provisioning of %s failed: %s, output: %s", server.URL, err, string(out))
 		cluster.errorChan <- err
+		return
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning  : %s", string(out))
 	cluster.errorChan <- nil
