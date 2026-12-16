@@ -214,8 +214,9 @@ func (s *Sink) DDL(tx string, e wire.DDLElement) error {
 	if len(e.Tables) == 0 {
 		return nil
 	}
-	c.st.LastDDL = truncate(e.Statement, 200)
 	if e.Reason != "" {
+		// LastDDL is a DDL the destination does not follow (WARN0341): never a carried one
+		c.st.LastDDL = truncate(e.Statement, 200)
 		c.st.Description = "a DDL on the source is not carried: " + c.st.LastDDL + ": " + e.Reason
 	}
 	if err := c.flushLocked(); err != nil {
