@@ -1208,6 +1208,12 @@ type State struct {
 	// LiveIndexes: the definitions of the indexes the live stream's versions were built from; an
 	// index whose definition changed since is computed in both until its new version is switched in
 	LiveIndexes []Index `json:"liveIndexes,omitempty"`
+	// TxCuts: a capture source's DDL elements published from inside the source transaction that
+	// is not committed yet ("<transaction>:<n>", the source's id of the transaction and the
+	// number of DDL elements of it published), "" between transactions. After a restart, the
+	// source reads that transaction again from its start and skips what precedes its n-th DDL:
+	// the rows before a DDL are never applied again after it (a dropped column).
+	TxCuts string `json:"txCuts,omitempty"`
 }
 
 // What replication-manager writes on a plugin's stdin (#2015): the restore sends the rows of
@@ -1620,14 +1626,46 @@ type VersionElement struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// DDLElement is a DDL of the source on tables of an index: its statement, the schema it ran
-// in, the tables it touched (schema.table) and its GTID. The apply hands it to the destination,
-// which maps it to its own DDL or pauses the index with a state.
+// DDLElement is a DDL of the source on tables of an index or of the rules: its statement, the
+// schema it ran in, the tables it touched (schema.table) and its GTID. The apply hands it to the
+// destination, which maps it to its own DDL or pauses the index (the table) with a state.
+//
+// A capture source that parses its own DDL (a PostgreSQL source: CDC_SOURCES.md "Schema
+// changes") gives the change as a list (Changes), in the destination's types, so the core never
+// parses another engine's SQL; or, for a change it does not carry, the Reason the tables it
+// touches are paused for. A MariaDB source gives the Statement only.
 type DDLElement struct {
-	Statement string   `json:"statement"`
-	Schema    string   `json:"schema,omitempty"`
-	Tables    []string `json:"tables"`
-	GTID      string   `json:"gtid"`
+	Statement string         `json:"statement"`
+	Schema    string         `json:"schema,omitempty"`
+	Tables    []string       `json:"tables"`
+	GTID      string         `json:"gtid"`
+	Changes   []ColumnChange `json:"changes,omitempty"`
+	Reason    string         `json:"reason,omitempty"`
+}
+
+// The operations of a ColumnChange.
+const (
+	ColumnAdd    = "add"    // Column added: Type, Nullable, Default
+	ColumnDrop   = "drop"   // Column dropped
+	ColumnRename = "rename" // Column renamed to NewName
+	ColumnType   = "type"   // Column's type changed to Type (Nullable kept as given)
+	ColumnNull   = "null"   // Column now allows NULL
+)
+
+// ColumnChange is one change of a source DDL on one table (schema.table, the source's names),
+// a column in the destination's types (a MariaDB column type, as a capture source maps it).
+type ColumnChange struct {
+	Op        string `json:"op"`
+	Table     string `json:"table"`
+	Column    string `json:"column"`
+	NewName   string `json:"newName,omitempty"`
+	Type      string `json:"type,omitempty"`
+	Nullable  bool   `json:"nullable,omitempty"`
+	Charset   string `json:"charset,omitempty"`
+	Collation string `json:"collation,omitempty"`
+	// Default: the value the rows already in the table take for an added column (the source's
+	// value as the destination stores it, in the core's text), nil when they take NULL
+	Default *string `json:"default,omitempty"`
 }
 
 // SchemaElement (<index>-schema) is what a consumer of the stream needs to make the

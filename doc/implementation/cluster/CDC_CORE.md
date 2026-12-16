@@ -246,6 +246,11 @@ The transport carries **one ordered sequence of elements**, all with the same se
    `repl-mariadb-mariadb-cdc` today, **pauses the index** (`applied.json` `paused`, its parts no longer
    applied, the reason in the apply error: WARN0243) until a rebuild. The `-schema` element is the first
    DDL of the stream. A DDL on a table of the rules only keeps the old behaviour (WARN0341).
+   A capture source that parses its own DDL (PostgreSQL, CDC_SOURCES.md "Schema changes") gives the
+   change as a list (`DDLElement.Changes`, in MariaDB types) or the `Reason` it is not carried, through
+   `Sink.DDL` (which may cut inside a source transaction, `State.TxCuts`); such an element also
+   reaches the tables of the rules, the InnoDB destination maps it (`DDLMapper`, one idempotent
+   ALTER per change), and one it cannot carry pauses that table only (`ddlNotCarried`).
 
 ## Modes, init and the GTID start
 

@@ -449,14 +449,21 @@ func PostgresDropReplicationSlot(db *sqlx.DB, slot string) (string, error) {
 // statement travels to the subscribers as a row; there a trigger that fires on replicated
 // rows too (ENABLE ALWAYS) executes it with the publisher's search_path.
 //
+// Two parts. The DDL capture (postgresDDLCaptureInstall: the schema, the log table, the log
+// function, the two event triggers) is shared by every replication plugin that carries the DDL
+// of a PostgreSQL source, each replaying it its own way: the native logical replication on its
+// PostgreSQL subscribers (postgresDDLApplyInstall: the apply trigger and the subscriptions'
+// owner role), a CDC feed into MariaDB through its own apply (CDC_SOURCES.md "Schema changes"),
+// which installs the capture only, on the client's explicit consent (F1).
+//
 // Guards: a statement executed by the apply trigger is not logged again
 // (replication_manager.applying_ddl); logical replication objects, event triggers, the log
-// table itself and TEMP objects are never replicated; a statement that fails on the
-// subscriber is a WARNING in its log, never a stopped apply. A table a statement creates
-// joins the subscription at the next refresh (the monitor runs it, PostgresRefreshSubscription).
-const postgresDDLReplicationInstall = `
--- the install is DDL itself: not logged (an earlier version of the event trigger may be live)
-SET replication_manager.applying_ddl = on;
+// table itself and TEMP objects are never replicated; a subscriber of replication-manager (a
+// subscription owned by the replication_manager role, PostgresOwnSubscription) never logs; a
+// statement that fails on the subscriber is a WARNING in its log, never a stopped apply. A table
+// a statement creates joins the subscription at the next refresh (the monitor runs it,
+// PostgresRefreshSubscription).
+const postgresDDLCaptureInstall = `
 CREATE SCHEMA IF NOT EXISTS replication_manager_schema;
 CREATE TABLE IF NOT EXISTS replication_manager_schema.ddl_log (
     id          bigserial PRIMARY KEY,
@@ -471,9 +478,10 @@ LANGUAGE plpgsql SECURITY DEFINER AS $f$
 DECLARE q text;
 BEGIN
     IF current_setting('replication_manager.applying_ddl', true) = 'on' THEN RETURN; END IF;
-    -- a subscriber never logs: its DDL is local administration, and its log table is the
-    -- replicated copy of the publisher's (its own sequence would collide with the ids)
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_subscription) THEN RETURN; END IF;
+    -- a subscriber of replication-manager never logs: its DDL is local administration, and its
+    -- log table is the replicated copy of the publisher's (its own sequence would collide with
+    -- the ids). Another subscription of the server (the client's own) does not stop the log.
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_subscription s JOIN pg_catalog.pg_roles r ON r.oid = s.subowner WHERE r.rolname = 'replication_manager') THEN RETURN; END IF;
     IF tg_tag IN ('CREATE SUBSCRIPTION', 'ALTER SUBSCRIPTION', 'DROP SUBSCRIPTION', 'CREATE PUBLICATION', 'ALTER PUBLICATION', 'DROP PUBLICATION', 'CREATE EVENT TRIGGER', 'ALTER EVENT TRIGGER', 'DROP EVENT TRIGGER') THEN RETURN; END IF;
     q := current_query();
     IF q IS NULL OR q ~* 'replication_manager_schema\.ddl_log' OR q ~* '^\s*(create|alter|drop)\s+(temp|temporary)\s' THEN RETURN; END IF;
@@ -484,6 +492,11 @@ DROP EVENT TRIGGER IF EXISTS replication_manager_log_ddl;
 CREATE EVENT TRIGGER replication_manager_log_ddl ON ddl_command_end EXECUTE FUNCTION replication_manager_schema.log_ddl();
 DROP EVENT TRIGGER IF EXISTS replication_manager_log_ddl_drop;
 CREATE EVENT TRIGGER replication_manager_log_ddl_drop ON sql_drop EXECUTE FUNCTION replication_manager_schema.log_ddl();
+`
+
+// postgresDDLApplyInstall is the native logical replication's replay of the DDL log on its
+// subscribers.
+const postgresDDLApplyInstall = `
 CREATE OR REPLACE FUNCTION replication_manager_schema.apply_ddl() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER AS $f$
 BEGIN
@@ -517,8 +530,13 @@ DO $d$ BEGIN
     EXECUTE format('ALTER ROLE %I RESET default_transaction_read_only', session_user);
 END $d$;
 ALTER ROLE replication_manager SET default_transaction_read_only = off;
-RESET replication_manager.applying_ddl;
 `
+
+// the install is DDL itself: not logged (an earlier version of the event trigger may be live)
+const postgresDDLNotLogged, postgresDDLLoggedAgain = "SET replication_manager.applying_ddl = on;\n", "RESET replication_manager.applying_ddl;\n"
+
+// postgresDDLReplicationInstall: the capture and the native replay, as installed since #1850.
+const postgresDDLReplicationInstall = postgresDDLNotLogged + postgresDDLCaptureInstall + postgresDDLApplyInstall + postgresDDLLoggedAgain
 
 // PostgresInstallDDLReplication installs the DDL replication objects on a server, idempotent;
 // on every server of a logical replication cluster, whatever its role (a switchover changes
@@ -527,11 +545,40 @@ func PostgresInstallDDLReplication(db *sqlx.DB) (string, error) {
 	return "DDL replication objects (replication_manager_schema.ddl_log, event trigger, apply trigger)", PostgresExecReadWrite(db, postgresDDLReplicationInstall)
 }
 
+// PostgresDDLCaptureSQL is the DDL capture alone (the log table, its function, the event
+// triggers; never the apply trigger nor the role), as one script, idempotent: what a CDC feed
+// installs on a PostgreSQL source with the client's consent, run by the plugin on its own
+// connection. Creating an event trigger needs a superuser.
+func PostgresDDLCaptureSQL() string {
+	return postgresDDLNotLogged + postgresDDLCaptureInstall + postgresDDLLoggedAgain
+}
+
+// The objects of the DDL capture, for a plugin that records and removes what it installed.
+const (
+	PostgresDDLLogSchema      = "replication_manager_schema"
+	PostgresDDLLogTable       = "ddl_log"
+	PostgresDDLLogFunction    = "log_ddl"
+	PostgresDDLTrigger        = "replication_manager_log_ddl"
+	PostgresDDLTriggerOnDrops = "replication_manager_log_ddl_drop"
+)
+
+// PostgresDropDDLCaptureSQL removes the logging: the two event triggers (the off switch), and
+// with all the function, the log table and the schema when nothing else is left in it.
+func PostgresDropDDLCaptureSQL(all bool) []string {
+	q := []string{"DROP EVENT TRIGGER IF EXISTS " + PostgresDDLTrigger, "DROP EVENT TRIGGER IF EXISTS " + PostgresDDLTriggerOnDrops}
+	if all {
+		q = append(q, "DROP FUNCTION IF EXISTS "+PostgresDDLLogSchema+"."+PostgresDDLLogFunction+"()",
+			"DROP TABLE IF EXISTS "+PostgresDDLLogSchema+"."+PostgresDDLLogTable,
+			"DROP SCHEMA IF EXISTS "+PostgresDDLLogSchema+" RESTRICT")
+	}
+	return q
+}
+
 // PostgresDropDDLReplication removes the publisher-side logging (the off-switch); the log
 // table and the apply trigger stay, harmless without new rows.
 func PostgresDropDDLReplication(db *sqlx.DB) (string, error) {
-	stmt := "DROP EVENT TRIGGER IF EXISTS replication_manager_log_ddl; DROP EVENT TRIGGER IF EXISTS replication_manager_log_ddl_drop"
-	return stmt, PostgresExecReadWrite(db, "DROP EVENT TRIGGER IF EXISTS replication_manager_log_ddl", "DROP EVENT TRIGGER IF EXISTS replication_manager_log_ddl_drop")
+	q := PostgresDropDDLCaptureSQL(false)
+	return strings.Join(q, "; "), PostgresExecReadWrite(db, q...)
 }
 
 // PostgresDDLLogMaxID is the id of the last DDL logged (replicated) on a server, 0 when none

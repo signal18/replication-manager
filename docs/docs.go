@@ -11293,6 +11293,86 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/replication-plugin-actions/set-settings/{pluginName}": {
+            "post": {
+                "description": "Stores the settings the plugin's manifest declares, each checked against its type; unset removes settings (back to the manifest's default). A secret is encrypted with the replication-manager key before it is saved (refused without a key), never returned, and needs the global-settings grant too; an empty secret keeps the one held. A CDC plugin gets them at its next run in its environment (REPMAN_REPL_SETTING_\u003cNAME\u003e, a secret decrypted as REPMAN_REPL_SECRET_\u003cNAME\u003e); a native plugin's take effect at once. replication-manager stores them without knowing what they mean.\nRequired grant: cluster-settings (and global-settings for a secret)",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterReplicationPlugins"
+                ],
+                "summary": "Set the settings of a replication plugin",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Plugin Name",
+                        "name": "pluginName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "the settings",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ReplicationPluginSettingsSpec"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The plugins and their settings after the change",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ReplicationPluginSettingsList"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid setting",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "The settings are set by a config file",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "No encryption key: a secret is never stored in clear",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/replication-plugin-index-actions/put": {
             "post": {
                 "description": "Stores the index (name, sql, slave-schema, slave-table, max-keys-per-batch) and writes it into the analytic child's plugin configuration: the plugin restarts and a new or changed index starts with its init (the denormalized table made from the query's result, then filled on a consistent snapshot of the source). The query returns the primary key columns of every table it reads.",
@@ -11519,6 +11599,55 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/server.ReplicationPluginIndexList"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/replication-plugin-settings": {
+            "get": {
+                "description": "Every replication plugin of the cluster whose manifest declares settings (a native plugin's in replication-manager, a CDC plugin's in its binary's manifest), each with its settings (name, type, default, description) and the values the cluster holds for it (a secret never: only its name in secretsSet). pinned: a config file sets them, the API refuses a change.\nRequired grant: cluster-settings",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterReplicationPlugins"
+                ],
+                "summary": "List the settings of the replication plugins",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The plugins and their settings",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ReplicationPluginSettingsList"
                         }
                     },
                     "403": {
@@ -31505,24 +31634,19 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bau": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bku": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "dbu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "gwu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "overPct": {
                     "type": "integer"
@@ -32033,8 +32157,7 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -33092,6 +33215,58 @@ const docTemplate = `{
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/cluster.RemediationEntry"
+                    }
+                }
+            }
+        },
+        "cluster.ReplicationPluginSettingsInfo": {
+            "type": "object",
+            "properties": {
+                "entry": {
+                    "$ref": "#/definitions/config.ReplPluginEntry"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "settings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.PluginSetting"
+                    }
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.ReplicationPluginSettingsList": {
+            "type": "object",
+            "properties": {
+                "pinned": {
+                    "type": "boolean"
+                },
+                "plugins": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.ReplicationPluginSettingsInfo"
+                    }
+                }
+            }
+        },
+        "cluster.ReplicationPluginSettingsSpec": {
+            "type": "object",
+            "properties": {
+                "settings": {
+                    "type": "object",
+                    "additionalProperties": true
+                },
+                "unset": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
                     }
                 }
             }
@@ -34697,6 +34872,10 @@ const docTemplate = `{
             "properties": {
                 "default": {
                     "description": "Default: the value a plugin's process gets when the cluster holds none (a replication\nplugin's manifest, the first of its three levels); never for a secret",
+                    "type": "string"
+                },
+                "description": {
+                    "description": "Description: what the setting does, shown beside it (a consent the setting gives, a change\nit makes on a server)",
                     "type": "string"
                 },
                 "group": {
@@ -39125,8 +39304,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "extension": {
                     "type": "string"
@@ -39161,8 +39339,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "fileIds": {
                     "type": "array",

@@ -1469,7 +1469,7 @@ func (a *applier) prunePaused(done *wire.Applied) bool {
 	}
 	pruned := false
 	for id := range done.Paused {
-		if !known[id] {
+		if !known[id] && !isTablePause(id) {
 			delete(done.Paused, id)
 			pruned = true
 		}

@@ -332,14 +332,15 @@ func (cluster *Cluster) postgresSchemaSyncOnDiff(sl *ServerMonitor) {
 	}
 }
 
-// postgresInstallDDLReplication installs (or, with replication-pg-logical-ddl off, disables)
-// the trigger-based DDL replication on a server of a logical replication cluster: idempotent,
-// run at bootstrap, when a server subscribes and when one is promoted.
+// postgresInstallDDLReplication installs (or, with the native plugin's
+// replication-plugin-capture-ddl off, replication-pg-logical-ddl its former key, disables) the
+// trigger-based DDL replication on a server of a logical replication cluster: idempotent, run
+// at bootstrap, when a server subscribes and when one is promoted.
 func (cluster *Cluster) postgresInstallDDLReplication(server *ServerMonitor) {
 	if server == nil || server.Conn == nil {
 		return
 	}
-	if !cluster.Conf.PgLogicalDDLReplication {
+	if !cluster.postgresCaptureDDL() {
 		logs, err := dbhelper.PostgresDropDDLReplication(server.Conn)
 		cluster.LogSQL(logs, err, server.URL, "Bootstrap", config.LvlWarn, "Could not disable the DDL replication on %s: %s", server.URL, err)
 		return

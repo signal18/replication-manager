@@ -1329,54 +1329,119 @@ func cutLine(b []byte) ([]byte, []byte) {
 	return b, nil
 }
 
-// applyDDL hands a DDL element to the destination for each index it touches; an index whose
-// destination cannot map it is paused with the DDL as the reason (F7: a state, never a guess).
+// applyDDL hands a DDL element to the destination for each index, copy and table of the rules it
+// touches; one the destination cannot map, or whose change the source does not carry
+// (e.Reason), is paused with the DDL as the reason (F7: a state, never a guess): ddlNotCarried.
 func (a *applier) applyDDL(ctx context.Context, db *sqlx.DB, e wire.DDLElement, done *wire.Applied) error {
 	touched := func(schema, table string) bool {
 		return slices.ContainsFunc(e.Tables, func(t string) bool { return strings.EqualFold(t, schema+"."+table) })
 	}
-	pause := func(id, name, schema, table string, why error) {
-		if done.Paused == nil {
-			done.Paused = map[string]string{}
+	var failed error
+	apply := func(id, name, schema, table string, srcSchema, srcTable string) {
+		if done.Paused[id] != "" || failed != nil {
+			return
 		}
-		reason := fmt.Sprintf("index %s paused: the DDL %q on the source is not mapped to %s.%s", name, truncate(e.Statement, 200), schema, table)
-		if why != nil {
-			reason += ": " + why.Error()
-		}
-		done.Paused[id] = reason + "; rebuild the index"
-	}
-	apply := func(id, name, schema, table string) {
-		if done.Paused[id] != "" {
+		if e.Reason != "" {
+			failed = a.ddlNotCarried(done, id, name, e, schema, table, errors.New(e.Reason))
 			return
 		}
 		mapper, ok := a.dest.(DDLMapper)
 		if !ok {
-			pause(id, name, schema, table, nil)
+			failed = a.ddlNotCarried(done, id, name, e, schema, table, nil)
 			return
 		}
 		conn, err := a.session(ctx, db)
 		if err == nil {
-			err = mapper.MapDDL(ctx, conn, e, schema, table)
+			err = mapper.MapDDL(ctx, conn, ddlFor(e, srcSchema, srcTable), schema, table)
 			closeConn(conn)
 		}
 		if err != nil {
-			pause(id, name, schema, table, err)
+			failed = a.ddlNotCarried(done, id, name, e, schema, table, err)
 		}
 		delete(a.parts, strings.ToLower(schema+"."+table))
 	}
 	for _, d := range a.copies {
 		if touched(d.srcSchema, d.srcTable) {
-			apply(d.id, d.idx.Name, d.destSchema, d.destTable)
+			apply(d.id, d.idx.Name, d.destSchema, d.destTable, d.srcSchema, d.srcTable)
 		}
 	}
 	for _, m := range a.indexes {
 		for _, t := range m.tables {
 			if touched(t.schema, t.table) {
-				apply(indexID(m.idx), m.idx.Name, m.idx.Schema, m.idx.Table)
+				if len(e.Changes) > 0 && done.Paused[indexID(m.idx)] == "" && failed == nil {
+					// a column change of a source table is not one of the index's own table (its
+					// query's columns): the index is built again
+					failed = a.ddlNotCarried(done, indexID(m.idx), m.idx.Name, e, m.idx.Schema, m.idx.Table, errors.New("a column change of a source table of a denormalizing index"))
+					break
+				}
+				apply(indexID(m.idx), m.idx.Name, m.idx.Schema, m.idx.Table, t.schema, t.table)
 				break
 			}
 		}
 	}
+	// the tables of the rules, written as they are (a capture source's tables): only a DDL the
+	// source describes (Changes or Reason); a MariaDB source's statement alone keeps WARN0341
+	if len(e.Changes) > 0 || e.Reason != "" {
+		for _, t := range e.Tables {
+			schema, table, ok := strings.Cut(t, ".")
+			if !ok || !a.cfg.Matches(schema, table) || len(a.copiesOf(schema, table)) > 0 {
+				continue
+			}
+			dest := schema
+			if d, ok := a.cfg.SchemaMap[schema]; ok && d != "" {
+				dest = d
+			}
+			// the pause is kept under the destination's name, the one the delta's tables carry
+			apply(tablePauseID(dest, table), schema+"."+table, dest, table, schema, table)
+		}
+	}
+	return failed
+}
+
+// ddlFor is e with only the changes of the source table schema.table (a DDL element may change
+// several tables, each mapped onto its own destination table).
+func ddlFor(e wire.DDLElement, schema, table string) wire.DDLElement {
+	if len(e.Changes) == 0 {
+		return e
+	}
+	out := e
+	out.Changes = nil
+	for _, c := range e.Changes {
+		if strings.EqualFold(c.Table, schema+"."+table) {
+			out.Changes = append(out.Changes, c)
+		}
+	}
+	return out
+}
+
+// tablePausePrefix: the pause of a table of the rules (a capture source's table) in Applied.Paused,
+// beside the indexes' ids; cleared by a rejoin (a new initial load starts a new Applied).
+const tablePausePrefix = "table:"
+
+func tablePauseID(schema, table string) string {
+	return tablePausePrefix + strings.ToLower(schema+"."+table)
+}
+
+func isTablePause(id string) bool { return strings.HasPrefix(id, tablePausePrefix) }
+
+// ddlNotCarried is the one decision taken when a source DDL cannot be carried to a destination
+// table: that table (its index, its copy) is paused, its later changes no longer applied, the
+// reason with the statement shown (WARN0243 through the apply error) until a rebuild or a rejoin;
+// the other tables go on. To stop the whole feed instead, return the error here (the apply then
+// stops before the element, retried, the reason in its state).
+func (a *applier) ddlNotCarried(done *wire.Applied, id, name string, e wire.DDLElement, schema, table string, why error) error {
+	if done.Paused == nil {
+		done.Paused = map[string]string{}
+	}
+	what, remedy := "index "+name, "; rebuild the index"
+	if isTablePause(id) {
+		what, remedy = "table "+name, "; rejoin the feed (a new initial load)"
+	}
+	reason := fmt.Sprintf("%s paused: the DDL %q on the source is not mapped to %s.%s", what, truncate(e.Statement, 200), schema, table)
+	if why != nil {
+		reason += ": " + why.Error()
+	}
+	done.Paused[id] = reason + remedy
 	return nil
 }
 
@@ -1388,7 +1453,7 @@ func (a *applier) routeDelta(m wire.Manifest, done *wire.Applied) []wire.TableFi
 	var out []wire.TableFiles
 	for _, t := range m.Tables {
 		copies := a.copiesOf(t.Schema, t.Table)
-		if len(copies) == 0 || a.cfg.Matches(t.Schema, t.Table) {
+		if (len(copies) == 0 || a.cfg.Matches(t.Schema, t.Table)) && done.Paused[tablePauseID(t.Schema, t.Table)] == "" {
 			out = append(out, t)
 		}
 		for _, d := range copies {

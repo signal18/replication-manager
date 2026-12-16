@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -186,6 +187,8 @@ func (s *Sink) Commit(pos string, ts time.Time) error {
 	defer c.mu.Unlock()
 	c.inTx, c.txSize = false, 0
 	c.gtid = pos
+	// the DDL elements of the transaction are behind the position now
+	c.state.TxCuts = ""
 	if !ts.IsZero() {
 		// the period's first transaction too: the link's delay counts from it (lagSeconds)
 		c.noteTS(uint32(ts.Unix()))
@@ -194,6 +197,57 @@ func (s *Sink) Commit(pos string, ts time.Time) error {
 		return c.flushLocked()
 	}
 	return nil
+}
+
+// DDL publishes a DDL of the source on carried tables as its own element, at its place in the
+// stream (CDC_SOURCES.md "Schema changes"): the open period is cut first, the rows of the current
+// transaction before the DDL included (a PostgreSQL DDL runs inside a transaction, a MariaDB one
+// commits on its own), so no checkpoint mixes rows from before and after it. The position does
+// not move (a period closes only at a commit); tx names the source transaction and the State
+// counts its DDL elements published (TxCuts), so a source reading that transaction again after
+// a restart skips what precedes them. e.Changes is the change in the destination's types, or
+// e.Reason why the tables it touches are not carried any more (the apply pauses them).
+func (s *Sink) DDL(tx string, e wire.DDLElement) error {
+	c := s.c
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(e.Tables) == 0 {
+		return nil
+	}
+	c.st.LastDDL = truncate(e.Statement, 200)
+	if e.Reason != "" {
+		c.st.Description = "a DDL on the source is not carried: " + c.st.LastDDL + ": " + e.Reason
+	}
+	if err := c.flushLocked(); err != nil {
+		return err
+	}
+	if e.GTID == "" {
+		e.GTID = c.gtid
+	}
+	if err := c.publishLocked(wire.Manifest{GTID: c.gtid, DDL: &e}, nil); err != nil {
+		return fmt.Errorf("the DDL element: %w", err)
+	}
+	n := 1
+	if t, k, ok := strings.Cut(c.state.TxCuts, ":"); ok && t == tx {
+		if v, err := strconv.Atoi(k); err == nil {
+			n = v + 1
+		}
+	}
+	c.state.TxCuts = tx + ":" + strconv.Itoa(n)
+	// every element of the cut committed with the State that counts it: a restart never skips
+	// a DDL it did not publish
+	return c.saveState()
+}
+
+// TxCuts is the number of DDL elements of the source transaction tx already published (State
+// TxCuts), 0 for another transaction.
+func (s *Sink) TxCuts(tx string) int {
+	t, k, ok := strings.Cut(s.State().TxCuts, ":")
+	if !ok || t != tx {
+		return 0
+	}
+	n, _ := strconv.Atoi(k)
+	return n
 }
 
 // Load adds a row of the initial load (into a table made empty by Prepare: nothing to delete).

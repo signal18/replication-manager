@@ -574,6 +574,19 @@ brokers = "..."
 - A new plugin brings its settings without a change to repman; the GUI builds the form from the
   manifest, the API sets them (global-settings ACL for a secret, as the snapshot plugins), a secret is
   encrypted with the local key (F9) and never logged (F10).
+- Coded (#2630) for every replication plugin, native or CDC: `GET
+  /api/clusters/{cluster}/replication-plugin-settings` (each plugin whose manifest declares settings,
+  with the cluster's values, secrets never sent) and `POST
+  .../replication-plugin-actions/set-settings/{plugin}` (`{settings, unset}`), ACL cluster-settings
+  (and global-settings for a secret), refused (409) when a config file sets `repl-plugin`. GUI:
+  Settings, High Availability, Replication Plugins, one form per plugin (`PluginSettingsForm`, shared
+  with the snapshot plugins), each setting with its default and its description. A setting has a
+  `description` (`PluginSetting.Description`): its consent text when it changes a server.
+- First shared setting: `replication-plugin-capture-ddl` (CDC_SOURCES.md "Schema changes"), declared by
+  the native PostgreSQL plugin (default true) and by the PostgreSQL to MariaDB feed (default false).
+  The native one is read by repman itself (`postgresCaptureDDL`): the cluster's value, else the old
+  key `replication-pg-logical-ddl` (deprecated, kept as its alias: a config holding it keeps working);
+  a change takes effect at once on the servers of the logical replication.
 - **Nothing existing breaks: no key is removed, renamed or rewritten** (T16: many are set under
   `/etc`, immutable). Today's keys (`force-slave-*`, `replication-delayed-hosts`,
   `replication-delayed-time`, `replication-source-name`, `replication-master-connect-retry`,
