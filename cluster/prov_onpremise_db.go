@@ -258,15 +258,6 @@ func (cluster *Cluster) redactGuestOutput(server *ServerMonitor, out string) str
 	return out
 }
 
-// lastLines is the last n lines of s.
-func lastLines(s string, n int) string {
-	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	return strings.Join(lines, "\n")
-}
-
 func (cluster *Cluster) OnPremiseUnprovisionDatabaseService(server *ServerMonitor) {
 	// a backend that drives the hosts destroys the VM it created for the server (prov_proxmox_host.go)
 	cluster.errorChan <- cluster.unprovisionHostAfter(server)
