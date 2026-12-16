@@ -15,6 +15,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/s18log"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/sirupsen/logrus"
 )
@@ -98,6 +99,8 @@ func replicationUserTestCluster(t *testing.T) (*Cluster, []*ServerMonitor) {
 		Logrus:       logger,
 	}
 	cl.StateMachine.Init()
+	cl.SqlErrorLog, cl.SqlGeneralLog = logger, logger
+	cl.SQLErrorLog, cl.SQLGeneralLog = s18log.NewHttpLog(20), s18log.NewHttpLog(20)
 	cl.Conf.Secrets = config.NewSecrets(map[string]config.Secret{
 		"db-servers-credential":  {Value: "root:rootpw"},
 		"replication-credential": {Value: "repl:replsecret"},
