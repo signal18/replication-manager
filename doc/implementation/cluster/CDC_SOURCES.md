@@ -191,7 +191,11 @@ native bootstrap, subscription and promotion, when either plugin's setting chang
 feed's source cluster changes (the former and the new source). The native replication wanting it
 installs it whole (capture and replay, enabled); otherwise its event triggers are enabled when a
 feed wants it and disabled when nobody does. A feed with its consent installs the capture when it is
-missing and enables it when it is disabled; a feed without consent touches nothing.
+missing and enables it when it is disabled, at its start: the consent turned on while the feed runs
+reaches it at its next start (stop and start the link), and until then the capture may be missing
+(enabled at once when it is installed). On a physical (streaming) source only the primary is set:
+its standbys follow it by replication and refuse a change in recovery. One run at a time
+(`pgCaptureApplyMu`), whatever the path.
 
 **The capture on a feed source (F1).** Installing an event trigger and a table in the client's
 database is a change of it: only with the setting on. The plugin installs the capture part only

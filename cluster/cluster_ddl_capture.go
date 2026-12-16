@@ -55,6 +55,13 @@ func (cluster *Cluster) reconcileDDLCapture(server *ServerMonitor) {
 	if server == nil || server.Conn == nil || server.DBVersion == nil || !server.DBVersion.IsPostgreSQL() {
 		return
 	}
+	if !cluster.isPostgresLogical() {
+		// a physical (streaming) cluster: the capture lives on its primary, the standbys get it by
+		// replication and refuse any change in recovery; only the primary is set
+		if m := cluster.GetMaster(); m == nil || m != server {
+			return
+		}
+	}
 	if cluster.ddlCaptureNative() {
 		logs, err := dbhelper.PostgresInstallDDLReplication(server.Conn)
 		cluster.LogSQL(logs, err, server.URL, "Bootstrap", config.LvlErr, "Could not install the DDL replication on %s: %s", server.URL, err)
@@ -66,11 +73,14 @@ func (cluster *Cluster) reconcileDDLCapture(server *ServerMonitor) {
 	cluster.LogSQL(logs, err, server.URL, "Bootstrap", config.LvlWarn, "Could not set the DDL capture active=%t on %s (feeds that want it: %s): %s", active, server.URL, strings.Join(feeds, ","), err)
 }
 
-// ReconcileDDLCapture applies reconcileDDLCapture on every server of the cluster that answers.
+// ReconcileDDLCapture applies reconcileDDLCapture on every server of the cluster that answers, one
+// run at a time on this replication-manager (the settings of either plugin, a feed's source change).
 func (cluster *Cluster) ReconcileDDLCapture() {
 	if cluster == nil {
 		return
 	}
+	pgCaptureApplyMu.Lock()
+	defer pgCaptureApplyMu.Unlock()
 	for _, s := range cluster.GetServers() {
 		if s != nil && !s.IsDown() {
 			cluster.reconcileDDLCapture(s)
@@ -81,6 +91,9 @@ func (cluster *Cluster) ReconcileDDLCapture() {
 // ReconcileFeedSourceDDLCapture reconciles the capture of the clusters a feed of this cluster
 // reads (its source now, and a former one: a feed moved away no longer wants it there).
 func (cluster *Cluster) ReconcileFeedSourceDDLCapture(sources ...string) {
+	if cluster == nil {
+		return
+	}
 	seen := map[string]bool{}
 	for _, name := range append(sources, cluster.Conf.ReplicationPluginFeedSourceCluster) {
 		name = strings.TrimSpace(name)
