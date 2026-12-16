@@ -493,6 +493,12 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testRejoinRefusesNodeWithData" {
 				res = regtest.TestRejoinRefusesNodeWithData(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testRejoinOldMasterWithDataRefusedAutoseedOn" {
+				res = regtest.TestRejoinOldMasterWithDataRefusedAutoseedOn(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testRejoinOldMasterWithDataRefusedAutoseedOff" {
+				res = regtest.TestRejoinOldMasterWithDataRefusedAutoseedOff(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testCreateStaging" {
 				res = regtest.TestCreateStaging(cl, test.ConfigFile, &test)
 			}

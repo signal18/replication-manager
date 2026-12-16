@@ -184,6 +184,16 @@ var tests = []string{
 	// repair. For a dedicated test cluster only. It checks its own targets (master-slave from 2 nodes):
 	// SKIP, before anything is changed. Run it by name:
 	// /api/clusters/<cluster>/tests/actions/run/testFailoverSemisyncReplicasOutOfSyncBlocked
+	// testRejoinOldMasterWithDataRefusedAutoseedOn and testRejoinOldMasterWithDataRefusedAutoseedOff are not in
+	// this list either (#2579): on a build without the guard they can dispatch a restore that OVERWRITES the former
+	// primary of the cluster (a node that then needs an operator, or the teardown of the cluster). They run only on a cluster the
+	// operator declared disposable (REPMAN_REGTEST_DISPOSABLE_CLUSTERS, in the environment of the replication-manager
+	// server process), on MariaDB, through OpenSVC or Kubernetes, with the dump and SQL client binaries on the
+	// replication-manager host; any other cluster is SKIP, before anything is changed.
+	// They check their own applicability (testTargets is tied to this list) and set their own settings in memory: the
+	// runner restores the configuration (RestoreConf). Run by name:
+	// /api/clusters/<cluster>/tests/actions/run/testRejoinOldMasterWithDataRefusedAutoseedOn
+	// /api/clusters/<cluster>/tests/actions/run/testRejoinOldMasterWithDataRefusedAutoseedOff
 	"testRunSysbenchTPCPerMinuteIncreaseThreads",
 	"testConfigPersistBackupOption",
 	"testCredentialPersistTagReload",
