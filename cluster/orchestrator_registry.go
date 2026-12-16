@@ -402,6 +402,12 @@ func (u *unsupportedOrchestrator) RebootHost(*ServerMonitor) error {
 func (u *unsupportedOrchestrator) HostStatus(*ServerMonitor) (HostStatus, error) {
 	return HostStatus{}, notSupported("HostStatus", u.orch)
 }
+func (u *unsupportedOrchestrator) ProvisionHost(*ServerMonitor) error {
+	return notSupported("ProvisionHost", u.orch)
+}
+func (u *unsupportedOrchestrator) UnprovisionHost(*ServerMonitor) error {
+	return notSupported("UnprovisionHost", u.orch)
+}
 
 // notSupportedStore is the secret store of a backend without a shared secret: every write
 // and read answers ErrOrchestratorNotSupported, so a caller never holds a nil store.

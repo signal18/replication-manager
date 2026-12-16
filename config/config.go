@@ -692,6 +692,7 @@ type Config struct {
 	ProxmoxAPIToken                          string `secret:"true" mapstructure:"proxmox-api-token" toml:"proxmox-api-token" json:"proxmoxApiToken"`
 	ProxmoxAPIInsecure                       bool   `mapstructure:"proxmox-api-insecure" toml:"proxmox-api-insecure" json:"proxmoxApiInsecure"`
 	ProvDbHostVmids                          string `mapstructure:"prov-db-host-vmids" toml:"prov-db-host-vmids" json:"provDbHostVmids"`
+	ProvDbHostTemplate                       string `mapstructure:"prov-db-host-template" toml:"prov-db-host-template" json:"provDbHostTemplate"`
 	ProvDbRollingUpgradeHost                 bool   `mapstructure:"prov-db-rolling-upgrade-host" toml:"prov-db-rolling-upgrade-host" json:"provDbRollingUpgradeHost"`
 	ProvDbHostUpgradeScript                  string `mapstructure:"prov-db-host-upgrade-script" toml:"prov-db-host-upgrade-script" json:"provDbHostUpgradeScript"`
 	ProvDbHostRebootTimeout                  int    `mapstructure:"prov-db-host-reboot-timeout" toml:"prov-db-host-reboot-timeout" json:"provDbHostRebootTimeout"`

@@ -3109,6 +3109,7 @@ func (cluster *Cluster) SetProxmoxAPIToken(token string) error {
 
 // SetProxmoxSetting sets one of the plain settings of the proxmox orchestrator:
 // proxmox-api-url, prov-db-host-vmids (validated: host=node/vmid pairs),
+// prov-db-host-template (validated: node/vmid, empty turns the VM creation off),
 // prov-db-host-upgrade-script.
 func (cluster *Cluster) SetProxmoxSetting(name string, value string) error {
 	value = strings.TrimSpace(value)
@@ -3120,6 +3121,13 @@ func (cluster *Cluster) SetProxmoxSetting(name string, value string) error {
 			return err
 		}
 		cluster.Conf.ProvDbHostVmids = value
+	case "prov-db-host-template":
+		if value != "" {
+			if _, err := parseHostTemplate(value); err != nil {
+				return err
+			}
+		}
+		cluster.Conf.ProvDbHostTemplate = value
 	case "prov-db-host-upgrade-script":
 		cluster.Conf.ProvDbHostUpgradeScript = value
 	default:

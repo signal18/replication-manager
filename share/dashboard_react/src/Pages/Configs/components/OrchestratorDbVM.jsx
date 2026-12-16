@@ -280,6 +280,19 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
             )
           },
           {
+            clusterSetting: 'prov-db-host-template',
+            key: 'Create VMs From Template (node/vmid)',
+            value: (
+              <TextForm
+                value={selectedCluster?.config?.provDbHostTemplate}
+                placeholder='pve1/9000'
+                confirmTitle='Database Host Template Change'
+                confirmBody='The Proxmox template a server without a VM is cloned from at its provisioning; empty: no VM is created. Change "prov-db-host-template" to: '
+                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-host-template', value: btoa(value) }))}
+              />
+            )
+          },
+          {
             clusterSetting: 'prov-db-rolling-upgrade-host',
             key: 'Rolling Upgrade Reboots The Host',
             value: (

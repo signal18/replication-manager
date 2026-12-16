@@ -220,3 +220,43 @@ func (o *proxmoxOrchestrator) HostStatus(server *ServerMonitor) (HostStatus, err
 	}
 	return HostStatus{Node: vm.Node, VMID: vm.VMID, State: state, Uptime: time.Duration(st.Uptime) * time.Second}, nil
 }
+
+// ProvisionHost creates the VM of server from prov-db-host-template when the server has none
+// in prov-db-host-vmids (prov_proxmox_host.go); nil when there is nothing to create.
+func (o *proxmoxOrchestrator) ProvisionHost(server *ServerMonitor) error {
+	return o.cluster.provisionHostVM(o, server)
+}
+
+// UnprovisionHost destroys the VM of server when this backend created it (its tag); a VM the
+// operator named in prov-db-host-vmids is kept.
+func (o *proxmoxOrchestrator) UnprovisionHost(server *ServerMonitor) error {
+	return o.cluster.unprovisionHostVM(o, server)
+}
+
+// ProvisionDatabaseService creates the server's VM when it has none (ProvisionHost), then
+// provisions the database in the guest over SSH, as on-premise.
+func (o *proxmoxOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
+	return o.cluster.awaitProvisioning(func() { o.cluster.OnPremiseProvisionDatabaseServiceWithHost(server) })
+}
+
+// UnprovisionDatabaseService unprovisions the database as on-premise, then destroys the VM
+// this backend created for the server (UnprovisionHost).
+func (o *proxmoxOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
+	return o.cluster.awaitProvisioning(func() { o.cluster.OnPremiseUnprovisionDatabaseServiceWithHost(server) })
+}
+
+// parseHostTemplate reads prov-db-host-template: node/vmid, the template a server's VM is
+// cloned from.
+func parseHostTemplate(value string) (proxmoxVM, error) {
+	node, vmid, ok := strings.Cut(strings.TrimSpace(value), "/")
+	node, vmid = strings.TrimSpace(node), strings.TrimSpace(vmid)
+	if !ok || node == "" || vmid == "" || strings.Contains(vmid, "/") {
+		return proxmoxVM{}, fmt.Errorf("prov-db-host-template: %q is not node/vmid", value)
+	}
+	for _, c := range vmid {
+		if c < '0' || c > '9' {
+			return proxmoxVM{}, fmt.Errorf("prov-db-host-template: the vmid of %q is not a number", value)
+		}
+	}
+	return proxmoxVM{Node: node, VMID: vmid}, nil
+}

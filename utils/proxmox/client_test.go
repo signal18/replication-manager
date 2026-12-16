@@ -180,3 +180,114 @@ func TestNewClientValidates(t *testing.T) {
 		}
 	}
 }
+
+// The creation and SDN calls: the parameters go as a form body (POST, PUT) or the query (GET,
+// DELETE), the answers decode, a 400 names its parameter errors, never the token.
+func TestClientCreationCalls(t *testing.T) {
+	var mu sync.Mutex
+	got := map[string]string{} // "METHOD path" -> form or query
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "PVEAPIToken="+testToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_ = r.ParseForm()
+		key := r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api2/json")
+		mu.Lock()
+		if r.Method == http.MethodPost || r.Method == http.MethodPut {
+			got[key] = r.PostForm.Encode()
+		} else {
+			got[key] = r.URL.RawQuery
+		}
+		mu.Unlock()
+		write := func(v interface{}) { json.NewEncoder(w).Encode(map[string]interface{}{"data": v}) }
+		switch key {
+		case "GET /cluster/nextid":
+			write("105")
+		case "GET /nodes/pve1/qemu/9000/config":
+			write(map[string]interface{}{"template": 1, "scsi0": "local:9000/base-9000-disk-0.raw,size=3G"})
+		case "POST /nodes/pve1/qemu/9000/clone":
+			write("UPID:pve1:clone")
+		case "PUT /nodes/pve1/qemu/105/config":
+			if r.PostForm.Get("memory") == "bad" {
+				w.WriteHeader(http.StatusBadRequest)
+				json.NewEncoder(w).Encode(map[string]interface{}{"message": "Parameter verification failed.", "errors": map[string]string{"memory": "type check ('integer') failed"}})
+				return
+			}
+			write(nil)
+		case "PUT /nodes/pve1/qemu/105/resize":
+			write("UPID:pve1:resize")
+		case "POST /nodes/pve1/qemu/105/status/stop":
+			write("UPID:pve1:stop")
+		case "DELETE /nodes/pve1/qemu/105":
+			write("UPID:pve1:delete")
+		case "GET /cluster/sdn/vnets":
+			write([]SDNVNet{{VNet: "rmnet", Zone: "rmzone"}})
+		case "GET /cluster/sdn/zones":
+			write([]SDNZone{{Zone: "rmzone", Type: "simple", IPAM: "pve", DHCP: "dnsmasq", DNS: "pdns", DNSZone: "lab.test"}})
+		case "GET /cluster/sdn/vnets/rmnet/subnets":
+			write([]SDNSubnet{{Subnet: "rmzone-10.70.0.0-24", CIDR: "10.70.0.0/24", DNSZonePrefix: "svc"}})
+		case "GET /cluster/sdn/ipams/pve/status":
+			w.Write([]byte(`{"data":[{"vnet":"rmnet","zone":"rmzone","ip":"10.70.0.1","gateway":1},{"vnet":"rmnet","zone":"rmzone","ip":"10.70.0.100","mac":"BC:24:11:00:00:01","vmid":105,"hostname":"db1.c1"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotImplemented)
+		}
+	}))
+	defer srv.Close()
+	c, err := NewClient(srv.URL, testToken, false, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if id, err := c.NextID(ctx); err != nil || id != "105" {
+		t.Fatalf("nextid %q %v", id, err)
+	}
+	cfg, err := c.VMConfig(ctx, "pve1", "9000")
+	if err != nil || cfg["scsi0"] == nil {
+		t.Fatalf("config %+v %v", cfg, err)
+	}
+	if upid, err := c.CloneVM(ctx, "pve1", "9000", "105", "db1.c1"); err != nil || upid != "UPID:pve1:clone" {
+		t.Fatalf("clone %q %v", upid, err)
+	}
+	if got["POST /nodes/pve1/qemu/9000/clone"] != "full=1&name=db1.c1&newid=105" {
+		t.Errorf("clone form %q", got["POST /nodes/pve1/qemu/9000/clone"])
+	}
+	if err := c.SetVMConfig(ctx, "pve1", "105", map[string][]string{"memory": {"512"}, "ipconfig0": {"ip=dhcp"}}); err != nil {
+		t.Fatalf("set config: %v", err)
+	}
+	err = c.SetVMConfig(ctx, "pve1", "105", map[string][]string{"memory": {"bad"}})
+	if err == nil || !strings.Contains(err.Error(), "memory: type check") || strings.Contains(err.Error(), testToken) {
+		t.Fatalf("a 400 must name the parameter, never the token: %v", err)
+	}
+	if upid, err := c.ResizeDisk(ctx, "pve1", "105", "scsi0", "10G"); err != nil || upid != "UPID:pve1:resize" {
+		t.Fatalf("resize %q %v", upid, err)
+	}
+	if got["PUT /nodes/pve1/qemu/105/resize"] != "disk=scsi0&size=10G" {
+		t.Errorf("resize form %q", got["PUT /nodes/pve1/qemu/105/resize"])
+	}
+	if upid, err := c.StopVM(ctx, "pve1", "105"); err != nil || upid != "UPID:pve1:stop" {
+		t.Fatalf("stop %q %v", upid, err)
+	}
+	if upid, err := c.DeleteVM(ctx, "pve1", "105"); err != nil || upid != "UPID:pve1:delete" {
+		t.Fatalf("delete %q %v", upid, err)
+	}
+	if got["DELETE /nodes/pve1/qemu/105"] != "destroy-unreferenced-disks=1&purge=1" {
+		t.Errorf("delete query %q", got["DELETE /nodes/pve1/qemu/105"])
+	}
+	vnets, err := c.SDNVNets(ctx)
+	if err != nil || len(vnets) != 1 || vnets[0].Zone != "rmzone" {
+		t.Fatalf("vnets %+v %v", vnets, err)
+	}
+	zones, err := c.SDNZones(ctx)
+	if err != nil || len(zones) != 1 || zones[0].DHCP != "dnsmasq" || zones[0].DNSZone != "lab.test" {
+		t.Fatalf("zones %+v %v", zones, err)
+	}
+	subnets, err := c.SDNSubnets(ctx, "rmnet")
+	if err != nil || len(subnets) != 1 || subnets[0].DNSZonePrefix != "svc" {
+		t.Fatalf("subnets %+v %v", subnets, err)
+	}
+	ipam, err := c.IPAMStatus(ctx, "pve")
+	if err != nil || len(ipam) != 2 || ipam[1].VMID != "105" || ipam[1].IP != "10.70.0.100" || ipam[0].VMID != "" {
+		t.Fatalf("ipam %+v %v", ipam, err)
+	}
+}

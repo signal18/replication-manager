@@ -170,7 +170,7 @@ func (cluster *Cluster) ProvisionServices() error {
 		case config.ConstOrchestratorLocalhost:
 			go cluster.LocalhostProvisionDatabaseService(server)
 		case config.ConstOrchestratorOnPremise:
-			go cluster.OnPremiseProvisionDatabaseService(server)
+			go cluster.OnPremiseProvisionDatabaseServiceWithHost(server)
 
 		default:
 
@@ -258,7 +258,7 @@ func (cluster *Cluster) InitDatabaseService(server *ServerMonitor) error {
 	case config.ConstOrchestratorLocalhost:
 		go cluster.LocalhostProvisionDatabaseService(server)
 	case config.ConstOrchestratorOnPremise:
-		go cluster.OnPremiseProvisionDatabaseService(server)
+		go cluster.OnPremiseProvisionDatabaseServiceWithHost(server)
 	default:
 		cluster.StateMachine.RemoveFailoverState()
 		return nil
@@ -424,7 +424,7 @@ func (cluster *Cluster) Unprovision() error {
 		case config.ConstOrchestratorLocalhost:
 			go cluster.LocalhostUnprovisionDatabaseService(server)
 		case config.ConstOrchestratorOnPremise:
-			go cluster.OnPremiseUnprovisionDatabaseService(server)
+			go cluster.OnPremiseUnprovisionDatabaseServiceWithHost(server)
 		default:
 		}
 		cluster.UnprovisionDatabaseScript(server)
@@ -508,7 +508,7 @@ func (cluster *Cluster) UnprovisionDatabaseService(server *ServerMonitor) error 
 	case config.ConstOrchestratorSlapOS:
 		go cluster.SlapOSUnprovisionDatabaseService(server)
 	case config.ConstOrchestratorOnPremise:
-		go cluster.OnPremiseUnprovisionDatabaseService(server)
+		go cluster.OnPremiseUnprovisionDatabaseServiceWithHost(server)
 	default:
 		go cluster.LocalhostUnprovisionDatabaseService(server)
 	}
