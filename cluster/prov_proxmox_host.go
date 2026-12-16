@@ -743,10 +743,18 @@ func (cluster *Cluster) unprovisionHostVM(o *proxmoxOrchestrator, server *Server
 		}
 	}
 	cluster.logHostVM(config.LvlInfo, "destroying the VM %s/%s of %s: pvesh delete /nodes/%s/qemu/%s --purge 1 --destroy-unreferenced-disks 1", vm.Node, vm.VMID, server.URL, vm.Node, vm.VMID)
-	upid, err := client.DeleteVM(ctx, vm.Node, vm.VMID)
-	if err == nil {
-		err = client.WaitTask(ctx, vm.Node, upid, 2*time.Second)
-	}
+	// one destruction at a time, like the creations: two at once make the SDN's DNS remove two
+	// records at once, and on the lab PowerDNS (SQLite) answered 500 to one of them, which
+	// Proxmox only logs: the record stayed and the name kept resolving
+	err = func() error {
+		cluster.hostVMCreateMutex.Lock()
+		defer cluster.hostVMCreateMutex.Unlock()
+		upid, err := client.DeleteVM(ctx, vm.Node, vm.VMID)
+		if err == nil {
+			err = client.WaitTask(ctx, vm.Node, upid, 2*time.Second)
+		}
+		return err
+	}()
 	if err != nil {
 		return fmt.Errorf("destruction of the VM %s/%s of %s: %w", vm.Node, vm.VMID, server.URL, err)
 	}

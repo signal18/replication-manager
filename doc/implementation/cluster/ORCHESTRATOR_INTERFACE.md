@@ -1495,9 +1495,11 @@ it at its unprovisioning. Decisions, with the maintainer's choices:
   RedHat repository bootstraps create the `db-servers-credential` account for any host in one
   `GRANT ... IDENTIFIED BY` (they left root on the local socket only). The trace of a failed
   bootstrap is logged with the passwords, the jobs key and the bearer tokens masked (F10).
-- **One VM at a time** is cloned, configured and started (`hostVMCreateMutex`): the next free
-  id is the same for two clones at once, and two starts at once on an SDN VNet timed out in
-  Proxmox on the lab. The boot waits run in parallel.
+- **One VM at a time** is cloned, configured and started, and deleted (`hostVMCreateMutex`):
+  the next free id is the same for two clones at once, two starts at once on an SDN VNet timed
+  out in Proxmox on the lab, and two deletions at once had the lab's PowerDNS (SQLite) answer
+  500 to one record removal, which Proxmox only logs (the name kept resolving). The boot waits
+  run in parallel.
 - **Privileges** of the token, on top of 10.4's: `VM.Allocate`, `VM.Clone`, `VM.Config.*`
   (Disk, CPU, Memory, Network, Cloudinit, Options), `Datastore.AllocateSpace`,
   `Datastore.Audit`, and `SDN.Use` + `SDN.Audit` on the zone of the VNet.
