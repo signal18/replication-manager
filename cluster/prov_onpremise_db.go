@@ -243,9 +243,13 @@ func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor)
 	cluster.errorChan <- nil
 }
 
+// guestBearer is an API token a guest script traced (the bootstrap's set -x prints its calls).
+var guestBearer = regexp.MustCompile(`Bearer [^\s'"]+`)
+
 // redactGuestOutput masks, in what a guest script printed, the secrets GetSshEnv gave it: the
-// database password, the API password, the jobs key (F10).
+// database password, the API password, the jobs key, and the API tokens it got with them (F10).
 func (cluster *Cluster) redactGuestOutput(server *ServerMonitor, out string) string {
+	out = guestBearer.ReplaceAllString(out, "Bearer ****")
 	secrets := []string{server.Pass, cluster.GetJobsKey()}
 	if user, ok := cluster.GetAPIUsers()["admin"]; ok {
 		secrets = append(secrets, user.Password)

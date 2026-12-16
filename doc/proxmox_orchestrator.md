@@ -151,10 +151,17 @@ replication-manager reaches every server by name.
    cloud-init drive. Put the cloud-init drive on SCSI: the cloud kernel of
    that image has no driver for the IDE CD-ROM Proxmox uses by default.
 
-   The on-premise provisioning downloads its bootstrap with `wget`, which
-   the `genericcloud` image lacks: add it to the image once, before the
-   import (`virt-customize -a debian-12-genericcloud-amd64.qcow2 --install
-   wget`, from the `libguestfs-tools` package).
+   The on-premise provisioning configures and initialises the database the
+   host already has (it does not install it), and downloads its bootstrap
+   with `wget`, which the `genericcloud` image lacks. Add both to the image
+   once, before the import, with the database service disabled (the
+   bootstrap starts it after writing its configuration), for example with
+   `virt-customize` from the `libguestfs-tools` package:
+
+   ```sh
+   virt-customize -a debian-12-genericcloud-amd64.qcow2 \
+     --install wget,mariadb-server --run-command 'systemctl disable mariadb'
+   ```
 
    Its network card is on the VNet the VMs use (below): Proxmox checks
    `SDN.Use` on the template's bridge at each clone, so a template on `vmbr0`

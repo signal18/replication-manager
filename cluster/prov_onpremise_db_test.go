@@ -314,4 +314,8 @@ func TestRedactGuestOutput(t *testing.T) {
 	if got := cl.redactGuestOutput(srv, out); strings.Contains(got, "dbsecret1") || !strings.Contains(got, "****") {
 		t.Fatalf("not masked: %q", got)
 	}
+	trace := "+ wget --header 'Authorization: Bearer eyJhbGciOi.payload.sig' https://repman:10005/api/version"
+	if got := cl.redactGuestOutput(srv, trace); strings.Contains(got, "eyJhbGciOi") || !strings.Contains(got, "Bearer ****'") {
+		t.Fatalf("token not masked: %q", got)
+	}
 }
