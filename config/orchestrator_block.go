@@ -505,6 +505,17 @@ func (conf *Config) OrchestratorBlock() *OrchestratorConfig {
 	return conf.OrchestratorBlocks()[conf.ProvOrchestratorName]
 }
 
+// OrchestratorTypeOf is the type a prov-orchestrator value resolves to: the type of the block
+// it names, else the value itself (a type, or unknown). Every comparison on a configured value
+// goes through it, never on the raw string: a block of type opensvc is OpenSVC.
+func (conf *Config) OrchestratorTypeOf(value string) string {
+	value = strings.TrimSpace(value)
+	if b := conf.OrchestratorBlocks()[strings.ToLower(value)]; b != nil {
+		return b.Type
+	}
+	return value
+}
+
 // ConfiguredOrchestrator is prov-orchestrator as configured: the block name, else the type.
 func (conf *Config) ConfiguredOrchestrator() string {
 	if conf.ProvOrchestratorName != "" {

@@ -85,6 +85,7 @@ type ReplicationManager struct {
 	credChain                    *credstore.Chain // CredentialChain (#2075)
 	credChainMu                  sync.Mutex
 	orchestratorBlocksMu         sync.Mutex                         // serializes the orchestrators API changes (api_orchestrators.go)
+	orchestratorEvents           orchestratorEventProvenance        // the blocks' event-log provenance (orchestrator_blocks_eventlog.go)
 	serverSecrets                serverSecrets                      // the server level's versions and file (server_secret_level.go)
 	serverSecretKv               serverSecretKv                     // the server level's credential stores (server_secret_kv.go)
 	selfServiceMu                sync.Mutex                         // guards selfServiceSnap and selfServiceVerdicts
@@ -2107,12 +2108,11 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 		}
 	}
 
+	// the terminal sessions default off unless the orchestrator is OpenSVC: decided once the
+	// orchestrator blocks are known (applyTerminalSessionDefault), on the resolved type
 	_, terminalImmu := ImmuableMap["terminal-session-enabled"]
-	if conf.ProvOrchestrator != "opensvc" {
-		if !terminalImmu {
-			conf.TerminalSessionEnabled = false
-		}
-	}
+	defaultOrchestrator := conf.ProvOrchestrator
+	var clusterOrchestrators []string // of the clusters of the files that do not set the key
 
 	//Add immuatable flag from default section
 
@@ -2177,10 +2177,8 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 				clOrch = clRead.GetString("prov-orchestrator")
 			}
 
-			if clOrch != "opensvc" && conf.TerminalSessionEnabled {
-				if v := clRead.Get("terminal-session-enabled"); v == nil {
-					conf.TerminalSessionEnabled = false
-				}
+			if v := clRead.Get("terminal-session-enabled"); v == nil {
+				clusterOrchestrators = append(clusterOrchestrators, clOrch)
 			}
 		}
 	}
@@ -2427,6 +2425,7 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 	// the orchestrator blocks: those of the configuration files, then those set at runtime
 	// (default.toml), their secrets held encrypted (F9)
 	conf.SetOrchestratorBlocks(repman.loadOrchestratorBlocks(&conf, firstRead, etcOrchestrators, orchErrs))
+	applyTerminalSessionDefault(&conf, terminalImmu, DynamicMap, defaultOrchestrator, clusterOrchestrators)
 	*repman.Conf = conf
 
 	//add config from cluster to the config map
@@ -2459,6 +2458,25 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 			// repman.Conf — any earlier and this assignment would clobber it back to
 			// the stale pre-sync value. Best-effort: see syncSubscriptionPlanFromCRM.
 			repman.syncSubscriptionPlanFromCRM()
+		}
+	}
+}
+
+// applyTerminalSessionDefault turns the terminal sessions off when an orchestrator in use is
+// not OpenSVC, on the type each value resolves to (a block of type opensvc is OpenSVC): the
+// default section's unless terminal-session-enabled is immutable, a cluster's of the files that
+// does not set the key itself. A value saved at runtime (dynamic) is the operator's and stays.
+func applyTerminalSessionDefault(conf *config.Config, immutable bool, dynamic map[string]interface{}, defaultOrchestrator string, clusterOrchestrators []string) {
+	if _, ok := dynamic["terminal-session-enabled"]; ok {
+		return
+	}
+	openSVC := func(value string) bool { return conf.OrchestratorTypeOf(value) == config.ConstOrchestratorOpenSVC }
+	if !immutable && !openSVC(defaultOrchestrator) {
+		conf.TerminalSessionEnabled = false
+	}
+	for _, o := range clusterOrchestrators {
+		if !openSVC(o) {
+			conf.TerminalSessionEnabled = false
 		}
 	}
 }
@@ -5153,6 +5171,8 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 
 	filePath := repman.Conf.WorkingDir + "/default.toml"
 	header := "[saved-default]\ntitle = \"default\" \n"
+	// the previous content: the orchestrator blocks' changes go to the event log (peers)
+	previous, previousErr := os.ReadFile(filePath)
 
 	// Marshal and write TOML configuration
 	readconf, err := toml.Marshal(repman.Conf)
@@ -5232,6 +5252,10 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 		return false, err
 	}
 	file.WriteString(blocks)
+	if previousErr == nil && !bytes.Equal(previous, file.Bytes()) {
+		// a first save is a baseline, not a change (as the clusters' saves)
+		repman.emitOrchestratorBlockEvents(previous, file.Bytes())
+	}
 	if err := misc.WriteFileDurable(filePath, file.Bytes(), 0o640, ".default.toml-*.tmp"); err != nil {
 		if os.IsPermission(err) {
 			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "File permission denied: %s", filePath)

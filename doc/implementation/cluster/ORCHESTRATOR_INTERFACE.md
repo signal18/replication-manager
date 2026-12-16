@@ -768,7 +768,8 @@ prefixes is not in this design.
 `json` tags: `Pass` is `json:"-"` already, so the password is absent, F10). For `proxy`,
 the proxy's JSON (`Pass` is `json:"-"` too); for `app`, the app's; for `cluster`, the
 cluster's configuration JSON as `GET /api/clusters/{cluster}` serves it, with the secrets
-redacted as that endpoint redacts them. The script may ignore stdin.
+redacted as that endpoint redacts them (as implemented: the cluster's identity only, 14.2). The
+script may ignore stdin.
 
 **Standard output**: logged line by line at DEBUG in module `orchestrator`, attributed to
 the server (`server.copyLogs`) as the hooks do. Actions that answer something read stdout
@@ -1812,6 +1813,24 @@ database started, and inherits the step. It must not create the replication user
   uses or from a file is not removed. GUI: Global settings, Orchestrators.
 - ERR00148 (config, cluster, ERROR) while `prov-orchestrator` names neither a block nor a
   type: the cluster loads without provisioning, the monitor never stops for it (F2).
+- The peer (arbitration standby, DR) gets the blocks set at runtime as every other global
+  setting, through the config event log (`doc/implementation/config/CONFIG_EVENT_LOG.md`), no
+  other channel: the global save (`SaveDynamic`) key-diffs the `[orchestrator.<name>]` tables of
+  `default.toml` against its previous save and appends each change to the instance's
+  `event-changed.<id>.log` as `orchestrator.<name>.<key>`, with an empty cluster (a block is the
+  instance's), the type first for a creation and last for a removal, a secret as its `hash_`
+  ciphertext only. The peer's replay applies the events of one save of one block together,
+  through the API's code (`putOrchestrator`, `deleteOrchestrator`, so a script block is checked
+  whole and a block of the peer's own files is never changed), under the per-key LWW and the
+  echo subtraction of the clusters' events, the provenance kept at the server level
+  (`event-log-state.json`, cluster `""`). A replay applies the block changes before the
+  clusters' events (a cluster's `prov-orchestrator` may name a new block) and the removals
+  after them (a cluster leaves a block before it goes). An older peer ignores the events (no
+  cluster of that name). Code: `server/orchestrator_blocks_eventlog.go`.
+- Every comparison of a configured `prov-orchestrator` goes through the resolved type
+  (`Config.OrchestratorTypeOf`), never the raw string: the terminal sessions' default at load
+  (off unless OpenSVC) is decided once the blocks are read, so a cluster on a block of type
+  `opensvc` keeps them, and a value saved at runtime stays the operator's.
 
 ### 14.2 The script contract (section 4) and its host actions
 
@@ -1828,6 +1847,15 @@ database started, and inherits the step. It must not create the replication user
   next success of the same action on the same target closes it.
 - The settings only a type carries (`proxmox-api-*`, `openstack-*`) reach its executable as
   `REPLICATION_MANAGER_<KEY>`, decrypted, in the environment only.
+- Standard input of the `cluster` kind: `{"name", "orchestrator", "orchestratorType"}`, the
+  cluster's identity only, not the cluster JSON of section 4.2. Why: the cluster-kind actions
+  (`nodes`, `storages`, `traits`, `check`, `rotate-passwords`) need the cluster's name and its
+  orchestrator, nothing else; the cluster JSON of `GET /api/clusters/{cluster}` is what the API
+  handler serves to one user under its ACL, large (every server and state) and redacted by
+  that handler, so handing its marshalled form to an executable outside that path is one more
+  place a secret could leak (F10) for no use. A script that needs more reads the API with the
+  `REPLICATION_MANAGER_URL`, `_USER`, `_PASSWORD` its environment already carries (4.2), under
+  the ACL of that account.
 
 ### 14.3 The host actions (section 4, extended)
 
