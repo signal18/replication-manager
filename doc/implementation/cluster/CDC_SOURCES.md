@@ -219,6 +219,11 @@ plugin:
 - resolves an unqualified table with the logged `search_path` (`$user` the session user) and a new
   type by asking the source (`SELECT NULL::<type>` in a read-only transaction: the row description
   gives its OID and modifier), then maps it with its one type mapping (`mapColumn`);
+- carries a type change without USING within one family, wider or narrower (Stéphane, 16/12):
+  the integers, varchar and text, numeric, timestamp and time of one kind. A narrowing PostgreSQL
+  logged succeeded on every value (its ALTER fails on one that does not fit); the destination's
+  ALTER runs in a strict session (STRICT_ALL_TABLES, TIME_ROUND_FRACTIONAL), so a value that does
+  not fit there is an error that pauses the table with MariaDB's error, never a silent truncation;
 - reads the value the rows already in the table take for a column added with a default
   (`pg_attribute.attmissingval`); no stored value means the source rewrote the table (a volatile
   default): not carried;
@@ -230,12 +235,12 @@ plugin:
   whole string).
 
 Carried: ADD COLUMN (nullable, or with a constant default), DROP COLUMN, RENAME COLUMN (key columns
-included), ALTER COLUMN TYPE when every value stays the same (integers up, varchar longer or text,
-numeric with more precision and the same scale, more fractional digits), DROP NOT NULL. Accepted
+included), ALTER COLUMN TYPE within one family, wider or narrower (integers, varchar and text,
+numeric, timestamp or time of one kind), DROP NOT NULL. Accepted
 with no change on the destination: SET/DROP DEFAULT, SET NOT NULL, constraints other than the
 primary key, storage and owner settings, CREATE/DROP INDEX. Not carried (the table paused): DROP
-TABLE, a rename of the table, a primary key added or a key column dropped, USING or a narrowing
-type change, a serial, identity or generated column added, SET UNLOGGED, REPLICA IDENTITY NOTHING or
+TABLE, a rename of the table, a primary key added or a key column dropped, a type change with USING
+(values rewritten outside the log) or across families, a serial, identity or generated column added, SET UNLOGGED, REPLICA IDENTITY NOTHING or
 USING INDEX, an enum label added to a carried column's type, a DDL inside a function or a DO block
 whose effect then shows as a relation drift. A new table that matches the feed's tables is a
 warning: a rejoin carries it.
@@ -266,7 +271,10 @@ renamed one gone: skipped), so an element applied twice after a crash gives the 
 **Pause: one decision, one place.** `ddlNotCarried` pauses the table (its key `table:<destination
 schema>.<table>` in `applied.json` Paused, beside the indexes'): its later rows are not applied, the
 others go on, the reason with the statement is the apply's error (WARN0243), a rejoin clears it (a
-new initial load). Stopping the whole feed instead is a one-line change there (return the error).
+new initial load). The rejoin makes the destination tables the feed made (`dest:` entries of
+`State.Owned`, kept by a rejoin) again from the source's description now, so a paused table comes
+back with the source's current columns and types; a table the feed did not make is emptied or
+refused as before, never dropped; the source is never touched. Stopping the whole feed instead is a one-line change there (return the error).
 
 **Guards.** Each relation that follows is checked against the description the elements made (names,
 type OID and modifier); a difference no element explains pauses the table, with the last statement
