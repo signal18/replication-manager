@@ -178,23 +178,39 @@ func PostgresEnsurePublication(db *sqlx.DB, name string) (string, error) {
 // read-write first. Not a multi-statement string: that would be an implicit transaction
 // block, which CREATE/DROP/REFRESH SUBSCRIPTION and ALTER SYSTEM refuse.
 func PostgresExecReadWrite(db *sqlx.DB, stmts ...string) error {
+	return PostgresExecReadWriteContext(context.Background(), db, stmts...)
+}
+
+// PostgresExecReadWriteContext is PostgresExecReadWrite bounded by ctx, the session reset that ends it included.
+// What ctx bounds with lib/pq: a new connection (and the DSN's connect_timeout, which the monitor's PostgreSQL DSN sets
+// to db-servers-connect-timeout), and the wait for a connection of the pool. A statement in flight on an open
+// connection is not interrupted at the deadline: lib/pq marks the connection bad and sends a cancel request on a new
+// connection (its dial bounded by 10 s), and the statement returns when the server answers or the TCP stack gives up,
+// which a network partition can make long. The MySQL driver closes the socket at the deadline instead.
+func PostgresExecReadWriteContext(ctx context.Context, db *sqlx.DB, stmts ...string) error {
 	if db == nil {
 		return errors.New("no connection to the server")
 	}
-	conn, err := db.Connx(context.Background())
+	conn, err := db.Connx(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(context.Background(), "SET default_transaction_read_only = off"); err != nil {
+	if _, err := conn.ExecContext(ctx, "SET default_transaction_read_only = off"); err != nil {
 		return err
 	}
 	// the session goes back to the server's default before the connection returns to the
 	// pool: a session-level SET would hide the server value from the monitor's reads
-	// (pg_settings shows the session's value) and the read-only enforcement looped
-	defer conn.ExecContext(context.Background(), "RESET default_transaction_read_only")
+	// (pg_settings shows the session's value) and the read-only enforcement looped. Bounded
+	// by ctx like the statements; not sent once ctx ran out: lib/pq then closes the
+	// connection of the cancelled statement, which never returns to the pool read-write
+	defer func() {
+		if ctx.Err() == nil {
+			conn.ExecContext(ctx, "RESET default_transaction_read_only")
+		}
+	}()
 	for _, stmt := range stmts {
-		if _, err := conn.ExecContext(context.Background(), stmt); err != nil {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
 	}
@@ -244,12 +260,17 @@ func PostgresRefreshSubscription(db *sqlx.DB, name string) (string, error) {
 // read-only (default_transaction_read_only), applied live. The logical replication apply
 // worker is not affected (verified on PostgreSQL 17), superusers can lift it per session.
 func PostgresSetDefaultReadOnly(db *sqlx.DB, readOnly bool) (string, error) {
+	return PostgresSetDefaultReadOnlyContext(context.Background(), db, readOnly)
+}
+
+// PostgresSetDefaultReadOnlyContext is PostgresSetDefaultReadOnly bounded by ctx.
+func PostgresSetDefaultReadOnlyContext(ctx context.Context, db *sqlx.DB, readOnly bool) (string, error) {
 	stmt := "ALTER SYSTEM RESET default_transaction_read_only"
 	if readOnly {
 		stmt = "ALTER SYSTEM SET default_transaction_read_only = on"
 	}
 	reload := "SELECT pg_reload_conf()"
-	return stmt + "\n" + reload, PostgresExecReadWrite(db, stmt, reload)
+	return stmt + "\n" + reload, PostgresExecReadWriteContext(ctx, db, stmt, reload)
 }
 
 // PostgresTerminateClientBackends ends the client sessions other than this one: with the

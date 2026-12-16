@@ -104,6 +104,14 @@ func (cluster *Cluster) onPremiseSSHClientConfig() (*ssh.ClientConfig, string, e
 // onPremiseSSHConnectTimeout bounds an on-premise SSH connection: db-servers-connect-timeout, the
 // connect timeout to the database hosts (5 s when unset).
 func (cluster *Cluster) onPremiseSSHConnectTimeout() time.Duration {
+	return cluster.dbConnectTimeout()
+}
+
+// dbConnectTimeout is db-servers-connect-timeout, the connect timeout to the database hosts (5 s when
+// unset). It also bounds every call of the monitoring tick that a partition can block (the candidate
+// election's ping, the errant transaction check, the minority fail-safe): no call of the tick waits
+// for the pool's read timeout (db-servers-read-timeout, an hour by default).
+func (cluster *Cluster) dbConnectTimeout() time.Duration {
 	if cluster.Conf.Timeout > 0 {
 		return time.Duration(cluster.Conf.Timeout) * time.Second
 	}
