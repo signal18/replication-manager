@@ -112,8 +112,8 @@ func synthesizedOrchestratorConfig(conf *config.Config) orchestratorConfig {
 // newOrchestratorList builds the cluster's orchestrators, as newProxyList builds its proxies:
 // today the one synthesized from prov-orchestrator and the flat keys, under its type name.
 // An unknown type leaves the registry empty; Orchestrator() then answers with a
-// nullOrchestrator. Nothing calls the registry's values yet: the switch statements of
-// prov.go and the other files of the design's inventory still dispatch (migration step 1).
+// nullOrchestrator. The provisioning of prov.go goes through it (step 2, #2628, design 13); the
+// other files of the design's inventory still dispatch on the type.
 func (cluster *Cluster) newOrchestratorList() error {
 	cluster.orchestratorsMutex.Lock()
 	defer cluster.orchestratorsMutex.Unlock()
@@ -190,10 +190,12 @@ func (cluster *Cluster) orchestrator(server *ServerMonitor) Orchestrator {
 	return cluster.Orchestrator()
 }
 
-// awaitProvisioning runs one of today's provisioning methods, which report through
+// awaitProvisioning runs one of the backends' provisioning methods, which report through
 // cluster.errorChan instead of returning, and returns what it reports. The caller holds
-// cluster.provisioningMutex, as every receiver of errorChan does today (#1769). Migration
-// step 2 makes the methods return their error and deletes this helper.
+// cluster.provisioningMutex, as every receiver of errorChan does (#1769): prov.go runs it in a
+// goroutine per operation (startServiceOp) and reads every result before it releases the
+// mutex. The change that makes the methods return their error deletes this helper (design
+// 2.2, 13.2).
 func (cluster *Cluster) awaitProvisioning(run func()) error {
 	go run()
 	return <-cluster.errorChan

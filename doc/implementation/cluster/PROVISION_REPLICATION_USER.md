@@ -1,4 +1,4 @@
-# Replication user at provisioning (#2360)
+# Replication user at provisioning (#2360, #2628)
 
 ## Problem
 
@@ -10,20 +10,42 @@ and ERR00007 ("must have REPLICATION SLAVE privilege") stayed open on every serv
 It worked only when replication ran as root, the default (`replication-credential = root:mariadb`),
 or when the database-app path copied the database credential into it.
 
-## Where it runs
+## Where it runs: once, in the common provisioning, for every orchestrator (#2628)
 
-`Cluster.Bootstrap()` (`cluster/prov.go`) is the provisioning: it provisions the services, then
-bootstraps replication. `createReplicationUser()` (`cluster/prov_replication_user.go`) runs between
-the two, so the user exists before the replicas connect. `Bootstrap()` is only called from repman
-provisioning paths: the services provision API, a child cluster, the regtest harness. It is never
-called on a database repman did not create (F1).
+`Cluster.Bootstrap()` (`cluster/prov.go`) is the provisioning: `ProvisionServices()` brings the
+services up, then `Bootstrap()` bootstraps replication. A backend (OpenSVC, Kubernetes, on-premise,
+localhost, SlapOS, reached through the orchestrator interface) only gets the machine or container up
+and the database started, then reports done. What every backend needs after that runs once, in
+`ProvisionServices()`, in this order:
+
+1. the backends report, one result per server; the provision cookie of a server is set when its
+   backend reported it done (unchanged);
+2. `WaitDatabaseCanConn()`: every database answers (bounded by `monitoring-wait-retry` x the ticker);
+3. `afterDatabasesProvisioned(servers)` (`cluster/prov_replication_user.go`): the replication user on
+   each database server this provisioning brought up;
+4. the proxies; then `Bootstrap()` bootstraps replication.
+
+`Bootstrap()` is only called from repman provisioning paths: the services provision API, a child
+cluster, the regtest harness. It is never called on a database repman did not create (F1).
+
+Before #2628 the step lived in three places: inside the localhost backend (on its first start, on the
+root socket), in `Bootstrap()` for the other backends, and an on-premise copy was being added. The
+`Bootstrap()` copy picked its servers by their provision cookie and skipped every server whose
+`IsMaxscale` was set; see "Which servers".
 
 It is skipped when:
 
 - `prov-db-create-replication-user` is off (T14; on by default, a GUI switch in the dynamic settings);
+  the localhost copy ignored the switch, the common step honours it;
 - there is no replication credential, or its user is the database user, which already exists
   everywhere;
-- the topology is active-passive, which has no replication.
+- the topology is active-passive, or the cluster has one server: no replication, the same gate as
+  the replication bootstrap that follows.
+
+The provisioning of one server (`InitDatabaseService`: the add-server action, the rolling reprovision
+of the action workflow) does not run the step: its reprovision is followed by a reseed, which brings
+the master's accounts, and changing what a reseed starts from is an HA change of its own. The
+localhost backend used to create the user there too; it no longer does, like every other backend.
 
 ## Servers not reachable yet
 
@@ -39,11 +61,18 @@ failure is logged at debug; the last attempt logs it as a warning.
 
 ## Which servers (F1)
 
-The user is created only on the servers this provisioning created: those with a provision
-cookie, which `ProvisionServices` sets when a server's service was provisioned without error. A
-server whose provisioning failed is skipped, even if a database already answers at its address,
-and so are relay and MaxScale binlog servers. A summary line gives "created on N of M provisioned
-servers".
+The user is created on the servers this provisioning brought up: the list `ProvisionServices` handed
+to the backends (the cluster's own servers, `ownServers`, in the Galera order), passed to the step,
+never re-derived from a marker file. The step runs only when `WaitDatabaseCanConn` saw every one of
+them answer; a provisioning where one failed returns before it.
+
+These servers are databases repman itself provisioned. A `ServerMonitor` starts with
+`IsMaxscale = true` until its first successful read (`newServerMonitor`: no command is sent to a
+server before it is discovered), and the failover state of the provisioning keeps the monitor from
+reading the servers, so right after a provisioning a filter on `IsMaxscale` skipped every server:
+"created on 0 of 0", then IO error 1045 and ERR00007 (#2627). The guard stays for every discovered
+server; it does not apply to the servers repman just created. A summary line gives "created on N of
+M provisioned servers", and the servers where it failed are named.
 
 The engine is read with `SELECT version()` on the dedicated connection. The monitor's `Refresh()`
 is never called, because it would race the monitor loop on the server's state.
@@ -85,14 +114,23 @@ On every engine:
 
 - **SQL log:** the statements go to the SQL log with the password masked.
 - **Success:** an INFO line names the user, the server and the statements.
-- **Failure:** a WARN line names the user and the server. The bootstrap goes on, and ERR00007 then
-  names the server.
+- **Failure:** a WARN line names the user and the server, and the server keeps **WARN0390**
+  (`ErrReplicationUserNotCreated`, HA domain, server level): the user, the server, the reason, never
+  the password (T3, F7). The bootstrap goes on; ERR00007 names the consequence. WARN0390 is a WARNING,
+  not an ERROR: an ERROR in the HA state machine stops the topology discovery (`CanMonitor`), and the
+  replica that cannot connect is ERR00007 already.
+- **WARN0390 goes** when a later provisioning creates the account, when the server is unprovisioned
+  (`ForgetInstance`), or when the monitor sees the account with its replication grant on the server
+  (`CheckPrivileges`, `monitoring-check-grants`): what is observed wins over what was reported (F5).
 
 ## Localhost provisioning
 
-`prov_localhost_db.go` granted `all` to the replication user on three hosts with
-`GRANT ... IDENTIFIED BY`, which MySQL 8 refuses. It now calls the same helper (T2). The other
-statements of that function, and the clear password they log, are #2033.
+`prov_localhost_db.go` no longer creates the replication user (#2628): the common step does, over
+TCP with the database user, as on every other backend. The first start of a localhost server grants
+`all` to the database user on `localhost`, `%` and `127.0.0.1`; the last two now carry
+`WITH GRANT OPTION`, as the first did, so the database user can grant the replication privilege, as
+the root account of a container can. The grant statements are logged with the password masked
+(F10). The other statements of that function are #2033.
 
 ## Tests
 
@@ -100,7 +138,14 @@ statements of that function, and the clear password they log, are #2033.
   logging is turned off then back on), MySQL (the password is sent, logging comes back after a failed
   CREATE USER), and PostgreSQL (a new role, an existing role). No logged statement holds the password.
 - **Skip rules:** `cluster/prov_replication_user_test.go` covers the switch off, the replication user
-  being the database user, and no credential. No server is touched in any of them.
+  being the database user, and no credential; `TestAfterDatabasesProvisionedGate` one server and
+  active-passive. No server is touched in any of them.
+- **Servers not discovered yet (#2627):** `TestCreateReplicationUserOnServersNotYetDiscovered`, two
+  servers with `IsMaxscale` set as `newServerMonitor` leaves them, a sqlmock each: the statements run
+  on both, the discovery flag is untouched.
+- **Failure state:** `TestCreateReplicationUserFailureIsAServerState` (a refused GRANT on one server:
+  WARN0390 on that server only, with the reason, without the password; cleared again) and
+  `TestCreateReplicationUserUnreachable` (a server that never answers).
 - **Retries:** the same file checks that a server answering late is created on a later attempt, that one
   never answering gets a last attempt told so, and that a final error is not retried.
 - **T13:** the gate is a provisioned cluster with a separate replication user, replicating after the

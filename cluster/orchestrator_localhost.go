@@ -9,10 +9,11 @@ package cluster
 import "github.com/signal18/replication-manager/config"
 
 // localhostOrchestrator is the localhost (processes on the monitor host) backend of the
-// Orchestrator interface. Migration step 1: every method calls the Localhost* method of
-// prov_localhost*.go. StopDatabaseService calls LocalhostStopDatabaseService, which the
-// switch of prov.go does not (it stops a localhost server with the on-premise stop): the
-// adapter is right and the switch keeps its behaviour until step 2 reroutes it.
+// Orchestrator interface: every method calls the Localhost* method of prov_localhost*.go,
+// except StopDatabaseService, which keeps the stop prov.go always ran for a localhost server:
+// the on-premise SQL shutdown. LocalhostStopDatabaseService also stops the server's
+// replication link first and returns the shutdown's error; switching to it changes a stop
+// path, so it waits for its own decision (design 1.1).
 type localhostOrchestrator struct {
 	unsupportedOrchestrator
 	cluster *Cluster
@@ -67,7 +68,7 @@ func (o *localhostOrchestrator) StartDatabaseService(server *ServerMonitor) erro
 }
 
 func (o *localhostOrchestrator) StopDatabaseService(server *ServerMonitor) error {
-	return o.cluster.LocalhostStopDatabaseService(server)
+	return o.cluster.OnPremiseStopDatabaseService(server)
 }
 
 func (o *localhostOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
