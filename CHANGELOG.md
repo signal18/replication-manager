@@ -5,7 +5,7 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [3.1.57] - 2026-12-15
+## [3.1.57] - 2026-12-16
 
 A fix release of the 3.1 line for active/passive pairs: the standby sees the master the active sees, the active restarted after its peer failed over alone monitors the elected master, the arbitrator's SQLite store keeps answering under load, and the switchover releases its read lock on its own session. Also two monitor stops fixed (a checksum of a table not in the dictionary, the cluster list) and plugin delivery to running plugins.
 
@@ -85,6 +85,13 @@ A fix release of the 3.1 line for active/passive pairs: the standby sees the mas
   they are written.
 - Archives (restic): the snapshot list is decoded while restic prints it and restic's error output keeps its
   last 64 KiB, so neither grows with the archive (#2542). The error messages are unchanged.
+- Monitoring: during a network cut, the server check and the candidate election wait no longer than
+  `db-servers-connect-timeout` (5 s by default) (#2616). The replica check of the candidate election had no
+  deadline of its own and waited up to `db-servers-read-timeout` (3600 s by default) on a server cut off by the
+  network: the tick stopped, and with it the minority side's protection of the master in split brain. The election
+  now skips a replica the last check could not connect to (ERR00040) instead of trying it again. The other calls of
+  the tick that can still wait on a cut server (ProxySQL administration, post-check calls) are left for a later
+  release (#2619).
 
 ## [3.1.56] - 2026-12-14
 
