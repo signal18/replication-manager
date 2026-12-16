@@ -38,6 +38,7 @@ type fakePVECreate struct {
 	nextID   int
 	zone     map[string]interface{}
 	startErr bool
+	tagErr   bool // the first configuration change of a clone (its tag) fails
 }
 
 func newFakePVECreate() *fakePVECreate {
@@ -110,6 +111,11 @@ func (f *fakePVECreate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		write(cfg)
 	case len(parts) == 6 && parts[5] == "config" && r.Method == http.MethodPut:
+		if f.tagErr && r.PostForm.Get("tags") != "" {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(map[string]string{"message": "can't lock file '/var/lock/qemu-server/lock-" + parts[4] + ".conf' - got timeout"})
+			return
+		}
 		for k := range r.PostForm {
 			f.vms[parts[4]][k] = r.PostForm.Get(k)
 		}
@@ -433,5 +439,35 @@ func TestHostVMTagDistinct(t *testing.T) {
 	long := strings.Repeat("x", 60)
 	if tag(long+"1") == tag(long+"2") {
 		t.Fatal("two long names share a tag")
+	}
+}
+
+// The tag is the clone's first change: when it fails, nothing else is changed or started, the
+// VM stays recorded and the error says it has no tag (the unprovisioning keeps an untagged VM:
+// the operator tags or removes it in Proxmox).
+func TestProvisionHostVMTagFailure(t *testing.T) {
+	f := newFakePVECreate()
+	f.tagErr = true
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	cl := createTestCluster(t, srv.URL)
+	stubGuest(t, f)
+	db1 := createTestServer(cl, "db1")
+	err := cl.Orchestrator().ProvisionHost(db1)
+	if err == nil || !strings.Contains(err.Error(), "without the repman-c1 tag") {
+		t.Fatalf("got %v", err)
+	}
+	if cl.Conf.ProvDbHostVmids != "db1.c1.svc.lab.test:3306=pve1/105" {
+		t.Fatalf("the clone must stay recorded: %q", cl.Conf.ProvDbHostVmids)
+	}
+	if f.called("PUT /nodes/pve1/qemu/105/resize") || f.called("POST /nodes/pve1/qemu/105/status/start") {
+		t.Fatal("nothing may follow a failed tag")
+	}
+	// the unprovisioning keeps the untagged VM and its entry
+	if err := cl.Orchestrator().UnprovisionHost(db1); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.vms["105"]; !ok || cl.Conf.ProvDbHostVmids == "" {
+		t.Fatal("an untagged VM must be kept with its entry")
 	}
 }
