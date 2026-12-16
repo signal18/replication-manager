@@ -43,9 +43,11 @@ func (cluster *Cluster) createReplicationUser() {
 	done := 0
 	for _, s := range cluster.Servers {
 		switch {
-		case s == nil || s.IsRelay || s.IsMaxscale:
-		case s.replUserAtProvision.Load():
+		case s != nil && s.replUserAtProvision.Load():
+			// before the relay test: a server not refreshed yet still has its initial
+			// IsMaxscale (newServerMonitor), and this one is a database repman provisioned
 			done++
+		case s == nil || s.IsRelay || s.IsMaxscale:
 		case s.HasProvisionCookie():
 			targets = append(targets, s)
 		default:

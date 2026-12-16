@@ -1504,11 +1504,15 @@ it at its unprovisioning. Decisions, with the maintainer's choices:
   memory (`replUserAtProvision`) and the cluster-level `createReplicationUser` after the
   provisioning skips it: for these servers the per-server provision marker file is never the proof.
   On a lab run the cluster-level step had found "0 of 0 provisioned servers" right after two
-  servers were provisioned (the cause is not established: the repman logs of that run were removed
-  with the lab cleanup; the per-server directories held only the full names and the marker was
-  present when looked at afterwards). The cluster-level step, still used by OpenSVC and
-  Kubernetes with the marker, now names the servers it leaves out for lack of a marker instead of
-  a silent count.
+  servers were provisioned. The cause is not the marker: a new `ServerMonitor` starts with
+  `IsMaxscale = true` ("consider all nodes are maxscale ... until discovered",
+  `newServerMonitor`), and servers the monitor has not refreshed successfully yet (just
+  provisioned, still Failed) are skipped by the step's "never a relay or a MaxScale binlog
+  server" test. The next run, with the per-server creation, logged the user created on both
+  servers by their provisioning and the cluster-level step again with an empty list. The same
+  test applies to the OpenSVC and Kubernetes provisionings, which rely on the cluster-level step
+  (reported, not changed here). The step counts the servers done at their own provisioning first
+  and names the servers it leaves out for lack of a marker.
 - **One VM at a time** is cloned, configured and started, and deleted (`hostVMCreateMutex`):
   the next free id is the same for two clones at once, two starts at once on an SDN VNet timed
   out in Proxmox on the lab, and two deletions at once had the lab's PowerDNS (SQLite) answer
