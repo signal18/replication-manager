@@ -289,9 +289,7 @@ func bootDisk(cfg map[string]interface{}) (string, int, error) {
 	if b := configString(cfg, "boot"); strings.HasPrefix(b, "order=") {
 		order = strings.Split(strings.TrimPrefix(b, "order="), ";")
 	}
-	for _, k := range []string{"scsi0", "virtio0", "sata0", "ide0"} {
-		order = append(order, k)
-	}
+	order = append(order, "scsi0", "virtio0", "sata0", "ide0")
 	for _, k := range order {
 		v := configString(cfg, k)
 		if !proxmoxDiskKey.MatchString(k) || v == "" || strings.Contains(v, "media=cdrom") || strings.Contains(v, "cloudinit") {
@@ -353,12 +351,11 @@ func (cluster *Cluster) recordHostVM(server *ServerMonitor, vm *proxmoxVM) error
 	if _, err := parseHostVMIDs(cluster.Conf.ProvDbHostVmids); err != nil {
 		return err
 	}
+	// the entry repman wrote (the URL) or its host:port form, never a bare name another
+	// server's entry may use
 	keys := map[string]bool{server.URL: true}
 	if vm == nil {
-		host := misc.Unbracket(server.Host)
-		for _, k := range []string{host + ":" + server.Port, server.Host, host, server.Name} {
-			keys[k] = true
-		}
+		keys[misc.Unbracket(server.Host)+":"+server.Port] = true
 	}
 	var pairs []string
 	for _, pair := range strings.Split(cluster.Conf.ProvDbHostVmids, ",") {
@@ -423,22 +420,23 @@ func (cluster *Cluster) provisionHostVM(o *proxmoxOrchestrator, server *ServerMo
 		return fmt.Errorf("no VM created for %s: %w", server.URL, err)
 	}
 	host := misc.Unbracket(server.Host)
-	deadline := time.Now().Add(cluster.hostRebootTimeout())
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	defer cancel()
+	// the checks have their own bound; the creation's starts once this server holds the
+	// creation lock, so a server queued behind others is not charged their clones and starts
+	checks, cancelChecks := context.WithTimeout(context.Background(), proxmox.DefaultTimeout*2)
+	defer cancelChecks()
 	// F5: a name already published is a host that exists, not ours to duplicate
-	if addrs, err := hostResolve(ctx, host); err == nil && len(addrs) > 0 {
+	if addrs, err := hostResolve(checks, host); err == nil && len(addrs) > 0 {
 		return fmt.Errorf("no VM created for %s: %s already resolves to %v; name its VM in prov-db-host-vmids if it is one", server.URL, host, addrs)
 	}
 	client, err := o.client()
 	if err != nil {
 		return err
 	}
-	network, err := cluster.hostVMNetworkOf(ctx, client, spec.VNet)
+	network, err := cluster.hostVMNetworkOf(checks, client, spec.VNet)
 	if err != nil {
 		return fmt.Errorf("no VM created for %s: %w", server.URL, err)
 	}
-	tcfg, err := client.VMConfig(ctx, tpl.Node, tpl.VMID)
+	tcfg, err := client.VMConfig(checks, tpl.Node, tpl.VMID)
 	if err != nil {
 		return fmt.Errorf("prov-db-host-template %s/%s: %w", tpl.Node, tpl.VMID, err)
 	}
@@ -456,9 +454,13 @@ func (cluster *Cluster) provisionHostVM(o *proxmoxOrchestrator, server *ServerMo
 	// clone, configuration and start one VM at a time: the next free id is the same for two
 	// clones asked at once, and two starts at once on the VNet contend for its IPAM and DHCP
 	// (on the lab the second start timed out)
+	var ctx context.Context
+	cancel := context.CancelFunc(func() {})
+	defer func() { cancel() }()
 	vm, err := func() (proxmoxVM, error) {
 		cluster.hostVMCreateMutex.Lock()
 		defer cluster.hostVMCreateMutex.Unlock()
+		ctx, cancel = context.WithTimeout(context.Background(), cluster.hostRebootTimeout())
 		vm, err := cluster.cloneHostVM(ctx, client, server, tpl, spec.Name)
 		if err != nil {
 			return vm, err
@@ -476,15 +478,13 @@ func (cluster *Cluster) provisionHostVM(o *proxmoxOrchestrator, server *ServerMo
 		params.Set("ipconfig0", "ip=dhcp")
 		params.Set("ciuser", spec.User)
 		params.Set("sshkeys", proxmoxSSHKeysParam(spec.PublicKey))
-		params.Set("tags", "repman;"+cluster.hostVMTag())
 		params.Set("onboot", "1")
-		params.Set("description", fmt.Sprintf("Created by replication-manager for the database server %s of the cluster %s; destroyed by its unprovisioning.", server.URL, cluster.Name))
 		if configString(tcfg, "ciupgrade") == "0" {
 			// the packages are upgraded at the first boot (the Proxmox default, which the template turned off)
 			params.Set("ciupgrade", "1")
 		}
-		cluster.logHostVM(config.LvlInfo, "configuring the VM %s/%s of %s: pvesh set /nodes/%s/qemu/%s/config --cores %d --memory %d --net0 %s --ipconfig0 ip=dhcp --ciuser %s --sshkeys <repman's public key> --tags 'repman;%s' --onboot 1",
-			vm.Node, vm.VMID, server.URL, vm.Node, vm.VMID, spec.Cores, spec.MemoryMB, net0, spec.User, cluster.hostVMTag())
+		cluster.logHostVM(config.LvlInfo, "configuring the VM %s/%s of %s: pvesh set /nodes/%s/qemu/%s/config --cores %d --memory %d --net0 %s --ipconfig0 ip=dhcp --ciuser %s --sshkeys <repman's public key> --onboot 1",
+			vm.Node, vm.VMID, server.URL, vm.Node, vm.VMID, spec.Cores, spec.MemoryMB, net0, spec.User)
 		if err := client.SetVMConfig(ctx, vm.Node, vm.VMID, params); err != nil {
 			return vm, fmt.Errorf("configuration of %s: %w", keep, err)
 		}
@@ -630,7 +630,19 @@ func (cluster *Cluster) cloneHostVM(ctx context.Context, client *proxmox.Client,
 		return vm, err
 	}
 	if err := client.WaitTask(ctx, tpl.Node, upid, 2*time.Second); err != nil {
-		return vm, fmt.Errorf("clone of %s/%s into %s for %s (left for the unprovisioning to destroy): %w", tpl.Node, tpl.VMID, vmid, server.URL, err)
+		return vm, fmt.Errorf("clone of %s/%s into %s for %s (left for the unprovisioning to destroy if Proxmox kept it; it has no %s tag yet: check it in Proxmox): %w",
+			tpl.Node, tpl.VMID, vmid, server.URL, cluster.hostVMTag(), err)
+	}
+	// the mark first, before anything else can fail: the unprovisioning destroys only a VM
+	// with the cluster's tag
+	cluster.logHostVM(config.LvlInfo, "tagging the VM %s/%s of %s: pvesh set /nodes/%s/qemu/%s/config --tags 'repman;%s'",
+		vm.Node, vm.VMID, server.URL, vm.Node, vm.VMID, cluster.hostVMTag())
+	mark := url.Values{}
+	mark.Set("tags", "repman;"+cluster.hostVMTag())
+	mark.Set("description", fmt.Sprintf("Created by replication-manager for the database server %s of the cluster %s; destroyed by its unprovisioning.", server.URL, cluster.Name))
+	if err := client.SetVMConfig(ctx, vm.Node, vm.VMID, mark); err != nil {
+		return vm, fmt.Errorf("tag of the VM %s/%s of %s (recorded, but without the %s tag the unprovisioning keeps it: tag or remove it in Proxmox): %w",
+			vm.Node, vm.VMID, server.URL, cluster.hostVMTag(), err)
 	}
 	return vm, nil
 }

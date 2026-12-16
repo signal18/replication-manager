@@ -244,12 +244,14 @@ func TestProvisionHostVMOnSDN(t *testing.T) {
 		"ciuser":    "root",
 		"memory":    "512",
 		"cores":     "1",
-		"tags":      "repman;repman-c1",
 		"ciupgrade": "1",
 	} {
 		if form.Get(k) != want {
 			t.Errorf("config %s = %q, want %q", k, form.Get(k), want)
 		}
+	}
+	if tags, _ := f.vms["105"]["tags"].(string); tags != "repman;repman-c1" {
+		t.Errorf("tags %q", tags)
 	}
 	if keys, err := url.QueryUnescape(form.Get("sshkeys")); err != nil || !strings.HasPrefix(keys, "ssh-ed25519 ") {
 		t.Errorf("sshkeys %q %v", form.Get("sshkeys"), err)
