@@ -51,7 +51,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_localhost_haproxy.go":  2,
 	"cluster/prov_localhost_prx.go":      10,
 	"cluster/prov_localhost_proxysql.go": 2,
-	"cluster/prov_onpremise_db.go":       6,
+	"cluster/prov_onpremise_db.go":       5, // #2624: the bootstrap no longer calls OnPremiseSetEnv
 	"cluster/prov_onpremise_haproxy.go":  4,
 	"cluster/prov_onpremise_prx.go":      11,
 	"cluster/prov_onpremise_proxysql.go": 4,
