@@ -20,7 +20,15 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
+// LocalhostUnprovisionDatabaseService removes a localhost database server and reports the result
+// on errorChan exactly once (#2628); localhostUnprovisionDatabase does the work and sends nothing.
 func (cluster *Cluster) LocalhostUnprovisionDatabaseService(server *ServerMonitor) error {
+	err := cluster.localhostUnprovisionDatabase(server)
+	cluster.errorChan <- err
+	return err
+}
+
+func (cluster *Cluster) localhostUnprovisionDatabase(server *ServerMonitor) error {
 	cluster.LocalhostStopDatabaseService(server)
 	cmd := exec.Command("rm", "-rf", server.Datadir)
 	out := &bytes.Buffer{}
@@ -28,12 +36,10 @@ func (cluster *Cluster) LocalhostUnprovisionDatabaseService(server *ServerMonito
 	err := cmd.Run()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
-		cluster.errorChan <- err
 		return err
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Remove datadir done: %s", out.Bytes())
 	cluster.master = nil
-	cluster.errorChan <- nil
 	return nil
 }
 
@@ -51,7 +57,19 @@ func (cluster *Cluster) LocalhostProvisionGetVersionFromMysqld(server *ServerMon
 	return strings.ToLower(out.String())
 }
 
+// LocalhostProvisionDatabaseService provisions a localhost database server and reports the
+// result on errorChan exactly once, on every path (the adapter reads one result per operation,
+// #1769, #2628). The work is localhostProvisionDatabase, which sends nothing: the shard proxy
+// provisioning calls it directly.
 func (cluster *Cluster) LocalhostProvisionDatabaseService(server *ServerMonitor) error {
+	err := cluster.localhostProvisionDatabase(server)
+	cluster.errorChan <- err
+	return err
+}
+
+// localhostProvisionDatabase is the localhost provisioning of a database server; it returns its
+// error and sends nothing on errorChan.
+func (cluster *Cluster) localhostProvisionDatabase(server *ServerMonitor) error {
 
 	out := &bytes.Buffer{}
 	path := server.Datadir + "/var"
@@ -69,7 +87,6 @@ func (cluster *Cluster) LocalhostProvisionDatabaseService(server *ServerMonitor)
 		err := cmd.Run()
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator,config.LvlErr, "%s", err)
-			cluster.errorChan <- err
 			return err
 		}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator,LvlInfo, "Remove datadir done: %s", out.Bytes())*/
@@ -101,7 +118,6 @@ func (cluster *Cluster) LocalhostProvisionDatabaseService(server *ServerMonitor)
 	err = errors.New("No database version found")
 	version := cluster.LocalhostProvisionGetVersionFromMysqld(server)
 	if version == "" {
-		cluster.errorChan <- err
 		return err
 	}
 	if strings.Contains(version, "mariadb") {
@@ -115,7 +131,6 @@ func (cluster *Cluster) LocalhostProvisionDatabaseService(server *ServerMonitor)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "init fresh datadir err: %s", out.Bytes())
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
-		cluster.errorChan <- err
 		return err
 	}
 
@@ -136,11 +151,9 @@ func (cluster *Cluster) LocalhostProvisionDatabaseService(server *ServerMonitor)
 
 	err = cluster.LocalhostStartDatabaseServiceFistTime(server)
 	if err != nil {
-		cluster.errorChan <- err
 		return err
 
 	}
-	cluster.errorChan <- nil
 	return nil
 }
 

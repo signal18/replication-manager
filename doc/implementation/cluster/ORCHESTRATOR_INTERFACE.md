@@ -1674,9 +1674,10 @@ with a resource id, the Kubernetes pod replacement), `UpgradeDatabaseService`, `
   reports by a send on `cluster.errorChan`; the adapter reads it (`awaitProvisioning`). prov.go
   starts each operation in a goroutine of its own (`startServiceOp`) that reports the adapter's
   return on a channel local to the call, buffered for every operation started, and reads one result
-  per operation while it holds `provisioningMutex`. Moving the sends out of the backends (2.2) is
-  left for its own change: the mid-flight sends of #1769 (`GetDatabaseServiceConfig`,
-  `OpenSVCGetDBEnvSection`) and the double sends listed in 13.4 must go with it.
+  per operation while it holds `provisioningMutex`. The contract is exact: one send per
+  operation, on every path, and none for an operation nobody reads (13.3 lists the paths that broke
+  it and are fixed). Moving the sends out of the backends (2.2) is left for its own change, with the
+  mid-flight sends of #1769 (`GetDatabaseServiceConfig`, `OpenSVCGetDBEnvSection`).
 - **The localhost stop.** The localhost adapter's `StopDatabaseService` calls the on-premise stop (the
   SQL shutdown), which is what prov.go always ran for a localhost server (1.1). Switching to
   `LocalhostStopDatabaseService`, which also stops the replication link and returns the shutdown's
@@ -1700,6 +1701,20 @@ with a resource id, the Kubernetes pod replacement), `UpgradeDatabaseService`, `
 - **An unknown orchestrator type** fails the provisioning operations with the sentinel instead of
   blocking forever on `errorChan` (the switch launched nothing and then waited); SlapOS proxies, whose
   provision and unprovision are empty and never sent, are a logged skip instead of a hang.
+- **One send per operation** on the paths the provisioning now waits for (each extra send stayed
+  blocked until the next provisioning operation of the cluster read it as its own result; each
+  missing one would block the wait for good, with the mutex held):
+  - the on-premise and localhost HAProxy and ProxySQL provision and removal helpers sent, then their
+    one caller sent again: the helpers return their error and send nothing, the caller sends once;
+  - the localhost database provisioning had a path without a send (the copy of the initial datadir)
+    and the on-premise one paths with two or three (environment setup, bootstrap): each is now a
+    function that returns its error (`localhostProvisionDatabase`, `localhostUnprovisionDatabase`,
+    `onPremiseProvisionDatabase`) behind a wrapper that sends exactly once; a failed environment
+    setup now stops the on-premise provisioning instead of running the bootstrap without it;
+  - the shard proxy paths ran a database provisioning (one more send) inside the proxy's: they call
+    the functions that send nothing;
+  - `LocalhostStartProxyService` and `OnPremiseStartProxyService` sent on `errorChan`, which nothing
+    reads for a start: the start blocked for good. They return their result only.
 - **The common post-provision step** (13.5).
 
 ### 13.4 Known, unchanged, for the `errorChan` change
@@ -1707,10 +1722,12 @@ with a resource id, the Kubernetes pod replacement), `UpgradeDatabaseService`, `
 - A result is not reliably the one of the server it is logged for: the backends' sends carry no
   identity, and several adapters wait on the shared channel at once. prov.go logs results in its own
   order, as before. The common step does not depend on it (it connects to every server).
-- Double sends: the on-premise and localhost HAProxy and ProxySQL provisioning helpers send, then
-  their caller sends again; the same for their unprovisioning; the shard proxy paths run a database
-  provisioning (one more send) inside the proxy's. One send per operation is read; the other stays
-  blocked until the next reader. Before this step the bootstrap read none of them.
+- The wait has no bound of its own: a backend path that never sends would hold the wait, and the
+  mutex. The paths were audited for it (13.3); a bound would be a new setting, which waits for the
+  change that makes the methods return their error (2.2).
+- The localhost adapter's stop is the on-premise SQL shutdown (13.2): any caller of the interface's
+  `StopDatabaseService` on localhost gets it, not `LocalhostStopDatabaseService`, which only the
+  localhost database removal still calls.
 
 ### 13.5 The common post-provision steps
 

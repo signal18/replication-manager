@@ -634,7 +634,7 @@ func (cluster *Cluster) StopDatabaseService(server *ServerMonitor) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Stopping database service %s", server.ServiceName)
 	err := cluster.orchestrator(server).StopDatabaseService(server)
 	if errors.Is(err, ErrOrchestratorNotSupported) {
-		return errors.New("No valid orchestrator")
+		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
 	cluster.StopDatabaseScript(server)
 	if err == nil {
@@ -647,7 +647,7 @@ func (cluster *Cluster) StopProxyService(server DatabaseProxy) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Stopping Proxy service %s", cluster.Name+"/svc/"+server.GetName())
 	err := cluster.proxyOrchestrator(server).StopProxyService(server)
 	if errors.Is(err, ErrOrchestratorNotSupported) {
-		return errors.New("No valid orchestrator")
+		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
 	cluster.StopProxyScript(server)
 	if err == nil {
@@ -660,7 +660,7 @@ func (cluster *Cluster) StartProxyService(server DatabaseProxy) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Starting Proxy service %s", cluster.Name+"/svc/"+server.GetName())
 	err := cluster.proxyOrchestrator(server).StartProxyService(server)
 	if errors.Is(err, ErrOrchestratorNotSupported) {
-		return errors.New("No valid orchestrator")
+		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
 	cluster.StartProxyScript(server)
 	if err == nil {
@@ -705,7 +705,7 @@ func (cluster *Cluster) StartDatabaseService(server *ServerMonitor) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Starting Database service %s", server.ServiceName)
 	err := cluster.orchestrator(server).StartDatabaseService(server)
 	if errors.Is(err, ErrOrchestratorNotSupported) {
-		return errors.New("No valid orchestrator")
+		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
 	cluster.StartDatabaseScript(server)
 	if err == nil {

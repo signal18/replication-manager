@@ -10,8 +10,10 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
@@ -130,7 +132,7 @@ func TestDatabaseLifecycleUnknownOrchestrator(t *testing.T) {
 		t.Fatal("the failover state was left behind")
 	}
 	for name, op := range map[string]func(*ServerMonitor) error{"start": cl.StartDatabaseService, "stop": cl.StopDatabaseService} {
-		if err := op(server); err == nil || err.Error() != "No valid orchestrator" {
+		if err := op(server); err == nil || !strings.HasPrefix(err.Error(), "No valid orchestrator") || !errors.Is(err, ErrOrchestratorNotSupported) {
 			t.Fatalf("%s: %v, want No valid orchestrator", name, err)
 		}
 	}
@@ -208,5 +210,67 @@ func TestStartServiceOp(t *testing.T) {
 	}
 	if failed != 1 {
 		t.Fatalf("%d failures read, want 1", failed)
+	}
+}
+
+// noPendingSend fails when a goroutine still waits to send on errorChan: the send would be read
+// by the next provisioning operation of the cluster as its own result (#1769).
+func noPendingSend(t *testing.T, cl *Cluster, what string) {
+	t.Helper()
+	select {
+	case v := <-cl.errorChan:
+		t.Fatalf("%s: an extra send on errorChan (%v)", what, v)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// The fan-out of prov.go through the adapters: each backend sends once on errorChan, each
+// adapter reads once, every result reaches the caller and nothing is left on the channel.
+func TestFanOutThroughAdaptersReadsEverySend(t *testing.T) {
+	cl := &Cluster{errorChan: make(chan error)}
+	boom := errors.New("boom")
+	results := make(chan error, 3)
+	for _, e := range []error{nil, boom, nil} {
+		startServiceOp(results, func() error { return cl.awaitProvisioning(func() { cl.errorChan <- e }) })
+	}
+	failed := 0
+	for i := 0; i < 3; i++ {
+		select {
+		case err := <-results:
+			if errors.Is(err, boom) {
+				failed++
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a result never came")
+		}
+	}
+	if failed != 1 {
+		t.Fatalf("%d failures, want 1", failed)
+	}
+	noPendingSend(t, cl, "fan-out")
+}
+
+// #2628: the localhost and on-premise proxy removal report exactly one result, and a proxy
+// start reports none (nothing reads errorChan for a start: its send blocked the caller for good).
+func TestProxyServiceSendsOncePerOperation(t *testing.T) {
+	logger := logrus.New()
+	logger.SetOutput(io.Discard)
+	cl := &Cluster{Name: "sends", Conf: &config.Config{}, Logrus: logger, errorChan: make(chan error)}
+	prx := &fakeProxy{name: "p1", cluster: cl}
+
+	for name, unprov := range map[string]func(DatabaseProxy) error{"localhost": cl.LocalhostUnprovisionProxyService, "onpremise": cl.OnPremiseUnprovisionProxyService} {
+		if err := cl.awaitProvisioning(func() { unprov(prx) }); err != nil {
+			t.Fatalf("%s unprovision: %v", name, err)
+		}
+		noPendingSend(t, cl, name+" unprovision")
+	}
+	for name, start := range map[string]func(DatabaseProxy) error{"localhost": cl.LocalhostStartProxyService, "onpremise": cl.OnPremiseStartProxyService} {
+		done := make(chan error, 1)
+		go func() { done <- start(prx) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s start blocked: it sends on errorChan, which nobody reads for a start", name)
+		}
 	}
 }

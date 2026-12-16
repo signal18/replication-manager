@@ -201,18 +201,29 @@ func onPremiseSSHOutput(client *ssh.Client, cmd string) (string, error) {
 	return string(out), nil
 }
 
+// OnPremiseProvisionDatabaseService provisions an on-premise database server and reports the
+// result on errorChan exactly once (#2628): the adapter reads one result per operation. The
+// work is onPremiseProvisionDatabase, which sends nothing: the shard proxy provisioning calls
+// it directly.
 func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor) {
+	cluster.errorChan <- cluster.onPremiseProvisionDatabase(server)
+}
+
+// onPremiseProvisionDatabase runs the bootstrap of a database server over SSH; it returns its
+// error and sends nothing on errorChan. A failed environment setup or bootstrap is the result,
+// as the first of the two or three sends it made before was (the others were read by the next
+// provisioning operation of the cluster, #1769).
+func (cluster *Cluster) onPremiseProvisionDatabase(server *ServerMonitor) error {
 	client, err := cluster.OnPremiseConnect(server)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provision database failed to connect : %s", err)
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	defer client.Close()
 	err = cluster.OnPremiseSetEnv(client, server)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provision database failed in env setup : %s", err)
-		cluster.errorChan <- err
+		return err
 	}
 	dbtype := "mariadb"
 	path := "repository/debian/" + dbtype
@@ -225,17 +236,14 @@ func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor)
 	cmd := onPremiseBootstrapCommand(path) // main URL, then the DR ones (bootstrap_dr.go)
 
 	out, err := client.Cmd(cmd).SmartOutput()
-	if err != nil {
-		cluster.errorChan <- err
-	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning  : %s", string(out))
-	cluster.errorChan <- nil
+	return err
 }
 
+// OnPremiseUnprovisionDatabaseService reports one result on errorChan: an on-premise host keeps
+// its database, nothing is removed.
 func (cluster *Cluster) OnPremiseUnprovisionDatabaseService(server *ServerMonitor) {
-
 	cluster.errorChan <- nil
-
 }
 
 func (cluster *Cluster) OnPremiseStopDatabaseService(server *ServerMonitor) error {
