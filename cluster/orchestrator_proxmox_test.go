@@ -73,7 +73,7 @@ func proxmoxTestCluster(t *testing.T, apiURL string) *Cluster {
 		Secrets:                 config.NewSecrets(nil),
 	}
 	conf.Secrets.Set("proxmox-api-token", config.Secret{Value: fakeProxmoxToken})
-	cl := &Cluster{Name: "pve", Conf: conf, errorChan: make(chan error)}
+	cl := &Cluster{Name: "pve", Conf: conf}
 	cl.ConfigStateMachine = new(state.StateMachine)
 	cl.ConfigStateMachine.Init()
 	return cl

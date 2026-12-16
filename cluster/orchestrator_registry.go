@@ -190,17 +190,6 @@ func (cluster *Cluster) orchestrator(server *ServerMonitor) Orchestrator {
 	return cluster.Orchestrator()
 }
 
-// awaitProvisioning runs one of the backends' provisioning methods, which report through
-// cluster.errorChan instead of returning, and returns what it reports. The caller holds
-// cluster.provisioningMutex, as every receiver of errorChan does (#1769): prov.go runs it in a
-// goroutine per operation (startServiceOp) and reads every result before it releases the
-// mutex. The change that makes the methods return their error deletes this helper (design
-// 2.2, 13.2).
-func (cluster *Cluster) awaitProvisioning(run func()) error {
-	go run()
-	return <-cluster.errorChan
-}
-
 // databaseLayout is the layout today's per-server getters compute; the adapters delegate to
 // them until migration step 5 turns the getters around.
 func (cluster *Cluster) databaseLayout(server *ServerMonitor) ServiceLayout {

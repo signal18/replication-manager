@@ -11,8 +11,7 @@ import "github.com/signal18/replication-manager/config"
 // slapOSOrchestrator is the SlapOS backend of the Orchestrator interface. Migration step 1:
 // the database methods call the SlapOS* methods of prov_slapos*.go (cookies and a SQL
 // shutdown, nothing is deployed). The proxy provision and unprovision of prov_slapos_prx.go
-// are empty and never report on errorChan, so a caller waiting on them would block: the
-// adapter answers ErrOrchestratorNotSupported instead of waiting.
+// are empty: the adapter answers ErrOrchestratorNotSupported.
 type slapOSOrchestrator struct {
 	unsupportedOrchestrator
 	cluster *Cluster
@@ -51,11 +50,11 @@ func (o *slapOSOrchestrator) Check() error {
 func (o *slapOSOrchestrator) Nodes() ([]Agent, error) { return o.cluster.SlapOSGetNodes() }
 
 func (o *slapOSOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.SlapOSProvisionDatabaseService(server) })
+	return o.cluster.SlapOSProvisionDatabaseService(server)
 }
 
 func (o *slapOSOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.SlapOSUnprovisionDatabaseService(server) })
+	return o.cluster.SlapOSUnprovisionDatabaseService(server)
 }
 
 func (o *slapOSOrchestrator) StartDatabaseService(server *ServerMonitor) error {

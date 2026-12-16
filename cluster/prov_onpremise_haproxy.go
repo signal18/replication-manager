@@ -9,8 +9,7 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
-// OnPremiseProvisionHaProxyService: its one caller reports the proxy's result on errorChan, once; this
-// sends nothing (#2628).
+// OnPremiseProvisionHaProxyService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) OnPremiseProvisionHaProxyService(prx *HaproxyProxy) error {
 	client, err := cluster.OnPremiseConnectProxy(prx)
 	if err != nil {
@@ -29,8 +28,7 @@ func (cluster *Cluster) OnPremiseProvisionHaProxyService(prx *HaproxyProxy) erro
 	return nil
 }
 
-// OnPremiseUnprovisionHaProxyService: its one caller reports the proxy's result on errorChan, once; this
-// sends nothing (#2628).
+// OnPremiseUnprovisionHaProxyService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) OnPremiseUnprovisionHaProxyService(prx *HaproxyProxy) {
 	// nothing to remove on the host
 }

@@ -25,7 +25,6 @@ import (
 func (cluster *Cluster) GetDatabaseServiceConfig(s *ServerMonitor) []byte {
 	agent, err := cluster.OpenSVCFoundDatabaseAgent(s)
 	if err != nil {
-		cluster.errorChan <- err
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't OpenSVCFoundDatabaseAgent in service config %s", err)
 		return []byte("")
 	}
@@ -247,21 +246,19 @@ func (cluster *Cluster) OpenSVCUpdateDatabaseTemplate(s *ServerMonitor) error {
 	return nil
 }
 
-func (cluster *Cluster) OpenSVCProvisionDatabaseService(s *ServerMonitor) {
+func (cluster *Cluster) OpenSVCProvisionDatabaseService(s *ServerMonitor) error {
 	if app := cluster.engineAppOfServer(s); app != nil {
 		// An engine server (PostgreSQL member rendered from an app template): its service
 		// is the app's, provisioned from that template; the database template would deploy
 		// the cluster's default image under the member's name (MariaDB 13 answering on
-		// pg1:5432, pg-logical 2026-10-08). The app provision reports on errorChan itself.
-		cluster.OpenSVCProvisionAppService(app)
-		return
+		// pg1:5432, pg-logical 2026-10-08). The app provision's result is the server's.
+		return cluster.OpenSVCProvisionAppService(app)
 	}
 	cluster.warnDBRunAsVolumeMismatch()
 	svc := cluster.OpenSVCConnect()
 	agent, err := cluster.OpenSVCFoundDatabaseAgent(s)
 	if err != nil {
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	cluster.ResolveDatabaseImage(false) // the service definition carries a release, not a pointer (#1862)
 
@@ -273,13 +270,11 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseService(s *ServerMonitor) {
 		err = cluster.OpenSVCProvisionDatabaseV2(s, svc, agent)
 	}
 	if err != nil {
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	cluster.WaitDatabaseStart(s)
 
-	cluster.errorChan <- nil
-	return
+	return nil
 }
 
 // OpenSVCUpdateDatabaseServiceConfig patches image_pull_policy in the live service config on
@@ -638,13 +633,12 @@ func (cluster *Cluster) OpenSVCClearDatabaseInstanceState(server *ServerMonitor,
 	return nil
 }
 
-func (cluster *Cluster) OpenSVCUnprovisionDatabaseService(server *ServerMonitor) {
+func (cluster *Cluster) OpenSVCUnprovisionDatabaseService(server *ServerMonitor) error {
 	if app := cluster.engineAppOfServer(server); app != nil {
 		// An engine server: the app unprovision purges its service and the volume objects
 		// of its template (pg1-drbd, not a database volume named pg1 that answers 404 and
 		// leaves the member's DRBD volumes provisioned on every node, pg-logical 2026-10-08).
-		cluster.errorChan <- cluster.OpenSVCUnprovisionAppService(app)
-		return
+		return cluster.OpenSVCUnprovisionAppService(app)
 	}
 	svc := cluster.OpenSVCConnect()
 	var opErr error
@@ -675,7 +669,7 @@ func (cluster *Cluster) OpenSVCUnprovisionDatabaseService(server *ServerMonitor)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision database:  %s ", err)
 		opErr = err
 	}
-	cluster.errorChan <- opErr
+	return opErr
 }
 
 func (cluster *Cluster) OpenSVCFoundDatabaseAgent(server *ServerMonitor) (opensvc.Host, error) {
@@ -932,7 +926,6 @@ func (server *ServerMonitor) OpenSVCGetDBEnvSection() map[string]string {
 	agent, err := server.ClusterGroup.GetDatabaseAgent(server)
 	if err != nil {
 		server.ClusterGroup.LogModulePrintf(server.ClusterGroup.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision database:  %s ", err)
-		server.ClusterGroup.errorChan <- err
 		return svcenv
 	}
 	svcenv["nodes"] = agent.HostName

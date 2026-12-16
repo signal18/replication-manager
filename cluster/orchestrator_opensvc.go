@@ -86,11 +86,11 @@ func (o *openSVCOrchestrator) NodeStats() ([]NodeStats, error) {
 }
 
 func (o *openSVCOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.OpenSVCProvisionDatabaseService(server) })
+	return o.cluster.OpenSVCProvisionDatabaseService(server)
 }
 
 func (o *openSVCOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.OpenSVCUnprovisionDatabaseService(server) })
+	return o.cluster.OpenSVCUnprovisionDatabaseService(server)
 }
 
 func (o *openSVCOrchestrator) StartDatabaseService(server *ServerMonitor) error {
@@ -192,11 +192,11 @@ func (o *openSVCOrchestrator) ClearDatabaseInstanceState(server *ServerMonitor, 
 }
 
 func (o *openSVCOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.OpenSVCProvisionProxyService(prx) })
+	return o.cluster.OpenSVCProvisionProxyService(prx)
 }
 
 func (o *openSVCOrchestrator) UnprovisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.OpenSVCUnprovisionProxyService(prx) })
+	return o.cluster.OpenSVCUnprovisionProxyService(prx)
 }
 
 func (o *openSVCOrchestrator) StartProxyService(prx DatabaseProxy) error {
@@ -223,7 +223,7 @@ func (o *openSVCOrchestrator) ClearProxyInstanceState(prx DatabaseProxy, node st
 }
 
 func (o *openSVCOrchestrator) ProvisionAppService(app *App) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.OpenSVCProvisionAppService(app) })
+	return o.cluster.OpenSVCProvisionAppService(app)
 }
 
 func (o *openSVCOrchestrator) UnprovisionAppService(app *App) error {

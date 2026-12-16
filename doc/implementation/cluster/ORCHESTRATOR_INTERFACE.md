@@ -371,6 +371,13 @@ A backend can then no longer send twice for one operation (the intra-op multi-se
 unchanged. This is the largest behaviour-preserving change of the migration (5, step 2);
 decided (section 8, decision 1): synchronous, in step 2.
 
+**As implemented (2026-12, after step 2):** `cluster.errorChan` is gone. The wrapper is
+`startServiceOp(results, op)` in `cluster/prov.go`, each operation with a result channel of its
+own (`dbResults`, `prxResults`, `result`), read under `provisioningMutex`; the adapters call the
+backend methods directly and return what they return. `TestNoBackendSendsOnErrorChan` locks it
+(no field and no send named `errorChan` in the package). Details:
+`ERRORCHAN_PROVISIONING.md`, Phase 2.
+
 ### 2.3 The sentinel
 
 ```go
@@ -1806,7 +1813,7 @@ with a resource id, the Kubernetes pod replacement), `UpgradeDatabaseService`, `
     reads for a start: the start blocked for good. They return their result only.
 - **The common post-provision step** (13.5).
 
-### 13.4 Known, unchanged, for the `errorChan` change
+### 13.4 Known, unchanged, for the `errorChan` change (closed by decision 1, 2.2)
 
 - A result is not reliably the one of the server it is logged for: the backends' sends carry no
   identity, and several adapters wait on the shared channel at once. prov.go logs results in its own

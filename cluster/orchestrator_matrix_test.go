@@ -189,7 +189,7 @@ func declaredMethods(t *testing.T, file string) map[string]bool {
 func matrixCluster(t *testing.T, orchestrator string) *Cluster {
 	t.Helper()
 	conf := &config.Config{ProvOrchestrator: orchestrator}
-	return &Cluster{Name: "matrix", Conf: conf, errorChan: make(chan error)}
+	return &Cluster{Name: "matrix", Conf: conf}
 }
 
 func TestOrchestratorMatrix(t *testing.T) {

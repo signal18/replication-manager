@@ -10,8 +10,7 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
-// OnPremiseProvisionProxySQLService: its one caller reports the proxy's result on errorChan, once; this
-// sends nothing (#2628).
+// OnPremiseProvisionProxySQLService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) OnPremiseProvisionProxySQLService(prx *ProxySQLProxy) error {
 	client, err := cluster.OnPremiseConnectProxy(prx)
 	if err != nil {
@@ -30,8 +29,7 @@ func (cluster *Cluster) OnPremiseProvisionProxySQLService(prx *ProxySQLProxy) er
 	return nil
 }
 
-// OnPremiseUnprovisionProxySQLService: its one caller reports the proxy's result on errorChan, once; this
-// sends nothing (#2628).
+// OnPremiseUnprovisionProxySQLService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) OnPremiseUnprovisionProxySQLService(prx *ProxySQLProxy) {
 	// nothing to remove on the host
 }
