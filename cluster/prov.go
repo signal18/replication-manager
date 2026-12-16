@@ -155,7 +155,7 @@ func (cluster *Cluster) ProvisionServices() error {
 	// node is kept for the whole provision, the order and the rendered configs agree
 	defer cluster.pinGaleraBootstrap()()
 	servers := cluster.galeraProvisionOrder()
-	// one result per server, read below while the mutex is held (serviceOpResults)
+	// one result per server, read below while the mutex is held (startServiceOp)
 	dbResults := make(chan error, len(servers))
 	for _, server := range servers {
 		hasConfigPath[server.HostCnf] = server.HasConfigPathCookie()
@@ -198,7 +198,6 @@ func (cluster *Cluster) ProvisionServices() error {
 	proxies := cluster.Proxies
 	prxResults := make(chan error, len(proxies))
 	for _, prx := range proxies {
-		prx := prx
 		startServiceOp(prxResults, func() error { return cluster.proxyOrchestrator(prx).ProvisionProxyService(prx) })
 		cluster.ProvisionProxyScript(prx)
 	}
@@ -363,7 +362,6 @@ func (cluster *Cluster) Unprovision() error {
 	proxies := cluster.Proxies
 	prxResults := make(chan error, len(proxies))
 	for _, prx := range proxies {
-		prx := prx
 		startServiceOp(prxResults, func() error { return cluster.proxyOrchestrator(prx).UnprovisionProxyService(prx) })
 		cluster.UnprovisionProxyScript(prx)
 	}
@@ -389,7 +387,6 @@ func (cluster *Cluster) Unprovision() error {
 	ownDB := cluster.ownServers()
 	dbResults := make(chan error, len(ownDB))
 	for _, server := range ownDB {
-		server := server
 		startServiceOp(dbResults, func() error { return cluster.orchestrator(server).UnprovisionDatabaseService(server) })
 		cluster.UnprovisionDatabaseScript(server)
 	}
