@@ -23,7 +23,7 @@ func (cluster *Cluster) LocalhostProvisionProxyService(pri DatabaseProxy) error 
 			return nil
 		}
 		srv.ClusterGroup = cluster
-		err = cluster.LocalhostProvisionDatabaseService(srv)
+		err = cluster.localhostProvisionDatabase(srv) // sends nothing: this proxy's result is the one send below
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster Failed")
 			cluster.errorChan <- err
@@ -52,21 +52,24 @@ func (cluster *Cluster) LocalhostProvisionProxyService(pri DatabaseProxy) error 
 	return nil
 }
 
+// LocalhostUnprovisionProxyService reports one result on errorChan: the helpers below send
+// nothing (#2628), the first error of the proxy's removal is the result.
 func (cluster *Cluster) LocalhostUnprovisionProxyService(pri DatabaseProxy) error {
+	var err error
 	if prx, ok := pri.(*MariadbShardProxy); ok {
-		cluster.LocalhostUnprovisionDatabaseService(prx.ShardProxy)
+		err = cluster.localhostUnprovisionDatabase(prx.ShardProxy)
 	}
 
 	if prx, ok := pri.(*HaproxyProxy); ok {
-		cluster.LocalhostUnprovisionHaProxyService(prx)
+		err = cluster.LocalhostUnprovisionHaProxyService(prx)
 	}
 
 	if prx, ok := pri.(*ProxySQLProxy); ok {
-		cluster.LocalhostUnprovisionProxySQLService(prx)
+		err = cluster.LocalhostUnprovisionProxySQLService(prx)
 	}
 
-	cluster.errorChan <- nil
-	return nil
+	cluster.errorChan <- err
+	return err
 }
 
 func (cluster *Cluster) LocalhostStartProxyService(pri DatabaseProxy) error {
@@ -82,7 +85,8 @@ func (cluster *Cluster) LocalhostStartProxyService(pri DatabaseProxy) error {
 		cluster.LocalhostStartProxySQLService(prx)
 	}
 
-	cluster.errorChan <- nil
+	// a start returns its result: nothing reads errorChan for it, a send there blocked this
+	// goroutine for good and was read by the next provisioning of the cluster (#2628)
 	return nil
 }
 

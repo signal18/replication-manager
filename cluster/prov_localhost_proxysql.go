@@ -18,6 +18,8 @@ import (
 
 // TODO: Make all of these part of ProxySQLProxy and not Cluster
 
+// LocalhostUnprovisionProxySQLService: its one caller reports the proxy's result on errorChan, once; this
+// sends nothing (#2628).
 func (cluster *Cluster) LocalhostUnprovisionProxySQLService(prx *ProxySQLProxy) error {
 	cluster.LocalhostStopProxySQLService(prx)
 
@@ -31,15 +33,15 @@ func (cluster *Cluster) LocalhostUnprovisionProxySQLService(prx *ProxySQLProxy) 
 	err := cmd.Run()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
-		cluster.errorChan <- err
 		return err
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Remove datadir done: %s", out.Bytes())
 
-	cluster.errorChan <- nil
 	return nil
 }
 
+// LocalhostProvisionProxySQLService: its one caller reports the proxy's result on errorChan, once; this
+// sends nothing (#2628).
 func (cluster *Cluster) LocalhostProvisionProxySQLService(prx *ProxySQLProxy) error {
 
 	out := &bytes.Buffer{}
@@ -52,7 +54,6 @@ func (cluster *Cluster) LocalhostProvisionProxySQLService(prx *ProxySQLProxy) er
 	err := cmd.Run()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
-		cluster.errorChan <- err
 		return err
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Remove datadir done: %s", out.Bytes())
@@ -61,11 +62,9 @@ func (cluster *Cluster) LocalhostProvisionProxySQLService(prx *ProxySQLProxy) er
 
 	err = cluster.LocalhostStartProxySQLService(prx)
 	if err != nil {
-		cluster.errorChan <- err
 		return err
 
 	}
-	cluster.errorChan <- nil
 	return nil
 }
 

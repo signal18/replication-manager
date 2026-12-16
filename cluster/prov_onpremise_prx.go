@@ -8,6 +8,7 @@ package cluster
 
 import (
 	"errors"
+	"fmt"
 
 	"github.com/helloyi/go-sshclient"
 	"github.com/signal18/replication-manager/cluster/configurator"
@@ -69,8 +70,15 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 			return nil
 		}
 		srv.ClusterGroup = cluster
-		cluster.OnPremiseProvisionDatabaseService(srv)
+		// sends nothing: this proxy's result is its one send below (#2628); the Refresh is the check
+		perr := cluster.onPremiseProvisionDatabase(srv)
+		if perr != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster provisioning: %s", perr)
+		}
 		err = srv.Refresh()
+		if err != nil && perr != nil {
+			err = fmt.Errorf("%w (its provisioning failed: %v)", err, perr)
+		}
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster Failed")
 			cluster.errorChan <- err
@@ -100,9 +108,8 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 }
 
 func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) error {
-	if prx, ok := pri.(*MariadbShardProxy); ok {
-		cluster.OnPremiseUnprovisionDatabaseService(prx.ShardProxy)
-	}
+	// a shard proxy's database server: an on-premise host keeps its database, nothing to remove
+	// (OnPremiseUnprovisionDatabaseService only reports, and the result is the one send below)
 
 	if prx, ok := pri.(*HaproxyProxy); ok {
 		cluster.OnPremiseUnprovisionHaProxyService(prx)
@@ -130,7 +137,8 @@ func (cluster *Cluster) OnPremiseStartProxyService(pri DatabaseProxy) error {
 		err = cluster.OnPremiseStartProxySQLService(prx)
 	}
 
-	cluster.errorChan <- err
+	// a start returns its result: nothing reads errorChan for it, a send there blocked this
+	// goroutine for good and was read by the next provisioning of the cluster (#2628)
 	return err
 }
 
