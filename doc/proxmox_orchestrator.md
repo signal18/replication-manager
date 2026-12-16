@@ -163,6 +163,12 @@ replication-manager reaches every server by name.
      --install wget,mariadb-server --run-command 'systemctl disable mariadb'
    ```
 
+   Or boot a VM from the image once, install them, then clean it before
+   `qm template`: `cloud-init clean --logs --machine-id` and
+   `rm /etc/netplan/50-cloud-init.yaml`. That file binds the network to the
+   first VM's MAC address: left in the template, the clones never ask DHCP
+   for an address.
+
    Its network card is on the VNet the VMs use (below): Proxmox checks
    `SDN.Use` on the template's bridge at each clone, so a template on `vmbr0`
    would need that privilege on the host bridge too. The template takes one
