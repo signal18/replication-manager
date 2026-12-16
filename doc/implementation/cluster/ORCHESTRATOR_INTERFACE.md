@@ -1838,6 +1838,12 @@ database started, and inherits the step. It must not create the replication user
   type (`openstack`; `orchestrator-proxmox` for the proxmox VM creation) its signed executable
   found where the plugins are delivered, signature checked and started only with a licence of
   the instance. Without it every action answers not supported.
+- A delivered executable is the plugin family `orchestrator` (`pluginsig.FamilyOf`: the prefix
+  `orchestrator-`, wire 1 = this contract): the signer signs it and the delivery from the `-pull`
+  repository copies it like the other plugin families. Without the family both refused it
+  (`unknown plugin family`), and a publishing plugin build fails when one enterprise plugin is
+  not signed: the plugin source of the executables reaches the signer's main only after this
+  change is in the replication-manager that builds the plugins.
 - Exit 3 takes the generic path: the on-premise backend over SSH (database and proxy
   lifecycle, check, nodes, upgrade). The rolling upgrade's upgrade step goes through the
   backend, so a script cluster runs its `upgrade` action (10.3).

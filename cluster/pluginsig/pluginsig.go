@@ -69,6 +69,9 @@ const (
 	FamilyReplication = "replication"
 	FamilyArchive     = "archive"
 	FamilySnapshot    = "snapshot"
+	// FamilyOrchestrator: a delivered orchestrator executable (orchestrator-proxmox,
+	// orchestrator-openstack), run through the script contract (ORCHESTRATOR_INTERFACE.md 14.3)
+	FamilyOrchestrator = "orchestrator"
 )
 
 // SnapshotBinaryPrefix names an external snapshot plugin (config.ConstSnapshotPluginBinaryPrefix).
@@ -77,6 +80,14 @@ const SnapshotBinaryPrefix = "snapshotplugin-"
 // SnapshotWireVersion is the version of the snapshot plugin contract (the arguments and the
 // --manifest JSON of share/scripts/volume_snapshot.sh). Bump it when that contract breaks.
 const SnapshotWireVersion = 1
+
+// OrchestratorBinaryPrefix names a delivered orchestrator executable: orchestrator-<type>.
+const OrchestratorBinaryPrefix = "orchestrator-"
+
+// OrchestratorWireVersion is the version of the orchestrator script contract (the arguments,
+// the REPLICATION_MANAGER_* environment and the host actions' answers of
+// ORCHESTRATOR_INTERFACE.md sections 4.2 and 14.3). Bump it when that contract breaks.
+const OrchestratorWireVersion = 1
 
 // replNamedPrefix: a replication plugin named after its link, repl-<source>-<target>-cdc.
 const replNamedPrefix = "repl-"
@@ -96,10 +107,11 @@ type Meta struct {
 // Empty accepts every build of the family's wire. Raised only when a fix in a plugin must not be
 // undone by an older build still delivered somewhere.
 var MinBuildVersion = map[string]string{
-	FamilyLog:         "",
-	FamilyReplication: "",
-	FamilyArchive:     "",
-	FamilySnapshot:    "",
+	FamilyLog:          "",
+	FamilyReplication:  "",
+	FamilyArchive:      "",
+	FamilySnapshot:     "",
+	FamilyOrchestrator: "",
 }
 
 // parseBuildVersion reads a build version: "v4.0.3", "4.0.3", "v4.0.2-25-g49b95d29e" (25 commits
@@ -199,6 +211,8 @@ func FamilyOf(name string) (family string, wire int, err error) {
 		return FamilyReplication, replwire.WireVersion, nil
 	case strings.HasPrefix(name, "plugin-"):
 		return FamilyLog, logwire.WireVersion, nil
+	case strings.HasPrefix(name, OrchestratorBinaryPrefix):
+		return FamilyOrchestrator, OrchestratorWireVersion, nil
 	}
 	return "", 0, fmt.Errorf("%w: %s", ErrUnknownFamily, name)
 }

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/signal18/replication-manager/cluster/pluginsig"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
@@ -130,7 +131,7 @@ func (cluster *Cluster) deliveredOrchestratorExecutable(typ string) (string, err
 	if deliveredOrchestratorExecutableHook != nil {
 		return deliveredOrchestratorExecutableHook(cluster, typ)
 	}
-	name := "orchestrator-" + typ
+	name := pluginsig.OrchestratorBinaryPrefix + typ
 	bin := ""
 	for _, d := range cluster.replPluginDirs() {
 		p := filepath.Join(d, name)

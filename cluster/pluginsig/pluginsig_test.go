@@ -172,6 +172,8 @@ func TestFamilies(t *testing.T) {
 		"archiveplugin-plakar":    FamilyArchive,
 		"snapshotplugin-array":    FamilySnapshot,
 		"plugin-licence":          FamilyLog,
+		"orchestrator-proxmox":    FamilyOrchestrator,
+		"orchestrator-openstack":  FamilyOrchestrator,
 	} {
 		if f, _, err := FamilyOf(name); err != nil || f != want {
 			t.Errorf("%s: %s %v", name, f, err)
