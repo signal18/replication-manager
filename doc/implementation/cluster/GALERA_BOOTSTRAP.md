@@ -203,10 +203,11 @@ the node stays down, or, where the bootstrap is allowed, the node forms a second
 The provisioning now ends the bootstrap itself (`endGaleraBootstrap`, `cluster/galera_bootstrap.go`),
 in the common path, for every orchestrator:
 
-- **Where.** `ProvisionServices`, after the steps every backend needs (`afterDatabasesProvisioned`),
-  for the node the full provision pinned (`galeraPinnedBootstrapNode`; none pinned: the cluster was
-  up when the provision started, no node got the option). `InitDatabaseService` (one server: a node
-  added, a reprovision), for that server once it is provisioned.
+- **Where.** `ProvisionServices`, after the steps every backend needs once its databases answer
+  (`WaitDatabaseCanConn`, `afterDatabasesProvisioned`), for the node the full provision pinned
+  (`galeraPinnedBootstrapNode`; none pinned: the cluster was up when the provision started, no node
+  got the option). `InitDatabaseService` (one server: a node added, a reprovision), for that server
+  once it is provisioned.
 - **The condition** (`galeraUp`): the node is Synced in a Primary component, and another node of
   the cluster is Synced in that same component (the same cluster state UUID, a real one). Each node
   is read on a connection of its own (`readGaleraMembership`: `dbhelper.GetStatus` on
@@ -257,6 +258,16 @@ in the common path, for every orchestrator:
   configuration is the bootstrap, fetched again by the init container at each start of the pod (not
   when the kubelet restarts the database container inside the same pod). On-premise, localhost,
   SlapOS and the script backend hold no service definition with the option.
+- **Not covered: a provision whose databases do not all answer.** `ProvisionServices` returns at
+  `WaitDatabaseCanConn` before this step, so the option stays, as before. Running the step anyway
+  would not make the next start a join: that error path also leaves the cluster in its failover
+  state (`SetFailoverState` with no `RemoveFailoverState` on that return): until another
+  provisioning or a restart of replication-manager clears it, the monitor skips the topology of
+  that cluster, sees it down, and the configuration fetch of the next start renders the empty
+  member list for the bootstrap node all the same. Seen on dev3 with develop: the third
+  node's state transfer aborted ("Not in primary component" from the donor, then a crash of
+  MariaDB 12.3.4 in its abort), the provision failed, `inFailover` stayed true, and an `om` restart
+  of the bootstrap node rendered `gcomm://` again and was refused. Separate change.
 - **Not covered: a full restart by replication-manager.** With the whole cluster down, the start
   path sets the option on the node it bootstraps (above), and it stays until that node's next start
   by replication-manager: the same gap, outside the provisioning. `testGaleraFullRestartOneBootstrap`
