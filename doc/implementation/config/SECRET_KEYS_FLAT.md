@@ -95,6 +95,11 @@ The values encrypted with the zeros are not read by a new key: set them again af
 A permission refused, on the contrary, loads nothing: once the file is readable the next save loads
 the key and `GERR007` closes, no restart needed.
 
+Known limit: a key file shorter than a key (1 to 15 bytes, `echo > key` writes one) is read without
+an error and padded with zeros (`crypto.ReadKey` reads once), so it still encrypts, under a key as
+easy to guess. It is left so: refusing it would leave the values it encrypted unreadable, and the
+decrypt command uses the same reader. A key made by repman (`keygen`, the start) is 16 bytes.
+
 Tests: `config/secret_save_test.go`, `config/credstore/nokey_test.go`,
 `cluster/cluster_secret_withheld_test.go`, `server/secret_withheld_test.go`.
 
