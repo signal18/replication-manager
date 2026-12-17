@@ -11,7 +11,7 @@ import (
 
 // OnPremiseProvisionHaProxyService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) OnPremiseProvisionHaProxyService(prx *HaproxyProxy) error {
-	client, err := cluster.OnPremiseConnectProxy(prx)
+	client, err := cluster.onPremiseConnectProxyToProvision(prx)
 	if err != nil {
 		return err
 	}
