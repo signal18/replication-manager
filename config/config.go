@@ -1269,6 +1269,13 @@ type Config struct {
 	Cloud18MarketplaceAPUPrice                  float64 `scope:"server" mapstructure:"cloud18-marketplace-apu-price" toml:"cloud18-marketplace-apu-price" json:"cloud18MarketplaceApuPrice"`
 	Cloud18MarketplaceBKUPrice                  float64 `scope:"server" mapstructure:"cloud18-marketplace-bku-price" toml:"cloud18-marketplace-bku-price" json:"cloud18MarketplaceBkuPrice"`
 	Cloud18MarketplaceBAUPrice                  float64 `scope:"server" mapstructure:"cloud18-marketplace-bau-price" toml:"cloud18-marketplace-bau-price" json:"cloud18MarketplaceBauPrice"`
+	// Cloud18HiddenPartners: the partners (their cloud18-domain, comma-separated) whose clusters a
+	// partner-plan instance does not show nor quote; empty shows every partner. Cloud18HideNewPartners
+	// adds each partner that appears in the catalogue to it; Cloud18KnownPartners is the partners
+	// the instance has already seen, kept so a restart never hides again one the admin showed.
+	Cloud18HiddenPartners  string `scope:"server" mapstructure:"cloud18-hidden-partners" toml:"cloud18-hidden-partners" json:"cloud18HiddenPartners"`
+	Cloud18HideNewPartners bool   `scope:"server" mapstructure:"cloud18-hide-new-partners" toml:"cloud18-hide-new-partners" json:"cloud18HideNewPartners"`
+	Cloud18KnownPartners   string `scope:"server" mapstructure:"cloud18-known-partners" toml:"cloud18-known-partners" json:"cloud18KnownPartners"`
 	// GWU (#1872): the gateway network unit, egress through the Cloud18 gateways.
 	// Cloud18GatewayBandwidthMbit: the shared uplink of each gateway in Mb/s, a list aligned with
 	// cloud18-gateway-service; the bandwidth is tracked per cluster against it, not invoiced (#1872).

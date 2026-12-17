@@ -266,6 +266,12 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 	}
 
 	switch name {
+	case "cloud18-hide-new-partners":
+		// the switch with an explicit state (on/off); partner plan only (refused above otherwise)
+		if isactive && !repman.Conf.Cloud18HideNewPartners {
+			repman.recordCatalogPartners(false)
+		}
+		repman.Conf.Cloud18HideNewPartners = isactive
 	case "api-token-timeout":
 		val, _ := strconv.Atoi(value)
 		repman.Conf.SetApiTokenTimeout(val)
@@ -816,6 +822,15 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 		if repman.resourceManager != nil {
 			repman.resourceManager.SetPrices(repman.billingPrices())
 		}
+	case "cloud18-hidden-partners":
+		// scope:"server", partner plan only (refused above otherwise): persisted by SaveDynamic,
+		// applied at once. An identifier no catalogue cluster carries hides nothing.
+		repman.Conf.Cloud18HiddenPartners = strings.Join(partnerList(value), ",")
+		repman.applyHiddenPartners()
+	case "cloud18-known-partners":
+		// kept by replication-manager for cloud18-hide-new-partners; clearing it makes the next
+		// catalogue read the baseline again (nothing hidden for it)
+		repman.Conf.Cloud18KnownPartners = strings.Join(partnerList(value), ",")
 	case "cloud18-gateway-bandwidth-mbit":
 		for i, p := range config.SplitGatewayList(value) {
 			if f, err := strconv.ParseFloat(p, 64); err != nil || f <= 0 {
@@ -1012,6 +1027,13 @@ func (repman *ReplicationManager) switchRepmanSetting(name string) error {
 		}
 		// scope:"server" — persisted to default.toml by SaveDynamic (value != default).
 		repman.Conf.Cloud18DisableForSale = !repman.Conf.Cloud18DisableForSale
+	case "cloud18-hide-new-partners":
+		// scope:"server", partner plan only (refused above otherwise). Switched on, the partners
+		// of the catalogue are recorded first: only those that appear afterwards are hidden.
+		if !repman.Conf.Cloud18HideNewPartners {
+			repman.recordCatalogPartners(false)
+		}
+		repman.Conf.Cloud18HideNewPartners = !repman.Conf.Cloud18HideNewPartners
 	default:
 		return errors.New("setting not found")
 	}
@@ -1035,6 +1057,9 @@ func (repman *ReplicationManager) immutableGlobalSetting(name string) error {
 func (repman *ReplicationManager) setServerSetting(user string, URL string, name string, value string) error {
 	if err := repman.immutableGlobalSetting(name); err != nil {
 		return err
+	}
+	if isHiddenPartnersSetting(name) && !repman.cloud18PartnerPlanActive() {
+		return fmt.Errorf("%s: %w", name, errHiddenPartnersNeedPartnerPlan)
 	}
 	if config.IsInstanceNameSetting(name) {
 		// the instance's name is where every server secret goes in a shared store: a change moves
@@ -1078,6 +1103,9 @@ func (repman *ReplicationManager) setServerSetting(user string, URL string, name
 func (repman *ReplicationManager) switchServerSetting(user string, URL string, name string, value string) error {
 	if err := repman.immutableGlobalSetting(name); err != nil {
 		return err
+	}
+	if isHiddenPartnersSetting(name) && !repman.cloud18PartnerPlanActive() {
+		return fmt.Errorf("%s: %w", name, errHiddenPartnersNeedPartnerPlan)
 	}
 	if name == "monitoring-etc-credential-writer" {
 		// off, a ban leaves the old password in the file under /etc: the server secrets' owners only

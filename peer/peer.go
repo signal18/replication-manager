@@ -114,6 +114,9 @@ type PeerManager struct {
 	Interval          int
 	MissingSince      time.Time
 	HealthMode        string // "peering" (HTTP poll) or "pulling" (BO via peer.json)
+	// hiddenPartners: the partners (Cloud18 domains) whose clusters the getters leave out on this
+	// instance (cloud18-hidden-partners, peer_hidden.go); empty shows every partner.
+	hiddenPartners map[string]struct{}
 }
 
 // NewPeerManager initializes a new PeerManager.
@@ -311,6 +314,9 @@ func (pm *PeerManager) GetCluster(hashID string) (*PeerCluster, bool) {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 	cluster, exists := pm.PeerClusters[hashID]
+	if exists && pm.isHidden(cluster) {
+		return nil, false // a hidden partner's cluster is not known on this instance
+	}
 	return cluster, exists
 }
 
@@ -326,7 +332,8 @@ func isOwnCluster(pc *PeerCluster, localNames map[string]bool) bool {
 }
 
 // GetUserClusters retrieves all clusters a user has access to, excluding clusters
-// this instance manages locally (localNames) — they are already in the local list.
+// this instance manages locally (localNames) — they are already in the local list —
+// and the clusters of the partners hidden on this instance (peer_hidden.go).
 func (pm *PeerManager) GetUserClusters(username string, localNames map[string]bool) []*PeerCluster {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
@@ -334,7 +341,7 @@ func (pm *PeerManager) GetUserClusters(username string, localNames map[string]bo
 	clusters := []*PeerCluster{}
 	if pcs, ok := pm.PeerUserClusters[username]; ok {
 		for _, pc := range pcs {
-			if isOwnCluster(pc, localNames) {
+			if isOwnCluster(pc, localNames) || pm.isHidden(pc) {
 				continue
 			}
 			clusters = append(clusters, pc)
@@ -382,6 +389,9 @@ func (pm *PeerManager) GetSaleClustersJSON() ([]byte, error) {
 
 	clusters := make([]*PeerCluster, 0, len(pm.PeerForSale))
 	for _, pc := range pm.PeerForSale {
+		if pm.isHidden(pc) {
+			continue
+		}
 		clusters = append(clusters, pc)
 	}
 
@@ -400,7 +410,7 @@ func (pm *PeerManager) GetMarketplaceClusters() []PeerCluster {
 	defer pm.mu.RUnlock()
 	out := make([]PeerCluster, 0, len(pm.PeerClusters))
 	for _, pc := range pm.PeerClusters {
-		if pc != nil && pc.Cloud18Shared {
+		if pc != nil && pc.Cloud18Shared && !pm.isHidden(pc) {
 			out = append(out, *pc)
 		}
 	}
@@ -615,7 +625,8 @@ func (pm *PeerManager) relevantPeerURLs(registeredUser string, activeUsers []str
 			return
 		}
 		for _, pc := range clusters {
-			if pc.ApiPublicUrl != "" && pc.ApiPublicUrl != pm.ApiURL {
+			// a hidden partner's cluster is not shown here, so it is not polled either
+			if pc.ApiPublicUrl != "" && pc.ApiPublicUrl != pm.ApiURL && !pm.isHidden(pc) {
 				urls[pc.ApiPublicUrl] = true
 			}
 		}

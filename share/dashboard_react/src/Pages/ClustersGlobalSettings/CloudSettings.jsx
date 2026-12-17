@@ -1,5 +1,5 @@
 import {
-  Box, Flex, FormControl, FormErrorMessage, FormLabel,
+  Box, Checkbox, Flex, FormControl, FormErrorMessage, FormLabel,
   HStack, Input, InputGroup, InputRightElement, Link, Radio, RadioGroup,
   Spinner, Text, VStack
 } from '@chakra-ui/react'
@@ -465,6 +465,10 @@ Start create an account in https://gitlab.signal18.io
   // register again with the same URI, which reconnects to its repositories. A connected instance
   // shows Disconnect/Unregister only, so Register is offered next to them while the state is open.
   const globalAlerts = useSelector((state) => state?.globalClusters?.globalAlerts)
+  // the other partners of the catalogue (their cloud18-domain) and whether the partner plan,
+  // which cloud18-hidden-partners and cloud18-hide-new-partners need, is active
+  const catalogPartners = useSelector((state) => state?.globalClusters?.monitor?.catalogPartners) || []
+  const partnerPlanActive = useSelector((state) => !!state?.globalClusters?.monitor?.partnerPlanActive)
   const mustRegisterAgain = (globalAlerts?.warnings || []).some((w) => (w?.number || '').split('@')[0] === 'GWARN022')
   const hLicensePull = `**Load licence package**\n\nFor a replication-manager without internet access: copy the package (tar.gz) you received into the datadir and give its path, relative to the datadir or absolute. The package is loaded as a git pull of the -pull repo would load it: its plugins are verified with the Signal18 key and loaded, its settings applied. The same package loaded again changes nothing. A refused package raises the GWARN023 warning.\n\nNot available when this replication-manager pulls its -pull repo (\`git-url-pull\`): the package comes through it.`
 
@@ -711,7 +715,62 @@ Start create an account in https://gitlab.signal18.io
   // only (#2268): a Developer, Support or Support and Services plan, or a licence. The server's rule
   // is the same (Config.Cloud18ForSaleOptOutAllowed): the free and partner plans see the sale.
   const forSaleOptOutAllowed = ['developer', 'support', 'support-services'].includes(config?.cloud18SubscriptionPlan) || !!config?.cloud18LicenseFile
+  const splitPartners = (v) => (v || '').split(',').map((d) => d.trim().toLowerCase()).filter(Boolean)
+  const hiddenPartners = splitPartners(config?.cloud18HiddenPartners)
+  // a hidden identifier no longer in the catalogue stays listed, so it can be unticked
+  const partnerChoices = [...new Set([...catalogPartners, ...hiddenPartners])].sort()
+  const toggleHiddenPartner = (domain, hide) => {
+    const next = hide ? [...hiddenPartners, domain] : hiddenPartners.filter((d) => d !== domain)
+    dispatch(setGlobalSetting({ setting: 'cloud18-hidden-partners', value: [...new Set(next)].join(',') }))
+  }
+  const partnerPlanLock = !partnerPlanActive && (
+    <PlanLockButton
+      title='Partner plan only'
+      text={'Hiding partners is for marketplace partners.\n\nThe **Partner** plan, active (Cloud18 > Registration > Subscription), lets this instance hide the offers of chosen partners. On another plan every partner is shown and the saved choices are kept.'}
+    />
+  )
   const marketplaceData = isConnected ? [
+    {
+      globalSetting: 'cloud18-hidden-partners',
+      key: 'Hidden Partners',
+      help: h(`**Hidden Partners**\n\nThe partners whose offers this instance does not show: their clusters leave the peer view, the clusters for sale, the infrastructures and the quotes, here only. Your offers stay visible on their instances, and theirs on every other instance.\n\nA partner is named by its Cloud18 domain. Partner plan only: on another plan every partner is shown and the list is kept.\n\nConfig: \`cloud18-hidden-partners\``, 'Hidden Partners'),
+      value: (
+        <HStack spacing={2} align='flex-start'>
+          {partnerChoices.length === 0 ? (
+            <Text fontSize='sm'>No other partner in the catalogue</Text>
+          ) : (
+            <Flex wrap='wrap' gap={3}>
+              {partnerChoices.map((domain) => (
+                <Checkbox
+                  key={domain}
+                  isChecked={hiddenPartners.includes(domain)}
+                  isDisabled={!partnerPlanActive}
+                  onChange={(e) => toggleHiddenPartner(domain, e.target.checked)}>
+                  {domain}
+                </Checkbox>
+              ))}
+            </Flex>
+          )}
+          {partnerPlanLock}
+        </HStack>
+      )
+    },
+    {
+      globalSetting: 'cloud18-hide-new-partners',
+      key: 'Hide New Partners',
+      help: h(`**Hide New Partners**\n\nWhen on, each partner that joins the catalogue afterwards is added to the hidden partners at once; untick it there to show it. The partners already known when you switch it on stay as they are.\n\nPartner plan only.\n\nConfig: \`cloud18-hide-new-partners\``, 'Hide New Partners'),
+      value: (
+        <HStack spacing={2}>
+          <RMSwitch
+            confirmTitle='Confirm switch settings for cloud18-hide-new-partners?'
+            onChange={() => dispatch(switchGlobalSetting({ setting: 'cloud18-hide-new-partners' }))}
+            isChecked={partnerPlanActive && config?.cloud18HideNewPartners}
+            isDisabled={!partnerPlanActive}
+          />
+          {partnerPlanLock}
+        </HStack>
+      )
+    },
     {
       globalSetting: 'cloud18-disable-for-sale',
       key: 'Not Interested in Clusters For Sale',
