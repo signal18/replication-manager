@@ -1520,7 +1520,7 @@ func (cluster *Cluster) tickBody() {
 					cluster.StateMachine.PreserveState(pstates30...)
 					cluster.ConfigStateMachine.PreserveState("WARN0159", "WARN0160", "WARN0178", "WARN0279")
 				}
-				cluster.CheckSecretsWithheld()      // ERR00151 while a saved file left a secret out (no key)
+				cluster.CheckSecretsWithheld() // ERR00151 while a saved file left a secret out (no key)
 				if heartbeats%3600 != 0 {
 					cluster.StateMachine.PreserveState(pstates3600...)
 					cluster.ConfigStateMachine.PreserveState("WARN0168")
