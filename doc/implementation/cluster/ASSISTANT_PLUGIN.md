@@ -188,7 +188,10 @@ touches one file.
 
 - **Engine:** replication-manager stays pure Go (`CGO_ENABLED=0`), but the assistant plugin is a
   separate executable (never a Go `plugin.Open` shared object), so it may be built **with cgo
-  and embed llama.cpp** (MIT): a crash in C code only stops the plugin (F2). GopherLLM stays the
+  and embed llama.cpp** (MIT): a crash in C code only stops the plugin (F2). It is linked into the
+  plugin executable (static, one self-contained binary): the plugin never depends on, downloads or
+  launches an external binary (no `llama-server`, no sidecar process). Speculative decoding (the
+  0.5B as draft for a larger model) is considered only through the library API, in process. GopherLLM stays the
   pure-Go fallback behind the same `Writer` interface. The choice between them is made on
   measured speed and memory (pure Go: 10 to 28 s per answer on an Apple M5, against about 2 s
   with an optimised engine).
