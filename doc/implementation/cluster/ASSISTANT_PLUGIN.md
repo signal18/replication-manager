@@ -194,7 +194,10 @@ context.
 
 Each chunk is cut to 900 bytes in the prompt (a split character dropped, " ..." appended); the
 live state follows, then the question: the exact format the model was fine-tuned on (`rag.BuildUser`,
-`rag.System`), byte for byte.
+`rag.System`), byte for byte. The live state goes into the prompt of a question about the cluster,
+or when an open state related to the question is in the context; never into a how-to's, as in the
+training's how-to prompts (on the dev instance, its cluster in error, the backup retention question
+was answered without the live state and "I don't know" with it).
 
 **French questions.** French stop words (articles, pronouns, the auxiliary and modal verbs, the
 question words; elisions `l'`, `qu'`; compounds such as `puis-je`, `est-ce`) are dropped, and the
