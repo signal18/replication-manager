@@ -173,6 +173,9 @@ type ReplicationManager struct {
 	// installedCopyChecks caches the signature check of installed plugin copies (GWARN033),
 	// syncPluginsFromPull's
 	installedCopyChecks map[string]installedCopyCheck `json:"-"`
+	// secretsWithheld are the secrets the last saves of the instance's config files left out, by
+	// file: they could not be encrypted (no key) and are never written in clear (GERR006, F9)
+	secretsWithheld config.WithheldSecrets `json:"-"`
 	// licensePullRefused is why the last license-pull was refused, kept as GWARN023 until
 	// the next license-pull, and licensePullChecksum the checksum of the last package loaded
 	// (#2309); licensePullMu guards both and runs one license-pull at a time.
@@ -2392,7 +2395,12 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 	}
 	k, _ := conf.LoadEncrytionKey()
 	if k == nil {
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "No existing password encryption key in global section")
+		if err := conf.KeyUnreadable(); err != nil {
+			// the file is there and cannot be read: no secret is saved, GERR007 says it at each tick
+			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, config.GlobalError["GERR007"], conf.MonitoringKeyPath, err)
+		} else {
+			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "No existing password encryption key in global section")
+		}
 	}
 	// the server's credential stores: read from [default] and [saved-default] only
 	conf.LoadServerSecretKvs()
@@ -3590,6 +3598,7 @@ func (repman *ReplicationManager) Run() error {
 		repman.ProducePluginKeyStates()
 		repman.ProduceNewsState()
 		repman.ProduceLicenceState()
+		repman.ProduceEncryptionStates()
 		if counter%60 == 0 {
 			repman.ProduceCloud18ConnectivityStates()
 		} else {
@@ -5043,7 +5052,10 @@ func maintenanceLogPath(logFile string) string {
 	return base + "-maintenance" + ext
 }
 
-func (repman *ReplicationManager) GetEncryptedValueFromMemory(key string) string {
+// GetEncryptedValueFromMemory is the value the instance's saved files keep for secret key, as
+// the cluster's (cluster.GetEncryptedValueFromMemory): ok is false when it cannot be encrypted (no
+// key), the key is then left out and named, never written in clear (F9).
+func (repman *ReplicationManager) GetEncryptedValueFromMemory(key string) (string, bool) {
 	switch key {
 	case "api-credentials", "api-credentials-external":
 		var tab_ApiUser []string
@@ -5068,7 +5080,7 @@ func (repman *ReplicationManager) GetEncryptedValueFromMemory(key string) string
 		return repman.Conf.GetStableEncryptedValue("proxysql-password", repman.Conf.GetDecryptedValue("proxysql-password"))
 	case "proxysql-password":
 		if repman.Conf.IsPath(repman.Conf.ProxysqlPassword) && repman.Conf.IsVaultUsed() {
-			return ""
+			return "", true
 		}
 		return repman.Conf.GetStableEncryptedValue("proxysql-password", repman.Conf.GetDecryptedValue("proxysql-password"))
 	case "proxyjanitor-password":
@@ -5105,7 +5117,21 @@ func (repman *ReplicationManager) GetEncryptedValueFromMemory(key string) string
 		"cloud18-domain-secret":
 		return repman.Conf.GetStableEncryptedValue(key, repman.Conf.GetDecryptedValue(key))
 	default:
-		return ""
+		return "", true
+	}
+}
+
+// writeSecretLine writes the line of secret key to w, its value as the instance's saved files keep
+// it (encrypted, GetEncryptedValueFromMemory), nothing for an empty one, or adds key to withheld
+// when the value cannot be encrypted (no key): never written in clear (F9), GERR006 names it.
+func (repman *ReplicationManager) writeSecretLine(w io.StringWriter, key string, withheld *[]string) {
+	v, ok := repman.GetEncryptedValueFromMemory(key)
+	if !ok {
+		*withheld = append(*withheld, key)
+		return
+	}
+	if v != "" {
+		w.WriteString(key + " = \"" + v + "\"\n")
 	}
 }
 
@@ -5128,6 +5154,8 @@ func (repman *ReplicationManager) Overwrite() (bool, error) {
 		keys := t.Keys()
 		keys = misc.SortKeysAsc(keys)
 
+		// the secrets that cannot be encrypted (no key): left out, never written in clear (F9)
+		var withheld []string
 		for _, key := range keys {
 			v, ok := repman.Conf.GetImmuableFlag(key)
 			if !ok {
@@ -5136,17 +5164,31 @@ func (repman *ReplicationManager) Overwrite() (bool, error) {
 				if ok && fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) && (repman.Conf.Secrets.Get(key).Value == repman.Conf.Secrets.Get(key).OldValue || repman.Conf.Secrets.Get(key).OldValue == "") {
 					s.Delete(key)
 				} else if _, ok = repman.Conf.Secrets.Lookup(key); ok && repman.Conf.Secrets.Get(key).Value != v {
-					v := repman.GetEncryptedValueFromMemory(key)
+					v, encrypted := repman.GetEncryptedValueFromMemory(key)
 					if v != "" {
 						s.Set(key, v)
 					} else {
 						s.Delete(key)
 					}
+					if !encrypted {
+						withheld = append(withheld, key)
+					}
 				}
 
 			}
-
+			if _, secret := repman.Conf.Secrets.Lookup(key); secret && s.Has(key) && !config.IsEncryptedSecretValue(fmt.Sprintf("%v", s.Get(key))) {
+				// a secret left in the file holds its ciphertext, never the field in clear (F9)
+				if enc, encrypted := repman.GetEncryptedValueFromMemory(key); encrypted && enc != "" {
+					s.Set(key, enc)
+				} else {
+					s.Delete(key)
+					if !encrypted {
+						withheld = append(withheld, key)
+					}
+				}
+			}
 		}
+		repman.secretsWithheld.Set("overwrite.toml", withheld)
 
 		file.WriteString("[overwrite-default]\n")
 		s.WriteTo(file)
@@ -5205,6 +5247,8 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 	// Write header
 	file.WriteString(header)
 
+	// the secrets that cannot be encrypted (no key): left out, never written in clear (F9)
+	var withheld []string
 	for _, key := range keys {
 		_, ok := repman.Conf.GetImmuableFlag(key)
 		_, dynamic := repman.Conf.GetDynamicFlag(key)
@@ -5214,9 +5258,7 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 		} else if secret && dynamic {
 			// a secret the dynamic config store holds (#2075): written whatever its raw
 			// field says, a value set at runtime survives the restart
-			if encrypt_val := repman.GetEncryptedValueFromMemory(key); encrypt_val != "" {
-				file.WriteString(key + " = \"" + encrypt_val + "\"\n")
-			}
+			repman.writeSecretLine(&file, key, &withheld)
 			s.Delete(key)
 		} else {
 			v, ok := repman.DefaultFlagMap[key]
@@ -5226,10 +5268,7 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 				} else {
 					if _, ok = repman.Conf.Secrets.Lookup(key); ok {
 						//to encrypt credentials before writting in the config file
-						encrypt_val := repman.GetEncryptedValueFromMemory(key)
-						if encrypt_val != "" {
-							file.WriteString(key + " = \"" + encrypt_val + "\"\n")
-						}
+						repman.writeSecretLine(&file, key, &withheld)
 						s.Delete(key)
 					}
 				}
@@ -5238,6 +5277,7 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 			}
 		}
 	}
+	repman.secretsWithheld.Set("default.toml", withheld)
 
 	s.WriteTo(&file)
 	// the server's credential stores, unless a config file sets them (then they are the file's)
@@ -5314,6 +5354,9 @@ func (repman *ReplicationManager) SaveImmutable() (bool, error) {
 	}
 	defer file2.Close()
 
+	// the secrets that cannot be encrypted (no key): left out, never written in clear (F9)
+	var withheld []string
+	defer func() { repman.secretsWithheld.Set("immutable.toml", withheld) }()
 	for _, key := range keys {
 		if config.IsAliasKey(key) {
 			// a legacy name is never written: its current name carries the value, encrypted
@@ -5323,8 +5366,7 @@ func (repman *ReplicationManager) SaveImmutable() (bool, error) {
 		val, _ := repman.Conf.GetImmuableFlag(key)
 		_, ok := repman.Conf.Secrets.Lookup(key)
 		if ok {
-			encrypt_val := repman.GetEncryptedValueFromMemory(key)
-			file2.WriteString(key + " = \"" + encrypt_val + "\"\n")
+			repman.writeSecretLine(file2, key, &withheld)
 		} else {
 			if fmt.Sprintf("%T", val) == "string" {
 				file2.WriteString(key + " = \"" + fmt.Sprintf("%v", val) + "\"\n")
@@ -5441,10 +5483,12 @@ func (repman *ReplicationManager) SaveGlobalConfigs() error {
 			repman.CheckSumConfig["plain-secret"] = new_sh
 		}
 
-		// Only save if the value is changed
-		if non_secret_change || secret_change {
+		// Only save if the value is changed, or if the file left a secret out (no key): written
+		// again at each save, the secret comes back encrypted once the key can be read (GERR006)
+		if non_secret_change || secret_change || repman.secretsWithheld.In("immutable.toml") {
 
-			has_changed = true
+			// a rewrite for a secret left out alone pushes nothing (the file is not staged)
+			has_changed = has_changed || non_secret_change || secret_change
 			// Save the immutable configuration file
 			_, err := repman.SaveImmutable()
 			if err != nil {

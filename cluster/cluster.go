@@ -109,6 +109,9 @@ type Cluster struct {
 	// orchestratorFailures are the orchestrator actions that failed, by target@action, until the
 	// same action succeeds (ERR00149, orchestrator_script.go)
 	orchestratorFailures sync.Map `json:"-"`
+	// secretsWithheld are the secrets the last saves of the config files left out, by file: they
+	// could not be encrypted (no key) and are never written in clear (ERR00151, F9)
+	secretsWithheld config.WithheldSecrets
 	// ReplicationPlugins are the cluster's replication plugins by name
 	// (newReplicationPluginList); read through ReplicationPlugin(name), never directly.
 	ReplicationPlugins      map[string]ReplicationPlugin `json:"-"`
@@ -1676,6 +1679,7 @@ func (cluster *Cluster) tickBody() {
 					cluster.ConfigStateMachine.PreserveState("WARN0369") // the engines bundle, checked with the plugins (%60)
 				}
 				cluster.CheckOrchestratorResolved() // ERR00148 while prov-orchestrator names nothing known
+				cluster.CheckSecretsWithheld()      // ERR00151 while a saved file left a secret out (no key)
 				cluster.CheckOrchestratorFailures() // ERR00149 while an orchestrator action failed and has not succeeded since
 				cluster.checkProvisionStopped()     // WARN0391 while the last full provisioning stopped before its end
 				cluster.checkTagRefusals()          // WARN0382 while a tag refusal stands
@@ -2524,12 +2528,15 @@ func (cluster *Cluster) SaveCallBack() error {
 			cluster.CheckSumConfig["plain-secret"] = new_sh
 		}
 
-		// Only save if the value is changed
-		if non_secret_change || secret_change {
+		// Only save if the value is changed, or if a file left a secret out (no key): written
+		// again at each save, the secret comes back encrypted once the key can be read (ERR00151)
+		if non_secret_change || secret_change || cluster.secretsWithheld.In("immutable.toml", "cache.toml") {
 
-			has_changed = true
+			// a rewrite for a secret left out pushes only when the file changed
+			has_changed = has_changed || non_secret_change || secret_change
 			// Save the immutable configuration file
-			_, err := cluster.SaveImmutableConfig()
+			changed, err := cluster.SaveImmutableConfig()
+			has_changed = has_changed || changed
 			if err != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "Error during save cluster immutable config: %s", err)
 				return err
@@ -2644,6 +2651,8 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 	// config change events (see cluster_eventlog.go).
 	var buf bytes.Buffer
 	buf.WriteString(header)
+	// the secrets that cannot be encrypted (no key): left out, never written in clear (F9)
+	var withheld []string
 
 	// a cluster on an [orchestrator.<name>] block: prov-orchestrator is saved as the block's
 	// name (in memory it holds the type), and the keys the block sets are never saved here
@@ -2676,13 +2685,17 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 			s.Delete(key)
 			cluster.keepCurrentCredentialInConfig(key)
 			if raw, ok := cluster.Conf.GetDynamicFlag(key); ok && raw != nil && fmt.Sprintf("%v", raw) != "" {
-				buf.WriteString(key + " = \"" + cluster.startingValueEncrypted(fmt.Sprintf("%v", raw)) + "\"\n")
+				if v, ok := cluster.startingValueEncrypted(fmt.Sprintf("%v", raw)); ok {
+					buf.WriteString(key + " = \"" + v + "\"\n")
+				} else {
+					withheld = append(withheld, key)
+				}
 			}
 		} else if secret && dynamic {
 			// a secret the dynamic config store holds (#2075): written whatever its raw
 			// field says, a value set at runtime (rotation, API) survives the restart
 			s.Delete(key)
-			buf.WriteString(key + " = \"" + cluster.GetEncryptedValueFromMemory(key) + "\"\n")
+			cluster.writeSecretLine(&buf, key, &withheld)
 		} else {
 			v, ok := cluster.Conf.DefaultFlagMap[key]
 			if ok && fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) {
@@ -2692,12 +2705,12 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 			} else if _, ok = cluster.Conf.Secrets.Lookup(key); ok {
 				s.Delete(key)
 				//to encrypt credentials before writting in the config file
-				encrypt_val := cluster.GetEncryptedValueFromMemory(key)
-				buf.WriteString(key + " = \"" + encrypt_val + "\"\n")
-
+				cluster.writeSecretLine(&buf, key, &withheld)
 			}
 		}
 	}
+	// before the write: the event log never takes a secret left out for an unset
+	cluster.secretsWithheld.Set(filepath.Base(filePath), withheld)
 
 	s.WriteTo(&buf)
 
@@ -2796,6 +2809,7 @@ func (cluster *Cluster) SaveImmutableConfig() (bool, error) {
 	keys = misc.SortKeysAsc(keys)
 
 	var buf bytes.Buffer
+	var withheld []string
 	for _, key := range keys {
 		if config.IsAliasKey(key) {
 			// a legacy name is never written: its current name carries the value, encrypted
@@ -2806,10 +2820,13 @@ func (cluster *Cluster) SaveImmutableConfig() (bool, error) {
 		_, ok := cluster.Conf.Secrets.Lookup(key)
 		if ok && isVersionedKey(key) {
 			// the file's starting value, never the current one (#2227 rule 1)
-			buf.WriteString(key + " = \"" + cluster.startingValueEncrypted(fmt.Sprintf("%v", val)) + "\"\n")
+			if v, ok := cluster.startingValueEncrypted(fmt.Sprintf("%v", val)); ok {
+				buf.WriteString(key + " = \"" + v + "\"\n")
+			} else {
+				withheld = append(withheld, key)
+			}
 		} else if ok {
-			encrypt_val := cluster.GetEncryptedValueFromMemory(key)
-			buf.WriteString(key + " = \"" + encrypt_val + "\"\n")
+			cluster.writeSecretLine(&buf, key, &withheld)
 		} else {
 			if fmt.Sprintf("%T", val) == "string" {
 				buf.WriteString(key + " = \"" + fmt.Sprintf("%v", val) + "\"\n")
@@ -2819,6 +2836,7 @@ func (cluster *Cluster) SaveImmutableConfig() (bool, error) {
 		}
 	}
 
+	cluster.secretsWithheld.Set("immutable.toml", withheld)
 	return cluster.saveConfigArtifact(cluster.Conf.WorkingDir+"/"+cluster.Name+"/immutable.toml", buf.Bytes(), "", true)
 }
 
@@ -2842,14 +2860,26 @@ func (cluster *Cluster) SaveCacheConfig() error {
 
 	keys = misc.SortKeysAsc(keys)
 
+	var withheld []string
 	for _, key := range keys {
 		if _, ok := cluster.Conf.Secrets.Lookup(key); ok {
-			encrypt_val := cluster.GetEncryptedValueFromMemory(key)
-			file.WriteString(key + " = \"" + encrypt_val + "\"\n")
+			cluster.writeSecretLine(file, key, &withheld)
 		}
 	}
+	cluster.secretsWithheld.Set("cache.toml", withheld)
 
 	return nil
+}
+
+// writeSecretLine writes the line of secret key to w, its value as a saved file keeps it
+// (encrypted, GetEncryptedValueFromMemory), or adds key to withheld when the value cannot be
+// encrypted (no key): a secret is never written in clear (F9), ERR00151 names it.
+func (cluster *Cluster) writeSecretLine(w io.StringWriter, key string, withheld *[]string) {
+	if v, ok := cluster.GetEncryptedValueFromMemory(key); ok {
+		w.WriteString(key + " = \"" + v + "\"\n")
+		return
+	}
+	*withheld = append(*withheld, key)
 }
 
 func (cluster *Cluster) Overwrite() (bool, error) {
@@ -2862,6 +2892,8 @@ func (cluster *Cluster) Overwrite() (bool, error) {
 		keys := t.Keys()
 		keys = misc.SortKeysAsc(keys)
 
+		// the secrets that cannot be encrypted (no key): left out, never written in clear (F9)
+		var withheld []string
 		for _, key := range keys {
 			v, ok := cluster.Conf.GetImmuableFlag(key)
 			if !ok {
@@ -2871,17 +2903,31 @@ func (cluster *Cluster) Overwrite() (bool, error) {
 				if ok && fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) && (cluster.Conf.Secrets.Get(key).Value == cluster.Conf.Secrets.Get(key).OldValue || cluster.Conf.Secrets.Get(key).OldValue == "") {
 					s.Delete(key)
 				} else if _, ok = cluster.Conf.Secrets.Lookup(key); ok && cluster.Conf.Secrets.Get(key).Value != v {
-					v := cluster.GetEncryptedValueFromMemory(key)
+					v, encrypted := cluster.GetEncryptedValueFromMemory(key)
 					if v != "" {
 						s.Set(key, v)
 					} else {
 						s.Delete(key)
 					}
+					if !encrypted {
+						withheld = append(withheld, key)
+					}
 				}
 
 			}
-
+			if _, secret := cluster.Conf.Secrets.Lookup(key); secret && s.Has(key) && !config.IsEncryptedSecretValue(fmt.Sprintf("%v", s.Get(key))) {
+				// a secret left in the file holds its ciphertext, never the field in clear (F9)
+				if enc, encrypted := cluster.GetEncryptedValueFromMemory(key); encrypted && enc != "" {
+					s.Set(key, enc)
+				} else {
+					s.Delete(key)
+					if !encrypted {
+						withheld = append(withheld, key)
+					}
+				}
+			}
 		}
+		cluster.secretsWithheld.Set("overwrite.toml", withheld)
 
 		var buf bytes.Buffer
 		buf.WriteString("[overwrite-" + cluster.Name + "]\n")
@@ -2898,7 +2944,11 @@ func (cluster *Cluster) Overwrite() (bool, error) {
 	return has_changed, nil
 }
 
-func (cluster *Cluster) GetEncryptedValueFromMemory(key string) string {
+// GetEncryptedValueFromMemory is the value a saved file keeps for secret key: the in-memory
+// value encrypted (GetStableEncryptedValue), "" for a key with no save case or a Vault path. ok is
+// false when the value cannot be encrypted (no key): the caller leaves key out of the file and
+// names it (WithheldSecrets), a secret is never written in clear (F9).
+func (cluster *Cluster) GetEncryptedValueFromMemory(key string) (string, bool) {
 	switch key {
 	case "api-credentials", "api-credentials-external":
 		var tab_ApiUser []string
@@ -2912,7 +2962,7 @@ func (cluster *Cluster) GetEncryptedValueFromMemory(key string) string {
 		return cluster.Conf.GetStableEncryptedValue(key, strings.Join(tab_ApiUser, ","))
 	case "db-servers-credential":
 		if cluster.Conf.IsPath(cluster.Conf.User) && cluster.Conf.IsVaultUsed() {
-			return ""
+			return "", true
 		}
 		return cluster.Conf.GetStableEncryptedValue(key, cluster.GetDbUser()+":"+cluster.GetDbPass())
 	case "monitoring-write-heartbeat-credential":
@@ -2922,12 +2972,12 @@ func (cluster *Cluster) GetEncryptedValueFromMemory(key string) string {
 
 	case "replication-credential":
 		if cluster.Conf.IsPath(cluster.Conf.RplUser) && cluster.Conf.IsVaultUsed() {
-			return ""
+			return "", true
 		}
 		return cluster.Conf.GetStableEncryptedValue(key, cluster.GetRplUser()+":"+cluster.GetRplPass())
 	case "shardproxy-credential":
 		if cluster.Conf.IsPath(cluster.Conf.MdbsProxyCredential) && cluster.Conf.IsVaultUsed() {
-			return ""
+			return "", true
 		}
 		return cluster.Conf.GetStableEncryptedValue(key, cluster.GetShardUser()+":"+cluster.GetShardPass())
 	case "backup-restic-password":
@@ -2946,7 +2996,7 @@ func (cluster *Cluster) GetEncryptedValueFromMemory(key string) string {
 		return cluster.Conf.GetStableEncryptedValue("proxysql-password", cluster.Conf.GetDecryptedValue("proxysql-password"))
 	case "proxysql-password":
 		if cluster.Conf.IsPath(cluster.Conf.ProxysqlPassword) && cluster.Conf.IsVaultUsed() {
-			return ""
+			return "", true
 		}
 		return cluster.Conf.GetStableEncryptedValue("proxysql-password", cluster.Conf.GetDecryptedValue("proxysql-password"))
 	case "proxyjanitor-password":
@@ -2989,11 +3039,11 @@ func (cluster *Cluster) GetEncryptedValueFromMemory(key string) string {
 	case "proxysql-user":
 		// the user goes with proxysql-password: a Vault path is kept as it is, like the password's
 		if cluster.Conf.IsPath(cluster.Conf.ProxysqlUser) && cluster.Conf.IsVaultUsed() {
-			return ""
+			return "", true
 		}
 		return cluster.Conf.GetStableEncryptedValue(key, cluster.Conf.GetDecryptedValue(key))
 	default:
-		return ""
+		return "", true
 	}
 }
 

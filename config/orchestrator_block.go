@@ -414,25 +414,6 @@ func (conf *Config) ReadOrchestratorBlocks(v *viper.Viper, immutable bool) (map[
 // never stored in clear (F9: default.toml and the event log go to the config repo).
 var ErrOrchestratorSecretNoKey = errors.New("no replication-manager encryption key (monitoring-key-path): an orchestrator secret is never stored in clear (F9)")
 
-// IsEncryptedSecretValue: v holds nothing in clear, every password part of it (a value,
-// user:value, a comma-separated list, as EncryptSecretValue writes them) being a ciphertext
-// (hash_...) or empty. A value saved before in one piece (hash_ of user:value) is one too. The
-// parts are cut as EncryptSecretValue cuts them (a comma, then the first colon, misc.SplitPair),
-// so the two agree on a password holding a colon. hash_ is the stored form's marker, not a
-// proof: a clear password that itself starts with hash_ passes, as everywhere it is checked.
-func IsEncryptedSecretValue(v string) bool {
-	for _, cred := range strings.Split(v, ",") {
-		pass := cred
-		if !strings.HasPrefix(cred, "hash_") && strings.Contains(cred, ":") {
-			_, pass, _ = strings.Cut(cred, ":")
-		}
-		if pass != "" && !strings.HasPrefix(pass, "hash_") {
-			return false
-		}
-	}
-	return true
-}
-
 // EncryptOrchestratorBlockSecrets encrypts, with the local key, every secret of b held in clear
 // (a block typed in /etc, a value from the API), through the tag (secretFields) and the flat
 // form's helper (EncryptSecretValue: a user name stays readable, its password is encrypted): a

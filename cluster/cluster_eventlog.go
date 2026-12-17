@@ -113,6 +113,11 @@ func (cluster *Cluster) ExportEventProvenance() map[string]EventProvenanceEntry 
 	defer cluster.eventProvLock.Unlock()
 	out := make(map[string]EventProvenanceEntry, len(cluster.eventProv))
 	for k, v := range cluster.eventProv {
+		if cluster.Conf != nil && !config.IsEncryptedSecretValue(v.Value) && cluster.Conf.Secrets.Has(k) {
+			// a secret's value in clear (recorded before it was refused without a key) is
+			// never persisted (F9)
+			continue
+		}
 		out[k] = v
 	}
 	return out
@@ -282,6 +287,11 @@ func (cluster *Cluster) emitConfigChangeEvents(oldData []byte, newData []byte, s
 			if config.IsSecretKvLegacyKey(k) {
 				// #2227: a vault-* key moved into the primary Vault entry; a peer replaying
 				// its unset would stop using Vault
+				continue
+			}
+			if cluster.secretsWithheld.Has(k) {
+				// a secret left out of the save, it cannot be encrypted (no key, F9): not an
+				// unset, a peer replaying it would drop its own value
 				continue
 			}
 			action, val = "unset", ""
