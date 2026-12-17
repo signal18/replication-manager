@@ -365,7 +365,7 @@ installation is `/var/log/repman-guest-packages.log` in the guest.
 ### VMs for the proxies
 
 With `prov-proxy-host-template` set (it may be the database template), the
-provisioning of a ProxySQL or HAProxy proxy creates its VM first, exactly as
+provisioning of a ProxySQL proxy creates its VM first, exactly as
 for a database server (the same checks, record, tag and waits, sized by
 `prov-proxy-cpu-cores`, `prov-proxy-memory` and `prov-proxy-disk-size`), then
 runs the on-premise installation of the proxy over SSH; its unprovisioning
@@ -375,4 +375,11 @@ the proxies: a proxy `prx1` of `cluster1` is then
 `prx1.cluster1.svc.db.example.com`, the name Proxmox publishes for its VM.
 
 Empty (the default), a proxy keeps today's behaviour: it runs on a host you
-provide, reached over SSH by the name you gave it.
+provide, reached over SSH by the name you gave it. HAProxy proxies do not get
+a VM yet (the on-premise installation has no HAProxy bootstrap script), nor do
+the other proxy types.
+
+A provisioning, on a created VM or on your host, resets ProxySQL to the
+configuration replication-manager generates (its data directory is replaced,
+as the on-premise bootstrap always did); the servers, users and hostgroups are
+pushed again by replication-manager through the admin interface.

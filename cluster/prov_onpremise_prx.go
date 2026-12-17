@@ -65,7 +65,7 @@ func (cluster *Cluster) OnPremiseConnectProxy(server DatabaseProxy) (*sshclient.
 }
 
 // OnPremiseProvisionProxyService provisions a proxy over SSH. On a backend that drives the hosts
-// with prov-proxy-host-template set, the VM of a ProxySQL or HAProxy proxy is created first
+// with prov-proxy-host-template set, the VM of a ProxySQL proxy is created first
 // (provisionHostFirst, as for a database server; proxyGetsHost); a sharding proxy's database
 // server takes the database path below.
 func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error {

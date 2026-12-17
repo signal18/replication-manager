@@ -42,15 +42,14 @@ func DatabaseHost(server *ServerMonitor) HostTarget { return HostTarget{Server: 
 // ProxyHost is the host of a proxy.
 func ProxyHost(prx DatabaseProxy) HostTarget { return HostTarget{Proxy: prx} }
 
-// proxyGetsHost tells whether a proxy's provisioning creates its VM: the proxies the on-premise
-// path installs over SSH (ProxySQL, HAProxy). The others (MaxScale, the sharding proxy, Spider,
-// the embedded proxy) have no on-premise installation: a VM would stay empty.
+// proxyGetsHost tells whether a proxy's provisioning creates its VM: ProxySQL, the proxy the
+// on-premise path installs over SSH. HAProxy has no on-premise bootstrap script yet
+// (repository/debian/haproxy): its VM would be created for an installation that fails, so it
+// waits for that script. The others (MaxScale, the sharding proxy, Spider, the embedded proxy)
+// have no on-premise installation: a VM would stay empty.
 func proxyGetsHost(prx DatabaseProxy) bool {
-	switch prx.(type) {
-	case *ProxySQLProxy, *HaproxyProxy:
-		return true
-	}
-	return false
+	_, ok := prx.(*ProxySQLProxy)
+	return ok
 }
 
 // The kinds of the script contract a host belongs to.
@@ -176,7 +175,7 @@ func (cluster *Cluster) hostVMOf(t HostTarget) (hostVMRef, bool, error) {
 		// a proxy's VM is always recorded by repman under its host:port: never the bare host or
 		// name, which a database server's entry written by the operator may use (a proxy beside
 		// a database on the same host must not take the server's VM for its own)
-		keys = keys[:2]
+		keys = []string{t.URL(), host + ":" + t.Port()}
 	}
 	for _, key := range keys {
 		if key == "" {
