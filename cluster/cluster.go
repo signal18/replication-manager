@@ -107,7 +107,8 @@ type Cluster struct {
 	Orchestrators      map[string]Orchestrator `json:"-"`
 	orchestratorsMutex sync.RWMutex            `json:"-"`
 	// orchestratorFailures are the orchestrator actions that failed, by target@action, until the
-	// same action succeeds (ERR00149, orchestrator_script.go)
+	// same action succeeds, and the host actions a refused executable was not asked, by
+	// refused:<orchestrator>:target@action, until it is accepted (ERR00149, orchestrator_script.go)
 	orchestratorFailures sync.Map `json:"-"`
 	// secretsWithheld are the secrets the last saves of the config files left out, by file: they
 	// could not be encrypted (no key) and are never written in clear (ERR00151, F9)

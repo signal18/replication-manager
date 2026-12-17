@@ -16,6 +16,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	mysqldrv "github.com/go-sql-driver/mysql"
@@ -614,7 +615,27 @@ func (p *Proxy) GetSshEnv() string {
 	if user, ok := p.ClusterGroup.GetAPIUsers()[adminuser]; ok {
 		adminpassword = user.Password
 	}
-	return "export REPLICATION_MANAGER_HOST_USER=\"" + p.GetUser() + "\";export REPLICATION_MANAGER_HOST_PASSWORD=\"" + p.GetPass() + "\";export REPLICATION_MANAGER_URL=\"" + p.ClusterGroup.Conf.MonitorAPIURL() + "\";export REPLICATION_MANAGER_URL_DR=\"" + p.ClusterGroup.bootstrapDRURLs() + "\";export REPLICATION_MANAGER_USER=\"" + adminuser + "\";export REPLICATION_MANAGER_PASSWORD=\"" + adminpassword + "\";export REPLICATION_MANAGER_HOST_NAME=\"" + p.GetHost() + "\";export REPLICATION_MANAGER_HOST_PORT=\"" + p.GetPort() + "\";export REPLICATION_MANAGER_HOST_TYPE=\"" + p.Type + "\";export REPLICATION_MANAGER_CLUSTER_NAME=\"" + p.ClusterGroup.Name + "\"\n"
+	// one line of exports, each value single-quoted as a database server's (shellExport)
+	return strings.Join([]string{
+		shellExport("REPLICATION_MANAGER_HOST_USER", p.GetUser()),
+		shellExport("REPLICATION_MANAGER_HOST_PASSWORD", p.GetPass()),
+		shellExport("REPLICATION_MANAGER_URL", p.ClusterGroup.Conf.MonitorAPIURL()),
+		shellExport("REPLICATION_MANAGER_URL_DR", p.ClusterGroup.bootstrapDRURLs()),
+		shellExport("REPLICATION_MANAGER_USER", adminuser),
+		shellExport("REPLICATION_MANAGER_PASSWORD", adminpassword),
+		shellExport("REPLICATION_MANAGER_HOST_NAME", p.GetHost()),
+		shellExport("REPLICATION_MANAGER_HOST_PORT", p.GetPort()),
+		shellExport("REPLICATION_MANAGER_HOST_TYPE", p.Type),
+		shellExport("REPLICATION_MANAGER_CLUSTER_NAME", p.ClusterGroup.Name),
+	}, ";") + "\n"
+}
+
+// GetSshEnv is the proxy's environment for its on-premise scripts (the bootstrap, the start and
+// stop scripts) with haproxy-mode, which selects the configuration the HAProxy bootstrap installs
+// (REPLICATION_MANAGER_HAPROXY_MODE: externalcheck, the external-check configuration and its
+// checks; otherwise the runtime API one).
+func (p *HaproxyProxy) GetSshEnv() string {
+	return p.Proxy.GetSshEnv() + shellExport("REPLICATION_MANAGER_HAPROXY_MODE", p.ClusterGroup.Conf.HaproxyMode) + "\n"
 }
 
 func (p *Proxy) GetReadBackendDetail(srv *ServerMonitor) *Backend {

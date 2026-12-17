@@ -177,7 +177,7 @@ func (o *proxmoxOrchestrator) ProvisionHost(t HostTarget) error {
 	if template == "" {
 		return nil
 	}
-	if _, err := o.contract.executable(); err != nil {
+	if _, err := o.contract.executableFor(scriptActionProvisionHost, t.URL(), true); err != nil {
 		return fmt.Errorf("no VM created for %s from %s: %w", t.URL(), hostTemplateSetting(t), err)
 	}
 	return o.cluster.provisionHostThroughContract(o.contract, t)
@@ -199,7 +199,7 @@ func (o *proxmoxOrchestrator) UnprovisionHost(t HostTarget) error {
 	if err != nil || !ok {
 		return err
 	}
-	if _, err := o.contract.executable(); err != nil {
+	if _, err := o.contract.executableFor(scriptActionUnprovisionHost, t.URL(), true); err != nil {
 		o.cluster.logHostVM(config.LvlWarn, "the VM %s/%s of %s is kept: %s", vm.Node, vm.VMID, t.URL(), err)
 		return nil
 	}
