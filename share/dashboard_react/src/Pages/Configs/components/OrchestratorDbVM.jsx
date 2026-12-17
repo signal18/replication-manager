@@ -13,7 +13,7 @@ import RMSwitch from '../../../components/RMSwitch'
 import RMButton from '../../../components/RMButton'
 import SetCredentialsModal from '../../../components/Modals/SetCredentialsModal'
 import SSHPrivateKeyModal from '../../../components/Modals/SSHPrivateKeyModal'
-import { isOrchestrator, orchestratorHasHost, orchestratorHostBySsh } from '../../../utility/orchestrator'
+import { isOrchestrator, orchestratorChoices, orchestratorHasHost, orchestratorHostBySsh, orchestratorLabel, orchestratorName, settingJsonKey } from '../../../utility/orchestrator'
 
 // the configurator's Databases / Proxies tabs (#2268): scope 'proxy' keeps the proxy rows, 'db' the
 // others (the database rows and those both share); no scope keeps every row. A row is placed by
@@ -595,9 +595,49 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
       )
     }
   ].filter(Boolean)
+
+  // #2657: the infrastructure is the orchestrator block's, the cluster attaches one. On a block,
+  // the settings it provides are a read-only summary (changed in Global settings, Orchestrators,
+  // by the instance administrator); the cluster keeps its own rows (its VMs, its rolling-upgrade
+  // switch, its SSH identity, its services). Without a block (the flat form) every row stays.
+  const blockName = orchestratorName(selectedCluster)
+  const blockKeys = selectedCluster?.orchestratorBlockSettings || []
+  const shown = (v) => (v === true ? 'on' : v === false ? 'off' : v === undefined || v === null || v === '' ? '(empty)' : String(v))
+  const chooserRow = {
+    clusterSetting: 'prov-orchestrator',
+    key: 'Orchestrator',
+    value: (
+      <Dropdown
+        className={parentStyles.dropdown}
+        options={orchestratorChoices(monitor?.serviceOrchestrators)}
+        selectedValue={blockName || selectedCluster?.config?.provOrchestrator}
+        isDisabled={!canEdit && !user?.grants?.['prov-settings']}
+        confirmTitle={'Deploy this cluster on the orchestrator '}
+        onChange={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-orchestrator', value }))}
+      />
+    )
+  }
+  const summaryRow = blockName && {
+    key: `Set by orchestrator ${orchestratorLabel(selectedCluster)}`,
+    value: (
+      <VStack align='start' spacing='0'>
+        <Text fontSize='sm' color='gray.500'>Changed in Global settings (Setup), Orchestrators, by the instance administrator</Text>
+        {blockKeys.map((k) => (
+          <Text key={k} fontSize='sm'>
+            <Text as='span' fontFamily='mono'>{k}</Text>: {shown(selectedCluster?.config?.[settingJsonKey(k)])}
+          </Text>
+        ))}
+      </VStack>
+    )
+  }
+  const rows = [
+    chooserRow,
+    summaryRow,
+    ...(blockName ? dataObject.filter((row) => !blockKeys.includes(row.clusterSetting)) : dataObject)
+  ].filter(Boolean)
   return (
     <VStack>
-      <TableType2 dataArray={scopedRows(dataObject, scope)} className={parentStyles.table} />
+      <TableType2 dataArray={scopedRows(rows, scope)} className={parentStyles.table} />
       {isSSHCredentialOpen && (
         <SetCredentialsModal clusterName={selectedCluster?.name} isOpen={isSSHCredentialOpen}
           type='onpremise-ssh-credential' closeModal={() => setIsSSHCredentialOpen(false)} />

@@ -651,7 +651,7 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
         <NewClusterModal 
         plans={monitor?.servicePlans} 
         orchestrators={monitor?.serviceOrchestrators} 
-        defaultOrchestrator={monitor?.config.provOrchestrator} 
+        defaultOrchestrator={monitor?.defaultOrchestrator || monitor?.config.provOrchestrator} 
         isOpen={isNewClusterModalOpen} 
         clusterHead={selectedCluster?.name}
         closeModal={() => setIsNewClusterModalOpen(false)} />

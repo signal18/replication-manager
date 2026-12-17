@@ -70,6 +70,36 @@ const SSH_PROVISIONED_PROXIES = ['proxysql', 'haproxy', 'shardproxy']
 export function proxyProvisionSupported(cluster, proxy) {
   const type = orchestratorType(cluster)
   if (!type || type === 'slapos') return false
-  if (orchestratorHostBySsh(cluster)) return SSH_PROVISIONED_PROXIES.includes(proxy?.type)
+  // the local backend provisions the same three (cluster/prov_localhost_prx.go)
+  if (orchestratorHostBySsh(cluster) || type === 'local') return SSH_PROVISIONED_PROXIES.includes(proxy?.type)
   return true
 }
+
+// settingJsonKey is the cluster config's JSON name of a setting: the camelCase of its kebab name
+// (T19: the three tag forms are the mechanical transform of one another).
+export function settingJsonKey(setting) {
+  return String(setting || '').replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase())
+}
+
+// orchestratorChoices are the orchestrators a cluster may deploy on, from the monitor's
+// serviceOrchestrators (GetOrchestratorsProv): the blocks (label: their type) and the enabled
+// types, names and types only, never a block's values. Each {value, name}, the block first.
+export function orchestratorChoices(serviceOrchestrators) {
+  const avail = (serviceOrchestrators || []).filter((o) => o?.available)
+  const blocks = avail.filter((o) => o.label).map((o) => ({ value: o.name, name: `${o.name} (${o.label})` }))
+  const types = avail.filter((o) => !o.label).map((o) => ({ value: o.name, name: o.name }))
+  return [...blocks, ...types]
+}
+
+// orchestratorBlockGroup is the section of a block's key in the block editor (#2657).
+export function orchestratorBlockGroup(key) {
+  if (/^onpremise-ssh/.test(key)) return 'SSH'
+  if (/^prov-(db|proxy)-host-(template|image)/.test(key)) return 'VM templates and image'
+  if (key === 'prov-net-cni-cluster' || key === 'prov-orchestrator-cluster') return 'Network and DNS'
+  if (key === 'prov-db-host-upgrade-script' || key === 'prov-db-host-reboot-timeout') return 'Upgrade'
+  if (/^prov-kube-/.test(key)) return 'Storage'
+  return 'Access'
+}
+
+// ORCHESTRATOR_BLOCK_GROUPS is the order of the editor's sections.
+export const ORCHESTRATOR_BLOCK_GROUPS = ['Access', 'SSH', 'VM templates and image', 'Network and DNS', 'Upgrade', 'Storage']

@@ -24,6 +24,7 @@ import RMButton from '../RMButton'
 import { useTheme } from '../../ThemeProvider'
 import parentStyles from './styles.module.scss'
 import TableType2 from '../TableType2'
+import { orchestratorChoices } from '../../utility/orchestrator'
 import { addClusterShard } from '../../redux/clusterSlice'
 
 function NewClusterModal({ plans, orchestrators, defaultOrchestrator, isOpen, closeModal, clusterHead = '', initialValues = null }) {
@@ -77,7 +78,8 @@ function NewClusterModal({ plans, orchestrators, defaultOrchestrator, isOpen, cl
     closeModal()
   }
 
-  const getOrchestratorOptions = (orcs = []) => [{ name: "No Orchestrator", value: '' } ,...orcs?.filter((obj) => obj.available).map((obj) => ({ name: obj.name, value: obj.name }))]
+  // the blocks as "name (type)", then the enabled types; the default preselected (#2657)
+  const getOrchestratorOptions = (orcs = []) => [{ name: "No Orchestrator", value: '' }, ...orchestratorChoices(orcs)]
   const getPlanOptions = (plist = []) => [{ name: "No Plan", value: '' } ,...plist?.map((obj) => ({ name: obj.plan, value: obj.plan }))]
 
   const onPlanChange = (option) => {

@@ -1,0 +1,85 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package server
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/signal18/replication-manager/config"
+	"github.com/spf13/viper"
+)
+
+func newDefaultOrchestratorTestRepman(t *testing.T) *ReplicationManager {
+	t.Helper()
+	repman := &ReplicationManager{Conf: &config.Config{WorkingDir: t.TempDir()}, ConfigManager: newConfigManagerForTest()}
+	repman.SetDefaultFlags(viper.New())
+	repman.Conf.ProvOrchestrator, _ = repman.Conf.DefaultFlagMap["prov-orchestrator"].(string)
+	repman.Conf.ProvOrchestratorEnable = "opensvc,onpremise,proxmox"
+	return repman
+}
+
+// #2657: a cluster created without a choice deploys on the default orchestrator, the instance's
+// prov-orchestrator (no new key); a single block is the default while the admin set none; a
+// chosen orchestrator wins; the default block cannot be removed; a change of default is never
+// fanned out to the clusters.
+func TestDefaultOrchestrator(t *testing.T) {
+	repman := newDefaultOrchestratorTestRepman(t)
+	flagDefault := repman.Conf.ProvOrchestrator
+
+	// no block: the instance's value
+	if got := repman.newClusterOrchestrator(""); got != flagDefault {
+		t.Fatalf("no block: %q, want %q", got, flagDefault)
+	}
+	// a single block, the admin set no default: that block
+	if _, err := repman.putOrchestrator("pve-lab", OrchestratorSpec{Type: config.ConstOrchestratorProxmox}); err != nil {
+		t.Fatal(err)
+	}
+	if got := repman.newClusterOrchestrator(""); got != "pve-lab" {
+		t.Fatalf("a single block is the default: got %q", got)
+	}
+	if got := repman.newClusterOrchestrator("onpremise"); got != "onpremise" {
+		t.Fatalf("the creator's choice wins: got %q", got)
+	}
+	// the single block is not marked: it may be removed (the default goes back to the type)
+	if repman.isDefaultOrchestratorBlock("pve-lab") {
+		t.Fatal("an implicit default is not a marked one")
+	}
+
+	// two blocks: the admin marks one (the global setting), it is the default
+	if _, err := repman.putOrchestrator("op-lab", OrchestratorSpec{Type: config.ConstOrchestratorOnPremise}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repman.setRepmanSetting("prov-orchestrator", "op-lab"); err != nil {
+		t.Fatal(err)
+	}
+	if got := repman.newClusterOrchestrator(""); got != "op-lab" || repman.DefaultOrchestrator != "op-lab" {
+		t.Fatalf("the marked default: %q (%q)", got, repman.DefaultOrchestrator)
+	}
+	if repman.defaultOrchestratorType() != config.ConstOrchestratorOnPremise {
+		t.Fatalf("the default's type: %q", repman.defaultOrchestratorType())
+	}
+	if err := repman.setRepmanSetting("prov-orchestrator", "nowhere"); err == nil || repman.Conf.ProvOrchestrator != "op-lab" {
+		t.Fatalf("an unknown default accepted: %v", err)
+	}
+	if err := repman.setRepmanSetting("prov-orchestrator", config.ConstOrchestratorKubernetes); err == nil {
+		t.Fatal("a type not enabled on the instance accepted as the default")
+	}
+
+	// the marked default cannot be removed; another one can
+	if err := repman.deleteOrchestrator("op-lab"); !errors.Is(err, errDefaultOrchestratorRemoved) {
+		t.Fatalf("removing the default: %v", err)
+	}
+	if err := repman.deleteOrchestrator("pve-lab"); err != nil {
+		t.Fatalf("removing another block: %v", err)
+	}
+	// once another default is marked, the old one can go
+	if err := repman.setRepmanSetting("prov-orchestrator", config.ConstOrchestratorOnPremise); err != nil {
+		t.Fatal(err)
+	}
+	if err := repman.deleteOrchestrator("op-lab"); err != nil {
+		t.Fatalf("removing a block no longer the default: %v", err)
+	}
+}

@@ -2151,7 +2151,9 @@ func (repman *ReplicationManager) createCluster(name string, cForm cluster.Clust
 	cl.LoadAPIUsers()
 	cl.SaveAcls()
 
-	// Adjust cluster based on selected orchestrator
+	// Adjust cluster based on selected orchestrator; without a choice (the API, the marketplace,
+	// a child cluster), the instance's default (#2657)
+	cForm.Orchestrator = repman.newClusterOrchestrator(cForm.Orchestrator)
 	if cForm.Orchestrator != "" && cForm.Orchestrator != cl.Conf.ConfiguredOrchestrator() {
 		if err := cl.SetProvOrchestrator(cForm.Orchestrator); err != nil {
 			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s: the cluster keeps %s", err, cl.Conf.ConfiguredOrchestrator())

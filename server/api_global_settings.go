@@ -848,6 +848,17 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 		if repman.resourceManager != nil {
 			repman.resourceManager.SetConsumeForSale(isactive) // the ledger's gates follow at once
 		}
+	case "prov-orchestrator":
+		// the default orchestrator of the clusters created without a choice (#2657): a block or an
+		// enabled type, marked by the admin in Global settings, Orchestrators. Never fanned out to
+		// the clusters (setServerSetting): a cluster keeps the orchestrator it has
+		if err := repman.validOrchestratorChoice(value); err != nil {
+			return err
+		}
+		repman.Conf.ProvOrchestrator = strings.TrimSpace(value)
+		repman.Lock()
+		repman.DefaultOrchestrator = repman.defaultOrchestrator()
+		repman.Unlock()
 	case "cloud18-self-service-max-clusters-per-user":
 		n, err := strconv.Atoi(strings.TrimSpace(value))
 		if err != nil || n < 0 {
@@ -1166,6 +1177,10 @@ func (repman *ReplicationManager) setServerSetting(user string, URL string, name
 	}
 	if name == "api-credentials-acl-allow" || name == "api-credentials-acl-discard" {
 		// setRepmanSetting gave it to every cluster already
+		return nil
+	}
+	if name == "prov-orchestrator" {
+		// the default of new clusters: a change of default never moves a cluster (#2657)
 		return nil
 	}
 

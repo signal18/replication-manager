@@ -7,6 +7,7 @@ package config
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -314,5 +315,200 @@ onpremise-ssh-port = 22
 `)
 	if len(errs) != 5 {
 		t.Fatalf("five blocks refused, got %d: %v", len(errs), errs)
+	}
+}
+
+// TestOrchestratorBlockInfrastructure (#2657): the infrastructure under the servers is the
+// block's (the templates, the image, the network, the DNS zone, the host upgrade script and
+// reboot timeout, on the backends that drive the hosts): a block's value overrides the cluster's,
+// the cluster keeps its own servers' VMs and its rolling-upgrade switch, and a cluster without a
+// block (the flat form) keeps its own values, unchanged.
+func TestOrchestratorBlockInfrastructure(t *testing.T) {
+	infra := []string{"prov-db-host-template", "prov-proxy-host-template", "prov-db-host-image-url",
+		"prov-db-host-image-checksum", "prov-net-cni-cluster", "prov-orchestrator-cluster",
+		"prov-db-host-upgrade-script", "prov-db-host-reboot-timeout"}
+	for _, typ := range []string{ConstOrchestratorProxmox, ConstOrchestratorScript, ConstOrchestratorOpenStack} {
+		keys := OrchestratorBlockKeys(typ)
+		for _, k := range infra {
+			if !slices.Contains(keys, k) {
+				t.Errorf("a %s block carries %s", typ, k)
+			}
+		}
+		for _, k := range []string{"prov-db-host-vmids", "prov-db-rolling-upgrade-host", "prov-orchestrator"} {
+			if slices.Contains(keys, k) {
+				t.Errorf("%s is the cluster's, not a %s block's", k, typ)
+			}
+		}
+	}
+	// the backends without hosts keep their keys: no host template on onpremise or opensvc
+	if slices.Contains(OrchestratorBlockKeys(ConstOrchestratorOnPremise), "prov-db-host-template") ||
+		slices.Contains(OrchestratorBlockKeys(ConstOrchestratorOpenSVC), "prov-db-host-template") {
+		t.Error("a host template on a backend without hosts")
+	}
+	if !slices.Contains(OrchestratorBlockKeys(ConstOrchestratorOpenSVC), "prov-orchestrator-cluster") ||
+		!slices.Contains(OrchestratorBlockKeys(ConstOrchestratorKubernetes), "prov-net-cni-cluster") {
+		t.Error("opensvc keeps prov-orchestrator-cluster, kube prov-net-cni-cluster")
+	}
+	// the script contract exports the type's own keys only (its API and credentials): a key
+	// shared by the host backends is not one
+	for _, k := range OrchestratorOwnKeys(ConstOrchestratorProxmox) {
+		if slices.Contains(infra, k) {
+			t.Errorf("%s is shared by the host backends, not proxmox's own", k)
+		}
+	}
+
+	blocks, errs := readBlocksFrom(t, `
+[orchestrator.pve-lab]
+type = "proxmox"
+prov-db-host-template = "pve1/9000"
+prov-net-cni-cluster = "vmbr1"
+prov-orchestrator-cluster = "lab.example"
+prov-db-host-reboot-timeout = 900
+`)
+	if len(errs) != 0 || blocks["pve-lab"] == nil {
+		t.Fatalf("pve-lab: %v", errs)
+	}
+	own := func() *Config {
+		return &Config{ProvDbHostTemplate: "pve2/9100", ProvNetCNICluster: "vmbr0", ProvOrchestratorCluster: "own.example",
+			ProvDbHostRebootTimeout: 600, ProvDbHostVmids: "db1=pve1/101", ProvDbRollingUpgradeHost: true,
+			DefaultFlagMap: testDefaults}
+	}
+
+	// a cluster on the block: the block's infrastructure, the cluster's own VMs and switch
+	conf := own()
+	conf.SetOrchestratorBlocks(blocks)
+	if err := conf.ResolveOrchestrator("pve-lab"); err != nil {
+		t.Fatal(err)
+	}
+	if conf.ProvDbHostTemplate != "pve1/9000" || conf.ProvNetCNICluster != "vmbr1" ||
+		conf.ProvOrchestratorCluster != "lab.example" || conf.ProvDbHostRebootTimeout != 900 {
+		t.Fatalf("the block's values: %q %q %q %d", conf.ProvDbHostTemplate, conf.ProvNetCNICluster, conf.ProvOrchestratorCluster, conf.ProvDbHostRebootTimeout)
+	}
+	if conf.ProvDbHostVmids != "db1=pve1/101" || !conf.ProvDbRollingUpgradeHost {
+		t.Fatalf("the cluster's own: %q %v", conf.ProvDbHostVmids, conf.ProvDbRollingUpgradeHost)
+	}
+	for _, k := range infra {
+		if !conf.OrchestratorBlockOwns(k) {
+			t.Errorf("%s is the block's", k)
+		}
+	}
+	if conf.OrchestratorBlockOwns("prov-db-host-vmids") || conf.OrchestratorBlockOwns("prov-db-rolling-upgrade-host") {
+		t.Error("the VMs and the rolling switch stay the cluster's")
+	}
+
+	// a cluster without a block: its own values, unchanged
+	flat := own()
+	flat.SetOrchestratorBlocks(blocks)
+	if err := flat.ResolveOrchestrator(ConstOrchestratorProxmox); err != nil {
+		t.Fatal(err)
+	}
+	if flat.ProvDbHostTemplate != "pve2/9100" || flat.ProvNetCNICluster != "vmbr0" ||
+		flat.ProvOrchestratorCluster != "own.example" || flat.ProvDbHostRebootTimeout != 600 || flat.ProvOrchestratorName != "" {
+		t.Fatalf("flat form changed: %q %q %q %d %q", flat.ProvDbHostTemplate, flat.ProvNetCNICluster, flat.ProvOrchestratorCluster, flat.ProvDbHostRebootTimeout, flat.ProvOrchestratorName)
+	}
+	for _, k := range infra {
+		if flat.OrchestratorBlockOwns(k) {
+			t.Errorf("flat form: %s owned", k)
+		}
+	}
+}
+
+// TestOrchestratorBlockSSHIdentityLegacy (#2657): the SSH identity (onpremise-ssh, the private
+// key, the credential) is the cluster's. A block no longer lists, owns or locks it; a block
+// written before that still holds one is read without error, keeps it encrypted (F9) when saved,
+// and its value is only the default of a cluster that has none of its own: a cluster with its
+// own key or credential keeps it.
+func TestOrchestratorBlockSSHIdentityLegacy(t *testing.T) {
+	const cred = "repman:legacy-plain-password"
+	identity := []string{"onpremise-ssh", "onpremise-ssh-private-key", "onpremise-ssh-credential"}
+	for _, typ := range []string{ConstOrchestratorOnPremise, ConstOrchestratorProxmox, ConstOrchestratorScript, ConstOrchestratorOpenStack} {
+		for _, k := range identity {
+			if slices.Contains(OrchestratorBlockKeys(typ), k) {
+				t.Errorf("a %s block lists %s: it is the cluster's", typ, k)
+			}
+		}
+		if !slices.Contains(OrchestratorBlockKeys(typ), "onpremise-ssh-port") {
+			t.Errorf("a %s block keeps the SSH port of its hosts", typ)
+		}
+	}
+	for _, k := range identity {
+		if !IsOrchestratorLegacyKey(k) {
+			t.Errorf("%s is a legacy key", k)
+		}
+	}
+
+	key := []byte("0123456789abcdef")
+	writer := &Config{DefaultFlagMap: testDefaults}
+	writer.SecretKey = key
+	// a block written before #2657, holding the identity
+	blocks, errs := readBlocksFrom(t, `
+[orchestrator.pve-lab]
+type = "proxmox"
+onpremise-ssh = true
+onpremise-ssh-private-key = "/etc/replication-manager/lab_key"
+onpremise-ssh-credential = "`+cred+`"
+prov-db-host-template = "pve1/9000"
+`)
+	if len(errs) != 0 || blocks["pve-lab"] == nil {
+		t.Fatalf("a block written before must still be read: %v", errs)
+	}
+	b := blocks["pve-lab"]
+	if err := writer.EncryptOrchestratorBlockSecrets(b); err != nil {
+		t.Fatal(err)
+	}
+	writer.SetOrchestratorBlocks(blocks)
+	text, withheld, err := writer.OrchestratorBlocksToml()
+	if err != nil || len(withheld) != 0 {
+		t.Fatal(err, withheld)
+	}
+	if strings.Contains(text, "legacy-plain-password") || !strings.Contains(text, "onpremise-ssh-credential = \"repman:hash_") ||
+		!strings.Contains(text, "onpremise-ssh-private-key") {
+		t.Fatalf("the legacy identity must be kept, encrypted, until each cluster has its own:\n%s", text)
+	}
+	if _, ok := b.Values()["onpremise-ssh-credential"]; ok {
+		t.Fatal("the API view lists a legacy key")
+	}
+
+	// a cluster without its own identity: the block's stands in, never owned
+	bare := &Config{ProvOrchestrator: "pve-lab", DefaultFlagMap: testDefaults}
+	bare.SecretKey = key
+	bare.SetOrchestratorBlocks(blocks)
+	if err := bare.ResolveOrchestrator("pve-lab"); err != nil {
+		t.Fatal(err)
+	}
+	bare.RebuildSecrets(func(string) (interface{}, bool) { return nil, false })
+	if !bare.OnPremiseSSH || bare.OnPremiseSSHPrivateKey != "/etc/replication-manager/lab_key" || bare.GetDecryptedValue("onpremise-ssh-credential") != cred {
+		t.Fatalf("the block's identity is the default of a cluster without one: %v %q", bare.OnPremiseSSH, bare.OnPremiseSSHPrivateKey)
+	}
+	for _, k := range identity {
+		if bare.OrchestratorBlockOwns(k) {
+			t.Errorf("%s owned by the block: the cluster must be able to set its own", k)
+		}
+	}
+
+	// a cluster with its own key and credential: they stay
+	own := &Config{ProvOrchestrator: "pve-lab", OnPremiseSSHPrivateKey: "/var/lib/replication-manager/c/.ssh/onpremise_ssh_key", DefaultFlagMap: testDefaults}
+	own.SecretKey = key
+	own.SetOrchestratorBlocks(blocks)
+	if err := own.ResolveOrchestrator("pve-lab"); err != nil {
+		t.Fatal(err)
+	}
+	own.RebuildSecrets(func(k string) (interface{}, bool) {
+		if k == "onpremise-ssh-credential" {
+			return "repman:own-password", true
+		}
+		return nil, false
+	})
+	if own.OnPremiseSSHPrivateKey != "/var/lib/replication-manager/c/.ssh/onpremise_ssh_key" || own.GetDecryptedValue("onpremise-ssh-credential") != "repman:own-password" {
+		t.Fatalf("the cluster's own identity replaced: %q", own.OnPremiseSSHPrivateKey)
+	}
+
+	// leaving the block gives the defaulted keys back
+	if err := bare.ResolveOrchestrator(ConstOrchestratorProxmox); err != nil {
+		t.Fatal(err)
+	}
+	bare.RebuildSecrets(func(string) (interface{}, bool) { return nil, false })
+	if bare.OnPremiseSSH || bare.OnPremiseSSHPrivateKey != "" || bare.GetDecryptedValue("onpremise-ssh-credential") != "" {
+		t.Fatalf("the block's identity stayed after leaving it: %v %q", bare.OnPremiseSSH, bare.OnPremiseSSHPrivateKey)
 	}
 }
