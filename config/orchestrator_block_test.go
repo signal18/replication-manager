@@ -503,6 +503,29 @@ prov-db-host-template = "pve1/9000"
 		t.Fatalf("the cluster's own identity replaced: %q", own.OnPremiseSSHPrivateKey)
 	}
 
+	// a block created before #2657 took the identity at the setting's default ("root:"): that is
+	// no identity of its own: never written again, never used, never listed
+	_, set := RedactedOrchestratorBlock(b)
+	if slices.Contains(set, "onpremise-ssh-credential") {
+		t.Errorf("the view lists a legacy secret: %v", set)
+	}
+	atDefault := &Config{DefaultFlagMap: map[string]interface{}{"onpremise-ssh-credential": "root:"}}
+	dflt := atDefault.NewOrchestratorConfig("old", ConstOrchestratorProxmox)
+	dflt.OnPremiseSSHCredential = "root:"
+	atDefault.SetOrchestratorBlocks(map[string]*OrchestratorConfig{"old": dflt})
+	if text, _, _ := atDefault.OrchestratorBlocksToml(); strings.Contains(text, "onpremise-ssh-credential") {
+		t.Fatalf("a legacy key at its default written again:\n%s", text)
+	}
+	viaDefault := &Config{ProvOrchestrator: "old", DefaultFlagMap: atDefault.DefaultFlagMap}
+	viaDefault.SetOrchestratorBlocks(atDefault.OrchestratorBlocks())
+	if err := viaDefault.ResolveOrchestrator("old"); err != nil {
+		t.Fatal(err)
+	}
+	viaDefault.RebuildSecrets(func(string) (interface{}, bool) { return nil, false })
+	if viaDefault.GetDecryptedValue("onpremise-ssh-credential") != "" {
+		t.Fatal("a legacy key at its default used as a cluster's identity")
+	}
+
 	// leaving the block gives the defaulted keys back
 	if err := bare.ResolveOrchestrator(ConstOrchestratorProxmox); err != nil {
 		t.Fatal(err)

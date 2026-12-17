@@ -498,7 +498,8 @@ func (conf *Config) OrchestratorBlockValue(b *OrchestratorConfig, key string) st
 func RedactedOrchestratorBlock(b *OrchestratorConfig) (*OrchestratorConfig, []string) {
 	var set []string
 	secretFields(b, func(key string, field reflect.Value) {
-		if field.String() != "" {
+		// a legacy key (the SSH identity, the cluster's) is not shown: neither is its secret
+		if field.String() != "" && !IsOrchestratorLegacyKey(key) {
 			set = append(set, key)
 		}
 	})
@@ -531,7 +532,7 @@ func (conf *Config) OrchestratorBlocksToml() (text string, withheld []string, er
 		values := map[string]interface{}{}
 		rv := reflect.ValueOf(b).Elem()
 		for _, f := range orchestratorFields {
-			if f.of(b.Type) && (!f.legacy || !rv.Field(f.index).IsZero()) {
+			if f.of(b.Type) && (!f.legacy || conf.orchestratorLegacyHeld(b, f)) {
 				values[f.key] = rv.Field(f.index).Interface()
 			}
 		}
@@ -674,7 +675,7 @@ func (conf *Config) ResolveOrchestrator(value string) error {
 		if f.legacy {
 			// the cluster's own (the SSH identity): the block's value, from a block written
 			// before, is only the default of a cluster without one; never owned, never locked
-			if bv.Field(f.index).IsZero() {
+			if !conf.orchestratorLegacyHeld(b, f) {
 				continue
 			}
 			if f.secret {
@@ -716,6 +717,18 @@ func (conf *Config) ResolveOrchestrator(value string) error {
 		}
 	}
 	return nil
+}
+
+// orchestratorLegacyHeld: b holds a value of its own for the legacy key f, neither empty nor the
+// setting's default (a block created before #2657 took every key at its default: that is no
+// identity of its own, never written again nor used).
+func (conf *Config) orchestratorLegacyHeld(b *OrchestratorConfig, f orchestratorField) bool {
+	v := reflect.ValueOf(b).Elem().Field(f.index)
+	if v.IsZero() {
+		return false
+	}
+	def, ok := conf.DefaultFlagMap[f.key]
+	return !ok || def == nil || fmt.Sprintf("%v", def) != b.Get(f.key)
 }
 
 // orchestratorOwnIsDefault: the cluster holds no value of its own for key (field is the
