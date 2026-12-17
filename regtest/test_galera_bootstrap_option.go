@@ -96,6 +96,20 @@ func galeraSecondPrimary(cl *cluster.Cluster, uuid string) string {
 	return ""
 }
 
+// galeraNotFailed names a node replication-manager has not declared failed, "" when every node is.
+// It bootstraps a node only for a cluster it sees down (pinGaleraBootstrap at a provision,
+// isGaleraBootstrapNode at a start), and a stopped master is declared failed only after its
+// retries: a provision or a start sent before that bootstraps no node (seen on dev3: a provision
+// started while the master was Suspect pinned no node, every node waited for a Primary component).
+func galeraNotFailed(cl *cluster.Cluster) string {
+	for _, s := range cl.Servers {
+		if !s.IsFailed() {
+			return s.URL
+		}
+	}
+	return ""
+}
+
 // galeraServiceCommand is the command of the node's database container in its OpenSVC v3
 // service (container#db.command), "" when it has none.
 func galeraServiceCommand(cl *cluster.Cluster, s *cluster.ServerMonitor) (string, error) {
@@ -154,6 +168,11 @@ func (regtest *RegTest) TestGaleraProvisionEndsBootstrap(cl *cluster.Cluster, co
 	}
 	if err := waitOpenSVCServicesGone(cl, provisionReplicationUserWait); err != nil {
 		logf("FAIL %s: %s", name, err)
+		return false
+	}
+	var alive string
+	if !waitFor(180*time.Second, func() bool { alive = galeraNotFailed(cl); return alive == "" }) {
+		logf("FAIL %s: %s not declared failed 180s after the unprovision", name, alive)
 		return false
 	}
 	logf("%s: provisioning %s", name, cl.Name)
@@ -400,6 +419,12 @@ func (regtest *RegTest) TestGaleraFullRestartOneBootstrap(cl *cluster.Cluster, c
 			startDown()
 			return false
 		}
+	}
+	var alive string
+	if !waitFor(180*time.Second, func() bool { alive = galeraNotFailed(cl); return alive == "" }) {
+		logf("FAIL %s: %s not declared failed 180s after its stop", name, alive)
+		startDown()
+		return false
 	}
 	last := cl.Servers[n-1]
 	logf("%s: cluster down, %s stopped last; starting every node through replication-manager", name, last.URL)
