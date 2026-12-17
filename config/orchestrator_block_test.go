@@ -167,7 +167,8 @@ func TestOrchestratorBlockSecretsEncrypted(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !strings.HasPrefix(b.ProxmoxAPIToken, "hash_") || !strings.HasPrefix(os.OpenStackApplicationCredential, "hash_") {
+	// a user:password value keeps its user readable, its password encrypted (the flat form)
+	if !strings.HasPrefix(b.ProxmoxAPIToken, "hash_") || !strings.HasPrefix(os.OpenStackApplicationCredential, "appcred-id:hash_") {
 		t.Fatal("secrets must be held encrypted")
 	}
 	// a masked value from a view keeps the secret
