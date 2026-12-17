@@ -1590,8 +1590,12 @@ script is what kept HAProxy out of the proxies that get a VM (10.6.1).
 - **The runtime changes are not written back to the file** (12.3, unchanged here): at a
   switchover replication-manager moves the write backend's `leader` slot through the runtime API
   (`haproxy-mode = runtimeapi`, the default); `/etc/haproxy/haproxy.cfg` keeps the leader of the
-  provisioning. A restart by hand reloads that leader, and the active replication-manager's next
-  monitoring pass repoints it ("Detecting wrong master server in haproxy ... fixing it to master").
+  provisioning, and at a cluster's first provisioning (the proxies are provisioned before the
+  replication is bootstrapped, no server is the master yet) `GetConfigProxyModule`'s placeholder
+  `192.0.2.1`, which takes no connection. A restart by hand reloads that leader, and the active
+  replication-manager's next monitoring pass repoints it ("HAProxy has leader in cluster but not in
+  ... fixing it to master"; on the lab the first query after the restart already reached the
+  primary).
   Writing the file at each runtime change is section 12's step (the switch, the hook, the drift
   state), not this one. `haproxy-mode = externalcheck` makes no runtime change: its file lists every
   server and HAProxy's own checks ask replication-manager which one is the master (the proxy's host
