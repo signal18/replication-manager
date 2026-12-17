@@ -16,6 +16,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	mysqldrv "github.com/go-sql-driver/mysql"
@@ -614,7 +615,37 @@ func (p *Proxy) GetSshEnv() string {
 	if user, ok := p.ClusterGroup.GetAPIUsers()[adminuser]; ok {
 		adminpassword = user.Password
 	}
-	return "export REPLICATION_MANAGER_HOST_USER=\"" + p.GetUser() + "\";export REPLICATION_MANAGER_HOST_PASSWORD=\"" + p.GetPass() + "\";export REPLICATION_MANAGER_URL=\"" + p.ClusterGroup.Conf.MonitorAPIURL() + "\";export REPLICATION_MANAGER_URL_DR=\"" + p.ClusterGroup.bootstrapDRURLs() + "\";export REPLICATION_MANAGER_USER=\"" + adminuser + "\";export REPLICATION_MANAGER_PASSWORD=\"" + adminpassword + "\";export REPLICATION_MANAGER_HOST_NAME=\"" + p.GetHost() + "\";export REPLICATION_MANAGER_HOST_PORT=\"" + p.GetPort() + "\";export REPLICATION_MANAGER_HOST_TYPE=\"" + p.Type + "\";export REPLICATION_MANAGER_CLUSTER_NAME=\"" + p.ClusterGroup.Name + "\"\n"
+	// single-quoted values, as a database server's (ServerMonitor.GetSshEnv): a password holding a
+	// double quote, a backslash or a dollar sign is passed as it is, never interpreted
+	return p.sshExports([][2]string{
+		{"REPLICATION_MANAGER_HOST_USER", p.GetUser()},
+		{"REPLICATION_MANAGER_HOST_PASSWORD", p.GetPass()},
+		{"REPLICATION_MANAGER_URL", p.ClusterGroup.Conf.MonitorAPIURL()},
+		{"REPLICATION_MANAGER_URL_DR", p.ClusterGroup.bootstrapDRURLs()},
+		{"REPLICATION_MANAGER_USER", adminuser},
+		{"REPLICATION_MANAGER_PASSWORD", adminpassword},
+		{"REPLICATION_MANAGER_HOST_NAME", p.GetHost()},
+		{"REPLICATION_MANAGER_HOST_PORT", p.GetPort()},
+		{"REPLICATION_MANAGER_HOST_TYPE", p.Type},
+		{"REPLICATION_MANAGER_CLUSTER_NAME", p.ClusterGroup.Name},
+	})
+}
+
+// sshExports is the one line of shell exports of a proxy's environment, each value single-quoted.
+func (p *Proxy) sshExports(vars [][2]string) string {
+	exports := make([]string, 0, len(vars))
+	for _, v := range vars {
+		exports = append(exports, "export "+v[0]+"="+shellSingleQuote(v[1]))
+	}
+	return strings.Join(exports, ";") + "\n"
+}
+
+// GetSshEnv is the proxy's environment for its on-premise scripts (the bootstrap, the start and
+// stop scripts) with haproxy-mode, which selects the configuration the HAProxy bootstrap installs
+// (REPLICATION_MANAGER_HAPROXY_MODE: externalcheck, the external-check configuration and its
+// checks; otherwise the runtime API one).
+func (p *HaproxyProxy) GetSshEnv() string {
+	return p.Proxy.GetSshEnv() + p.sshExports([][2]string{{"REPLICATION_MANAGER_HAPROXY_MODE", p.ClusterGroup.Conf.HaproxyMode}})
 }
 
 func (p *Proxy) GetReadBackendDetail(srv *ServerMonitor) *Backend {

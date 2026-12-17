@@ -1492,10 +1492,12 @@ executable's source in the plugin repository.
 - **`prov-proxy-host-template`** (`node/vmid`, the same validation; empty, the default: off, T14):
   `OnPremiseProvisionProxyService` asks for the proxy's VM first (`provisionHostFirst`) and
   `OnPremiseUnprovisionProxyService` destroys it after (`unprovisionHostAfter`), only when it
-  carries the cluster's tag. Only ProxySQL gets a VM (`proxyGetsHost`): HAProxy has no on-premise
-  bootstrap script yet (`repository/debian/haproxy`), so its VM would be created for an
-  installation that fails, and waits for that script; the other proxies have no on-premise
-  installation, a VM would stay empty; a sharding proxy keeps its database path. The proxies' VMs are recorded in `prov-db-host-vmids` beside the servers' (the
+  carries the cluster's tag. The proxies the on-premise path installs get a VM (`proxyGetsHost`):
+  ProxySQL, and HAProxy since its on-premise bootstrap exists (10.6.2), except an HAProxy in
+  `haproxy-mode = standby`, which runs on the monitor's own host (`proxyRunsOnMonitor`); the other
+  proxies have no on-premise installation, a VM would stay empty; a sharding proxy keeps its
+  database path. `TestProxyHostBootstraps` fails when a type gets a VM without a bootstrap on each
+  of the three paths. The proxies' VMs are recorded in `prov-db-host-vmids` beside the servers' (the
   one list of the VMs repman drives, keyed by the service's `host:port`): no new setting for it. A
   proxy's entry is looked up by its `host:port` only, never by a bare host or name an operator's
   entry for a database server may use. An empty `HostTarget` is refused.
@@ -1548,6 +1550,61 @@ executable's source in the plugin repository.
   image is a setting change (URL and checksum together). A checksum is required: an empty or
   malformed one is refused before anything is downloaded, a wrong one fails the download task and
   nothing is created.
+
+#### 10.6.2 The on-premise installation of HAProxy; one bootstrap runner for every service
+
+The on-premise backend installed HAProxy with a sequence that removed `/etc/haproxy/haproxy.cfg`
+and copied `/bootstrap/etc/haproxy.cfg`, a file no bootstrap wrote: there was no HAProxy
+bootstrap, its download failed, and every on-premise HAProxy provisioning failed. That missing
+script is what kept HAProxy out of the proxies that get a VM (10.6.1).
+
+- **The bootstrap** (`static/configurator/onpremise/repository/debian/haproxy/bootstrap`, the
+  same file under `repository/redhat` and `package/linux`, the paths the `rpm` and `package` tags
+  select through `onPremiseBootstrapPath`; `TestProxyHostBootstraps` keeps the three identical, as
+  the ProxySQL ones are): it logs in (the main URL, then the DR ones), fetches the proxy's
+  configuration archive (`/api/clusters/<cluster>/servers/<host>/<port>/config`, the archive the
+  container orchestrators fetch), takes `etc/haproxy/haproxy.cfg` (the runtime API
+  configuration), or with `REPLICATION_MANAGER_HAPROXY_MODE=externalcheck` the external-check one
+  (`etc/haproxy/haproxy_check.cfg`) and its checks (`init/checkmaster`, `init/checkslave`, installed
+  in `/usr/bin`, where that configuration calls them). It checks the file with `haproxy -c` before
+  it replaces `/etc/haproxy/haproxy.cfg`, the file the distribution's service reads (an operator's
+  file found there before the first one is kept once, `haproxy.cfg.before-repman`), enables and
+  restarts the service, and fails unless the service runs. Every failure exits non-zero with its
+  reason. It is never traced (its login carries the API password). The archive's TLS keys are not
+  copied: the TCP-mode configuration uses none.
+- **The package is not the bootstrap's** (the rule of 10.6.1: the bootstraps configure, they do
+  not install): a created VM gets `haproxy` from its packages step (`guestPackagesScript`), a host of
+  the operator has the distribution's package installed by the operator, as for ProxySQL and
+  MariaDB; the bootstrap refuses with that reason when `haproxy` is missing.
+- **One bootstrap runner** (`onPremiseRunBootstrap`, T2), the database servers' way, for the
+  proxies too: a proxy's bootstrap ran from a command line holding the API password in clear (in
+  the host's process list while it ran) and the public URL (`api-public-url`, by default
+  `https://127.0.0.1:10005`), while the database hosts get `monitoring-address:api-port`. Now the
+  proxy's `GetSshEnv` (single-quoted values, as a database server's: a password with a quote, a
+  dollar sign or a backslash reaches the script unchanged) and the command go to one shell on its
+  input, and a failure returns its last lines with the secrets masked (F10). HAProxy's
+  environment adds `REPLICATION_MANAGER_HAPROXY_MODE` (`haproxy-mode`), also seen by the
+  `onpremise-ssh-start-proxy-script` and stop scripts.
+- **Unprovisioning:** nothing is removed on a host of the operator (as for ProxySQL); a VM
+  replication-manager created is destroyed after (10.6.1).
+- **The runtime changes are not written back to the file** (12.3, unchanged here): at a
+  switchover replication-manager moves the write backend's `leader` slot through the runtime API
+  (`haproxy-mode = runtimeapi`, the default); `/etc/haproxy/haproxy.cfg` keeps the leader of the
+  provisioning. A restart by hand reloads that leader, and the active replication-manager's next
+  monitoring pass repoints it ("Detecting wrong master server in haproxy ... fixing it to master").
+  Writing the file at each runtime change is section 12's step (the switch, the hook, the drift
+  state), not this one. `haproxy-mode = externalcheck` makes no runtime change: its file lists every
+  server and HAProxy's own checks ask replication-manager which one is the master (the proxy's host
+  must then reach replication-manager's HTTP port).
+- **MaxScale gets no on-premise installation here.** Its package comes from MariaDB's signed
+  repository the way ProxySQL's comes from ProxySQL's, and replication-manager generates a
+  configuration for MaxScale 2.5 and later (`maxscale-pinloki.cnf`, `maxscale-mode`), but: the
+  on-premise backend has no MaxScale path at all (no bootstrap, no provisioning, start or stop
+  branch: a new installation, not a missing script), MaxScale keeps its runtime changes in its own
+  persisted configuration directory, which a bootstrap would have to reset as the ProxySQL one
+  resets its database, and its licence (BSL 1.1; for 24.02 production use "with a total of less
+  than three server instances" without a subscription, GPL after the change date) makes an
+  automatic installation on a client's VM a product decision. `proxyGetsHost` stays false for it.
 
 ## 11. The secret facet on every backend: on-premise first
 
@@ -1743,7 +1800,7 @@ never writes. The on-premise case of 12.1 would have been a state the day it hap
 
 | Proxy | Runtime change today | Where it is made | Configuration today, per orchestrator |
 |---|---|---|---|
-| HAProxy | `add server`, `del server`, `set server ... addr`, `set server ... fqdn`, `set server ... state maint/ready`, `set weight` through the Runtime API (stats socket) | `cluster/prx_haproxy.go`: `reconcileReadBackendServers`, `completeOrRollbackPendingAdd`, `removeReadBackendServer`, `SetMaintenance`, `setReadBackendMaintenance`, `Failover`, `BackendsStateChange`; `router/haproxy/runtime_api.go`, `runtime.go` | **localhost and `haproxy-mode = standby`:** `HaproxyProxy.Init()` renders `haproxy_config.template` to the local `haproxy.cfg` and reloads (`prx_haproxy.go:306-364`): materialized. **OpenSVC, Kubernetes:** the container fetches the generated configuration at start when `prov-proxy-start-fetch-config` is on (`startReappliesProxyConfig`): materialized at the next start, not written at the change. **On-premise:** `OnPremiseProvisionHaProxyService` copies `/bootstrap/etc/haproxy.cfg` to `/etc/haproxy/haproxy.cfg` and starts the service at provision (`prov_onpremise_haproxy.go:24`); **nothing rewrites it afterwards**: the client's case. `startReappliesProxyConfig` says so (on-premise never reapplies on start). **The first fix of step 3.** |
+| HAProxy | `add server`, `del server`, `set server ... addr`, `set server ... fqdn`, `set server ... state maint/ready`, `set weight` through the Runtime API (stats socket) | `cluster/prx_haproxy.go`: `reconcileReadBackendServers`, `completeOrRollbackPendingAdd`, `removeReadBackendServer`, `SetMaintenance`, `setReadBackendMaintenance`, `Failover`, `BackendsStateChange`; `router/haproxy/runtime_api.go`, `runtime.go` | **localhost and `haproxy-mode = standby`:** `HaproxyProxy.Init()` renders `haproxy_config.template` to the local `haproxy.cfg` and reloads (`prx_haproxy.go:306-364`): materialized. **OpenSVC, Kubernetes:** the container fetches the generated configuration at start when `prov-proxy-start-fetch-config` is on (`startReappliesProxyConfig`): materialized at the next start, not written at the change. **On-premise:** the HAProxy bootstrap writes the generated configuration to `/etc/haproxy/haproxy.cfg` and restarts the service at provision (10.6.2; before it, the provisioning copied a file no bootstrap wrote and failed); **nothing rewrites it afterwards**: the client's case. `startReappliesProxyConfig` says so (on-premise never reapplies on start). **The first fix of step 3.** |
 | ProxySQL | `INSERT`/`UPDATE`/`DELETE mysql_servers`, `LOAD MYSQL SERVERS TO RUNTIME`, the query rules, the users, through the admin interface | `router/proxysql/proxysql.go`: `AddServerAsReader`, `AddServerAsWriter`, `SetOffline`, `SetOnline`, `SetReader`, `SetWriter`, `DropReader`, `DropWriter`, `ReplaceWriter`, `AddUser`, `LoadQueryRulesToRuntime`; `cluster/prx_proxysql.go` | the proxy persists its own runtime through `SAVE MYSQL SERVERS TO DISK` (`proxysql.go:518`), `SAVE ... VARIABLES TO DISK` (533, 538): materialized in ProxySQL's own database on every orchestrator, as long as the proxy starts from that database and not from a configuration file (`prov-proxy-start-fetch-config` on OpenSVC and Kubernetes re-fetches the generated one). The drift check covers the case where a restart loads the file instead. |
 | MaxScale | `SetServer`, `ClearServer` (maintenance, drain), `SetMasterAcceptReads`, `RestartMonitor` through the REST API (`PATCH`) or maxadmin | `router/maxscale/maxscale.go` | MaxScale persists REST changes in its own persisted configuration directory (its behaviour, to be verified in step 3); the generated `maxscale.cnf` is fetched at start on OpenSVC and Kubernetes; on-premise and localhost the file is the provision's. |
 | Shard proxy (Spider) | the server and connection definitions changed in SQL on failover and backend change | `cluster/prx_mariadbshardproxy.go`: `Failover`, `BackendsStateChange` | the definitions live in the proxy's own system tables: materialized by the database itself. |
@@ -1971,7 +2028,7 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
 
 | Action | Kind | Extra environment | Answer (one JSON object, the last line of stdout) | Exit 3 |
 |---|---|---|---|---|
-| `provision-host` | database, proxy | `REPLICATION_MANAGER_HOST_NAME`, `_CORES`, `_MEMORY_MB`, `_DISK_GB`, `_DATA_VOLUME_TYPE`, `_DATA_FS` (prov-db-disk-fs), `_DATA_DIR` (the data directory), `_SSH_PORT` (onpremise-ssh-port), `_USER`, `_PUBLIC_KEY`, `_TAG`, `_DOMAIN`, `_TEMPLATE` (the kind's), `_IMAGE_URL`, `_IMAGE_CHECKSUM` (a missing template's image and its SHA-512), `_NETWORK`, `_ADDRESS` | `vmid`, `node`, `address` (and on a failure after the creation, `vmid` with a non-zero exit: the VM is recorded for the unprovisioning) | nothing to create |
+| `provision-host` | database, proxy | `REPLICATION_MANAGER_HOST_NAME`, `_CORES`, `_MEMORY_MB`, `_DISK_GB`, `_DATA_VOLUME_TYPE`, `_DATA_FS` (prov-db-disk-fs), `_DATA_DIR` (the data directory), `_SSH_PORT` (onpremise-ssh-port), `_USER`, `_PUBLIC_KEY`, `_TAG`, `_DOMAIN`, `_TEMPLATE` (the kind's), `_IMAGE_URL`, `_IMAGE_CHECKSUM` (a missing template's image and its SHA-512), `_NETWORK`, `_ADDRESS`, `_PORTS` (the TCP ports the service listens on, comma separated: a database server's port; a proxy's admin port, then its write, read and read-write ports, each once) | `vmid`, `node`, `address` (and on a failure after the creation, `vmid` with a non-zero exit: the VM is recorded for the unprovisioning) | nothing to create |
 | `unprovision-host` | database, proxy | `_HOST_NODE`, `_HOST_VMID`, `_HOST_TAG`, `_HOST_DOMAIN` (its DNS record) | `state`: `destroyed`, `absent` (the entry goes) or `kept` (a VM without the tag) | the VM and its entry kept |
 | `host-status` | database (proxy: the stale-entry check before a creation) | `_HOST_NODE`, `_HOST_VMID` | `vmid`, `node`, `state` (`running`, `stopped`, `paused`, `absent`, `unknown`), `uptime` (s) | not supported (501) |
 | `host-start`, `host-stop`, `host-reboot` | database | `_HOST_NODE`, `_HOST_VMID` | nothing required | not supported (501) |
@@ -1983,7 +2040,10 @@ After a grown volume replication-manager grows the filesystem of the data direct
 `_DATA_FS`, `_DATA_DIR` and `_SSH_PORT` were added when the OpenStack executable left the
 public tree: its guest formats and mounts the data volume at the first boot (cloud-init) and its
 security group opens the SSH and database ports, which the variables above did not carry; the
-domain on `unprovision-host` is where its DNS record goes. The answer comes as the last line of
+domain on `unprovision-host` is where its DNS record goes. `_PORTS` came with the proxies' VMs
+(10.6.2): the contract carried one port, a proxy's admin port, so a backend that opens a firewall
+for the VM it creates (a security group) left the proxy's client ports closed
+(`hostServicePorts`, the same rule for every executable, the client's own included). The answer comes as the last line of
 stdout; an executable answers the VM as soon as it exists (a line with `vmid`), so a failure or
 a kill at the timeout after still leaves it recorded for the unprovisioning.
 

@@ -42,14 +42,23 @@ func DatabaseHost(server *ServerMonitor) HostTarget { return HostTarget{Server: 
 // ProxyHost is the host of a proxy.
 func ProxyHost(prx DatabaseProxy) HostTarget { return HostTarget{Proxy: prx} }
 
-// proxyGetsHost tells whether a proxy's provisioning creates its VM: ProxySQL, the proxy the
-// on-premise path installs over SSH. HAProxy has no on-premise bootstrap script yet
-// (repository/debian/haproxy): its VM would be created for an installation that fails, so it
-// waits for that script. The others (MaxScale, the sharding proxy, Spider, the embedded proxy)
-// have no on-premise installation: a VM would stay empty.
+// proxyGetsHost tells whether a proxy's provisioning creates its VM, on a backend that creates
+// hosts: the proxies the on-premise path installs over SSH, ProxySQL and HAProxy (their bootstraps
+// under static/configurator/onpremise write the generated configuration; the service's package is
+// the VM's, guestPackagesScript). Not an HAProxy in haproxy-mode = standby: it runs on the
+// monitor's own host (proxyRunsOnMonitor), never on a VM of its own. The others (MaxScale, the
+// sharding proxy, Spider, the embedded proxy) have no on-premise installation: a VM would stay
+// empty. A bootstrap must exist for every type this answers true (TestProxyHostBootstraps).
 func proxyGetsHost(prx DatabaseProxy) bool {
-	_, ok := prx.(*ProxySQLProxy)
-	return ok
+	switch p := prx.(type) {
+	case *ProxySQLProxy:
+		return true
+	case *HaproxyProxy:
+		// the constructor asks before the proxy joins its cluster: it has already left
+		// haproxy-mode = standby out
+		return p.ClusterGroup == nil || !p.ClusterGroup.proxyRunsOnMonitor(p)
+	}
+	return false
 }
 
 // The kinds of the script contract a host belongs to.
@@ -269,7 +278,7 @@ func (cluster *Cluster) hostNetworkDomainFor(template string) string {
 // proxyHostSuffix is the DNS suffix of a proxy's host with prov-net-cni, appended to its short
 // name by the proxy constructors (one formula for all of them, T2). head is the parent cluster
 // of a child cluster, "" otherwise; getsHost tells whether this proxy type gets a VM
-// (proxyGetsHost: ProxySQL).
+// (proxyGetsHost: ProxySQL, HAProxy).
 //   - On a backend that creates hosts (proxmox, openstack, script: Traits().HasHost), the domain
 //     the VMs are published under, .<cluster>.<prov-orchestrator-cluster>, when the proxy gets a
 //     VM (its type does, and prov-proxy-host-template is set); nothing otherwise: a proxy on a

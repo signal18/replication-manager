@@ -223,29 +223,29 @@ func (cluster *Cluster) onPremiseProvisionDatabase(server *ServerMonitor) error 
 		return err
 	}
 	defer client.Close()
-	dbtype := "mariadb"
-	path := "repository/debian/" + dbtype
-	if cluster.Configurator.HaveTag(configurator.TypeDB, "rpm") {
-		path = "repository/redhat/" + dbtype
-	}
-	if cluster.Configurator.HaveTag(configurator.TypeDB, "package") {
-		path = "package/linux/" + dbtype
-	}
-	cmd := onPremiseBootstrapCommand(path) // main URL, then the DR ones (bootstrap_dr.go)
+	redact := func(out string) string { return cluster.redactGuestOutput(server, out) }
+	return cluster.onPremiseRunBootstrap(client, server.URL, server.GetSshEnv(), cluster.onPremiseBootstrapPath("mariadb"), redact)
+}
 
-	// The environment and the bootstrap go to one shell, on its input (as runGuestScript and
-	// the start script do): exported in a first session (OnPremiseSetEnv), it was gone in the
-	// session that ran the bootstrap, which then stopped at its check of
-	// REPLICATION_MANAGER_URL. On the input, the secrets never show in the guest's process list.
-	in := io.MultiReader(strings.NewReader(server.GetSshEnv()), strings.NewReader(cmd+"\n"))
+// onPremiseRunBootstrap runs, on the host client is connected to, the on-premise bootstrap of
+// path (onPremiseBootstrapPath), the one way for a database server and a proxy: the bootstrap is
+// downloaded from replication-manager, the main URL then the DR ones (onPremiseBootstrapCommand),
+// and run with the environment env (the service's GetSshEnv). The environment and the command go
+// to one shell, on its input (as runGuestScript and the start script do): exported in a first
+// session (OnPremiseSetEnv), it was gone in the session that ran the bootstrap, which then stopped
+// at its check of REPLICATION_MANAGER_URL; on the input, the secrets never show in the host's
+// process list. The output is logged through redact (F10: a bootstrap may trace its commands, the
+// credentials among them), the last lines of the error output on a failure, returned with it.
+func (cluster *Cluster) onPremiseRunBootstrap(client *sshclient.Client, url string, env string, path string, redact func(string) string) error {
+	cmd := onPremiseBootstrapCommand(path) // main URL, then the DR ones (bootstrap_dr.go)
+	in := io.MultiReader(strings.NewReader(env), strings.NewReader(cmd+"\n"))
 	var stdout, stderr bytes.Buffer
 	if err := client.Shell().SetStdio(in, &stdout, &stderr).Start(); err != nil {
-		// the bootstrap traces its commands (set -x), the credentials among them: masked (F10)
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provisioning of %s failed: %s, last output: %s",
-			server.URL, err, cluster.redactGuestOutput(server, lastLines(stderr.String(), 15)))
-		return err
+		last := redact(lastLines(stderr.String(), 15))
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provisioning of %s failed: %s, last output: %s", url, err, last)
+		return fmt.Errorf("%w, last output: %s", err, last)
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning of %s done: %s", server.URL, cluster.redactGuestOutput(server, lastLines(stdout.String(), 5)))
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning of %s done: %s", url, redact(lastLines(stdout.String(), 5)))
 	return nil
 }
 
@@ -255,8 +255,15 @@ var guestBearer = regexp.MustCompile(`Bearer [^\s'"]+`)
 // redactGuestOutput masks, in what a guest script printed, the secrets GetSshEnv gave it: the
 // database password, the API password, the jobs key, and the API tokens it got with them (F10).
 func (cluster *Cluster) redactGuestOutput(server *ServerMonitor, out string) string {
+	return cluster.redactGuestSecrets(out, server.Pass)
+}
+
+// redactGuestSecrets masks, in what a guest script printed, the service's own secrets (a database
+// server's password, a proxy's admin password), the API password and the jobs key GetSshEnv gives
+// the scripts, and the API tokens they got with them (F10).
+func (cluster *Cluster) redactGuestSecrets(out string, own ...string) string {
 	out = guestBearer.ReplaceAllString(out, "Bearer ****")
-	secrets := []string{server.Pass, cluster.GetJobsKey()}
+	secrets := append(append([]string{}, own...), cluster.GetJobsKey())
 	if user, ok := cluster.GetAPIUsers()["admin"]; ok {
 		secrets = append(secrets, user.Password)
 	}

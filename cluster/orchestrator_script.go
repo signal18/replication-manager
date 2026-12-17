@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -624,11 +625,28 @@ func (o *scriptOrchestrator) UnprovisionHost(t HostTarget) error {
 	return o.cluster.unprovisionHostThroughContract(o, t)
 }
 
+// hostServicePorts are the TCP ports the service of a host listens on, for a backend that opens
+// them in the VM's firewall (a security group): a database server's port; a proxy's port (its
+// admin or API port, the one replication-manager drives it on) and its write, read and read-write
+// ports, each once, in that order.
+func hostServicePorts(t HostTarget) []string {
+	if t.Proxy == nil {
+		return []string{t.Port()}
+	}
+	ports := []string{t.Proxy.GetPort()}
+	for _, p := range []int{t.Proxy.GetWritePort(), t.Proxy.GetReadPort(), t.Proxy.GetReadWritePort()} {
+		if p > 0 && !slices.Contains(ports, strconv.Itoa(p)) {
+			ports = append(ports, strconv.Itoa(p))
+		}
+	}
+	return ports
+}
+
 // scriptHostEnv is the guest the executable creates for a database server or a proxy: its name,
 // size, access, the tag that marks it repman's, its DNS domain, the template to clone and the
-// image a missing template is built from (its SHA-512 with it), and its data volume (type,
+// image a missing template is built from (its SHA-512 with it), its data volume (type,
 // filesystem, mount point: a cloud whose guest formats it at the first boot; the proxy's data
-// directory for a proxy).
+// directory for a proxy), and the TCP ports its service listens on (hostServicePorts).
 func (cluster *Cluster) scriptHostEnv(t HostTarget, spec hostGuestSpec) []string {
 	var datadir string
 	if t.Kind() == hostKindProxy {
@@ -657,6 +675,7 @@ func (cluster *Cluster) scriptHostEnv(t HostTarget, spec hostGuestSpec) []string
 		"REPLICATION_MANAGER_HOST_DATA_FS=" + cluster.Conf.ProvDiskFS,
 		"REPLICATION_MANAGER_HOST_DATA_DIR=" + datadir,
 		"REPLICATION_MANAGER_HOST_SSH_PORT=" + strconv.Itoa(cluster.Conf.OnPremiseSSHPort),
+		"REPLICATION_MANAGER_HOST_PORTS=" + strings.Join(hostServicePorts(t), ","),
 	}
 }
 
