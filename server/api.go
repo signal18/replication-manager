@@ -1360,7 +1360,7 @@ func (repman *ReplicationManager) dashboardTokenHandler(w http.ResponseWriter, r
 // @Accept  json
 // @Produce  json
 // @Param Authorization header string false "Insert your access token" default(Bearer <Add access token here>)
-// @Success 200 {object} map[string]interface{} "Replication manager runtime state (dynamic); immutableSettings: the global settings set in the configuration file, the command line or the environment, with their value there, secrets masked (logged-in callers only)"
+// @Success 200 {object} map[string]interface{} "Replication manager runtime state (dynamic); immutableSettings: the global settings set in the configuration file, the command line or the environment, with their value there, secrets masked (logged-in callers only); catalogPartners: the other partners of the Cloud18 catalogue (their cloud18-domain), the choices of cloud18-hidden-partners, and partnerPlanActive: the partner plan is active, which those settings need (logged-in callers only)"
 // @Failure 500 {string} string "Internal Server Error"
 // @Router /api/monitor [get]
 // GetToolsVersions returns the command line tools found on this replication-manager host
@@ -1410,6 +1410,13 @@ func (repman *ReplicationManager) handlerMuxReplicationManager(w http.ResponseWr
 	// without a token.
 	if claims, cerr := repman.GetJWTClaims(r); cerr == nil {
 		res, err = sjson.SetBytes(res, "immutableSettings", repman.Conf.ImmuableFlagValues())
+		// the choices of cloud18-hidden-partners and whether the partner plan enables them
+		if err == nil {
+			res, err = sjson.SetBytes(res, "catalogPartners", repman.CatalogPartners())
+		}
+		if err == nil {
+			res, err = sjson.SetBytes(res, "partnerPlanActive", repman.cloud18PartnerPlanActive())
+		}
 		// the instance's account names (api-credentials) for the global settings, to the local
 		// admin only: names, never a password (the value itself is masked below)
 		if err == nil && repman.isInstanceAdminSession(claims) {

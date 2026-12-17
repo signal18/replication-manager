@@ -1513,6 +1513,9 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.Cloud18PeerHealthMode, "cloud18-peer-health-mode", "pulling", "Peer health polling scope. pulling (DEFAULT) and smart both serve the for-sale catalog from the BO-aggregated peer.json and live-poll ONLY clusters this instance has a relationship to — own fleet (registering user) + delegated + active-session users' clusters + sale workflows. An instance with no such relationship (a fresh/browsing client) opens no peer connections. peering is a legacy full-mesh that live-polls EVERY peer incl. the for-sale catalog (O(N^2); opt-in only, never for clients). partner plan auto-promotes pulling->smart.")
 	flags.BoolVar(&conf.Cloud18DisablePeers, "cloud18-disable-peers", false, "Hide peer clusters from dashboard")
 	flags.BoolVar(&conf.Cloud18DisableForSale, "cloud18-disable-for-sale", false, "Hide clusters for sale from the marketplace (a Developer, Support or Support and Services plan, or a licence)")
+	flags.StringVar(&conf.Cloud18HiddenPartners, "cloud18-hidden-partners", "", "Partners whose clusters this instance does not show nor quote, by their cloud18-domain, comma-separated (a partner plan only; empty shows every partner)")
+	flags.BoolVar(&conf.Cloud18HideNewPartners, "cloud18-hide-new-partners", false, "Add each partner that appears in the catalogue to cloud18-hidden-partners (a partner plan only)")
+	flags.StringVar(&conf.Cloud18KnownPartners, "cloud18-known-partners", "", "Partners this instance has already seen in the catalogue, comma-separated: kept by replication-manager for cloud18-hide-new-partners")
 	flags.StringVar(&conf.Cloud18MarketplacePricingMode, "cloud18-marketplace-pricing-mode", config.ConstMarketplacePricingModeCsvServicePlan, "Marketplace pricing model. csv-service-plan (DEFAULT) uses a per-cluster service plan downloaded as CSV. global-unit-pricing prices clusters globally from cloud18-marketplace-dbu-price and cloud18-marketplace-apu-price (both in Eur), with no per-cluster plan.")
 	flags.Float64Var(&conf.Cloud18MarketplaceDBUPrice, "cloud18-marketplace-dbu-price", 0, "Price per Database Unit in Eur, used when cloud18-marketplace-pricing-mode is global-unit-pricing")
 	flags.Float64Var(&conf.Cloud18MarketplaceAPUPrice, "cloud18-marketplace-apu-price", 0, "Price per APU (Application Unit: 1 core, 2 GB RAM, 10 GB disk, no IOPS) in Eur, used when cloud18-marketplace-pricing-mode is global-unit-pricing")
@@ -2989,6 +2992,9 @@ func (repman *ReplicationManager) Run() error {
 	repman.LoadPartnersJson()
 	repman.LoadMarketplaceCatalogue()
 	repman.UpdateLocalPeer()
+	// the plan the back office delivered, then the partners hidden on it (cloud18-hidden-partners)
+	repman.readCloud18PullState()
+	repman.reconcileHiddenPartners()
 
 	repman.clog.SetLevel(config.ToLogrusLevel(repman.Conf.LogGraphiteLevel))
 	if repman.CpuProfile != "" {

@@ -27834,7 +27834,7 @@
                 ],
                 "responses": {
                     "200": {
-                        "description": "Replication manager runtime state (dynamic); immutableSettings: the global settings set in the configuration file, the command line or the environment, with their value there, secrets masked (logged-in callers only)",
+                        "description": "Replication manager runtime state (dynamic); immutableSettings: the global settings set in the configuration file, the command line or the environment, with their value there, secrets masked (logged-in callers only); catalogPartners: the other partners of the Cloud18 catalogue (their cloud18-domain), the choices of cloud18-hidden-partners, and partnerPlanActive: the partner plan is active, which those settings need (logged-in callers only)",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -36620,6 +36620,13 @@
                 "cloud18HealthRefreshInterval": {
                     "type": "integer"
                 },
+                "cloud18HiddenPartners": {
+                    "description": "Cloud18HiddenPartners: the partners (their cloud18-domain, comma-separated) whose clusters a\npartner-plan instance does not show nor quote; empty shows every partner. Cloud18HideNewPartners\nadds each partner that appears in the catalogue to it; Cloud18KnownPartners is the partners\nthe instance has already seen, kept so a restart never hides again one the admin showed.",
+                    "type": "string"
+                },
+                "cloud18HideNewPartners": {
+                    "type": "boolean"
+                },
                 "cloud18IdentityUrl": {
                     "type": "string"
                 },
@@ -36643,6 +36650,9 @@
                 },
                 "cloud18InfraPublicBandwidth": {
                     "type": "number"
+                },
+                "cloud18KnownPartners": {
+                    "type": "string"
                 },
                 "cloud18LicenseFile": {
                     "description": "Cloud18LicenseFile, when set, is the single switch for offline-license mode:\nthe instance sources its plan from this signed file instead of the CRM (for\nair-gapped/PCI instances). Empty = normal online CRM path.",

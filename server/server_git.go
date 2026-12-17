@@ -728,6 +728,8 @@ func (repman *ReplicationManager) PushAllConfigsToGit() error {
 }
 
 func (repman *ReplicationManager) PullCloud18Configs() {
+	// runs last (deferred first): the hidden partners follow the catalogue and the plan just read
+	defer repman.reconcileHiddenPartners()
 	defer repman.readCloud18PullState() // the back office's answer to the instance's requests (#2159)
 	gm := repman.ConfigManager.GetGitManager()
 	if gm == nil {
