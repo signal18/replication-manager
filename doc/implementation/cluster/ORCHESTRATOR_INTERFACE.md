@@ -765,6 +765,7 @@ the credentials, which never go on the command line (F10: visible in `ps`).
 | Variable | Value |
 |---|---|
 | `REPLICATION_MANAGER_ORCHESTRATOR` | the orchestrator's name |
+| `REPLICATION_MANAGER_ORCHESTRATOR_WIRE_VERSION` | the contract's wire version (below), from 2 on: an executable of another wire refuses the run |
 | `REPLICATION_MANAGER_ACTION`, `REPLICATION_MANAGER_KIND` | as argv, for scripts that read env only |
 | `REPLICATION_MANAGER_SERVER_HOST`, `REPLICATION_MANAGER_SERVER_PORT`, `REPLICATION_MANAGER_SERVER_NAME`, `REPLICATION_MANAGER_SERVER_ID` | the service |
 | `REPLICATION_MANAGER_DB_USER`, `REPLICATION_MANAGER_DB_PASSWORD` | the database credential (#338: "bdd user, bdd password"), in the environment only |
@@ -809,6 +810,29 @@ The user reproduces the action by running the same command with the same
 already runs provisioning per server in parallel under `provisioningMutex`. A script that
 cannot run concurrently takes its own lock. Each run has the timeout above: no run blocks
 the monitor without a deadline (F2).
+
+**Wire version** (`pluginsig.OrchestratorWireVersion`, signed into each delivered executable,
+14.2): the version of this contract, raised when what an executable receives changes in a way an
+older one would misread.
+
+| Wire | What it carries |
+|---|---|
+| 1 | the host actions of a database server's VM (14.3) |
+| 2 | the host actions of a proxy's VM too: `provision-host`, `unprovision-host` and `host-status` with `kind = proxy` (`prov-proxy-host-template`; ProxySQL and HAProxy proxies, `proxyGetsHost`), the proxy's size and data directory, and `REPLICATION_MANAGER_HOST_PORTS`, the service's TCP ports. An executable of wire 1 knew no proxy (one created a database's VM for it) |
+
+A replication-manager runs a delivered executable of its own wire only: another wire is refused
+before anything is asked of it, even where no public key is configured to verify signatures (the
+signature trailer's meta is read, not verified, by `pluginsig.ReadMeta`; an unsigned source build
+carries no wire and is run as before). The refusal is a state: ERR00149 for each action that needed
+the executable (`refused`, the executable and both wires named), the provisioning that asked for a
+VM stops with the reason, the unprovisioning keeps the VM and its entry; the first success of the
+action with a build of the right wire closes it. A client's own script (`prov-orchestrator-script`)
+is not signed and carries no wire: its author follows this table, and may check
+`REPLICATION_MANAGER_ORCHESTRATOR_WIRE_VERSION`, as the delivered executables do (their contract
+module refuses a run of another wire, the replication plugins' rule). The plugin build signs an
+executable only for the wire its manifest declares (`"wire"`, none = 1;
+`share/scripts/orchestrator_wire_check.sh` in `make plugins-enterprise`): an executable whose source
+does not speak this build's wire is never signed for it, and a publishing build fails instead.
 
 ### 4.3 What #338 asked that this changes
 
@@ -2013,11 +2037,25 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   replication plugins are: the plugin directory must be writable by replication-manager's user
   only, or a binary could be replaced between the check and the run.
 - A delivered executable is the plugin family `orchestrator` (`pluginsig.FamilyOf`: the prefix
-  `orchestrator-`, wire 1 = this contract): the signer signs it and the delivery from the `-pull`
-  repository copies it like the other plugin families. Without the family both refused it
-  (`unknown plugin family`), and a publishing plugin build fails when one enterprise plugin is
-  not signed: the plugin source of the executables reaches the signer's main only after this
-  change is in the replication-manager that builds the plugins.
+  `orchestrator-`, its wire = this contract's version, 2 since the proxies' VMs: 4.2): the signer
+  signs it and the delivery from the `-pull` repository copies it like the other plugin families.
+  Without the family both refused it (`unknown plugin family`), and a publishing plugin build fails
+  when one enterprise plugin is not signed: the plugin source of the executables reaches the
+  signer's main only after this change is in the replication-manager that builds the plugins.
+- **One orchestrator wire per published set.** The releases of a line and log wire share one set
+  directory, replaced at each publish (`plugins/<platform>/<line>/embedded/[nightly/]wire-v<N>/`),
+  and an instance runs only the executables of its own orchestrator wire: a release of wire 2
+  publishing into the set of the wire-1 releases would have left those with executables they
+  refuse. So the orchestrator wire is part of the set's name when it is above 1
+  (`wire-v<N>-orchestrator<M>`, the Makefile's `PLUGIN_SET_WIRE`, read from `pluginsig.go` like the
+  log wire): the wire-1 releases keep `wire-v<N>/` and their release symlinks, a wire-2 release
+  publishes beside it with its symlink pointing there. The back office follows a release's symlink;
+  for a nightly it reads the line's set from the signer's `release-lines.json` (`embedded`), updated
+  with the bump: until then two nightly sets exist under the line and the back office delivers
+  neither (the instances keep their plugins). The licence builder needs nothing: it builds the
+  per-seat `plugin-licence` (a log plugin, keyed by the log wire) and, for an air-gapped seat, the
+  public plugins of the requested release from that release's own source, all of one wire; it
+  builds no enterprise executable.
 - Exit 3 takes the generic path: the on-premise backend over SSH (database and proxy
   lifecycle, check, nodes, upgrade). The rolling upgrade's upgrade step goes through the
   backend, so a script cluster runs its `upgrade` action (10.3).
@@ -2056,7 +2094,8 @@ security group opens the SSH and database ports, which the variables above did n
 domain on `unprovision-host` is where its DNS record goes. `_PORTS` came with the proxies' VMs
 (10.6.2): the contract carried one port, a proxy's admin port, so a backend that opens a firewall
 for the VM it creates (a security group) left the proxy's client ports closed
-(`hostServicePorts`, the same rule for every executable, the client's own included). The answer comes as the last line of
+(`hostServicePorts`, the same rule for every executable, the client's own included). The proxy
+kind and `_PORTS` are the contract's wire 2 (4.2): a delivered executable of wire 1 is refused. The answer comes as the last line of
 stdout; an executable answers the VM as soon as it exists (a line with `vmid`), so a failure or
 a kill at the timeout after still leaves it recorded for the unprovisioning.
 

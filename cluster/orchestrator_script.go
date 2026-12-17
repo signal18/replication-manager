@@ -108,6 +108,30 @@ func (o *scriptOrchestrator) errScriptNotSupported(action string) error {
 	return notSupported(action, o)
 }
 
+// errOrchestratorExecutableMissing: no executable to run (prov-orchestrator-script empty, the
+// delivered orchestrator-<type> not installed). Any other error of executable() is an executable
+// installed and refused (its signature, its wire, its licence), which opens ERR00149 (run).
+var errOrchestratorExecutableMissing = errors.New("no orchestrator executable")
+
+// executableMissing is the error of a missing executable: its message, and
+// errors.Is(err, errOrchestratorExecutableMissing).
+type executableMissing struct{ msg string }
+
+func (e executableMissing) Error() string        { return e.msg }
+func (e executableMissing) Is(target error) bool { return target == errOrchestratorExecutableMissing }
+
+// executableFor is executable() for one action on a target: an executable installed and refused
+// (its signature, its wire, its licence) is asked nothing, and ERR00149 names it for that action
+// on that target until the same action succeeds (a build this replication-manager runs
+// delivered); a missing one opens nothing (the feature unused: the callers say what it stops).
+func (o *scriptOrchestrator) executableFor(action, target string, service bool) (string, error) {
+	exe, err := o.executable()
+	if err != nil && !errors.Is(err, errOrchestratorExecutableMissing) {
+		o.cluster.setOrchestratorFailure(target, action, fmt.Sprintf(clusterError["ERR00149"], o.name, action, target, "refused", err), service)
+	}
+	return exe, err
+}
+
 // executable is the program the contract runs: prov-orchestrator-script for type script, the
 // delivered orchestrator-<type> otherwise; an error saying why there is none (every action then
 // answers not supported).
@@ -116,7 +140,7 @@ func (o *scriptOrchestrator) executable() (string, error) {
 		if p := strings.TrimSpace(o.cluster.Conf.ProvOrchestratorScript); p != "" {
 			return p, nil
 		}
-		return "", errors.New("prov-orchestrator-script is empty")
+		return "", executableMissing{"prov-orchestrator-script is empty"}
 	}
 	return o.cluster.deliveredOrchestratorExecutable(o.typ)
 }
@@ -126,8 +150,11 @@ var deliveredOrchestratorExecutableHook func(cluster *Cluster, typ string) (stri
 
 // deliveredOrchestratorExecutable is the delivered executable of a commercial orchestrator type
 // (orchestrator-openstack, orchestrator-proxmox): found where the back office delivers the
-// plugins (<WorkingDir>/plugins, then beside this binary), its signature checked, and started
-// only with a licence of this instance (T34), as the commercial replication plugins.
+// plugins (<WorkingDir>/plugins, then beside this binary), its signature checked, its contract
+// version this replication-manager's (pluginsig.OrchestratorWireVersion), and started only with a
+// licence of this instance (T34), as the commercial replication plugins. An executable of another
+// wire is refused even where no public key is configured to verify signatures (its trailer read,
+// not verified): it would not know what this contract sends, a proxy's VM at wire 2 among it.
 func (cluster *Cluster) deliveredOrchestratorExecutable(typ string) (string, error) {
 	if deliveredOrchestratorExecutableHook != nil {
 		return deliveredOrchestratorExecutableHook(cluster, typ)
@@ -142,7 +169,13 @@ func (cluster *Cluster) deliveredOrchestratorExecutable(typ string) (string, err
 		}
 	}
 	if bin == "" {
-		return "", fmt.Errorf("%s is a commercial orchestrator, not installed on this replication-manager: the back office delivers it with a Cloud18 licence of this instance", name)
+		return "", executableMissing{fmt.Sprintf("%s is a commercial orchestrator, not installed on this replication-manager: the back office delivers it with a Cloud18 licence of this instance", name)}
+	}
+	if meta, signed, err := pluginsig.ReadMeta(bin); err != nil {
+		return "", fmt.Errorf("%s: %w", name, err)
+	} else if signed && (meta.Family != pluginsig.FamilyOrchestrator || meta.Wire != pluginsig.OrchestratorWireVersion) {
+		return "", fmt.Errorf("%s: %w: built for %s wire %d, this replication-manager speaks %s wire %d: the back office delivers the build of this release", name,
+			pluginsig.ErrWrongWire, meta.Family, meta.Wire, pluginsig.FamilyOrchestrator, pluginsig.OrchestratorWireVersion)
 	}
 	if err := cluster.verifyPluginBinary(bin); err != nil {
 		return "", fmt.Errorf("%s: %w", name, err)
@@ -168,8 +201,9 @@ func (cluster *Cluster) scriptTimeout(long bool) time.Duration {
 }
 
 // scriptEnv is the environment of a run: GetExecEnv (the API URL and login, the cluster),
-// the contract's variables, the action's, the keys the orchestrator's type owns (its API
-// endpoint and credentials, decrypted: in the environment only, F10), then the
+// the contract's variables (its wire version among them, which an executable of another wire
+// refuses, as the replication plugins refuse theirs), the action's, the keys the orchestrator's
+// type owns (its API endpoint and credentials, decrypted: in the environment only, F10), then the
 // prov-orchestrator-script-env pairs.
 func (o *scriptOrchestrator) scriptEnv(c scriptCall) []string {
 	cluster := o.cluster
@@ -177,6 +211,7 @@ func (o *scriptOrchestrator) scriptEnv(c scriptCall) []string {
 	env = append(env,
 		"REPLICATION_MANAGER_ORCHESTRATOR="+o.name,
 		"REPLICATION_MANAGER_ORCHESTRATOR_TYPE="+o.typ,
+		"REPLICATION_MANAGER_ORCHESTRATOR_WIRE_VERSION="+strconv.Itoa(pluginsig.OrchestratorWireVersion),
 		"REPLICATION_MANAGER_ACTION="+c.action,
 		"REPLICATION_MANAGER_KIND="+c.kind,
 		"REPLICATION_MANAGER_SERVER_HOST="+c.host,
@@ -252,7 +287,7 @@ func (o *scriptOrchestrator) scriptStdin(c scriptCall) []byte {
 // the host and the last stderr line.
 func (o *scriptOrchestrator) run(c scriptCall) ([]byte, error) {
 	cluster := o.cluster
-	exe, xerr := o.executable()
+	exe, xerr := o.executableFor(c.action, c.target(cluster), c.server != nil || c.proxy != nil)
 	if xerr != nil {
 		return nil, fmt.Errorf("%w: %s", o.errScriptNotSupported(c.action), xerr)
 	}
@@ -608,7 +643,7 @@ func (o *scriptOrchestrator) ProvisionHost(t HostTarget) error {
 	if o.cluster.hostTemplate(t) != "" {
 		// a VM asked (a template set) and no executable to create it: the provisioning stops and
 		// says why, never an SSH bootstrap against a host that does not exist (as on Proxmox)
-		if _, err := o.executable(); err != nil {
+		if _, err := o.executableFor(scriptActionProvisionHost, t.URL(), true); err != nil {
 			return fmt.Errorf("no VM created for %s from %s: %w", t.URL(), hostTemplateSetting(t), err)
 		}
 	} else if t.Kind() == hostKindProxy {

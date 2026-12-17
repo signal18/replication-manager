@@ -702,7 +702,8 @@ func (cluster *Cluster) unprovisionHostThroughContract(o *scriptOrchestrator, t 
 			"REPLICATION_MANAGER_HOST_DOMAIN="+cluster.hostNetworkDomainOf(t))
 	}()
 	if errors.Is(err, ErrOrchestratorNotSupported) {
-		cluster.logHostVM(config.LvlInfo, "the VM %s/%s of %s is kept: orchestrator %s does not destroy it", vm.Node, vm.VMID, url, o.name)
+		// an exit 3, or no executable it may run (missing, or refused: ERR00149 then says why)
+		cluster.logHostVM(config.LvlInfo, "the VM %s/%s of %s is kept: orchestrator %s does not destroy it (%s)", vm.Node, vm.VMID, url, o.name, err)
 		return nil
 	}
 	if err != nil {
