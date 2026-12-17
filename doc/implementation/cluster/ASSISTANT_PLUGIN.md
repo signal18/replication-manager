@@ -176,28 +176,30 @@ For a question, in order, up to `K` = 4 chunks:
 1. the state chunk of every state code written in the question;
 2. the chunk of every identifier the question names: a setting (`failover-limit`), an MCP tool, an
    API path (`/api/...`), pinned before any search;
-3. the state chunks of the cluster's open states: first those whose message, on the cluster or in
-   the catalogue, shares a word with the question; then, when the question is about the cluster (it
-   names a state code, says my/our or mon/ma/mes/notre/nos, asks why or pourquoi), the others, up to
-   3 state chunks in all with the first two steps when it names a code or only the cluster's
-   condition ("why is my cluster not healthy"), up to 2 when it has a subject of its own (a Galera
-   question keeps two documentation chunks); a question not about the cluster (how do I, what does
-   a setting do) gets the related ones only;
+3. the state chunks of the cluster's open states: first those that share the question's subject
+   (two of its words in the state's message, on the cluster or in the catalogue, or one when the
+   question has two words at most); then, when the question is about the cluster (it names a state
+   code, says my/our or mon/ma/mes/notre/nos, asks why or pourquoi), the others, up to 3 state
+   chunks in all with the first two steps when it names a code or only the cluster's condition ("why
+   is my cluster not healthy"), up to 2 when it has a subject of its own (a Galera question keeps two
+   documentation chunks); a question not about the cluster (how do I, what does a setting do) gets
+   one related open state at most;
 4. BM25 over the question's terms, their English words (French), the codes asked and the codes of
    the open states kept, best first, at most two chunks of one document among those it adds.
 
 Step 3 was the prototype's without its condition: on a dev instance with two open topology errors
 (its databases stopped), they took two of the four chunks and their codes went into the BM25 query,
-and every how-to question was answered "I don't know". The retrieval checks now run each question
-that is not about the cluster a second time with those two errors open, and require the same
-context.
+and every how-to question was answered "I don't know"; one shared word was not enough either (its
+"no logical backup" warnings took the retention question's context). The retrieval checks now run
+each question that is not about the cluster a second time with that instance's open states, and
+require the same context.
 
 Each chunk is cut to 900 bytes in the prompt (a split character dropped, " ..." appended); the
 live state follows, then the question: the exact format the model was fine-tuned on (`rag.BuildUser`,
-`rag.System`), byte for byte. The live state goes into the prompt of a question about the cluster,
-or when an open state related to the question is in the context; never into a how-to's, as in the
-training's how-to prompts (on the dev instance, its cluster in error, the backup retention question
-was answered without the live state and "I don't know" with it).
+`rag.System`), byte for byte. The live state goes into the prompt of a question about the cluster
+only, never into a how-to's, as in the training's how-to prompts (on the dev instance, its cluster
+in error, the backup retention question was answered without the live state and "I don't know"
+with it); a related open state of a how-to stays in its context and is quoted verbatim.
 
 **French questions.** French stop words (articles, pronouns, the auxiliary and modal verbs, the
 question words; elisions `l'`, `qu'`; compounds such as `puis-je`, `est-ce`) are dropped, and the
