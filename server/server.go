@@ -112,6 +112,7 @@ type ReplicationManager struct {
 	newsDelivered                newsFileRef                        `json:"-"` // the last valid news.json the back office delivered (loadNewsFromPull)
 	newsRefused                  newsRefusalRef                     `json:"-"` // the delivered news.json refused, and why (GINF006)
 	newsViewsState               newsViewsState                     `json:"-"` // the News view counts (news-views.json)
+	assistantState               assistantState                     `json:"-"` // Vigie, the assistant (assistant.go)
 	Partner                      config.Partner                     `json:"partner"`
 	Agents                       []opensvc.Host                     `json:"agents"`
 	UUID                         string                             `json:"uuid"`
@@ -991,6 +992,11 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.MCPAdvertiseAddr, "mcp-advertise-address", "", "MCP public base URL (e.g. http://repman.example.com:10007); overrides mcp-bind-address for SSE endpoint advertisements (useful behind Docker port mappings or reverse proxies)")
 	flags.IntVar(&conf.MCPKeepAliveInterval, "mcp-keep-alive-interval", 10, "Seconds between two pings on an MCP SSE stream, so that a reverse proxy does not close it while a slow tool runs (0 = no ping)")
 	flags.BoolVar(&conf.MCPAuthEnabled, "mcp-auth-enabled", true, "Require a bearer on MCP /sse and /message: an interactive login JWT or a user-issued API token (token create); every tool then runs under that user's cluster ACL. false = unrestricted (needed for stdio transport")
+	flags.BoolVar(&conf.AssistantEnabled, "assistant-enabled", true, "Vigie, the assistant of the GUI: it answers once its commercial plugin is delivered and verified, the licence of the instance covers it and a variant of its model fits the memory; false: nothing starts and the GUI does not show it")
+	flags.StringVar(&conf.AssistantLLMProvider, "assistant-llm-provider", "local", "Who writes Vigie's answers: local (the model delivered with the plugin), anthropic, mistral or openai-compatible (an external provider: the question and the redacted state of the cluster are sent to it; the local model answers when it fails)")
+	flags.StringVar(&conf.AssistantLLMEndpoint, "assistant-llm-endpoint", "", "The external provider's endpoint: required for openai-compatible; empty, the provider's public API for anthropic and mistral")
+	flags.StringVar(&conf.AssistantLLMModel, "assistant-llm-model", "", "The external provider's model, chosen by the administrator (no default); empty for local")
+	flags.StringVar(&conf.AssistantLLMAPIKey, "assistant-llm-api-key", "", "The external provider's API key: a secret, encrypted in the configuration, never logged nor returned by the API, given to the plugin on its stdin only")
 
 	flags.StringVar(&conf.BindAddr, "http-bind-address", "localhost", "Bind HTTP monitor to this IP address")
 	flags.StringVar(&conf.HttpPort, "http-port", "10001", "HTTP monitor to listen on this port")
@@ -3603,6 +3609,7 @@ func (repman *ReplicationManager) Run() error {
 		repman.ProducePluginKeyStates()
 		repman.ProduceNewsState()
 		repman.ProduceLicenceState()
+		repman.ProduceAssistantStates()
 		repman.ProduceEncryptionStates()
 		if counter%60 == 0 {
 			repman.ProduceCloud18ConnectivityStates()
@@ -5108,6 +5115,8 @@ func (repman *ReplicationManager) GetEncryptedValueFromMemory(key string) (strin
 		return repman.Conf.GetStableEncryptedValue(key, repman.Conf.GetDecryptedValue(key))
 	case "mail-smtp-password":
 		return repman.Conf.GetStableEncryptedValue("mail-smtp-password", repman.Conf.GetDecryptedValue("mail-smtp-password"))
+	case "assistant-llm-api-key":
+		return repman.Conf.GetStableEncryptedValue(key, repman.Conf.GetDecryptedValue(key))
 	case "api-oauth-client-secret":
 		return repman.Conf.GetStableEncryptedValue("api-oauth-client-secret", repman.Conf.GetDecryptedValue("api-oauth-client-secret"))
 	case "cloud18-gitlab-password":

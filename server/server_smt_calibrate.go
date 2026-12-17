@@ -28,6 +28,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/hostres"
 )
 
 // SMT gain calibration (#1958): the embedded sysbench measures, on the host
@@ -93,16 +94,10 @@ func hostCoresAndThreads(cpuinfo string) (cores, threads int) {
 }
 
 // containerCPUCapped reports a CPU quota on the replication-manager cgroup (v2
-// cpu.max or v1 cfs quota): sysbench could not load every thread, the measure
-// would be wrong.
+// cpu.max or v1 cfs quota, hostres.CPUQuota): sysbench could not load every thread,
+// the measure would be wrong.
 func containerCPUCapped() bool {
-	if b, err := os.ReadFile("/sys/fs/cgroup/cpu.max"); err == nil {
-		return !strings.HasPrefix(strings.TrimSpace(string(b)), "max")
-	}
-	if b, err := os.ReadFile("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"); err == nil {
-		return strings.TrimSpace(string(b)) != "-1"
-	}
-	return false
+	return hostres.CPUQuota() > 0
 }
 
 var (

@@ -1201,6 +1201,11 @@ func TestIsURLPassACLComprehensiveCoverage(t *testing.T) {
 		// Maintenance
 		{"Maintenance", "/api/clusters/test/actions/checksum-all-tables", true},
 		{"Maintenance", "/api/clusters/test/actions/analyze-all-tables", true},
+
+		// Vigie, the assistant: cluster-analyze
+		{"Assistant", "/api/clusters/test/assistant/actions/ask", true},
+		{"Assistant", "/api/clusters/test/assistant/requests/0a1b2c", true},
+		{"Assistant", "/api/clusters/test/assistant/requests/0a1b2c/actions/cancel", true},
 		{"Maintenance", "/api/clusters/test/actions/checksum-repair-all-tables", true},
 	}
 

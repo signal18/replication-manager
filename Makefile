@@ -409,6 +409,11 @@ plugin-signed-names:
 # (docker/dev) set it too. A local build without the switch or without credentials: public
 # plugins only, one line says so.
 #
+# A plugin whose source holds a build.sh (assistantplugin-rag: cgo, llama.cpp linked in it) is built
+# by that script instead (OS, ARCH, OUT, REPO, VERSION set), which may make several binaries (one per
+# processor build: assistantplugin-rag and assistantplugin-rag-avx on amd64) and data files under
+# OUT/data/; it lists its binaries in OUT/.<name>.built, each one signed and listed as enterprise.
+#
 # A plugin's go.mod points at the sibling checkout (replace ... => ../../../replication-manager),
 # and at a shared module of the signer source when it has one (replace ... => ../cdc-formats, a
 # directory without main.go, built into the plugins that import it, never as a plugin).
@@ -486,7 +491,6 @@ plugins-enterprise:
 				failed="$$failed $$name"; \
 				echo "ERROR: enterprise plugin $$name has the name of a public plugin -- skipped, the public one kept"; \
 				continue;; esac; \
-			echo "$$name" >> "$(PLUGIN_ENTERPRISE_LIST)"; \
 			echo "Building enterprise plugin: $$name"; \
 			sed -E -e 's#=>[[:space:]]+(\.\./)+replication-manager(/|[[:space:]]|$$)#=> ../../../..\2#' "$$dir/go.mod" > "$$dir/go.mod.rel" && mv "$$dir/go.mod.rel" "$$dir/go.mod"; \
 			if grep -q 'github.com/signal18/replication-manager' "$$dir/go.mod" && ! grep -q '=> \.\./\.\./\.\./\.\.' "$$dir/go.mod"; then \
@@ -494,20 +498,33 @@ plugins-enterprise:
 				echo "ERROR: enterprise plugin $$name requires replication-manager without a replace to ../replication-manager -- skipped"; \
 				continue; fi; \
 			[ -f "$$dir/go.sum" ] || : > "$$dir/go.sum"; \
-			if (cd "$$dir" && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN) \
+			bins="$$name"; ok=1; \
+			if [ -f "$$dir/build.sh" ]; then \
+				rm -f "$(PLUGIN_BINDIR)/.$$name.built"; \
+				if (cd "$$dir" && env OS=$(OS) ARCH=$(ARCH) OUT="$(CURDIR)/$(PLUGIN_BINDIR)" REPO="$(CURDIR)" VERSION="$(FULLVERSION)" \
+				      GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN) GOFLAGS=-mod=mod sh build.sh) \
+				   && [ -s "$(PLUGIN_BINDIR)/.$$name.built" ]; then \
+					bins=$$(cat "$(PLUGIN_BINDIR)/.$$name.built"); \
+				else ok=; fi; \
+				rm -f "$(PLUGIN_BINDIR)/.$$name.built"; \
+			elif ! (cd "$$dir" && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN) \
 			      go build $(PLUGIN_BUILD_FLAGS) -tags enterprise -mod=mod \
 			        --ldflags "-extldflags '-static' -w -s -buildid=" \
-			        -o "$(CURDIR)/$(PLUGIN_BINDIR)/$$name" .) \
-			   && $(PLUGIN_SIGNER_BIN) sign --build-version "$(FULLVERSION)" \
-			        --private-key "$(PLUGIN_SIGNING_KEY)" \
-			        "$(PLUGIN_BINDIR)/$$name"; then \
-				rm -f "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
-				if [ -f "$$dir/$$name.manifest.json" ]; then \
-					cp "$$dir/$$name.manifest.json" "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
+			        -o "$(CURDIR)/$(PLUGIN_BINDIR)/$$name" .); then ok=; fi; \
+			for b in $$bins; do \
+				[ -n "$$ok" ] || break; \
+				echo "$$b" >> "$(PLUGIN_ENTERPRISE_LIST)"; \
+				$(PLUGIN_SIGNER_BIN) sign --build-version "$(FULLVERSION)" --private-key "$(PLUGIN_SIGNING_KEY)" "$(PLUGIN_BINDIR)/$$b" || ok=; \
+				rm -f "$(PLUGIN_BINDIR)/$$b.manifest.json"; \
+				if [ -n "$$ok" ] && [ -f "$$dir/$$name.manifest.json" ]; then \
+					cp "$$dir/$$name.manifest.json" "$(PLUGIN_BINDIR)/$$b.manifest.json"; \
 				fi; \
-				built="$$built $$name"; echo "  signed $$name"; \
+			done; \
+			if [ -n "$$ok" ]; then \
+				built="$$built $$bins"; echo "  signed $$bins"; \
 			else \
-				rm -f "$(PLUGIN_BINDIR)/$$name" "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
+				echo "$$name" >> "$(PLUGIN_ENTERPRISE_LIST)"; \
+				for b in $$bins; do rm -f "$(PLUGIN_BINDIR)/$$b" "$(PLUGIN_BINDIR)/$$b.manifest.json"; done; \
 				failed="$$failed $$name"; \
 				echo "ERROR: enterprise plugin $$name failed to build or sign -- skipped"; \
 			fi; \

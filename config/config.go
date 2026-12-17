@@ -398,6 +398,11 @@ type Config struct {
 	MCPAdvertiseAddr                         string                       `scope:"server" mapstructure:"mcp-advertise-address" toml:"mcp-advertise-address" json:"mcpAdvertiseAddress"`
 	MCPAuthEnabled                           bool                         `scope:"server" mapstructure:"mcp-auth-enabled" toml:"mcp-auth-enabled" json:"mcpAuthEnabled"`
 	MCPKeepAliveInterval                     int                          `scope:"server" mapstructure:"mcp-keep-alive-interval" toml:"mcp-keep-alive-interval" json:"mcpKeepAliveInterval"`
+	AssistantEnabled                         bool                         `scope:"server" mapstructure:"assistant-enabled" toml:"assistant-enabled" json:"assistantEnabled"`
+	AssistantLLMProvider                     string                       `scope:"server" mapstructure:"assistant-llm-provider" toml:"assistant-llm-provider" json:"assistantLlmProvider"`
+	AssistantLLMEndpoint                     string                       `scope:"server" mapstructure:"assistant-llm-endpoint" toml:"assistant-llm-endpoint" json:"assistantLlmEndpoint"`
+	AssistantLLMModel                        string                       `scope:"server" mapstructure:"assistant-llm-model" toml:"assistant-llm-model" json:"assistantLlmModel"`
+	AssistantLLMAPIKey                       string                       `secret:"true" scope:"server" mapstructure:"assistant-llm-api-key" toml:"assistant-llm-api-key" json:"-"` // Vigie's external provider key: never in the API's JSON, encrypted when saved (F9), on the plugin's stdin only (F10)
 	HttpRoot                                 string                       `scope:"server" mapstructure:"http-root" toml:"http-root" json:"httpRoot"`
 	HttpAuth                                 bool                         `scope:"server" mapstructure:"http-auth" toml:"http-auth" json:"httpAuth"`
 	HttpUseReact                             bool                         `scope:"server" mapstructure:"http-use-react" toml:"http-use-react" json:"http-use-react"`
@@ -2416,6 +2421,22 @@ func (conf *Config) ImmuableFlagValues() map[string]string {
 // (over-masking is cheap).
 var urlWithPassword = regexp.MustCompile(`://[^/@\s]+@`)
 
+// IsSecretSetting says whether a setting must never leave the instance in any form, its value
+// removed rather than masked (a masked value still tells its length): a key of the secret registry
+// (Secrets, SecretKeys), a key whose name says it holds one, or a value carrying credentials in a
+// URL. The context Vigie sends to its plugin, and to an external provider, is redacted with it.
+func (conf *Config) IsSecretSetting(key, value string) bool {
+	if _, secret := conf.Secrets.Lookup(CanonicalKey(key)); secret {
+		return true
+	}
+	for _, k := range SecretKeys {
+		if k == key {
+			return true
+		}
+	}
+	return looksLikeSecretKey(key) || urlWithPassword.MatchString(value)
+}
+
 // looksLikeSecretKey: a key whose name says it holds a secret (password, pass, pwd, credential,
 // secret, token, auth...), masked even when the secret registry does not know it (defence in depth
 // for the lock tooltips: over-masking is cheap).
@@ -4131,6 +4152,32 @@ func (t *Task) Set(nt Task) {
 	t.Payload = nt.Payload
 	t.Start = nt.Start
 	t.End = nt.End
+}
+
+// settingJSONKeys maps each setting (its TOML key) to the key of its value in the configuration's
+// JSON (the field's json tag), built once from the Config struct's tags.
+var settingJSONKeys = sync.OnceValue(func() map[string]string {
+	m := map[string]string{}
+	t := reflect.TypeOf(Config{})
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		key, _, _ := strings.Cut(f.Tag.Get("mapstructure"), ",")
+		js, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if key == "" || key == "-" || js == "" || js == "-" {
+			continue
+		}
+		if _, dup := m[key]; !dup {
+			m[key] = js
+		}
+	}
+	return m
+})
+
+// SettingJSONKey is the key of a setting's value in the configuration's JSON (the API's), false
+// for a setting unknown or not in the JSON (a secret the JSON never carries).
+func SettingJSONKey(key string) (string, bool) {
+	js, ok := settingJSONKeys()[key]
+	return js, ok
 }
 
 func GetLabels(v any) []string {

@@ -15,9 +15,10 @@ RUN /usr/local/go/bin/go install -v github.com/go-delve/delve/cmd/dlv@v1.27.1
 RUN /usr/local/go/bin/go install -v honnef.co/go/tools/cmd/staticcheck@v0.7.0
 RUN /usr/local/go/bin/go install -v github.com/moul/gotty-client/cmd/gotty-client@v1.10.0
 
-# Install Node.js 22 from NodeSource
+# Install Node.js 22 from NodeSource; cmake: the assistant plugin (enterprise, signer source) links
+# llama.cpp, built by its build.sh
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && \
-        apt-get install -y nodejs && \
+        apt-get install -y nodejs cmake && \
         rm -rf /var/lib/apt/lists/*
 
 # Copy source code

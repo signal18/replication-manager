@@ -35,6 +35,19 @@ function GlobalSettings({ config, cards }) {
   const [isEndInterventionModalOpen, setIsEndInterventionModalOpen] = useState(false)
   const [action, setAction] = useState({ title: '', body: <></> })
   const [isCommonModalOpen, setIsCommonModalOpen] = useState(false)
+  // Vigie's status (GET /api/assistant/status), for its card only
+  const [vigieStatus, setVigieStatus] = useState(null)
+  useEffect(() => {
+    if (!showsCard('Vigie') || baseURL) return
+    let cancelled = false
+    getApi()
+      .get('assistant/status')
+      .then(({ data, status }) => !cancelled && status === 200 && setVigieStatus(data))
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [config?.assistantEnabled, config?.assistantLlmProvider, baseURL])
 
   const openInfoModal = (title, content) => {
     setAction({ title, body: <Box className={modalStyles.infoTooltip}><Markdown remarkPlugins={[remarkGfm]}>{content}</Markdown></Box> })
@@ -678,6 +691,126 @@ function GlobalSettings({ config, cards }) {
     },
   ]
 
+  // Vigie, the assistant (server/api_assistant.go): the switch, the writer and the key (write-only,
+  // never shown), and what the instance found: the plugin, its build, the variant the memory allows,
+  // or why it cannot answer (the state GWARN034's words)
+  const mbOf = (b) => `${Math.round((b || 0) / 1048576)} MB`
+  const vigieStatusText = (st) => {
+    if (!st) return 'unknown'
+    if (!st.installed) return 'Not installed: Vigie is a commercial plugin, delivered with a Cloud18 plan that includes it'
+    if (!st.enabled) return 'Installed, turned off'
+    if (!st.available) return st.reason || 'Cannot answer'
+    const local = st.variant ? `local model ${st.variant}${st.needBytes ? ` (${mbOf(st.needBytes)})` : ''}` : 'no local model'
+    return `Ready: build ${st.binary || st.baseline}, ${local}, ${mbOf(st.memory?.availableBytes)} available, ${mbOf(st.reserveBytes)} kept for monitoring`
+  }
+  const hVigieEnabled = `**Vigie**
+
+The assistant of the GUI: it answers a question about a cluster from the documentation of the running release and from the cluster's own state. On (the default), it runs as soon as its commercial plugin is delivered and verified, the licence of the instance covers it, and a variant of its model fits the memory (a reserve is always kept for monitoring). Off: nothing starts and the cluster pages do not show it.
+
+Config: \`assistant-enabled\``
+  const hVigieProvider = `**Writer**
+
+\`local\`: the model delivered with the plugin writes the answers, on this host, nothing leaves it.
+
+\`anthropic\`, \`mistral\`, \`openai-compatible\`: an external provider writes them with the key below; the question and the redacted state of the cluster are then sent to it (never a password or a key). When it fails, the local model answers instead.
+
+Config: \`assistant-llm-provider\``
+  const hVigieEndpoint = `**Endpoint**
+
+The external provider's API: required for \`openai-compatible\`; empty, the public API of Anthropic or Mistral.
+
+Config: \`assistant-llm-endpoint\``
+  const hVigieModel = `**Model**
+
+The external provider's model, chosen by the administrator (no default).
+
+Config: \`assistant-llm-model\``
+  const hVigieKey = `**API Key**
+
+The external provider's key: encrypted in the configuration, never shown, never logged, given to the plugin on its standard input only. Empty clears it.
+
+Config: \`assistant-llm-api-key\``
+  const hVigieStatus = `**Status**
+
+What this instance found: the plugin and its build for this processor, the variant of the model the memory allows (the fastest that fits the memory available less a reserve kept for monitoring), or why Vigie cannot answer, as the state GWARN034 says it.`
+  const vigieData = [
+    {
+      globalSetting: 'assistant-enabled',
+      key: 'Vigie',
+      help: h(hVigieEnabled, 'Vigie'),
+      value: (
+        <RMSwitch
+          confirmTitle={'Confirm switch Vigie, the assistant?'}
+          onChange={(_v, setRefresh) => dispatch(switchGlobalSetting({ setting: 'assistant-enabled', setRefresh }))}
+          isChecked={config?.assistantEnabled}
+        />
+      )
+    },
+    {
+      key: 'Status',
+      help: h(hVigieStatus, 'Status'),
+      value: <Box as='span' fontSize='sm'>{vigieStatusText(vigieStatus)}</Box>
+    },
+    {
+      globalSetting: 'assistant-llm-provider',
+      key: 'Writer',
+      help: h(hVigieProvider, 'Writer'),
+      value: (
+        <Dropdown
+          options={[
+            { value: 'local', label: 'local (the model of the plugin)' },
+            { value: 'anthropic', label: 'anthropic' },
+            { value: 'mistral', label: 'mistral' },
+            { value: 'openai-compatible', label: 'openai-compatible' }
+          ]}
+          selectedValue={config?.assistantLlmProvider || 'local'}
+          confirmTitle='Confirm the writer of Vigie: '
+          onChange={(v) => dispatch(setGlobalSetting({ setting: 'assistant-llm-provider', value: v?.value ?? v }))}
+        />
+      )
+    },
+    ...(config?.assistantLlmProvider && config?.assistantLlmProvider !== 'local'
+      ? [
+          {
+            globalSetting: 'assistant-llm-endpoint',
+            key: 'Endpoint',
+            help: h(hVigieEndpoint, 'Endpoint'),
+            value: (
+              <TextForm
+                value={config?.assistantLlmEndpoint}
+                confirmTitle={`Confirm the endpoint of Vigie's provider: `}
+                onSave={(value) => dispatch(setGlobalSetting({ setting: 'assistant-llm-endpoint', value: value || '{undefined}' }))}
+              />
+            )
+          },
+          {
+            globalSetting: 'assistant-llm-model',
+            key: 'Model',
+            help: h(hVigieModel, 'Model'),
+            value: (
+              <TextForm
+                value={config?.assistantLlmModel}
+                confirmTitle={`Confirm the model of Vigie's provider: `}
+                onSave={(value) => dispatch(setGlobalSetting({ setting: 'assistant-llm-model', value: value || '{undefined}' }))}
+              />
+            )
+          },
+          {
+            globalSetting: 'assistant-llm-api-key',
+            key: 'API Key',
+            help: h(hVigieKey, 'API Key'),
+            value: (
+              <TextForm
+                value={vigieStatus?.keySet ? '********' : ''}
+                confirmTitle={`Confirm the API key of Vigie's provider`}
+                onSave={(value) => dispatch(setGlobalSetting({ setting: 'assistant-llm-api-key', value: value ? btoa(value) : '{undefined}' }))}
+              />
+            )
+          }
+        ]
+      : [])
+  ]
+
   // the MCP's address through the API: the public address when set, else the page's own
   const mcpBase = (config?.apiPublicUrl || window.location.origin).replace(/\/+$/, '')
   const mcpConnectUrl = `${mcpBase}/api/mcp/sse`
@@ -807,6 +940,7 @@ function GlobalSettings({ config, cards }) {
       {showsCard('HTTP & API') && settingsCard('HTTP & API', httpApiData)}
       {showsCard('Alerts') && settingsCard('Alerts', alertsData)}
       {showsCard('Logs') && settingsCard('Logs', logsData.filter((row) => !API_LOG_ROWS.includes(row.key)))}
+      {showsCard('Vigie') && settingsCard('Vigie', vigieData)}
       {showsCard('AI Assistant (MCP)') && settingsCard('AI Assistant (MCP)', mcpData)}
       <CommonModal isOpen={isCommonModalOpen} closeModal={() => setIsCommonModalOpen(false)} title={action.title} body={action.body} size='xl' />
       {isInterventionModalOpen && (

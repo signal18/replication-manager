@@ -4,9 +4,12 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -90,5 +93,75 @@ func TestExtractPackageTraversalRejected(t *testing.T) {
 		map[string][]byte{"evil": []byte("x")})
 	if _, err := ExtractPackage(pkg, map[string]string{"plugin": filepath.Join(dir, "base")}); err == nil {
 		t.Fatal("expected path-traversal destination to be rejected")
+	}
+}
+
+// TestExtractPackageDataChecked: a data file (Vigie's model) is extracted under the data base dir
+// when its bytes match the manifest's sha256 and size; one that does not is refused and the file in
+// place is kept (atomic: never a part of a file, never a temporary file left).
+func TestExtractPackageDataChecked(t *testing.T) {
+	d := t.TempDir()
+	model := []byte("the model bytes")
+	sum := sha256.Sum256(model)
+	share := filepath.Join(d, "share")
+	os.MkdirAll(filepath.Join(share, "assistant"), 0o755)
+	os.WriteFile(filepath.Join(share, "assistant", "m.gguf"), []byte("an older model"), 0o644)
+	// the manifest names another sha256 than its bytes: refused, the file in place kept
+	bad := filepath.Join(d, "bad.tar.gz")
+	other := []byte("altered model!!")
+	writeTestPackage(t, bad, []ManifestEntry{{Path: "data/assistant/m.gguf", Dest: "assistant/m.gguf", Kind: KindData,
+		SHA256: hex.EncodeToString(sum[:]), Size: int64(len(other))}}, map[string][]byte{"data/assistant/m.gguf": other})
+	if _, err := ExtractPackage(bad, map[string]string{KindData: share}); err == nil || !strings.Contains(err.Error(), "sha256") {
+		t.Fatalf("an altered data file must be refused: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(share, "assistant", "m.gguf")); string(b) != "an older model" {
+		t.Fatalf("the file in place must be kept: %q", b)
+	}
+	if left, _ := filepath.Glob(filepath.Join(share, "assistant", ".*")); len(left) != 0 {
+		t.Fatalf("temporary files left: %v", left)
+	}
+	// the good one replaces it
+	good := filepath.Join(d, "good.tar.gz")
+	writeTestPackage(t, good, []ManifestEntry{{Path: "data/assistant/m.gguf", Dest: "assistant/m.gguf", Kind: KindData,
+		SHA256: hex.EncodeToString(sum[:]), Size: int64(len(model))}}, map[string][]byte{"data/assistant/m.gguf": model})
+	if _, err := ExtractPackage(good, map[string]string{KindData: share}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(share, "assistant", "m.gguf")); !bytes.Equal(b, model) {
+		t.Fatalf("extracted %q", b)
+	}
+	// a destination out of the data dir is refused
+	esc := filepath.Join(d, "esc.tar.gz")
+	writeTestPackage(t, esc, []ManifestEntry{{Path: "data/x", Dest: "../x", Kind: KindData}}, map[string][]byte{"data/x": []byte("x")})
+	if _, err := ExtractPackage(esc, map[string]string{KindData: share}); err == nil {
+		t.Fatal("a traversal must be refused")
+	}
+}
+
+// TestSyncDataDir: the pull's plugins/data/assistant mirrored into the share: a new file copied, an
+// unchanged one (same size and time) not read again, one the pull no longer has removed.
+func TestSyncDataDir(t *testing.T) {
+	d := t.TempDir()
+	src, dst := filepath.Join(d, "pull"), filepath.Join(d, "share")
+	os.MkdirAll(src, 0o755)
+	os.WriteFile(filepath.Join(src, "a.gguf"), []byte("model a"), 0o644)
+	os.WriteFile(filepath.Join(src, ".hidden"), []byte("x"), 0o644)
+	os.MkdirAll(dst, 0o755)
+	os.WriteFile(filepath.Join(dst, "old.gguf"), []byte("an old model"), 0o644)
+	n, err := SyncDataDir(src, dst)
+	if err != nil || n != 2 {
+		t.Fatalf("first sync: %d %v", n, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "a.gguf")); string(b) != "model a" {
+		t.Fatalf("copied %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "old.gguf")); !os.IsNotExist(err) {
+		t.Fatal("a file the pull no longer has must be removed (one version kept)")
+	}
+	if _, err := os.Stat(filepath.Join(dst, ".hidden")); !os.IsNotExist(err) {
+		t.Fatal("dot files are not data")
+	}
+	if n, err := SyncDataDir(src, dst); err != nil || n != 0 {
+		t.Fatalf("an unchanged file is not copied again: %d %v", n, err)
 	}
 }

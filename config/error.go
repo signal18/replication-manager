@@ -534,6 +534,11 @@ var GlobalError = map[string]string{
 	"GWARN031": "Commercial plugin(s) %s installed but not started: %s. They start with a Cloud18 licence of this instance (a paid licence, valid or expired, or a test licence still running); nothing is deleted",
 	"GWARN032": "The plugin signing public key %s is not the official Signal18 key (sha256 %s, official %s): every plugin signed with the official key, every delivered plugin, is refused. A source build without the signer credentials ships its local key: set plugin-signing-public-key to the official public key, or run an official build",
 	"GWARN033": "Pulled plugin file %s refused, the installed copy of %s is kept and runs: %s",
+	// Vigie, the assistant (cluster/assistantplugin, ASSISTANT_PLUGIN.md § States): enabled and its
+	// plugin delivered, yet it cannot answer (the licence, its build for this processor, its data,
+	// the memory); a free instance has no plugin and no state
+	"GWARN034": "Vigie cannot answer: %s",
+	"GWARN035": "Vigie refused %d question(s) in the last %d minutes, its queue of %d being full: one question is answered at a time",
 	"GWARN022": "Action required: register this replication-manager again through Cloud18 (Cloud18 settings, Register, same URI: it reconnects to its repositories): %s",
 	// GINF: informational operating modes (state-as-tag), never counted as alerts
 	"GINF001": "ReplicationManager has %d cluster(s) in standby pulling config from active peer: %s",
@@ -542,4 +547,5 @@ var GlobalError = map[string]string{
 	"GINF004": "ReplicationManager registered on Cloud18 as %s (plan %s)",
 	"GINF005": "Support chat connected",
 	"GINF006": "News panel: the news.json delivered by the back office is refused, the panel of %s (%s) is shown: %s",
+	"GINF008": "Vigie: the external provider failed, the local model answers in its place until a provider answer succeeds: %s",
 }

@@ -1,0 +1,366 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package assistantplugin
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/signal18/replication-manager/cluster/assistantplugin/wire"
+)
+
+// Limits bound one plugin process (F2, T18).
+type Limits struct {
+	// Threads: the engine's threads and the process's GOMAXPROCS.
+	Threads int
+	// MemoryCapBytes: the resident memory the process is killed above (VmRSS, read every
+	// RSSPollInterval while it runs); also its GOMEMLIMIT.
+	MemoryCapBytes int64
+	// ReadyTimeout bounds the start: the init frame to the ready frame (the model is verified and
+	// mapped in it).
+	ReadyTimeout time.Duration
+}
+
+// RSSPollInterval is how often the resident memory of a running plugin is read.
+const RSSPollInterval = 500 * time.Millisecond
+
+// cancelGrace is how long a cancelled ask may take to answer before its process is killed.
+var cancelGrace = 5 * time.Second
+
+// testEnv is added to a plugin's environment by the tests only.
+var testEnv []string
+
+// stderrMaxLine bounds one line of the plugin's stderr; stderrMaxLines how many are logged per
+// minute (F4: a looping plugin never floods the log).
+const (
+	stderrMaxLine  = 4 << 10
+	stderrMaxLines = 120
+)
+
+// Process is one running plugin.
+type Process struct {
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	writeMu sync.Mutex
+	frames  chan wire.Frame
+	exited  chan struct{}
+	stop    chan struct{}
+	logf    func(level int, format string, args ...any)
+
+	mu       sync.Mutex
+	exitErr  error
+	killedBy string
+	peakRSS  int64
+	rss      int64
+	started  time.Time
+	ready    wire.Ready
+}
+
+// Log levels of the logf hook (the config.Lvl* values).
+const (
+	LvlErr  = 1
+	LvlWarn = 2
+	LvlInfo = 3
+	LvlDbg  = 4
+)
+
+// StartProcess starts bin, sends init and waits for its ready frame. The process runs at the lowest
+// CPU priority (nice 19) and is the first one the kernel kills under memory pressure
+// (oom_score_adj 1000), in its own process group (a kill takes its threads and any child); its
+// environment holds nothing of replication-manager's.
+func StartProcess(bin string, init wire.Init, lim Limits, logf func(level int, format string, args ...any)) (*Process, error) {
+	if logf == nil {
+		logf = func(int, string, ...any) {}
+	}
+	cmd := exec.Command(bin) // #nosec G204 -- the verified plugin binary, no argument
+	cmd.Dir = init.DataDir
+	cmd.Env = []string{
+		"PATH=/usr/local/bin:/usr/bin:/bin",
+		"GOMAXPROCS=" + strconv.Itoa(max(1, lim.Threads)),
+		"GOMEMLIMIT=" + strconv.FormatInt(max(64<<20, lim.MemoryCapBytes), 10),
+	}
+	cmd.Env = append(cmd.Env, testEnv...)
+	setProcessGroup(cmd)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	p := &Process{cmd: cmd, stdin: stdin, frames: make(chan wire.Frame, 64), exited: make(chan struct{}),
+		stop: make(chan struct{}), logf: logf, started: time.Now()}
+	// the lowest priority and the first victim of the OOM killer: before the model is mapped
+	if err := lowerPriority(cmd.Process.Pid); err != nil {
+		logf(LvlWarn, "Vigie: plugin pid %d: %v", cmd.Process.Pid, err)
+	}
+	go p.readFrames(stdout)
+	go p.readStderr(stderr)
+	go func() {
+		err := cmd.Wait()
+		p.mu.Lock()
+		p.exitErr = err
+		p.mu.Unlock()
+		close(p.exited)
+	}()
+	go p.watchMemory(lim.MemoryCapBytes)
+
+	if err := p.write(wire.Frame{Type: wire.FrameInit, Init: &init}); err != nil {
+		p.Kill("init not written: " + err.Error())
+		return nil, fmt.Errorf("assistant plugin init: %w", err)
+	}
+	timer := time.NewTimer(lim.ReadyTimeout)
+	defer timer.Stop()
+	for {
+		select {
+		case f := <-p.frames:
+			if f.Type != wire.FrameReady || f.Ready == nil {
+				continue
+			}
+			p.mu.Lock()
+			p.ready = *f.Ready
+			p.mu.Unlock()
+			if f.Ready.Wire != wire.WireVersion {
+				p.Kill("wire refused")
+				return nil, wire.WireMismatch("plugin "+bin, f.Ready.Wire)
+			}
+			if f.Ready.Error != "" {
+				p.Kill("not ready")
+				return nil, fmt.Errorf("assistant plugin not ready: %s", f.Ready.Error)
+			}
+			return p, nil
+		case <-p.exited:
+			return nil, fmt.Errorf("assistant plugin exited before it was ready: %s", p.ExitReason())
+		case <-timer.C:
+			p.Kill("not ready in " + lim.ReadyTimeout.String())
+			return nil, fmt.Errorf("assistant plugin not ready in %s", lim.ReadyTimeout)
+		}
+	}
+}
+
+// readFrames forwards the plugin's frames until its stdout closes. A line over the bound, or one
+// that is not a frame, is dropped; the reader never blocks past the process (stop).
+func (p *Process) readFrames(stdout io.Reader) {
+	r := wire.NewReader(stdout)
+	for {
+		f, err := wire.ReadFrame(r)
+		switch {
+		case err == nil:
+		case errors.Is(err, wire.ErrFrameTooLong):
+			p.logf(LvlWarn, "Vigie: a frame of the plugin over %d bytes was dropped", wire.MaxFrameBytes)
+			continue
+		case errors.Is(err, wire.ErrBadFrame):
+			p.logf(LvlDbg, "Vigie: plugin stdout: %v", err)
+			continue
+		default: // EOF or a read error: the process is ending
+			return
+		}
+		select {
+		case p.frames <- f:
+		case <-p.stop:
+			return
+		}
+	}
+}
+
+// readStderr logs the plugin's own lines at debug level, bounded per line and per minute.
+func (p *Process) readStderr(stderr io.Reader) {
+	sc := bufio.NewScanner(stderr)
+	sc.Buffer(make([]byte, 0, stderrMaxLine), stderrMaxLine)
+	window, n := time.Now(), 0
+	for sc.Scan() {
+		if time.Since(window) > time.Minute {
+			window, n = time.Now(), 0
+		}
+		if n++; n <= stderrMaxLines {
+			p.logf(LvlDbg, "Vigie plugin: %s", sc.Text())
+		}
+	}
+}
+
+// watchMemory reads the process's resident memory while it runs and kills it above the cap.
+func (p *Process) watchMemory(capBytes int64) {
+	t := time.NewTicker(RSSPollInterval)
+	defer t.Stop()
+	pid := p.cmd.Process.Pid
+	for {
+		select {
+		case <-p.exited:
+			return
+		case <-t.C:
+			rss := residentBytes(pid)
+			if rss <= 0 {
+				continue
+			}
+			p.mu.Lock()
+			p.rss = rss
+			if rss > p.peakRSS {
+				p.peakRSS = rss
+			}
+			p.mu.Unlock()
+			if capBytes > 0 && rss > capBytes {
+				p.Kill(fmt.Sprintf("resident memory %s over the cap %s", MB(rss), MB(capBytes)))
+				return
+			}
+		}
+	}
+}
+
+// write sends one frame.
+func (p *Process) write(f wire.Frame) error {
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	return wire.WriteFrame(p.stdin, f)
+}
+
+// Ready is the plugin's ready frame.
+func (p *Process) Ready() wire.Ready {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ready
+}
+
+// Alive says whether the process still runs.
+func (p *Process) Alive() bool {
+	select {
+	case <-p.exited:
+		return false
+	default:
+		return true
+	}
+}
+
+// RSS is the last resident memory read and its peak.
+func (p *Process) RSS() (rss, peak int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rss, p.peakRSS
+}
+
+// Started is when the process started.
+func (p *Process) Started() time.Time { return p.started }
+
+// Kill kills the process group now, once, recording why (the core's reason, never the kernel's).
+func (p *Process) Kill(reason string) {
+	p.mu.Lock()
+	if p.killedBy == "" {
+		p.killedBy = reason
+	}
+	p.mu.Unlock()
+	select {
+	case <-p.exited:
+	default:
+		killGroup(p.cmd)
+		// the next question must find it gone, not a process still exiting
+		select {
+		case <-p.exited:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	p.closeStop()
+}
+
+// closeStop releases the frame reader, once.
+func (p *Process) closeStop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	select {
+	case <-p.stop:
+	default:
+		close(p.stop)
+	}
+}
+
+// Stop ends the process cleanly: stdin closed (the plugin exits at EOF), killed if it still runs
+// after the grace.
+func (p *Process) Stop() {
+	_ = p.stdin.Close()
+	select {
+	case <-p.exited:
+		p.closeStop()
+	case <-time.After(cancelGrace):
+		p.Kill("stopped")
+	}
+}
+
+// ExitReason says why the process ended: the core's kill reason, else how it exited.
+func (p *Process) ExitReason() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.killedBy != "" {
+		return "killed by replication-manager: " + p.killedBy
+	}
+	if p.exitErr != nil {
+		return exitDescription(p.exitErr)
+	}
+	return "exited"
+}
+
+// ErrCancelled ends an ask cancelled by its user.
+var ErrCancelled = errors.New("cancelled")
+
+// Ask sends one question and waits for its answer: progress frames go to progress. When ctx ends
+// (the timeout, or the user's cancel) a cancel frame is sent and the answer awaited for the grace,
+// then the process is killed: the next question starts a fresh one.
+func (p *Process) Ask(ctx context.Context, ask wire.Ask, progress func(wire.Progress)) (wire.Answer, error) {
+	if err := p.write(wire.Frame{Type: wire.FrameAsk, Ask: &ask}); err != nil {
+		p.Kill("ask not written: " + err.Error())
+		return wire.Answer{}, fmt.Errorf("assistant plugin: %w", err)
+	}
+	var grace <-chan time.Time
+	done := ctx.Done()
+	for {
+		select {
+		case f := <-p.frames:
+			switch {
+			case f.Type == wire.FrameProgress && f.Progress != nil && f.Progress.ID == ask.ID:
+				if progress != nil {
+					progress(*f.Progress)
+				}
+			case f.Type == wire.FrameAnswer && f.Answer != nil && f.Answer.ID == ask.ID:
+				if grace != nil {
+					return *f.Answer, ctxErr(ctx)
+				}
+				return *f.Answer, nil
+			}
+		case <-p.exited:
+			return wire.Answer{}, fmt.Errorf("the assistant process ended: %s", p.ExitReason())
+		case <-done:
+			done = nil
+			_ = p.write(wire.Frame{Type: wire.FrameCancel, Cancel: &wire.Cancel{ID: ask.ID}})
+			grace = time.After(cancelGrace)
+		case <-grace:
+			err := ctxErr(ctx)
+			p.Kill(err.Error() + ", no answer to the cancel")
+			return wire.Answer{}, err
+		}
+	}
+}
+
+// ctxErr names how an ask's context ended.
+func ctxErr(ctx context.Context) error {
+	if errors.Is(context.Cause(ctx), ErrCancelled) {
+		return ErrCancelled
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return errors.New("timeout")
+	}
+	return ctx.Err()
+}

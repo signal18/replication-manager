@@ -539,6 +539,9 @@ func (repman *ReplicationManager) apiserver() {
 	repman.apiClusterUnprotectedHandler(router)
 	repman.apiClusterProtectedHandler(router)
 	repman.apiMonitorRowHandlers(router)
+	// Vigie, the assistant: on both API listeners
+	repman.apiAssistantHandler(router)
+	repman.apiAssistantStatusHandler(router)
 	// the volume snapshot routes (#2443) on the HTTPS API too, as in http.go
 	repman.apiVolumeSnapshotProtectedHandler(router)
 	repman.apiReplicationPluginSettingsHandler(router)

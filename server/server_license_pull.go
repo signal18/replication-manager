@@ -66,14 +66,17 @@ func (repman *ReplicationManager) licenceSigDirs() []string {
 
 // licensePullBaseByKind maps each manifest kind to the directory a pull fills: the plugin
 // binaries and the instance-wide files (cloud18.toml, a cluster's inject.toml, the public key)
-// to the pull dir, the signatures to the datadir's licence-sigs, where the verify also looks.
+// to the pull dir, the signatures to the datadir's licence-sigs, where the verify also looks, and a
+// plugin's data files (Vigie's model and index, under assistant/) to <ShareDir>/plugins/data, where
+// a git pull's plugins/data/ goes (syncPluginDataFromPull): the same place either way.
 func (repman *ReplicationManager) licensePullBaseByKind(pullDir string) map[string]string {
 	pluginsig.SetLicenceSigDirs(repman.licenceSigDirs()...)
 	return map[string]string{
-		"plugin":     filepath.Join(pullDir, logplugin.PluginDirName),
-		"plugin-sig": repman.licenceSigDir(),
-		"config":     pullDir,
-		"pubkey":     pullDir,
+		"plugin":           filepath.Join(pullDir, logplugin.PluginDirName),
+		"plugin-sig":       repman.licenceSigDir(),
+		"config":           pullDir,
+		"pubkey":           pullDir,
+		logplugin.KindData: filepath.Join(repman.Conf.ShareDir, "plugins", "data"),
 	}
 }
 

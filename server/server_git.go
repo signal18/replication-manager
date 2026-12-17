@@ -22,6 +22,7 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	git_https "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/signal18/replication-manager/cluster"
+	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 	"github.com/signal18/replication-manager/cluster/logplugin"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
@@ -1176,6 +1177,19 @@ func (repman *ReplicationManager) syncPluginDataFromPull(pullDir string) {
 	changed := 0
 	for _, e := range entries {
 		if e.IsDir() {
+			// a plugin's own data (Vigie: plugins/data/assistant/, its model and index): large files,
+			// copied bounded and atomically, the ones the pull no longer has removed (logplugin.SyncDataDir)
+			if e.Name() == assistantwire.DataDirName {
+				n, err := logplugin.SyncDataDir(filepath.Join(srcDir, e.Name()), filepath.Join(dstDir, e.Name()))
+				if err != nil {
+					repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlWarn,
+						"[logplugin] plugin data %s not synced: %v", e.Name(), err)
+				}
+				if n > 0 {
+					repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlInfo,
+						"Synced %d file(s) of plugin data %s from pull repo", n, e.Name())
+				}
+			}
 			continue
 		}
 		src := filepath.Join(srcDir, e.Name())

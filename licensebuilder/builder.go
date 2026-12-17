@@ -33,6 +33,10 @@ type Request struct {
 	Version     string `json:"version"`   // the replication-manager release to build the plugins of
 	Platform    string `json:"platform"`  // GOOS/GOARCH, default linux/amd64
 	RequestedBy string `json:"requestedBy"`
+	// Assistant: the plan includes Vigie (an air-gapped seat): the package also carries the
+	// assistant plugin of the release and its data, the retrieval index the release built and the
+	// model files of AssistantDataDir (kind data, placed under <ShareDir>/plugins/data/assistant).
+	Assistant bool `json:"assistant,omitempty"`
 }
 
 // Result is the outcome of one request, kept for GET /queue.
@@ -63,9 +67,11 @@ type Config struct {
 	GitToken        string // its token; carried in an Authorization header, never in the remote URL. The api
 	//                          scope (and Maintainer on the client's group) lets it create an air-gapped
 	//                          seat's -pull project; read/write_repository alone serves registered instances
-	IssuerURL      string   // the Cloud18 realm that signs the callers' tokens
-	AllowedClients []string // the clients a caller's token may come from (azp), e.g. cloud18-crm
-	Addr           string   // HTTP listen address
+	// AssistantDataDir holds Vigie's model files (*.gguf), packaged for a seat whose plan includes it
+	AssistantDataDir string
+	IssuerURL        string   // the Cloud18 realm that signs the callers' tokens
+	AllowedClients   []string // the clients a caller's token may come from (azp), e.g. cloud18-crm
+	Addr             string   // HTTP listen address
 }
 
 // Builder runs the queued requests one at a time.
@@ -299,23 +305,31 @@ func (b *Builder) process(res *Result) error {
 	if err := os.RemoveAll(filepath.Join(src, "build", "plugins")); err != nil {
 		return err
 	}
-	if err := b.run(src, env, "make", "plugins"); err != nil {
+	makeEnv := env
+	if r.Assistant {
+		// the assistant plugin is commercial: built from the signer source with the enterprise ones
+		makeEnv = append(append([]string{}, env...), "PLUGIN_ENTERPRISE=ON")
+	}
+	if err := b.run(src, makeEnv, "make", "plugins"); err != nil {
 		return fmt.Errorf("make plugins (%s): %w", r.Version, err)
 	}
 	plugins, err := collectPlugins(src)
 	if err != nil {
 		return err
 	}
+	plugins = keepSeatPlugins(src, plugins, r.Assistant)
 	plugins = append(plugins, licence...)
-	pkg, err := WritePackage(r.Company, r.URI, wire, r.Platform, time.Now(), plugins)
-	if err != nil {
-		return err
+	var data []DataFile
+	if r.Assistant {
+		if data, err = b.assistantData(src); err != nil {
+			return err
+		}
 	}
 	name := r.URI + ".tar.gz"
 	if err := os.MkdirAll(b.cfg.OutDir, 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(b.cfg.OutDir, name), pkg, 0o644); err != nil {
+	if err := writePackageFile(filepath.Join(b.cfg.OutDir, name), r, wire, plugins, data); err != nil {
 		return err
 	}
 	res.Package = name
@@ -333,7 +347,7 @@ func (b *Builder) process(res *Result) error {
 	if r.Platform != "linux/amd64" && r.Platform != hostPlatform() {
 		return fmt.Errorf("package built, not tested: the monitor runs %s, the package is %s", hostPlatform(), r.Platform)
 	}
-	if err := os.WriteFile(filepath.Join(b.cfg.DataDir, name), pkg, 0o644); err != nil {
+	if err := copyFile(filepath.Join(b.cfg.OutDir, name), filepath.Join(b.cfg.DataDir, name)); err != nil {
 		return err
 	}
 	res.State = "testing"
@@ -352,10 +366,99 @@ func (b *Builder) process(res *Result) error {
 	if err := b.ensure(r); err != nil {
 		return fmt.Errorf("the -pull project: %w", err)
 	}
-	if err := b.deliverToPull(r, plugins, map[string][]byte{"packages/" + name: pkg}); err != nil {
+	if err := b.deliverFilesToPull(r, plugins, nil, map[string]string{"packages/" + name: filepath.Join(b.cfg.OutDir, name)}); err != nil {
 		return fmt.Errorf("deliver to -pull: %w", err)
 	}
 	return nil
+}
+
+// writePackageFile writes the seat's package to path, streamed (its data files are never held in
+// memory), beside it then renamed.
+func writePackageFile(path string, r Request, wire int, plugins []Plugin, data []DataFile) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".part-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := WritePackageTo(tmp, r.Company, r.URI, wire, r.Platform, time.Now(), plugins, data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// copyFile copies src to dst, streamed.
+func copyFile(src, dst string) error {
+	in, err := os.Open(src) // #nosec G304 -- a package the builder wrote
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644) // #nosec G304
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+// keepSeatPlugins keeps the public plugins of the build and, for a seat whose plan includes Vigie,
+// the assistant plugin's builds: the other enterprise plugins an enterprise build made are not the
+// seat's (share/plugins/enterprise-plugins.list names them).
+func keepSeatPlugins(src string, plugins []Plugin, assistant bool) []Plugin {
+	enterprise := map[string]bool{}
+	if b, err := os.ReadFile(filepath.Join(src, "share", "plugins", "enterprise-plugins.list")); err == nil {
+		for _, n := range strings.Fields(string(b)) {
+			enterprise[n] = true
+		}
+	}
+	var out []Plugin
+	for _, p := range plugins {
+		if assistant && strings.HasPrefix(p.Name, pluginsig.AssistantBinaryPrefix) {
+			out = append(out, p)
+			continue
+		}
+		if !enterprise[p.Name] && !strings.HasPrefix(p.Name, pluginsig.AssistantBinaryPrefix) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// assistantData is Vigie's data for the package: the index the release built
+// (build/plugins/data/assistant) and the model files of AssistantDataDir.
+func (b *Builder) assistantData(src string) ([]DataFile, error) {
+	var out []DataFile
+	idx := filepath.Join(src, "build", "plugins", "data", "assistant")
+	entries, err := os.ReadDir(idx)
+	if err != nil {
+		return nil, fmt.Errorf("the assistant index of the release: %w", err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			out = append(out, DataFile{Name: "assistant/" + e.Name(), Path: filepath.Join(idx, e.Name())})
+		}
+	}
+	if b.cfg.AssistantDataDir == "" {
+		return nil, fmt.Errorf("the plan includes Vigie: LICENSE_BUILDER_ASSISTANT_DATA_DIR must hold its model files")
+	}
+	models, err := filepath.Glob(filepath.Join(b.cfg.AssistantDataDir, "*.gguf"))
+	if err != nil || len(models) == 0 {
+		return nil, fmt.Errorf("no model file (*.gguf) in %s", b.cfg.AssistantDataDir)
+	}
+	for _, m := range models {
+		out = append(out, DataFile{Name: "assistant/" + filepath.Base(m), Path: m})
+	}
+	return out, nil
 }
 
 // writeLicencePlugin stores a registered instance's signed plugin-licence (binary + .sig) under
@@ -405,6 +508,13 @@ func pluginNames(plugins []Plugin) []string {
 // registration, the builder an air-gapped seat's (ensurePullProject). Unchanged content (same
 // wire/expiry already there) is a no-op.
 func (b *Builder) deliverToPull(r Request, plugins []Plugin, extra map[string][]byte) error {
+	return b.deliverFilesToPull(r, plugins, extra, nil)
+}
+
+// deliverFilesToPull is deliverToPull with files copied from disk too (extraFiles: path in the
+// repository -> file), a package with data files above all, compared by content without reading
+// it into memory.
+func (b *Builder) deliverFilesToPull(r Request, plugins []Plugin, extra map[string][]byte, extraFiles map[string]string) error {
 	parts := strings.Split(r.URI, ".")
 	if len(parts) != 3 {
 		return fmt.Errorf("uri %q is not domain.subdomain.zone", r.URI)
@@ -421,6 +531,14 @@ func (b *Builder) deliverToPull(r Request, plugins []Plugin, extra map[string][]
 		if strings.HasSuffix(path, ".tar.gz") {
 			// a rebuild of the same seat differs only by its build time: never a new blob for it (F3)
 			f.same = func(existing []byte) bool { return samePackage(existing, data) }
+		}
+		files[path] = f
+	}
+	for path, src := range extraFiles {
+		src := src
+		f := gitFile{src: src, mode: 0o644}
+		if strings.HasSuffix(path, ".tar.gz") {
+			f.sameFile = func(existing string) bool { return samePackageFiles(existing, src) }
 		}
 		files[path] = f
 	}
@@ -465,6 +583,10 @@ type gitFile struct {
 	data []byte
 	mode os.FileMode
 	same func(existing []byte) bool
+	// src: a file copied from disk instead of data (a package with data files: never in memory);
+	// sameFile compares the one in the repository with it
+	src      string
+	sameFile func(existingPath string) bool
 }
 
 // pushFiles writes files (paths relative to the repository root) into <GitBaseURL>/<repoPath>.git
@@ -502,10 +624,19 @@ func (b *Builder) pushFiles(repoPath string, files map[string]gitFile, message s
 				continue
 			}
 		}
+		if f.sameFile != nil {
+			if _, err := os.Stat(full); err == nil && f.sameFile(full) {
+				continue
+			}
+		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(full, f.data, f.mode); err != nil {
+		if f.src != "" {
+			if err := copyFile(f.src, full); err != nil {
+				return err
+			}
+		} else if err := os.WriteFile(full, f.data, f.mode); err != nil {
 			return err
 		}
 		paths = append(paths, rel)
@@ -570,7 +701,9 @@ func collectPlugins(src string) ([]Plugin, error) {
 	}
 	var plugins []Plugin
 	for _, e := range entries {
-		if e.IsDir() {
+		// a plugin's data (data/), its manifest (<name>.manifest.json) and a build's own lists
+		// (.<name>.built) are no plugin
+		if e.IsDir() || strings.HasPrefix(e.Name(), ".") || strings.HasSuffix(e.Name(), ".manifest.json") {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(src, "build", "plugins", e.Name()))
