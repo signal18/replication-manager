@@ -201,10 +201,17 @@ Prelude for all: `WARN0022` (server ≠ master) + `RejoinScript`. If `MultiMaste
 
 | Sub-path | Gate | Restore action | Result recorded |
 |---|---|---|---|
-| old master | `oldMaster.URL == server.URL` | `RejoinMasterSST` (flashback/SST) | `success` / `no-rejoin-method` |
+| old master | `oldMaster.URL == server.URL` | `refuseRestoreIfNotFresh` first (#2579), then `RejoinMasterSST` (flashback/SST) | `success` / `no-rejoin-method` / `restore-refused` (not proven fresh: nothing restored, nothing attached) |
 | **fresh-provision seed** | `Conf.Autoseed` | `ReseedMasterSST` → logical/physical backup or direct mysqldump (all async) | **deferred** → observed-health outcome at reseed completion (`success` / `failed`, self-corrects to `recovered`) |
 | peer unreachable | `Conf.Arbitration && peerFetchTried && peerFetchErr` | fence read-only, NO re-slave | `peer-unreachable` (RETRYABLE — not terminal) |
 | default | — | `attachAsReadOnlySlave` on current GTID | `no-divergence` |
+
+A node recorded `restore-refused` stays out of the cluster (StandAlone, its data kept) until an operator reseeds,
+attaches or re-arms it. What the operator sees with `autoseed` off, the default: the log line `Automatic restore
+refused on <node>: not a fresh node, <reason>`, the result in the rejoin history (a failed rejoin in the GUI), and
+WARN0186 naming the node and `restore-refused`, raised at every tick by `assertRejoinResultStates` until the node
+replicates from its elected master (the outcome is then reconciled to `recovered` and the warning closes, #2656).
+With `autoseed` on, WARN0237 (why the node is not fresh) is open as well.
 
 **B. `crash != nil` (divergence record) →**
 - if `AutorejoinBackupBinlog` → capture the lost tail first (`freezeThenCaptureLostEvents`).
@@ -216,7 +223,7 @@ Prelude for all: `WARN0022` (server ≠ master) + `RejoinScript`. If `MultiMaste
 If no master is discovered at all, RejoinMaster falls through to rediscover from `lastmaster` (no rejoin/record).
 
 ### Result states (`finishRejoin` → crash history, one-shot)
-`success` · `no-divergence` · `not-flashback-able` · `no-rejoin-method` · `peer-unreachable` · `failed` · `recovered`
+`success` · `no-divergence` · `not-flashback-able` · `no-rejoin-method` · `peer-unreachable` · `failed` · `restore-refused` · `recovered`
 (`recovered` = a previously-`failed` rejoin whose node later became a healthy slave by other means — reconciled so history stops showing a stale failure.)
 
 ### Dashboard states raised during the workflow
