@@ -267,7 +267,7 @@ func NewHaproxyProxy(placement int, cluster *Cluster, proxyHost string) *Haproxy
 	if conf.ProvNetCNI && conf.HaproxyMode != "standby" {
 		// the formula every proxy shares (proxyHostSuffix): the Kubernetes domain falls back
 		// "local" -> "cluster.local"; a backend that creates hosts publishes the VM's name
-		prx.Host = prx.Host + cluster.proxyHostSuffix("")
+		prx.Host = prx.Host + cluster.proxyHostSuffix("", proxyGetsHost(prx))
 	}
 	prx.User = conf.HaproxyUser
 	prx.Pass = cluster.Conf.GetDecryptedValue("haproxy-password")

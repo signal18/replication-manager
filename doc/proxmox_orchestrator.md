@@ -358,8 +358,8 @@ The image has none of the packages the on-premise bootstraps need: in each
 new VM, once it answers, replication-manager installs over SSH what is
 missing: `wget`; `mariadb-server` for a database server (its service
 disabled, the distribution's `my.cnf` removed, as in the recipe above);
-`proxysql` (from ProxySQL's signed apt repository, 2.7 series) or `haproxy`
-for a proxy. A template that has them gets nothing installed. The log of the
+`proxysql` (from ProxySQL's signed apt repository, 2.7 series) for a
+ProxySQL proxy (`haproxy` is ready for the day HAProxy proxies get VMs). A template that has them gets nothing installed. The log of the
 installation is `/var/log/repman-guest-packages.log` in the guest.
 
 ### VMs for the proxies

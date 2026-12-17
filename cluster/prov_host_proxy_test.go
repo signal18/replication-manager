@@ -89,23 +89,30 @@ func TestProxyHostSuffix(t *testing.T) {
 	cl, _ := hostContractCluster(t, config.ConstOrchestratorProxmox)
 	cl.Name = "c1"
 	cl.Conf.ProvNetCNI, cl.Conf.ProvOrchestratorCluster = true, "svc.lab.test"
-	if got := cl.proxyHostSuffix(""); got != "" {
+	if got := cl.proxyHostSuffix("", true); got != "" {
 		t.Fatalf("no proxy template: %q", got)
 	}
 	cl.Conf.ProvProxyHostTemplate = "pve1/9000"
-	if got := cl.proxyHostSuffix(""); got != ".c1.svc.lab.test" {
+	if got := cl.proxyHostSuffix("", true); got != ".c1.svc.lab.test" {
 		t.Fatalf("proxy template: %q", got)
+	}
+	// a proxy type that gets no VM (HAProxy, MaxScale) keeps the operator's name
+	if got := cl.proxyHostSuffix("", false); got != "" {
+		t.Fatalf("a proxy without a VM renamed: %q", got)
 	}
 	cl.Conf.ProvOrchestrator = config.ConstOrchestratorOpenSVC
 	cl.Orchestrators = nil
-	if got := cl.proxyHostSuffix(""); got != ".c1.svc.svc.lab.test" {
+	if got := cl.proxyHostSuffix("", true); got != ".c1.svc.svc.lab.test" {
 		t.Fatalf("opensvc: %q", got)
 	}
-	if got := cl.proxyHostSuffix("parent"); got != ".parent.svc.svc.lab.test" {
+	if got := cl.proxyHostSuffix("", false); got != ".c1.svc.svc.lab.test" {
+		t.Fatalf("opensvc keeps its Service name for every proxy type: %q", got)
+	}
+	if got := cl.proxyHostSuffix("parent", true); got != ".parent.svc.svc.lab.test" {
 		t.Fatalf("opensvc child: %q", got)
 	}
 	cl.Conf.ProvNetCNI = false
-	if got := cl.proxyHostSuffix(""); got != "" {
+	if got := cl.proxyHostSuffix("", true); got != "" {
 		t.Fatalf("no cni: %q", got)
 	}
 }

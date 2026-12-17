@@ -268,20 +268,24 @@ func (cluster *Cluster) hostNetworkDomainFor(template string) string {
 
 // proxyHostSuffix is the DNS suffix of a proxy's host with prov-net-cni, appended to its short
 // name by the proxy constructors (one formula for all of them, T2). head is the parent cluster
-// of a child cluster, "" otherwise.
+// of a child cluster, "" otherwise; getsHost tells whether this proxy type gets a VM
+// (proxyGetsHost: ProxySQL).
 //   - On a backend that creates hosts (proxmox, openstack, script: Traits().HasHost), the domain
-//     the VMs are published under, .<cluster>.<prov-orchestrator-cluster>, when the proxies get
-//     VMs (prov-proxy-host-template set); nothing otherwise: a proxy on a host the operator
-//     provides keeps its name (it got the container orchestrators' .svc. name before, which no
-//     DNS published).
+//     the VMs are published under, .<cluster>.<prov-orchestrator-cluster>, when the proxy gets a
+//     VM (its type does, and prov-proxy-host-template is set); nothing otherwise: a proxy on a
+//     host the operator provides keeps its name (it got the container orchestrators' .svc. name
+//     before, which no DNS published).
 //   - Otherwise the Service name of the container orchestrators, .<cluster>.svc.<domain>, the
 //     Kubernetes domain falling back from "local" to "cluster.local" (k8sClusterDomain).
-func (cluster *Cluster) proxyHostSuffix(head string) string {
+func (cluster *Cluster) proxyHostSuffix(head string, getsHost bool) string {
 	conf := cluster.Conf
 	if conf == nil || !conf.ProvNetCNI {
 		return ""
 	}
 	if cluster.Orchestrator().Traits().HasHost {
+		if !getsHost {
+			return ""
+		}
 		return cluster.hostNetworkDomainFor(conf.ProvProxyHostTemplate)
 	}
 	domain := conf.ProvOrchestratorCluster

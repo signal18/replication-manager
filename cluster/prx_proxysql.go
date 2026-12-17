@@ -40,7 +40,7 @@ func NewProxySQLProxy(placement int, cluster *Cluster, proxyHost string) *ProxyS
 	// with prov-net-cni: the Service name on the container orchestrators, the VM's published
 	// name on a backend that creates the proxies' VMs, nothing for a host the operator provides
 	// (proxyHostSuffix)
-	prx.Host = prx.Host + cluster.proxyHostSuffix(conf.ClusterHead)
+	prx.Host = prx.Host + cluster.proxyHostSuffix(conf.ClusterHead, proxyGetsHost(prx))
 
 	//prx.Pass = cluster.GetDecryptedPassword("proxysql-password", prx.Pass)
 
