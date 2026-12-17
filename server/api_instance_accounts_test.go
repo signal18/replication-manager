@@ -87,6 +87,12 @@ func TestValidInstanceACL(t *testing.T) {
 			t.Errorf("%q accepted", v)
 		}
 	}
+	if err := validInstanceACL("api-credentials-acl-allow", "admin:global,ops@x.io:cluster::extsysop"); err == nil {
+		t.Error("a misspelled role in user:grants::roles must be refused, not drop the entry silently")
+	}
+	if err := validInstanceACL("api-credentials-acl-discard", "admin:global"); err == nil {
+		t.Error("a discard of admin's grants must be refused")
+	}
 	if err := validInstanceACL("api-credentials-acl-discard", "ops@x.io:db"); err != nil {
 		t.Errorf("a discard list needs no admin entry: %v", err)
 	}

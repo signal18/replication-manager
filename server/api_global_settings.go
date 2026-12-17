@@ -1161,8 +1161,10 @@ func (repman *ReplicationManager) switchServerSetting(user string, URL string, n
 }
 
 // validInstanceACL checks an instance ACL list before it reaches every cluster: entries
-// user:grants[:clusters[:roles]], and for api-credentials-acl-allow an entry for admin that keeps
-// the global grant, without which the instance's own administration is locked out.
+// user:grants[:clusters[:roles]], known role names in user:grants::roles, for
+// api-credentials-acl-allow an entry for admin that keeps the global grant and for
+// api-credentials-acl-discard no entry for admin: either would lock the instance's own
+// administration out.
 func validInstanceACL(name, value string) error {
 	adminGlobal := false
 	for _, e := range strings.Split(value, ",") {
@@ -1170,9 +1172,22 @@ func validInstanceACL(name, value string) error {
 		if e == "" {
 			continue
 		}
-		user, grants, _, _ := misc.SplitAcls(e)
+		user, grants, clusters, roles := misc.SplitAcls(e)
 		if strings.TrimSpace(user) == "" || !strings.Contains(e, ":") {
 			return fmt.Errorf("%s: invalid entry %q, expected user:grants[:clusters[:roles]]", name, e)
+		}
+		if name == "api-credentials-acl-discard" && user == "admin" {
+			// a discard of admin's grants on every cluster would remove the way to undo it
+			return fmt.Errorf("%s: admin's grants are never discarded at the instance level", name)
+		}
+		if name == "api-credentials-acl-allow" && clusters == "" && strings.TrimSpace(roles) != "" {
+			// user:grants::roles: a word that is no role would drop the whole entry on every cluster
+			known := config.GetRoleType()
+			for _, r := range strings.Fields(roles) {
+				if _, ok := known[r]; !ok {
+					return fmt.Errorf("%s: entry of %s: %q is not a role (user:grants::roles gives roles on every cluster)", name, user, r)
+				}
+			}
 		}
 		if user == "admin" && slices.ContainsFunc(strings.Fields(grants), func(g string) bool { return strings.HasPrefix(g, "global") }) {
 			adminGlobal = true

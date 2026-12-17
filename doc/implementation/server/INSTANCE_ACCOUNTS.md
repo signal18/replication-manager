@@ -21,7 +21,10 @@ otherwise the local admin changes them live in Global settings, HTTP & API.
 | `user:grants::roles` | every cluster, a new one included | the roles |
 
 The third form is read only when every word after `::` is a role name repman knows (`isRoleList`):
-a list of cluster names there keeps its old meaning and is never read as roles.
+a list of cluster names there keeps its old meaning and is never read as roles. A cluster named like a
+role (`sysops`) reads `u:grants::sysops` as its own name, every other cluster as the role: do not name a
+cluster after a role. The global settings refuse a word that is no role in that form (a typo would
+otherwise drop the whole entry), and any discard entry for `admin`.
 
 ## Cluster creation
 
