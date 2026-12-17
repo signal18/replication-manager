@@ -3,15 +3,14 @@
 # The on-premise installation of an HAProxy proxy, run by replication-manager over SSH on the
 # proxy's host: the configuration replication-manager generates for this proxy is written where
 # the distribution's haproxy service reads it (/etc/haproxy/haproxy.cfg), checked by haproxy
-# before it replaces the file, and the service is enabled and restarted on it.
+# before it replaces the file, and the service is enabled and restarted on it; a configuration
+# the service does not start on is replaced back by the previous one.
 # The haproxy package itself is not installed here: a VM replication-manager creates gets it
 # before this script runs; on a host of yours, install the distribution's haproxy package first.
 # The same script serves the debian, redhat and package paths (the same file and service on all).
 
 CONFIG_DIR="/etc/haproxy"
 CONFIG_FILE="$CONFIG_DIR/haproxy.cfg"
-ARCHIVE="/tmp/replication-manager-haproxy-config.tar.gz"
-WORK="/bootstrap"
 
 function help {
 	echo "Required Environment:" >&2
@@ -34,24 +33,39 @@ function help {
 # never traced: the login carries the password, the calls the token
 set +x
 
+command -v haproxy >/dev/null 2>&1 || { echo "bootstrap: haproxy is not installed on this host: install the distribution's haproxy package first (a VM replication-manager creates gets it)" >&2; exit 1; }
+
+# Everything this script downloads or writes before the swap lives in a directory of its own,
+# private to root (mktemp: no predictable name in /tmp, no symbolic link followed), removed on
+# exit. The password and the token go to wget through files of it, never on a command line: a
+# command line shows in the host's process list.
+umask 077
+TMPD=$(mktemp -d /tmp/replication-manager-haproxy.XXXXXXXX) || { echo "bootstrap: no temporary directory" >&2; exit 1; }
+trap 'rm -rf "$TMPD"' EXIT
+ARCHIVE="$TMPD/config.tar.gz"
+WORK="$TMPD/bootstrap"
+
 function fail {
 	echo "bootstrap: $*" >&2
-	rm -rf "$WORK" "$ARCHIVE" "$CONFIG_FILE.repman-new"
 	exit 1
 }
 
-command -v haproxy >/dev/null 2>&1 || fail "haproxy is not installed on this host: install the distribution's haproxy package first (a VM replication-manager creates gets it)"
-
 GET="wget -q --no-check-certificate -O- --header Content-Type:application/json"
-AUTH_DATA="{\"username\": \"$REPLICATION_MANAGER_USER\", \"password\": \"$REPLICATION_MANAGER_PASSWORD\"}"
+# the login's JSON, a backslash or a double quote of the user or the password escaped
+function json_escape {
+	local s=${1//\\/\\\\}
+	printf '%s' "${s//\"/\\\"}"
+}
+printf '{"username": "%s", "password": "%s"}' "$(json_escape "$REPLICATION_MANAGER_USER")" "$(json_escape "$REPLICATION_MANAGER_PASSWORD")" >"$TMPD/login"
 # Log in on the main replication-manager, else on the DR ones (active/standby,
-# REPLICATION_MANAGER_URL_DR), and keep the one that answered for every call below.
+# REPLICATION_MANAGER_URL_DR), and keep the one that answered for every call below. The URLs are
+# split on spaces on purpose: REPLICATION_MANAGER_URL_DR is a space-separated list.
 TOKEN=""
 tried=""
 for u in $REPLICATION_MANAGER_URL $REPLICATION_MANAGER_URL_DR; do
 	case " $tried " in *" $u "*) continue ;; esac
 	tried="$tried $u"
-	TOKEN=$($GET -T 10 --post-data "$AUTH_DATA" --header Accept:text/html $u/api/login)
+	TOKEN=$($GET -T 10 --post-file="$TMPD/login" --header Accept:text/html $u/api/login)
 	if [ -n "$TOKEN" ]; then
 		REPLICATION_MANAGER_URL=$u
 		break
@@ -59,9 +73,11 @@ for u in $REPLICATION_MANAGER_URL $REPLICATION_MANAGER_URL_DR; do
 	echo "bootstrap: no login on $u" >&2
 done
 [ -n "$TOKEN" ] || fail "no login on any replication-manager:$tried"
+# the token reaches wget through its startup file (WGETRC), not its arguments
+printf 'header = Authorization: Bearer %s\n' "$TOKEN" >"$TMPD/wgetrc"
 
 function get {
-	$GET --header Accept:application/json --header "Authorization: Bearer $TOKEN" "$@"
+	WGETRC="$TMPD/wgetrc" $GET --header Accept:application/json "$@"
 }
 
 # the configuration replication-manager generates for this proxy (the archive the container
@@ -69,7 +85,6 @@ function get {
 # etc/haproxy/haproxy_check.cfg and init/checkmaster, init/checkslave (haproxy-mode = externalcheck)
 get "$REPLICATION_MANAGER_URL/api/clusters/$REPLICATION_MANAGER_CLUSTER_NAME/servers/$REPLICATION_MANAGER_HOST_NAME/$REPLICATION_MANAGER_HOST_PORT/config" >"$ARCHIVE" ||
 	fail "no configuration for $REPLICATION_MANAGER_HOST_NAME:$REPLICATION_MANAGER_HOST_PORT from $REPLICATION_MANAGER_URL"
-rm -rf "$WORK"
 mkdir -p "$WORK"
 tar xzmf "$ARCHIVE" -C "$WORK" || fail "the configuration archive from $REPLICATION_MANAGER_URL cannot be read"
 
@@ -84,20 +99,36 @@ if [ "$REPLICATION_MANAGER_HAPROXY_MODE" = "externalcheck" ]; then
 fi
 [ -f "$SOURCE" ] || fail "no $(basename "$SOURCE") in the configuration archive"
 
-mkdir -p "$CONFIG_DIR"
-install -m 0644 "$SOURCE" "$CONFIG_FILE.repman-new" || fail "$CONFIG_FILE.repman-new not written"
-if ! out=$(haproxy -c -f "$CONFIG_FILE.repman-new" 2>&1); then
+install -m 0644 "$SOURCE" "$TMPD/haproxy.cfg" || fail "the configuration not copied"
+if ! out=$(haproxy -c -f "$TMPD/haproxy.cfg" 2>&1); then
 	echo "$out" | tail -n 5 >&2
 	fail "the generated configuration does not pass haproxy -c: $CONFIG_FILE is left as it was"
 fi
-# the configuration found before replication-manager's first one is kept, once
-if [ -f "$CONFIG_FILE" ] && [ ! -f "$CONFIG_FILE.before-repman" ] && ! head -n 3 "$CONFIG_FILE" | grep -q "Generated by Signal18 replication-manager"; then
-	cp -p "$CONFIG_FILE" "$CONFIG_FILE.before-repman"
+mkdir -p "$CONFIG_DIR"
+PREVIOUS=""
+if [ -f "$CONFIG_FILE" ]; then
+	PREVIOUS="$TMPD/previous.cfg"
+	cp -p "$CONFIG_FILE" "$PREVIOUS" || fail "$CONFIG_FILE not saved before its replacement"
+	# the configuration found before replication-manager's first one is kept, once
+	if [ ! -f "$CONFIG_FILE.before-repman" ] && ! head -n 3 "$CONFIG_FILE" | grep -q "Generated by Signal18 replication-manager"; then
+		cp -p "$CONFIG_FILE" "$CONFIG_FILE.before-repman"
+	fi
 fi
-mv -f "$CONFIG_FILE.repman-new" "$CONFIG_FILE" || fail "$CONFIG_FILE not replaced"
-rm -rf "$WORK" "$ARCHIVE"
+# the new file is written beside the old one, then renamed over it in one step
+install -m 0644 "$TMPD/haproxy.cfg" "$CONFIG_FILE.repman-new" && mv -f "$CONFIG_FILE.repman-new" "$CONFIG_FILE" ||
+	{ rm -f "$CONFIG_FILE.repman-new"; fail "$CONFIG_FILE not replaced"; }
 
 systemctl enable haproxy >/dev/null 2>&1 || echo "bootstrap: haproxy not enabled at boot (systemctl enable haproxy)" >&2
-systemctl restart haproxy || fail "haproxy does not start on $CONFIG_FILE (journalctl -u haproxy)"
-systemctl is-active --quiet haproxy || fail "haproxy is not running on $CONFIG_FILE (journalctl -u haproxy)"
+if ! systemctl restart haproxy || ! systemctl is-active --quiet haproxy; then
+	journalctl -u haproxy -n 5 --no-pager 2>/dev/null | tail -n 5 >&2
+	if [ -n "$PREVIOUS" ]; then
+		# a proxy that ran must not be left down by a configuration it cannot start on
+		cp -p "$PREVIOUS" "$CONFIG_FILE"
+		if systemctl restart haproxy && systemctl is-active --quiet haproxy; then
+			fail "haproxy does not start on the generated configuration: the previous $CONFIG_FILE is back and runs"
+		fi
+		fail "haproxy does not start on the generated configuration, nor on the previous $CONFIG_FILE put back (journalctl -u haproxy)"
+	fi
+	fail "haproxy does not start on $CONFIG_FILE (journalctl -u haproxy)"
+fi
 echo "bootstrap: haproxy runs the configuration of replication-manager ($(basename "$SOURCE")) from $CONFIG_FILE"

@@ -1569,9 +1569,18 @@ script is what kept HAProxy out of the proxies that get a VM (10.6.1).
   in `/usr/bin`, where that configuration calls them). It checks the file with `haproxy -c` before
   it replaces `/etc/haproxy/haproxy.cfg`, the file the distribution's service reads (an operator's
   file found there before the first one is kept once, `haproxy.cfg.before-repman`), enables and
-  restarts the service, and fails unless the service runs. Every failure exits non-zero with its
-  reason. It is never traced (its login carries the API password). The archive's TLS keys are not
-  copied: the TCP-mode configuration uses none.
+  restarts the service, and fails unless the service runs; when the service does not start on the
+  new file (a port another service holds: `haproxy -c` does not bind), the previous file is put back
+  and the service restarted on it, so a proxy that ran is not left down. Every failure exits
+  non-zero with its reason. It is never traced. What it downloads lives in a directory of its own
+  (`mktemp -d`, private to root, removed on exit): no predictable name in `/tmp`. The password
+  and the token reach `wget` through files of that directory (`--post-file`, `WGETRC`), never its
+  arguments, which the host's process list shows (the ProxySQL and MariaDB bootstraps still pass
+  them on `wget`'s command line: a follow-up). The archive's TLS keys are not copied: the TCP-mode
+  configuration uses none. Like the bootstrap's own download (`onPremiseBootstrapCommand`) and the
+  other bootstraps, the archive is fetched without verifying replication-manager's certificate
+  (`--no-check-certificate`, often self-signed): the provisioning trusts the network between
+  replication-manager and the host; a CA setting for the whole chain is a follow-up.
 - **The package is not the bootstrap's** (the rule of 10.6.1: the bootstraps configure, they do
   not install): a created VM gets `haproxy` from its packages step (`guestPackagesScript`), a host of
   the operator has the distribution's package installed by the operator, as for ProxySQL and

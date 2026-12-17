@@ -104,8 +104,10 @@ func TestProxyHostBootstraps(t *testing.T) {
 }
 
 // The HAProxy bootstrap installs the configuration where the packaged service reads it (the
-// external-check one and its checks with externalcheck), only once haproxy -c accepted it, fails
-// unless the service then runs, and is never traced (its login carries the password).
+// external-check one and its checks with externalcheck), only once haproxy -c accepted it, puts
+// the previous file back when the service does not start on the new one, keeps what it downloads
+// in a private directory of its own, never puts the password or the token on a command line
+// (wget gets them through files), and is never traced.
 func TestHaproxyBootstrapScript(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(onPremiseBootstrapDir, "repository/debian/haproxy/bootstrap"))
 	if err != nil {
@@ -119,19 +121,37 @@ func TestHaproxyBootstrapScript(t *testing.T) {
 		`SOURCE="$WORK/etc/haproxy/haproxy.cfg"`,
 		`[ "$REPLICATION_MANAGER_HAPROXY_MODE" = "externalcheck" ]`, `SOURCE="$WORK/etc/haproxy/haproxy_check.cfg"`,
 		`install -m 0755 "$WORK/init/$check" "/usr/bin/$check"`,
-		`haproxy -c -f "$CONFIG_FILE.repman-new"`,
+		`haproxy -c -f "$TMPD/haproxy.cfg"`,
 		"systemctl restart haproxy", "systemctl is-active --quiet haproxy",
 		"command -v haproxy",
+		"umask 077", "TMPD=$(mktemp -d ", `trap 'rm -rf "$TMPD"' EXIT`,
+		`--post-file="$TMPD/login"`, `WGETRC="$TMPD/wgetrc"`,
+		`cp -p "$PREVIOUS" "$CONFIG_FILE"`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the HAProxy bootstrap lacks %s", want)
 		}
 	}
-	if check, replace := strings.Index(s, `haproxy -c -f "$CONFIG_FILE.repman-new"`), strings.Index(s, `mv -f "$CONFIG_FILE.repman-new" "$CONFIG_FILE"`); check < 0 || replace < check {
+	if check, replace := strings.Index(s, `haproxy -c -f "$TMPD/haproxy.cfg"`), strings.Index(s, `mv -f "$CONFIG_FILE.repman-new" "$CONFIG_FILE"`); check < 0 || replace < check {
 		t.Error("the configuration must pass haproxy -c before it replaces the file the service reads")
 	}
-	if strings.Contains(s, "set -x") {
-		t.Error("the HAProxy bootstrap is traced: its login carries the API password")
+	for _, never := range []string{"set -x", "--post-data", `--header "Authorization`, "/tmp/replication-manager-haproxy-config", "WORK=\"/bootstrap\""} {
+		if strings.Contains(s, never) {
+			t.Errorf("the HAProxy bootstrap holds %s: a secret on a command line, a trace, or a fixed path", never)
+		}
+	}
+	// the login's JSON: a quote or a backslash of the password escaped
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash")
+	}
+	start, end := strings.Index(s, "function json_escape {"), strings.Index(s, `printf '{"username"`)
+	if start < 0 || end < start {
+		t.Fatal("no json_escape in the HAProxy bootstrap")
+	}
+	out, err := exec.Command(bash, "-c", s[start:end]+`json_escape 'p"a\b'`).CombinedOutput()
+	if want := `p\"a\\b`; err != nil || string(out) != want {
+		t.Fatalf("json_escape: %q (%v), want %q", out, err, want)
 	}
 }
 
