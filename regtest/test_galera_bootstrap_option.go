@@ -331,6 +331,13 @@ func (regtest *RegTest) TestGaleraBootstrapNodeRestartOutside(cl *cluster.Cluste
 			why = "not restarted yet"
 			return false
 		}
+		// the node itself answers, running since the restart: galeraHealthy reads the monitor's
+		// view, which can still show the node Synced from before its restart while it is down or
+		// starting (seen on dev3: "did not restart (up 0s, connection refused)" 20 s after it)
+		if up, err := galeraUptime(b); err != nil || up > int64(time.Since(restartedAt).Seconds())+5 {
+			why = fmt.Sprintf("%s does not answer as restarted yet (up %ds, %v)", b.URL, up, err)
+			return false
+		}
 		if _, err := galeraHealthy(cl, n); err != nil {
 			why = err.Error()
 			return false
