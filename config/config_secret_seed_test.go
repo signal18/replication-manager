@@ -44,7 +44,7 @@ func TestBootSeedSimpleSecretStable(t *testing.T) {
 	if got := conf.Secrets.Get("mail-smtp-password").Crypted; got != cipher1 {
 		t.Errorf("Crypted cache not seeded at load: %q", got)
 	}
-	if got := conf.GetStableEncryptedValue("mail-smtp-password", "smtp-pass"); got != cipher1 {
+	if got, _ := conf.GetStableEncryptedValue("mail-smtp-password", "smtp-pass"); got != cipher1 {
 		t.Errorf("first save re-encrypted: got %q want %q", got, cipher1)
 	}
 }
@@ -60,7 +60,7 @@ func TestBootSeedCompositeSecretStable(t *testing.T) {
 	if got := conf.Secrets.Get("db-servers-credential").Value; got != "root:dbpass" {
 		t.Fatalf("decrypted value = %q, want root:dbpass", got)
 	}
-	if got := conf.GetStableEncryptedValue("db-servers-credential", "root:dbpass"); got != cipher1 {
+	if got, _ := conf.GetStableEncryptedValue("db-servers-credential", "root:dbpass"); got != cipher1 {
 		t.Errorf("first save re-encrypted composite: got %q want %q", got, cipher1)
 	}
 }
@@ -77,7 +77,7 @@ func TestBootSeedMultiUserSecretStable(t *testing.T) {
 	if got := conf.Secrets.Get("api-credentials").Value; got != "admin:adminpw,viewer:viewerpw" {
 		t.Fatalf("decrypted value = %q", got)
 	}
-	if got := conf.GetStableEncryptedValue("api-credentials", "admin:adminpw,viewer:viewerpw"); got != cipher1 {
+	if got, _ := conf.GetStableEncryptedValue("api-credentials", "admin:adminpw,viewer:viewerpw"); got != cipher1 {
 		t.Errorf("first save re-encrypted api-credentials: got %q want %q", got, cipher1)
 	}
 }
@@ -88,13 +88,13 @@ func TestBootSeedStableAcrossRestarts(t *testing.T) {
 	cipher1 := conf.EncryptSecretValue("root:dbpass")
 	conf.DynamicFlagMap["db-servers-credential"] = cipher1
 	conf.DecryptSecretsFromConfig()
-	saved := conf.GetStableEncryptedValue("db-servers-credential", "root:dbpass")
+	saved, _ := conf.GetStableEncryptedValue("db-servers-credential", "root:dbpass")
 
 	// "Restart": fresh Config, maps seeded with what the previous run saved.
 	conf2 := newSeedTestConf(t)
 	conf2.DynamicFlagMap["db-servers-credential"] = saved
 	conf2.DecryptSecretsFromConfig()
-	if got := conf2.GetStableEncryptedValue("db-servers-credential", "root:dbpass"); got != saved {
+	if got, _ := conf2.GetStableEncryptedValue("db-servers-credential", "root:dbpass"); got != saved {
 		t.Errorf("restart re-encrypted: got %q want %q", got, saved)
 	}
 }
@@ -109,7 +109,7 @@ func TestBootSeedMissingRawReencrypts(t *testing.T) {
 	if got := conf.Secrets.Get("mail-smtp-password").Crypted; got != "" {
 		t.Fatalf("Crypted unexpectedly seeded: %q", got)
 	}
-	out := conf.GetStableEncryptedValue("mail-smtp-password", "smtp-pass")
+	out, _ := conf.GetStableEncryptedValue("mail-smtp-password", "smtp-pass")
 	if !strings.Contains(out, "hash_") {
 		t.Errorf("expected fresh ciphertext, got %q", out)
 	}

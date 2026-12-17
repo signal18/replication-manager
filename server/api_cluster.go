@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -4565,6 +4566,11 @@ var base64LogValueSettings = map[string]struct{}{
 }
 
 func GetApiChangeLogFormat(name, value string) (string, []interface{}) {
+	if slices.Contains(config.SecretKeys, name) {
+		// every setting tagged secret, read from the tag (one list, T2): the API and the replay
+		// of a peer's event log log the change, never the value (F10)
+		return "API receive set setting %s to ****", []interface{}{name}
+	}
 	switch name {
 	case "replication-credential", "db-servers-credential", "proxysql-servers-credential", "proxy-servers-backend-max-connections", "proxy-servers-backend-max-replication-lag", "maxscale-servers-credential", "shardproxy-servers-credential", "mail-smtp-password", "mail-smtp-user", "mail-to", "mail-from", "cloud18-gitlab-user", "cloud18-gitlab-password", "cloud18-domain-secret", "backup-restic-aws-access-key-id", "backup-restic-aws-access-secret", "backup-restic-password", "cloud18-dba-user-credentials", "cloud18-sponsor-user-credentials", "haproxy-password", "backup-verification-credential", "alert-slack-url", "cloud18-alert-slack-url", "alert-teams-url", "alert-teams-proxy-url", "proxmox-api-token", "alert-alertmanager-password", "alert-alertmanager-bearer-token", "alert-telegram-bot-token", "onpremise-ssh-credential", "onpremise-ssh-private-key", "replication-plugin-feed-cloud18-password", "replication-plugin-publish-cloud18-password":
 		return "API receive set setting %s to ****", []interface{}{name}
