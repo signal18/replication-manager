@@ -283,47 +283,6 @@ func GitLabCreateProject(token string, name string, path string, namespace strin
 	}
 }
 
-func RefreshAccessToken(refresh_tok string, client_id string, secret_id string, log_git bool) (string, string, error) {
-	url := "https://gitlab.signal18.io/oauth/token"
-	payload := strings.NewReader("grant_type=refresh_token&client_id=" + client_id + "&client_secret=" + secret_id + "&refresh_token=" + refresh_tok)
-
-	client := &http.Client{}
-	req, err := http.NewRequest("POST", url, payload)
-	if err != nil {
-		Logrus.Println("Gitlab API Error: ", err)
-		return "", "", err
-	}
-
-	req.Header.Add("content-type", "application/x-www-form-urlencoded")
-
-	res, err := client.Do(req)
-	if err != nil {
-		Logrus.Println("Gitlab API Error: ", err)
-		return "", "", err
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		Logrus.Println("Gitlab API Error: ", err)
-		return "", "", err
-	}
-
-	if log_git {
-		Logrus.Println("Gitlab API Response: ", redactTokens(body))
-	}
-
-	var accessToken AccessToken
-
-	err = json.Unmarshal(body, &accessToken)
-	if err != nil {
-		Logrus.Println("Gitlab API Error: ", err)
-		return "", "", err
-	}
-
-	return accessToken.AccessToken, accessToken.RefreshToken, nil
-}
-
 type ErrorResponse struct {
 	Error            string `json:"error"`
 	ErrorDescription string `json:"error_description"`
@@ -731,4 +690,3 @@ func RegisterToCloud18Project(acces_token, project string, log_git bool) (int, e
 	return reqId.ID, nil
 
 }
-
