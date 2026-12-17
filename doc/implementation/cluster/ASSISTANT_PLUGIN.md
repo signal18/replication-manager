@@ -549,7 +549,9 @@ paraphrasing a state. The Sources lines were right in every answer: the program 
    git, after point 2. The builder adds the data to a seat's package only when the request asks for
    it (`Request.Assistant`, which the back office does not send today): nothing reaches a -pull
    repository before this decision. The core reads the model from `<ShareDir>/plugins/data/assistant/`
-   whatever the path.
+   whatever the path. With the decision comes the publication of each release's index for the back
+   office: the release's plugin set (`share/scripts/plugin_publish_set.sh`) publishes the binaries
+   and their manifests, not `build/plugins/data/` (the licence builder builds its own index).
 2. **Q4_K_M against Q8_0.** On three questions on the EPYC, Q4_K_M answered "I don't know" to the
    retention question Q8_0 answered: the quality parity of the two quantizations of the fine-tuned
    model is to measure on the held-out set before Q4_K_M is shipped alone (point 1).
