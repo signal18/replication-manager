@@ -66,7 +66,7 @@ func (cluster *Cluster) createReplicationUser(servers []*ServerMonitor) {
 	if user == "" || user == cluster.GetDbUser() {
 		return // the database user replicates: it exists on every server
 	}
-	wait, step := cluster.replicationUserWait()
+	wait, step := cluster.provisionStepWait()
 	targets := make([]*ServerMonitor, 0, len(servers))
 	for _, s := range servers {
 		if s != nil {
@@ -74,7 +74,7 @@ func (cluster *Cluster) createReplicationUser(servers []*ServerMonitor) {
 		}
 	}
 	failed := map[*ServerMonitor]error{}
-	createReplicationUserOn(targets, func(s *ServerMonitor, last bool) bool {
+	retryProvisionStep(targets, func(s *ServerMonitor, last bool) bool {
 		retry, err := s.createReplicationUser(user, pass, last)
 		if err != nil {
 			failed[s] = err
@@ -98,11 +98,12 @@ func (cluster *Cluster) createReplicationUser(servers []*ServerMonitor) {
 	}
 }
 
-// replicationUserWait is the budget of the replication user creation: the servers were just
-// provisioned, a name may not resolve or a port not answer yet (seen on a dev instance, MySQL
-// 8.0.41: db3 not in DNS 36 s after the provision began), so each is tried again every
-// monitoring tick within the budget of WaitDatabaseCanConn.
-func (cluster *Cluster) replicationUserWait() (wait, step time.Duration) {
+// provisionStepWait is the budget of a step that follows a provisioning (the replication user,
+// the end of a Galera bootstrap): the servers were just provisioned, a name may not resolve or a
+// port not answer yet (seen on a dev instance, MySQL 8.0.41: db3 not in DNS 36 s after the
+// provision began), so each is tried again every monitoring tick within the budget of
+// WaitDatabaseCanConn.
+func (cluster *Cluster) provisionStepWait() (wait, step time.Duration) {
 	step = time.Duration(cluster.Conf.MonitoringTicker) * time.Second
 	if step <= 0 {
 		step = 2 * time.Second
@@ -114,10 +115,10 @@ func (cluster *Cluster) replicationUserWait() (wait, step time.Duration) {
 	return wait, step
 }
 
-// createReplicationUserOn calls attempt on every server, then again on those it asks to retry,
+// retryProvisionStep calls attempt on every server, then again on those it asks to retry,
 // every step until wait is spent; the last round is told it is the last. It returns the servers
 // still asking for a retry at the end.
-func createReplicationUserOn(servers []*ServerMonitor, attempt func(s *ServerMonitor, last bool) (retry bool), wait, step time.Duration) []*ServerMonitor {
+func retryProvisionStep(servers []*ServerMonitor, attempt func(s *ServerMonitor, last bool) (retry bool), wait, step time.Duration) []*ServerMonitor {
 	pending := make([]*ServerMonitor, 0, len(servers))
 	for _, s := range servers {
 		if s != nil {
@@ -142,10 +143,11 @@ func createReplicationUserOn(servers []*ServerMonitor, attempt func(s *ServerMon
 	return pending
 }
 
-// newReplicationUserDB opens the connection pool the replication user is created on: a pool
-// of its own on the server's DSN, never the monitor's (the session setting that keeps the
-// account out of the binary log must not reach it). A variable so the tests give a sqlmock.
-var newReplicationUserDB = func(server *ServerMonitor) (*sqlx.DB, error) { return server.GetNewDBConn() }
+// newProvisionStepDB opens the connection pool a step that follows a provisioning works on: a
+// pool of its own on the server's DSN, never the monitor's (the session setting that keeps the
+// replication user out of the binary log must not reach it, and during a provisioning the
+// monitor does not read the servers). A variable so the tests give a sqlmock.
+var newProvisionStepDB = func(server *ServerMonitor) (*sqlx.DB, error) { return server.GetNewDBConn() }
 
 // createReplicationUser creates the replication user on this server, on a connection of its own.
 // The engine is read on that same connection, never through the monitor's Refresh, which would
@@ -163,7 +165,7 @@ func (server *ServerMonitor) createReplicationUser(user, pass string, last bool)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, level, "Cannot create the replication user %s on %s: %s", user, server.URL, cluster.redactCredentialError(cause))
 		return true, cause
 	}
-	db, err := newReplicationUserDB(server)
+	db, err := newProvisionStepDB(server)
 	if err != nil {
 		return notYet(err)
 	}

@@ -142,6 +142,14 @@ type DatabaseOrchestrator interface {
 	DatabaseWorkingNode(server *ServerMonitor) (string, error)
 	AbortDatabaseService(server *ServerMonitor) error
 	ClearDatabaseInstanceState(server *ServerMonitor, node string) error
+	// RemoveDatabaseBootstrapOption removes from the server's service definition the start
+	// option that bootstraps a new cluster (Galera's --wsrep_new_cluster), once the cluster runs
+	// without it (#2636): the next start of the service, whoever runs it, joins. Nothing
+	// restarts. No such option in the definition: nothing is written.
+	// ErrOrchestratorNotSupported: the backend writes no bootstrap option in a definition (the
+	// empty member list of the rendered configuration is the bootstrap, rendered again at each
+	// start), or not where this version of its API is covered (OpenSVC v2: a per-pod section).
+	RemoveDatabaseBootstrapOption(server *ServerMonitor) error
 }
 
 // ProxyOrchestrator drives one proxy service.

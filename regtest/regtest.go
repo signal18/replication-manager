@@ -227,6 +227,11 @@ var tests = []string{
 	"testGaleraSwitchover",
 	"testGaleraMasterLoss",
 	"testGaleraFullRestartNotLastFirst",
+	// #2636, in this order: the provision from scratch ends its bootstrap, then the node it
+	// bootstrapped is restarted outside replication-manager, then the whole cluster restarts
+	"testGaleraProvisionEndsBootstrap",
+	"testGaleraBootstrapNodeRestartOutside",
+	"testGaleraFullRestartOneBootstrap",
 	"testK8SProvisionSchedulerVolumeBinding",
 	"testK8SStopStartDatabaseService",
 	"testSchemaPlugin",
@@ -443,6 +448,11 @@ var testTargets = map[string][]TestTarget{
 	// the Primary component keeps a majority after losing the write node only from 3 nodes
 	"testGaleraMasterLoss":              {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
 	"testGaleraFullRestartNotLastFirst": {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
+	// #2636: the bootstrap option of an OpenSVC service, and a restart by the orchestrator itself
+	"testGaleraProvisionEndsBootstrap":      {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}, OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC}}},
+	"testGaleraBootstrapNodeRestartOutside": {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}, OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC}}},
+	// functional: any orchestrator
+	"testGaleraFullRestartOneBootstrap": {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
 	"testGroupReplicationBootstrap":     {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
 	"testGroupReplicationSwitchover":    {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
 	// the group keeps a majority after losing its PRIMARY only from 3 members

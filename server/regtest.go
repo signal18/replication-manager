@@ -475,6 +475,15 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testGaleraFullRestartNotLastFirst" {
 				res = regtest.TestGaleraFullRestartNotLastFirst(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testGaleraProvisionEndsBootstrap" {
+				res = regtest.TestGaleraProvisionEndsBootstrap(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testGaleraBootstrapNodeRestartOutside" {
+				res = regtest.TestGaleraBootstrapNodeRestartOutside(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testGaleraFullRestartOneBootstrap" {
+				res = regtest.TestGaleraFullRestartOneBootstrap(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testReplicationTLSAutoCertificate" {
 				res = regtest.TestReplicationTLSAutoCertificate(cl, test.ConfigFile, &test)
 			}
