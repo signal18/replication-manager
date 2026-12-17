@@ -620,7 +620,9 @@ encrypted and is never written: the API change carrying it is refused (500,
 `ErrOrchestratorSecretNoKey`, the error names the key, never the value), a peer's change
 carrying a clear value is refused the same way, and a secret already held in clear in memory
 (a file written before the key existed) is left out of `default.toml` with an ERROR line naming
-`<block>.<key>`. It stays in memory for the backend until the restart.
+`<block>.<key>`. It stays in memory for the backend until the restart. While a block holds a secret it cannot
+encrypt, every API change of that block is refused the same way (500) until the secret is unset
+(`unset`) or the key exists.
 
 Discovery: `DiscoverClusters` (`server/server.go:1535`) treats every top-level table as a
 cluster, except `default`, `saved-default` and `overwrite-default`. `orchestrator` joins
