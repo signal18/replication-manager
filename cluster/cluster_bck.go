@@ -2406,6 +2406,12 @@ func (cluster *Cluster) ChangeResticRepoPassword(newpass string) error {
 		return fmt.Errorf("New password is the same as the current one")
 	}
 
+	// the new password must be storable before the repository gets its key: a refused change (no
+	// encryption key, F9) would leave the repository on a password the config does not hold
+	if err := cluster.CredentialChain().CanSet("backup-restic-password"); err != nil {
+		return err
+	}
+
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModRestic, config.LvlInfo, "Changing restic password for cluster %s", cluster.Name)
 
 	if err := cluster.ReloadResticEnv(); err != nil {
@@ -2470,7 +2476,11 @@ func (cluster *Cluster) ChangeResticRepoPassword(newpass string) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModRestic, config.LvlInfo, "New key added to restic repository successfully. Saving new password.")
 
 	// Save new password in configuration
-	cluster.SetResticPassword(newpass)
+	if err := cluster.SetResticPassword(newpass); err != nil {
+		// the old key stays in the repository: the old password, still the config's, opens it
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModRestic, config.LvlErr, "New restic password not saved, the old key is kept in the repository: %s", err)
+		return err
+	}
 
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModRestic, config.LvlInfo, "New restic password saved in configuration successfully. Removing old key from repository using new password.")
 

@@ -139,6 +139,24 @@ func (repman *ReplicationManager) ProcessAlertStateLifecycle() {
 	repman.StateMachine.ClearState()
 }
 
+// ProduceEncryptionStates raises, at each tick, GERR007 while the encryption key file is there
+// and cannot be read (encryption unavailable: secrets will not be saved), and GERR006 while a
+// config file of the instance left a secret out because it could not be encrypted (F9). The key's
+// path and the settings' names only, never a value (F10).
+func (repman *ReplicationManager) ProduceEncryptionStates() {
+	if repman == nil || repman.Conf == nil {
+		return
+	}
+	if err := repman.Conf.KeyUnreadable(); err != nil {
+		repman.SetState("GERR007", state.State{ErrType: config.LvlErr, ErrKey: "GERR007",
+			ErrDesc: fmt.Sprintf(config.GlobalError["GERR007"], repman.Conf.MonitoringKeyPath, err), ErrFrom: "REPMAN"})
+	}
+	if keys := repman.secretsWithheld.Keys(); len(keys) > 0 {
+		repman.SetState("GERR006", state.State{ErrType: config.LvlErr, ErrKey: "GERR006",
+			ErrDesc: fmt.Sprintf(config.GlobalError["GERR006"], strings.Join(keys, ", ")), ErrFrom: "REPMAN"})
+	}
+}
+
 func (repman *ReplicationManager) ProduceGitSupervisionStates() {
 	if repman == nil || repman.StateMachine == nil || repman.ConfigManager == nil {
 		return

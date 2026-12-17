@@ -798,10 +798,11 @@ func (cluster *Cluster) rotateWithVaultEngine(e config.SecretKvConfig) error {
 }
 
 // startingValueEncrypted is a starting value as the config file holds it: encrypted (F9),
-// an already encrypted one or a Vault path as it is.
-func (cluster *Cluster) startingValueEncrypted(raw string) string {
+// an already encrypted one or a Vault path as it is. ok is false when it cannot be encrypted (no
+// key): the caller leaves it out of the file and names it, never in clear.
+func (cluster *Cluster) startingValueEncrypted(raw string) (string, bool) {
 	if strings.Contains(raw, "hash_") || cluster.Conf.IsPath(raw) {
-		return raw
+		return raw, true
 	}
 	cluster.storeQueue()
 	c := &cluster.secretKv
@@ -809,11 +810,15 @@ func (cluster *Cluster) startingValueEncrypted(raw string) string {
 	defer c.mu.Unlock()
 	// encrypted once: each save writes the same bytes
 	if enc, ok := c.startingCipher[raw]; ok {
-		return enc
+		return enc, true
 	}
 	enc := cluster.Conf.EncryptSecretValue(raw)
+	if !config.IsEncryptedSecretValue(enc) {
+		// no key: never kept, the next save tries again
+		return "", false
+	}
 	c.startingCipher[raw] = enc
-	return enc
+	return enc, true
 }
 
 // ChainAtStart is the credential chain a start builds for this cluster from the files on disk

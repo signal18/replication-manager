@@ -2326,6 +2326,25 @@ func (conf *Config) EncryptSecretValue(value string) string {
 	return strings.Join(out, ",")
 }
 
+// IsEncryptedSecretValue: v holds nothing in clear, every password part of it (a value,
+// user:value, a comma-separated list, as EncryptSecretValue writes them) being a ciphertext
+// (hash_...) or empty. A value saved before in one piece (hash_ of user:value) is one too. The
+// parts are cut as EncryptSecretValue cuts them (a comma, then the first colon, misc.SplitPair),
+// so the two agree on a password holding a colon. hash_ is the stored form's marker, not a
+// proof: a clear password that itself starts with hash_ passes, as everywhere it is checked.
+func IsEncryptedSecretValue(v string) bool {
+	for _, cred := range strings.Split(v, ",") {
+		pass := cred
+		if !strings.HasPrefix(cred, "hash_") && strings.Contains(cred, ":") {
+			_, pass, _ = strings.Cut(cred, ":")
+		}
+		if pass != "" && !strings.HasPrefix(pass, "hash_") {
+			return false
+		}
+	}
+	return true
+}
+
 // GetStableEncryptedValue returns a ciphertext for secret <key> that is
 // STABLE across saves: the ciphertext loaded from the config file (or cached
 // from a previous save) is reused as long as it still decrypts to the given
@@ -2333,13 +2352,19 @@ func (conf *Config) EncryptSecretValue(value string) string {
 // value actually changed. Without this, every periodic SaveConfig rewrote all
 // secrets with new IVs, so saved files always differed, git config sync
 // pushed on every cycle, and peer/standby nodes reloaded on every pull.
-func (conf *Config) GetStableEncryptedValue(key string, value string) string {
+//
+// ok is false when value cannot be kept encrypted: a part of it is in clear and there is no
+// local key to encrypt it with (monitoring-key-path). The caller then leaves key out of what it
+// writes and names it (WithheldSecrets): a secret is never saved in clear, the saved files and
+// the event log go to the config repo (F9). An empty value is ("", true); a ciphertext this
+// instance cannot decrypt (no key) is kept as it is.
+func (conf *Config) GetStableEncryptedValue(key string, value string) (string, bool) {
 	if value == "" {
-		return ""
+		return "", true
 	}
 	sec, ok := conf.Secrets.Lookup(key)
-	if ok && sec.Crypted != "" && conf.DecryptSecretValue(key, sec.Crypted) == value {
-		return sec.Crypted
+	if ok && sec.Crypted != "" && IsEncryptedSecretValue(sec.Crypted) && conf.DecryptSecretValue(key, sec.Crypted) == value {
+		return sec.Crypted, true
 	}
 	// Reuse the raw value the config was loaded with when it still encodes
 	// the current value.
@@ -2351,21 +2376,25 @@ func (conf *Config) GetStableEncryptedValue(key string, value string) string {
 	}{{dynamicRaw, inDynamic}, {immuableRaw, inImmuable}} {
 		if raw, found := m.raw, m.found; found {
 			s := fmt.Sprintf("%v", raw)
-			if strings.Contains(s, "hash_") && conf.DecryptSecretValue(key, s) == value {
+			if strings.Contains(s, "hash_") && IsEncryptedSecretValue(s) && conf.DecryptSecretValue(key, s) == value {
 				if ok {
 					sec.Crypted = s
 					conf.Secrets.Set(key, sec)
 				}
-				return s
+				return s, true
 			}
 		}
 	}
 	enc := conf.EncryptSecretValue(value)
+	if !IsEncryptedSecretValue(enc) {
+		// no key: EncryptSecretValue returned the clear value
+		return "", false
+	}
 	if ok {
 		sec.Crypted = enc
 		conf.Secrets.Set(key, sec)
 	}
-	return enc
+	return enc, true
 }
 
 // encryptedTokenRe matches one encrypted value as GetEncryptedString writes it, anywhere
