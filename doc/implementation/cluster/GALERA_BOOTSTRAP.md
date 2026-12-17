@@ -238,7 +238,11 @@ in the common path, for every orchestrator:
   written: the node this provisioning bootstrapped, or one an earlier bootstrap left with it (a
   cluster provisioned alone, then given nodes). An operator's own command is left alone. The removal
   is logged at INFO in the orchestrator module: `Galera: <node> joins the cluster at its next start:
-  --wsrep_new_cluster removed from its container#db`.
+  --wsrep_new_cluster removed from its container#db` (shown from `log-level-orchestrator = 3`; the
+  default, 2, shows the warnings only). A failed removal and a cluster not up within the budget are
+  WARNINGs of the same module: when a node refuses to rejoin after a restart outside
+  replication-manager (`safe_to_bootstrap: 0` in its error log), that log says whether its option
+  was removed, and why not.
 - **Nothing restarts.** The running database keeps its arguments, the option and the empty member
   list included: WARN0084 and WARN0179 report that difference until its next start. The option only
   matters for a start, and the next start of any kind is a join.

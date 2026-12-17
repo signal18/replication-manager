@@ -271,7 +271,7 @@ func (cluster *Cluster) endGaleraBootstrap(node *ServerMonitor) {
 		return members == nil
 	}, wait, step); len(left) > 0 {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
-			"Galera: %s does not run with another Synced node %s after its provisioning (%s): any bootstrap option stays in the service definitions until their next start by replication-manager", node.URL, wait, why)
+			"Galera: %s does not run with another Synced node within %s of its provisioning (%s): any bootstrap option stays in the service definitions until their next start by replication-manager", node.URL, wait, why)
 		return
 	}
 	cluster.unpinGaleraBootstrap()
