@@ -7,6 +7,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"sort"
@@ -85,38 +86,57 @@ func (w *WithheldSecrets) In(files ...string) bool {
 	return false
 }
 
-// KeyUnreadable is why the encryption key file (monitoring-key-path) is there and no key is
-// loaded from it, nil when a key is loaded, when the file reads now (GetEncryptedString loads it
-// at the next encryption), or when there is no file at all (no key, ERR00090). It reads the file
-// into a local and never sets SecretKey: the per-tick state and the API add no writer of the key
-// the saves read. The reason is the system's ("open: permission denied"), never a key byte.
+// KeyUnreadable is why the encryption key file (monitoring-key-path) gives no key to encrypt
+// with, nil when a key is loaded, when the file reads a key now (GetEncryptedString loads it at
+// the next encryption), or when there is no file at all (no key, ERR00090). An empty file or a
+// directory gives a key of zeros, a known key (isZeroKey): it reads the values it encrypted and
+// encrypts nothing new. It reads the file into a local and never sets SecretKey: the per-tick
+// state and the API add no writer of the key the saves read. The reason is the system's ("open:
+// permission denied"), never a key byte.
 func (conf *Config) KeyUnreadable() error {
-	if conf.SecretKey != nil {
+	if conf.SecretKey != nil && !isZeroKey(conf.SecretKey) {
 		return nil
 	}
-	if _, err := os.Stat(conf.MonitoringKeyPath); os.IsNotExist(err) {
-		return nil
+	if conf.SecretKey == nil {
+		if _, err := os.Stat(conf.MonitoringKeyPath); os.IsNotExist(err) {
+			return nil
+		}
 	}
-	_, err := crypto.ReadKey(conf.MonitoringKeyPath)
-	if err == nil {
-		return nil
-	}
+	k, err := crypto.ReadKey(conf.MonitoringKeyPath)
 	var pe *fs.PathError
-	if errors.As(err, &pe) {
+	switch {
+	case err == nil && !isZeroKey(k) && conf.SecretKey == nil:
+		return nil
+	case err == nil && !isZeroKey(k):
+		return errors.New("the key loaded at the start is empty, restart to load the file")
+	case err == nil, errors.Is(err, io.EOF):
+		return errors.New("the file holds no key")
+	case errors.As(err, &pe):
 		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
 	}
 	return err
 }
 
 // CanEncrypt reports whether a secret can be encrypted now: a key is loaded, or the key file
-// reads (GetEncryptedString loads it at the next encryption). It never sets SecretKey (see
-// KeyUnreadable).
+// reads one (GetEncryptedString loads it at the next encryption); a key of zeros never encrypts.
+// It never sets SecretKey (see KeyUnreadable).
 func (conf *Config) CanEncrypt() bool {
 	if conf.SecretKey != nil {
-		return true
+		return !isZeroKey(conf.SecretKey)
 	}
-	_, err := crypto.ReadKey(conf.MonitoringKeyPath)
-	return err == nil
+	k, err := crypto.ReadKey(conf.MonitoringKeyPath)
+	return err == nil && !isZeroKey(k)
+}
+
+// isZeroKey: k holds only zeros, what crypto.ReadKey gives for an empty key file or a directory: a
+// known key, so a value it would encrypt is as good as in clear (F9).
+func isZeroKey(k []byte) bool {
+	for _, b := range k {
+		if b != 0 {
+			return false
+		}
+	}
+	return len(k) > 0
 }
 
 // EncryptSecretInTree makes secret key, left in t by a writer that marshals the struct (the

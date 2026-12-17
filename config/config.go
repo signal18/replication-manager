@@ -2749,6 +2749,8 @@ func (conf *Config) LoadEncrytionKey() ([]byte, error) {
 	if err != nil {
 		conf.SecretKey = nil
 	}
+	// kept as it was: a key file read with an error (an empty file, a directory) leaves a key of
+	// zeros, which still reads the values it encrypted; it never encrypts a new one (isZeroKey)
 	conf.SecretKey = sec
 	return conf.SecretKey, err
 }
@@ -2766,7 +2768,9 @@ func (conf *Config) GetEncryptedString(str string) string {
 		conf.LoadEncrytionKey()
 	}
 
-	if conf.SecretKey != nil {
+	// a key of zeros (an empty key file, a directory) is a known key, never used to encrypt: the
+	// value comes back as it is and the savers leave it out (IsEncryptedSecretValue), as without a key
+	if conf.SecretKey != nil && !isZeroKey(conf.SecretKey) {
 		p.Key = conf.SecretKey
 		p.Encrypt()
 		return "hash_" + p.CipherText
