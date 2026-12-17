@@ -612,6 +612,20 @@ server-scope settings, changed through the global settings API and GUI (`GET/POS
 `globalSettingsACLRules`; T6), immutable when set in `/etc` as every setting. They are
 written by `repman.SaveCallBack()` only (T25).
 
+Secrets of a block (F9, F10): every field tagged `secret:"true"` is encrypted with the local
+key by one function, `EncryptOrchestratorBlockSecrets`, with the flat form's helper
+(`EncryptSecretValue`: a user name stays readable, its password is encrypted), at load, on an
+API change and again at the save; `IsEncryptedSecretValue` tells a stored ciphertext from a
+clear value. The API view masks them (`RedactedOrchestratorBlock`), the event log carries the
+ciphertext only. **Without a key** (no key file, or one repman cannot read) a secret cannot be
+encrypted and is never written: the API change carrying it is refused (500,
+`ErrOrchestratorSecretNoKey`, the error names the key, never the value), a peer's change
+carrying a clear value is refused the same way, and a secret already held in clear in memory
+(a file written before the key existed) is left out of `default.toml` with an ERROR line naming
+`<block>.<key>`. It stays in memory for the backend until the restart. While a block holds a secret it cannot
+encrypt, every API change of that block is refused the same way (500) until the secret is unset
+(`unset`) or the key exists.
+
 Discovery: `DiscoverClusters` (`server/server.go:1535`) treats every top-level table as a
 cluster, except `default`, `saved-default` and `overwrite-default`. `orchestrator` joins
 that list. A cluster named `orchestrator` is refused at load (6).

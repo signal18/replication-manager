@@ -196,7 +196,10 @@ func (repman *ReplicationManager) putOrchestrator(name string, spec Orchestrator
 	if err := config.ValidateOrchestratorBlock(b); err != nil {
 		return nil, err
 	}
-	repman.Conf.EncryptOrchestratorBlockSecrets(b)
+	if err := repman.Conf.EncryptOrchestratorBlockSecrets(b); err != nil {
+		// no key: refused, never held to be written in clear (F9)
+		return nil, err
+	}
 	next := make(map[string]*config.OrchestratorConfig, len(current)+1)
 	for k, v := range current {
 		next[k] = v
@@ -306,6 +309,7 @@ func (repman *ReplicationManager) handlerMuxOrchestratorGet(w http.ResponseWrite
 // @Failure 400 {string} string "Invalid orchestrator"
 // @Failure 403 {string} string "No valid ACL, or not the local admin account"
 // @Failure 409 {string} string "Set in a configuration file"
+// @Failure 500 {string} string "No encryption key: a secret is never stored in clear"
 // @Router /api/orchestrators/{orchestratorName} [post]
 func (repman *ReplicationManager) handlerMuxOrchestratorPut(w http.ResponseWriter, r *http.Request) {
 	user, ok := repman.orchestratorACL(w, r)
@@ -324,8 +328,11 @@ func (repman *ReplicationManager) handlerMuxOrchestratorPut(w http.ResponseWrite
 	b, err := repman.putOrchestrator(name, spec)
 	if err != nil {
 		code := http.StatusBadRequest
-		if errors.Is(err, errOrchestratorImmutable) {
+		switch {
+		case errors.Is(err, errOrchestratorImmutable):
 			code = http.StatusConflict
+		case errors.Is(err, config.ErrOrchestratorSecretNoKey):
+			code = http.StatusInternalServerError
 		}
 		http.Error(w, err.Error(), code)
 		return
@@ -389,7 +396,10 @@ func (repman *ReplicationManager) loadOrchestratorBlocks(conf *config.Config, me
 		}
 	}
 	for _, b := range all {
-		conf.EncryptOrchestratorBlockSecrets(b)
+		if err := conf.EncryptOrchestratorBlockSecrets(b); err != nil {
+			// kept in memory for the backend; the save never writes it (OrchestratorBlocksToml)
+			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "%s", err)
+		}
 	}
 	return all
 }
