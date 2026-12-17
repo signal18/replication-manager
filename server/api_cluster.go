@@ -5510,7 +5510,12 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 			// a feed from the cluster into itself would apply its own changes again, without end
 			return fmt.Errorf("invalid value for %s: %q is this cluster, a feed reads another cluster", name, v)
 		}
+		former := mycluster.Conf.ReplicationPluginFeedSourceCluster
 		mycluster.Conf.ReplicationPluginFeedSourceCluster = v
+		if former != v {
+			// the shared DDL capture of the former and the new source, as their consumers want it now
+			go mycluster.ReconcileFeedSourceDDLCapture(former)
+		}
 	case "replication-plugin-feed-database":
 		mycluster.Conf.ReplicationPluginFeedDatabase = strings.TrimSpace(value)
 	case "replication-plugin-feed-schema-map":

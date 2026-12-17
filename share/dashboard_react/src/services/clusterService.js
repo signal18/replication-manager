@@ -42,6 +42,8 @@ export const clusterService = {
   getVolumeSnapshots,
   getVolumeSnapshotPlugins,
   setVolumeSnapshotPluginSettings,
+  getReplicationPluginSettings,
+  setReplicationPluginSettings,
   takeVolumeSnapshot,
   deleteVolumeSnapshot,
   snapbackVolume,
@@ -453,6 +455,15 @@ function getVolumeSnapshotPlugins(clusterName, baseURL) {
 
 function setVolumeSnapshotPluginSettings(clusterName, plugin, body, baseURL) {
   return getApi(baseURL).post(`clusters/${clusterName}/volume-snapshot-plugin-actions/set/${encodeURIComponent(plugin)}`, body)
+}
+
+// The settings of the replication plugins, as their manifests declare them
+function getReplicationPluginSettings(clusterName, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/replication-plugin-settings`)
+}
+
+function setReplicationPluginSettings(clusterName, plugin, body, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/replication-plugin-actions/set-settings/${encodeURIComponent(plugin)}`, body)
 }
 
 function takeVolumeSnapshot(clusterName, serverId, baseURL) {

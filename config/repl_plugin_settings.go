@@ -6,7 +6,10 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -99,4 +102,82 @@ func (conf *Config) ReplPluginEntriesToml(section string) (string, error) {
 		}
 	}
 	return b.String(), nil
+}
+
+// ErrReplSecretNoKey: no repman key to encrypt a secret with; it is never stored in clear.
+var ErrReplSecretNoKey = errors.New("no replication-manager encryption key: a replication plugin secret is never stored in clear (F9)")
+
+// PutReplPluginSettings applies settings (by name, typed by the manifest's ss; a secret
+// encrypted, an empty one keeping the one held) and unset to the entry of plugin, a
+// replication plugin whose manifest declares ss: the generic store of every replication
+// plugin's settings (REPLICATION_INTERFACE.md "Settings: per plugin").
+func (conf *Config) PutReplPluginSettings(plugin string, ss PluginSettings, settings map[string]interface{}, unset []string) error {
+	if len(ss) == 0 {
+		return fmt.Errorf("replication plugin %s declares no setting", plugin)
+	}
+	clean := make(map[string]interface{}, len(settings))
+	for name, v := range settings {
+		if v == nil {
+			if ss.HasSecret(name) {
+				continue
+			}
+			return fmt.Errorf("setting %s: null, use unset to remove it", name)
+		}
+		// the value goes into the plugin's environment: one line, no NUL
+		if strings.ContainsAny(fmt.Sprintf("%v", v), "\x00\n\r") {
+			return fmt.Errorf("setting %s: a NUL or a line break is not allowed", name)
+		}
+		if ss.HasSecret(name) && fmt.Sprintf("%v", v) != "" {
+			if conf.SecretKey == nil {
+				conf.LoadEncrytionKey()
+			}
+			if conf.SecretKey == nil {
+				return ErrReplSecretNoKey
+			}
+		}
+		clean[name] = v
+	}
+	for _, name := range unset {
+		if _, ok := ss.Setting(name); !ok {
+			return fmt.Errorf("plugin %s has no setting %s", plugin, name)
+		}
+	}
+	replPluginEntryMu.Lock()
+	defer replPluginEntryMu.Unlock()
+	next := make([]ReplPluginEntry, 0, len(conf.ReplPluginEntries)+1)
+	var cur map[string]interface{}
+	for _, e := range conf.ReplPluginEntries {
+		if e.Plugin == plugin {
+			cur = cloneSettings(e.Settings)
+			continue
+		}
+		next = append(next, e)
+	}
+	if cur == nil {
+		cur = map[string]interface{}{}
+	}
+	if err := conf.applyEntrySpec(cur, ss, plugin, clean, unset); err != nil {
+		return err
+	}
+	if len(cur) > 0 {
+		next = append(next, ReplPluginEntry{Plugin: plugin, Settings: cur})
+	}
+	sort.Slice(next, func(i, j int) bool { return next[i].Plugin < next[j].Plugin })
+	// a new slice: a Config copied by value never shares the entry being changed
+	conf.ReplPluginEntries = next
+	return nil
+}
+
+// ReplPluginBool is the boolean setting name of the plugin known under names: the cluster's
+// value when it holds one, else def (the caller's: a compatibility key, or the manifest's default).
+func (conf *Config) ReplPluginBool(name string, def bool, names ...string) bool {
+	v, ok := conf.ReplPluginEntryOf(names...).Settings[name]
+	if !ok || v == nil {
+		return def
+	}
+	b, err := strconv.ParseBool(fmt.Sprintf("%v", v))
+	if err != nil {
+		return def
+	}
+	return b
 }

@@ -332,20 +332,11 @@ func (cluster *Cluster) postgresSchemaSyncOnDiff(sl *ServerMonitor) {
 	}
 }
 
-// postgresInstallDDLReplication installs (or, with replication-pg-logical-ddl off, disables)
-// the trigger-based DDL replication on a server of a logical replication cluster: idempotent,
-// run at bootstrap, when a server subscribes and when one is promoted.
+// postgresInstallDDLReplication sets the DDL replication of a server of a logical replication
+// cluster as its consumers want it (reconcileDDLCapture): idempotent, run at bootstrap, when a
+// server subscribes and when one is promoted.
 func (cluster *Cluster) postgresInstallDDLReplication(server *ServerMonitor) {
-	if server == nil || server.Conn == nil {
-		return
-	}
-	if !cluster.Conf.PgLogicalDDLReplication {
-		logs, err := dbhelper.PostgresDropDDLReplication(server.Conn)
-		cluster.LogSQL(logs, err, server.URL, "Bootstrap", config.LvlWarn, "Could not disable the DDL replication on %s: %s", server.URL, err)
-		return
-	}
-	logs, err := dbhelper.PostgresInstallDDLReplication(server.Conn)
-	cluster.LogSQL(logs, err, server.URL, "Bootstrap", config.LvlErr, "Could not install the DDL replication on %s: %s", server.URL, err)
+	cluster.reconcileDDLCapture(server)
 }
 
 // postgresRefreshSubscriptionOnDDL runs every tick on a logical subscriber: when a replicated

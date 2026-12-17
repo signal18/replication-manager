@@ -74,24 +74,11 @@ func CreateTableFromColumnsIndexedSQL(schema, table string, cols []ColumnDef, ke
 	}
 	parts := make([]string, 0, len(cols)+1)
 	for _, c := range cols {
-		if !validColumnType(c.Type) {
-			return "", fmt.Errorf("column %s: invalid type %q", c.Name, c.Type)
+		def, err := ColumnDefSQL(c)
+		if err != nil {
+			return "", err
 		}
-		null := " NOT NULL"
-		if c.Nullable {
-			null = " NULL"
-		}
-		cs := ""
-		for _, n := range []struct{ kw, v string }{{" CHARACTER SET ", c.Charset}, {" COLLATE ", c.Collation}} {
-			if n.v == "" {
-				continue
-			}
-			if !charsetName.MatchString(n.v) {
-				return "", fmt.Errorf("column %s: invalid charset or collation %q", c.Name, n.v)
-			}
-			cs += n.kw + n.v
-		}
-		parts = append(parts, QuoteMySQLIdentifier(c.Name)+" "+c.Type+cs+null)
+		parts = append(parts, def)
 	}
 	parts = append(parts, "PRIMARY KEY ("+quoteColumns(key)+")")
 	for i, ix := range indexes {
@@ -101,4 +88,28 @@ func CreateTableFromColumnsIndexedSQL(schema, table string, cols []ColumnDef, ke
 		parts = append(parts, fmt.Sprintf("INDEX `k%d` (%s)", i, quoteColumns(ix)))
 	}
 	return "CREATE TABLE " + quoted + " (" + strings.Join(parts, ", ") + ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_nopad_bin", nil
+}
+
+// ColumnDefSQL is a column's definition: `name` TYPE [CHARACTER SET cs] [COLLATE co] NULL|NOT NULL,
+// its type and names checked against the allowlists: the one rendering of a capture source's
+// column on a MariaDB target (CREATE TABLE here, any other statement a destination writes).
+func ColumnDefSQL(c ColumnDef) (string, error) {
+	if !validColumnType(c.Type) {
+		return "", fmt.Errorf("column %s: invalid type %q", c.Name, c.Type)
+	}
+	null := " NOT NULL"
+	if c.Nullable {
+		null = " NULL"
+	}
+	cs := ""
+	for _, n := range []struct{ kw, v string }{{" CHARACTER SET ", c.Charset}, {" COLLATE ", c.Collation}} {
+		if n.v == "" {
+			continue
+		}
+		if !charsetName.MatchString(n.v) {
+			return "", fmt.Errorf("column %s: invalid charset or collation %q", c.Name, n.v)
+		}
+		cs += n.kw + n.v
+	}
+	return QuoteMySQLIdentifier(c.Name) + " " + c.Type + cs + null, nil
 }

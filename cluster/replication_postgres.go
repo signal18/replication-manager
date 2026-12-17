@@ -37,6 +37,24 @@ var postgresqlNativeManifest = ReplicationManifest{
 		ReplicationActionResetPositions, ReplicationActionChangeSource,
 		ReplicationActionPromote, ReplicationActionRejoin,
 	},
+	Settings: config.PluginSettings{captureDDLSetting("true",
+		"Logical replication: carry the DDL of the publisher to the subscribers. An event trigger logs each DDL statement into replication_manager_schema.ddl_log, a published table, and a trigger on the subscribers runs it. Off: the event triggers are disabled (never dropped), unless a CDC feed reading this cluster with its own consent still needs them; the subscribers keep their schema. Replaces replication-pg-logical-ddl, still read when this setting is not set.")},
+}
+
+// ReplPluginSettingCaptureDDL is the setting of the replication plugins that carry the DDL of a
+// PostgreSQL source (the shared DDL capture, dbhelper.PostgresDDLCaptureSQL), each replaying it
+// its own way: declared by each plugin's manifest with its own default and consent text.
+const ReplPluginSettingCaptureDDL = "replication-plugin-capture-ddl"
+
+func captureDDLSetting(def, description string) config.PluginSetting {
+	return config.PluginSetting{Name: ReplPluginSettingCaptureDDL, Type: config.ConstArchiveSettingTypeBool, Default: def, Description: description}
+}
+
+// postgresCaptureDDL: the logical replication carries the DDL. The native plugin's setting when
+// the cluster holds it, else replication-pg-logical-ddl, its former key, read as an alias (true
+// by default, as the setting's default: an upgrade changes nothing).
+func (cluster *Cluster) postgresCaptureDDL() bool {
+	return cluster.Conf.ReplPluginBool(ReplPluginSettingCaptureDDL, cluster.Conf.PgLogicalDDLReplication, ReplicationPluginPostgreSQLNative)
 }
 
 type postgresReplicationPlugin struct {
