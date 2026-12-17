@@ -96,6 +96,12 @@ sh "$WC" "$T/orchestrator-z.manifest.json" 2 2>"$T/wc" && ko "a manifest with tw
 sh "$WC" "$T/orchestrator-z.manifest.json" 1 2>/dev/null && ko "a manifest with two wire keys signed for wire 1" || ok "two wire keys are refused whatever the build's wire"
 printf '{"name":"orchestrator-n","wire":"two"}' > "$T/orchestrator-n.manifest.json"
 sh "$WC" "$T/orchestrator-n.manifest.json" 1 2>"$T/wc" && ko "a wire that is not a number read as 1" || { grep -q "not a number" "$T/wc" && ok "a wire that is not a number is refused, and says why" || ko "a wire that is not a number refused without the reason"; }
+for v in '"2abc"' '2.5' '"2" x'; do
+	printf '{"name":"orchestrator-v","wire":%s}' "$v" > "$T/orchestrator-v.manifest.json"
+	sh "$WC" "$T/orchestrator-v.manifest.json" 2 2>/dev/null && ko "the wire $v read as 2" || ok "the wire $v is not a number: refused"
+done
+printf '{\n  "name": "orchestrator-w",\n  "wire": 2\n}\n' > "$T/orchestrator-w.manifest.json"
+sh "$WC" "$T/orchestrator-w.manifest.json" 2 2>/dev/null && ok "a pretty-printed wire 2, last key of its object" || ko "a pretty-printed wire 2 refused"
 
 [ $fail = 0 ] && echo "PASS" || echo "FAILED"
 exit $fail

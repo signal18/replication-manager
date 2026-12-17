@@ -832,11 +832,16 @@ refusal is a state: ERR00149 for each host action that needed the executable (`r
 executable and both wires named) on its server or proxy; the provisioning that asked for a VM stops
 with the reason, the unprovisioning keeps the VM and its entry. Any other action takes
 replication-manager's own path, as the delivered executables' exit 3 to it gives, and opens nothing:
-nothing failed (that holds because they implement the host actions only, `hostActions`: a delivered
-executable that implements a service action needs a refusal to fail that action instead). A refusal is the executable's, not the action's: the next call that finds the
-executable accepted, or gone, closes every refusal of the orchestrator, whatever action then runs
-(an exit 3 never closes a failure, so a refusal kept until "the same action succeeds" could outlive
-its cause). A client's own script (`prov-orchestrator-script`)
+nothing failed (that holds because they implement the host actions only, `hostActions`, which
+`TestHostActionsListed` keeps equal to the contract's host actions: a delivered executable that
+implements a service action needs a refusal to fail that action instead). A refusal is the
+executable's, not the action's: the next call that finds the executable accepted, or gone, closes
+every refusal of the orchestrator, whatever action then runs (an exit 3 never closes a failure, so a
+refusal kept until "the same action succeeds" could outlive its cause). Only a call looks at the
+executable, never the monitoring tick (verifying a signature reads the whole binary): on Proxmox the
+creation of a VM or the destruction of a recorded one, on the script and OpenStack backends any
+action. An installation fixed in between keeps its ERR00149 until that next call. A client's own
+script (`prov-orchestrator-script`)
 is not signed and carries no wire: its author follows this table, and may check
 `REPLICATION_MANAGER_ORCHESTRATOR_WIRE_VERSION`, as the delivered executables do (their contract
 module refuses a run of another wire, the replication plugins' rule). The plugin build signs an
