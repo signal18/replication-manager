@@ -209,6 +209,29 @@ touches one file.
   only if one is configured. Monitoring always keeps its reserve (F2): the assistant is never
   allowed to push replication-manager into memory pressure.
 
+**Engine and variants decided 2026-12-17 (Stéphane), from the measurements on an Apple M5 CPU
+(fine-tuned Qwen2.5-0.5B v2, 30 questions, about 1,000 prompt tokens):**
+
+| Engine and variant | Seconds per answer | Resident memory |
+|---|---|---|
+| GopherLLM (pure Go), Q8_0 | 6.7 | 0.91 GB |
+| llama.cpp, Q8_0, flash attention, repacked weights | 2.2 | 1.15 GB |
+| llama.cpp, Q8_0, flash attention, no repack | 3.2 | 0.66 GB |
+| llama.cpp, Q4_K_M, flash attention, no repack | 4.6 | 0.53 GB |
+
+- The local writer is **llama.cpp linked in the plugin, flash attention on**. GopherLLM stays the
+  fallback behind the same interface.
+- The default model is the **fine-tuned Qwen2.5-0.5B (v2)**.
+- The core starts the fastest variant that fits the memory it has. In that order: Q8_0 repacked,
+  Q8_0 not repacked, Q4_K_M not repacked. "Repacked" means llama.cpp keeps a second,
+  CPU-optimised copy of the weights.
+- **Speculative decoding is dropped.** A 1.5B target with the 0.5B as draft took 9 to 11 s per
+  answer, against 6.2 s for the 1.5B alone, with 3.2 GB of memory. The time is spent reading the
+  context (prefill), which speculation does not shorten.
+- The KV cache in q8_0 saves about 20 MB: it is not worth a variant.
+- Threads: 8 shorten the prefill, but decode slightly slower than 4. The thread cap stays the
+  core's choice (§ Bounds).
+
 The model file is a **plugin asset**:
 
 - its name, size and sha256 are compiled into the plugin binary (signed with it);
