@@ -112,21 +112,16 @@ func (s *ArchiveStore) CanSet(key string) error {
 }
 
 // canStoreEncrypted is nil when a store that writes the saved config (persistent: monitoring-
-// save-config on) can keep a new value encrypted: the local key is loaded, or loads now, as
-// GetEncryptedString loads it. Without it EncryptSecretValue returns the value in clear: the change
-// is refused, the saved config and the event log go to the config repo and a secret never reaches
-// them in clear (F9). The refusal names the key, never a value (F10).
+// save-config on) can keep a new value encrypted: a key is loaded, or the key file reads
+// (Config.CanEncrypt, which loads nothing: GetEncryptedString does at the encryption). Without it
+// EncryptSecretValue returns the value in clear: the change is refused, the saved config and the
+// event log go to the config repo and a secret never reaches them in clear (F9). The refusal names
+// the key, never a value (F10).
 func canStoreEncrypted(conf *config.Config, key string, persistent bool) error {
-	if !persistent {
+	if !persistent || conf.CanEncrypt() {
 		return nil
 	}
-	if conf.SecretKey == nil {
-		conf.LoadEncrytionKey()
-	}
-	if conf.SecretKey == nil {
-		return fmt.Errorf("%s: %w", key, ErrNoEncryptionKeyConfig)
-	}
-	return nil
+	return fmt.Errorf("%s: %w", key, ErrNoEncryptionKeyConfig)
 }
 
 func (s *ArchiveStore) Set(key, value string) error {

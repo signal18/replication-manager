@@ -11,6 +11,8 @@ import (
 	"os"
 	"sort"
 	"sync"
+
+	"github.com/signal18/replication-manager/utils/crypto"
 )
 
 // WithheldSecrets records, by file, the secret settings a save left out because they could not
@@ -83,9 +85,10 @@ func (w *WithheldSecrets) In(files ...string) bool {
 }
 
 // KeyUnreadable is why the encryption key file (monitoring-key-path) is there and no key is
-// loaded from it, nil when a key is loaded or when there is no file at all (no key, ERR00090).
-// It loads the key again: a file made readable is used from then on, as GetEncryptedString
-// loads it. The reason is the system's ("open: permission denied"), never a key byte.
+// loaded from it, nil when a key is loaded, when the file reads now (GetEncryptedString loads it
+// at the next encryption), or when there is no file at all (no key, ERR00090). It reads the file
+// into a local and never sets SecretKey: the per-tick state and the API add no writer of the key
+// the saves read. The reason is the system's ("open: permission denied"), never a key byte.
 func (conf *Config) KeyUnreadable() error {
 	if conf.SecretKey != nil {
 		return nil
@@ -93,16 +96,24 @@ func (conf *Config) KeyUnreadable() error {
 	if _, err := os.Stat(conf.MonitoringKeyPath); os.IsNotExist(err) {
 		return nil
 	}
-	_, err := conf.LoadEncrytionKey()
-	if conf.SecretKey != nil {
+	_, err := crypto.ReadKey(conf.MonitoringKeyPath)
+	if err == nil {
 		return nil
 	}
 	var pe *fs.PathError
-	switch {
-	case errors.As(err, &pe):
+	if errors.As(err, &pe) {
 		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
-	case err == nil:
-		return errors.New("no key read from it")
 	}
 	return err
+}
+
+// CanEncrypt reports whether a secret can be encrypted now: a key is loaded, or the key file
+// reads (GetEncryptedString loads it at the next encryption). It never sets SecretKey (see
+// KeyUnreadable).
+func (conf *Config) CanEncrypt() bool {
+	if conf.SecretKey != nil {
+		return true
+	}
+	_, err := crypto.ReadKey(conf.MonitoringKeyPath)
+	return err == nil
 }
