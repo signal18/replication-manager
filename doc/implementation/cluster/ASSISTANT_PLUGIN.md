@@ -176,10 +176,13 @@ For a question, in order, up to `K` = 4 chunks:
 1. the state chunk of every state code written in the question;
 2. the chunk of every identifier the question names: a setting (`failover-limit`), an MCP tool, an
    API path (`/api/...`), pinned before any search;
-3. the state chunks of the cluster's open states, up to 3 chunks in all with the first two steps,
-   when the question is about the cluster (it names a state code, says my/our or mon/ma/mes/notre/nos,
-   asks why or pourquoi); for any other question (how do I, what does a setting do) only the open
-   states whose message, on the cluster or in the catalogue, shares a word with the question;
+3. the state chunks of the cluster's open states: first those whose message, on the cluster or in
+   the catalogue, shares a word with the question; then, when the question is about the cluster (it
+   names a state code, says my/our or mon/ma/mes/notre/nos, asks why or pourquoi), the others, up to
+   3 state chunks in all with the first two steps when it names a code or only the cluster's
+   condition ("why is my cluster not healthy"), up to 2 when it has a subject of its own (a Galera
+   question keeps two documentation chunks); a question not about the cluster (how do I, what does
+   a setting do) gets the related ones only;
 4. BM25 over the question's terms, their English words (French), the codes asked and the codes of
    the open states kept, best first, at most two chunks of one document among those it adds.
 
