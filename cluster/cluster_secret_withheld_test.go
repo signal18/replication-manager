@@ -131,6 +131,24 @@ func TestSaveConfigFileWithholdsSecretsWithoutKey(t *testing.T) {
 	}
 }
 
+// A ciphertext the instance cannot decrypt (no key, or another key) is never dropped: the save
+// writes it as it is, and it is not reported as left out.
+func TestSaveConfigFileKeepsCiphertextWithoutKey(t *testing.T) {
+	cipher := "hash_" + strings.Repeat("ab", 20)
+	cl := newNoKeyCluster(t, map[string]interface{}{"cloud18-domain-secret": cipher})
+	cl.CredentialChain().Refresh() // loaded without a key: the value is the ciphertext as read
+	if _, err := cl.SaveConfigFile(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(cl.Conf.WorkingDir, cl.Name, cl.Name+".toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `cloud18-domain-secret = "`+cipher+`"`) || cl.secretsWithheld.Has("cloud18-domain-secret") {
+		t.Fatalf("a ciphertext dropped or reported without a key (withheld %v):\n%s", cl.secretsWithheld.Keys(), data)
+	}
+}
+
 // The copy of the configuration files' secrets (immutable.toml, in the config repo) and the local
 // cache.toml never hold a secret in clear: without a key the secret is left out and named; the
 // files are written again at each save while one is left out.

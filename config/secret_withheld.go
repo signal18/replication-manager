@@ -12,6 +12,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/pelletier/go-toml"
 	"github.com/signal18/replication-manager/utils/crypto"
 )
 
@@ -116,4 +117,27 @@ func (conf *Config) CanEncrypt() bool {
 	}
 	_, err := crypto.ReadKey(conf.MonitoringKeyPath)
 	return err == nil
+}
+
+// EncryptSecretInTree makes secret key, left in t by a writer that marshals the struct (the
+// overwrite files), hold its stored form: a value in clear is replaced by the ciphertext stored
+// gives (GetEncryptedValueFromMemory), or removed when it cannot be encrypted (no key), withheld
+// then true: never written in clear (F9). A ciphertext, a Vault path, and a key stored gives no
+// value for (no save case) are left as they were.
+func (conf *Config) EncryptSecretInTree(t *toml.Tree, key string, stored func(string) (string, bool)) (withheld bool) {
+	if t == nil || !t.Has(key) {
+		return false
+	}
+	raw := fmt.Sprintf("%v", t.Get(key))
+	if IsEncryptedSecretValue(raw) || (conf.IsPath(raw) && conf.IsVaultUsed()) {
+		return false
+	}
+	switch enc, ok := stored(key); {
+	case !ok:
+		t.Delete(key)
+		return true
+	case enc != "":
+		t.Set(key, enc)
+	}
+	return false
 }
