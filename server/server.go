@@ -3993,6 +3993,10 @@ func (repman *ReplicationManager) StartCluster(clusterName string) (*cluster.Clu
 	if err != nil {
 		return nil, err
 	}
+	// every cluster started at run time is a new one on this instance (the API and GUI add, a git
+	// import, a cluster pulled from the config repo): on a Cloud18 instance the platform's sysops
+	// sees it from its creation, as it sees the others. Not at the instance's start.
+	repman.AddPlatformExtSysOps(cl)
 
 	// Snapshot cluster map and order under the lock so Mirror phases 2 and 3b
 	// don't race with concurrent StartCluster / DeleteCluster mutations.

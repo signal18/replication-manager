@@ -743,26 +743,55 @@ func (cluster *Cluster) InheritAPIUsers(from *Cluster) ([]string, error) {
 	if from == nil {
 		return nil, nil
 	}
-	have := cluster.GetAPIUsers()
 	var added []string
-	for name, u := range from.GetAPIUsers() {
+	for name := range from.GetAPIUsers() {
 		if name == "admin" || name == "system" {
 			continue
 		}
-		if _, ok := have[name]; ok {
-			continue
+		ok, err := cluster.copyAPIUser(from, name)
+		if err != nil {
+			return added, err
 		}
-		form := UserForm{Username: name, Password: u.Password, Roles: enabledKeys(u.Roles), Grants: enabledKeys(u.Grants)}
-		if err := cluster.addUser(form, "admin", false, false); err != nil {
-			return added, fmt.Errorf("account %s of %s: %w", name, from.Name, err)
+		if ok {
+			added = append(added, name)
 		}
-		added = append(added, name)
 	}
 	if len(added) > 0 {
 		cluster.LoadAPIUsers()
 		cluster.SaveAcls()
 	}
 	return added, nil
+}
+
+// CopyAPIUser gives the cluster the account name of from, with the same roles and grants and the
+// same credential (a password-less, SSO-only account stays one), when from has it and the cluster
+// has not; it returns whether the account was added. The ACL is reloaded and saved.
+func (cluster *Cluster) CopyAPIUser(from *Cluster, name string) (bool, error) {
+	ok, err := cluster.copyAPIUser(from, name)
+	if ok {
+		cluster.LoadAPIUsers()
+		cluster.SaveAcls()
+	}
+	return ok, err
+}
+
+// copyAPIUser is CopyAPIUser without the ACL reload, for a caller that copies several accounts.
+func (cluster *Cluster) copyAPIUser(from *Cluster, name string) (bool, error) {
+	if from == nil {
+		return false, nil
+	}
+	u, ok := from.GetAPIUsers()[name]
+	if !ok {
+		return false, nil
+	}
+	if _, have := cluster.GetAPIUsers()[name]; have {
+		return false, nil
+	}
+	form := UserForm{Username: name, Password: u.Password, Roles: enabledKeys(u.Roles), Grants: enabledKeys(u.Grants)}
+	if err := cluster.addUser(form, "admin", false, false); err != nil {
+		return false, fmt.Errorf("account %s of %s: %w", name, from.Name, err)
+	}
+	return true, nil
 }
 
 // enabledKeys is the set keys of m, sorted, space separated (the form of a grant or role list).

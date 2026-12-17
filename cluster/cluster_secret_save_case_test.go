@@ -277,3 +277,38 @@ func TestInheritAPIUsersFromTheParent(t *testing.T) {
 		t.Errorf("a second inheritance adds nothing: %v %v", again, err)
 	}
 }
+
+// CopyAPIUser copies one account (the platform's sysops a new cluster takes from the other
+// clusters): its roles, grants and credential, SSO-only staying SSO-only; nothing when the source
+// lacks it or the cluster has it already.
+func TestCopyAPIUserOneAccount(t *testing.T) {
+	from := newSecretURLTestCluster(t, map[string]interface{}{})
+	from.Conf.Cloud18 = true
+	if err := from.AddAPIUser(UserForm{Username: "platform@x.io", Roles: "extsysops", Grants: "cluster show prov-cluster-provision"}, "admin", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := from.AddAPIUser(UserForm{Username: "other@x.io", Roles: "extdbops", Grants: "db"}, "admin", false); err != nil {
+		t.Fatal(err)
+	}
+	from.LoadAPIUsers()
+
+	to := newSecretURLTestCluster(t, map[string]interface{}{})
+	to.Conf.Cloud18 = true
+	ok, err := to.CopyAPIUser(from, "platform@x.io")
+	if err != nil || !ok {
+		t.Fatalf("copy: %v %v", ok, err)
+	}
+	p, c := from.APIUsers["platform@x.io"], to.APIUsers["platform@x.io"]
+	if enabledKeys(c.Grants) != enabledKeys(p.Grants) || enabledKeys(c.Roles) != enabledKeys(p.Roles) || c.Password != "" {
+		t.Fatalf("copied grants %q roles %q password set %v, want %q %q and none", enabledKeys(c.Grants), enabledKeys(c.Roles), c.Password != "", enabledKeys(p.Grants), enabledKeys(p.Roles))
+	}
+	if _, ok := to.APIUsers["other@x.io"]; ok {
+		t.Error("only the named account is copied")
+	}
+	if ok, err := to.CopyAPIUser(from, "platform@x.io"); ok || err != nil {
+		t.Errorf("a second copy adds nothing: %v %v", ok, err)
+	}
+	if ok, err := to.CopyAPIUser(from, "missing@x.io"); ok || err != nil {
+		t.Errorf("an account the source lacks: %v %v", ok, err)
+	}
+}

@@ -2126,6 +2126,9 @@ func (repman *ReplicationManager) createCluster(name string, cForm cluster.Clust
 	if repman.Conf.Cloud18GitUser != "" {
 		repman.AddCloud18GitUser(cl, false)
 	}
+	// the platform's sysops (extsysops on every other cluster of a Cloud18 instance): added by
+	// StartCluster, then dropped above with the inherited external users
+	repman.AddPlatformExtSysOps(cl)
 
 	// Without it, the first dbjob secret-login re-created `system` with a
 	// random password and without cluster-resource-sensor.
