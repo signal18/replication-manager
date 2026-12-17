@@ -5,12 +5,14 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/pelletier/go-toml"
 	"github.com/signal18/replication-manager/utils/crypto"
 )
 
@@ -168,5 +170,44 @@ func TestKeyUnreadable(t *testing.T) {
 		if err := conf.KeyUnreadable(); err == nil || !strings.Contains(err.Error(), "permission denied") {
 			t.Fatalf("a key file without read permission: %v", err)
 		}
+	}
+}
+
+// EncryptSecretInTree: a clear value left in an overwrite tree becomes its ciphertext, or goes
+// (withheld) when it cannot be encrypted; a ciphertext, a Vault path and a key with no save case
+// are left as they were.
+func TestEncryptSecretInTree(t *testing.T) {
+	conf := newNoKeyConf(t)
+	conf.VaultServerAddr = "http://vault.example:8200"
+	tree, err := toml.TreeFromMap(map[string]interface{}{
+		"clear-encrypted": "MARKERA", "clear-nokey": "MARKERB", "vault-path": "secret/data/db",
+		"no-save-case": "MARKERD", "cipher": "hash_00ff",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := func(key string) (string, bool) {
+		switch key {
+		case "clear-encrypted":
+			return "hash_aaaa", true
+		case "clear-nokey":
+			return "", false
+		}
+		return "", true
+	}
+	withheld := map[string]bool{}
+	for _, k := range []string{"clear-encrypted", "clear-nokey", "vault-path", "no-save-case", "cipher", "absent"} {
+		withheld[k] = conf.EncryptSecretInTree(tree, k, stored)
+	}
+	if !withheld["clear-nokey"] || tree.Has("clear-nokey") {
+		t.Errorf("a clear value without a key: withheld %v, still there %v", withheld["clear-nokey"], tree.Has("clear-nokey"))
+	}
+	for k, want := range map[string]string{"clear-encrypted": "hash_aaaa", "vault-path": "secret/data/db", "no-save-case": "MARKERD", "cipher": "hash_00ff"} {
+		if got := fmt.Sprintf("%v", tree.Get(k)); got != want || withheld[k] {
+			t.Errorf("%s: %q (withheld %v), want %q", k, got, withheld[k], want)
+		}
+	}
+	if withheld["absent"] {
+		t.Error("an absent key reported withheld")
 	}
 }
