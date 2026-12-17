@@ -28038,7 +28038,7 @@ const docTemplate = `{
                 }
             },
             "post": {
-                "description": "Creates the [orchestrator.\u003cname\u003e] block, or changes it: type, keys to set (the keys of the flat configuration of that type, under the same names; an empty secret keeps the one held), keys to clear. The name is lowercase letters, digits, - and _, never a type. A block of a configuration file is refused. The clusters using it take the change at once; the block is saved in the instance's default.toml, its secrets encrypted with the local key. Only the local admin account changes it.",
+                "description": "Creates the [orchestrator.\u003cname\u003e] block, or changes it: type, keys to set (the keys of the flat configuration of that type, under the same names; an empty secret keeps the one held), keys to clear. A block holds the infrastructure (access, templates and image, network and DNS, SSH port and scripts, host upgrade); the SSH identity (onpremise-ssh, onpremise-ssh-private-key, onpremise-ssh-credential) is the cluster's and is refused here (it may be cleared). The name is lowercase letters, digits, - and _, never a type. A block of a configuration file is refused. The clusters using it take the change at once; the block is saved in the instance's default.toml, its secrets encrypted with the local key. Only the local admin account changes it.",
                 "consumes": [
                     "application/json"
                 ],
