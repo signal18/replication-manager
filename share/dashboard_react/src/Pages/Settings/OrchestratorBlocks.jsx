@@ -4,6 +4,7 @@ import {
   FormControl,
   FormLabel,
   Input,
+  Heading,
   Modal,
   ModalBody,
   ModalCloseButton,
@@ -13,10 +14,15 @@ import {
   ModalOverlay,
   Select,
   Stack,
+  Radio,
   Text,
   Tooltip
 } from '@chakra-ui/react'
 import React, { useCallback, useEffect, useState } from 'react'
+import { useDispatch, useSelector } from 'react-redux'
+import { setGlobalSetting } from '../../redux/globalClustersSlice'
+import { useGlobalSettingLock } from '../../components/SettingLock'
+import { ORCHESTRATOR_BLOCK_GROUPS, orchestratorBlockGroup } from '../../utility/orchestrator'
 import RMButton from '../../components/RMButton'
 import ConfirmModal from '../../components/Modals/ConfirmModal'
 import parentStyles from '../../components/Modals/styles.module.scss'
@@ -28,6 +34,10 @@ import { NAME_PATTERN, SettingField } from './ArchiveListSettings'
 // each a type and the keys the flat configuration of that type uses, under the same names. A
 // cluster's prov-orchestrator names a block or a type. A block of a configuration file is
 // read-only; a block a cluster uses cannot be removed. Secrets go in and never come back.
+// A block is the infrastructure (#2657): its access, the SSH port and scripts of its hosts, the
+// VM templates and image, the network and DNS zone, the host upgrade. A cluster attaches one and
+// keeps its own SSH identity, sizes and VMs. One block (or a type) is the default of the
+// clusters created without a choice: the instance's prov-orchestrator, marked here.
 
 const TYPE_HELP = {
   opensvc: 'An OpenSVC collector and cluster.',
@@ -99,16 +109,26 @@ function OrchestratorFormModal({ isOpen, closeModal, types, block, onSave }) {
               </Select>
               <Text fontSize='sm' opacity='0.7' mt='1'>{TYPE_HELP[type]}</Text>
             </FormControl>
-            {keys.map((k) => (
-              <FormControl key={k.key}>
-                <FormLabel fontSize='sm' mb='1'>{k.key}</FormLabel>
-                <SettingField st={{ name: k.key, type: ['secret', 'bool', 'int'].includes(k.type) ? k.type : 'string' }}
-                  value={values[k.key] ?? (k.type === 'bool' ? undefined : '')}
-                  onChange={(v) => setValues((prev) => ({ ...prev, [k.key]: v }))}
-                  secretSet={(block?.secretsSet || []).includes(k.key)} />
-                {k.default !== '' && <Text fontSize='xs' opacity='0.6'>default: {k.default}</Text>}
-              </FormControl>
-            ))}
+            {ORCHESTRATOR_BLOCK_GROUPS.map((group) => {
+              const groupKeys = keys.filter((k) => orchestratorBlockGroup(k.key) === group)
+              if (groupKeys.length === 0) return null
+              return (
+                <Stack key={group} spacing='2'>
+                  <Heading as='h4' size='xs' mt='2'>{group}</Heading>
+                  {groupKeys.map((k) => (
+                    <FormControl key={k.key}>
+                      <FormLabel fontSize='sm' mb='1'>{k.key}</FormLabel>
+                      <SettingField st={{ name: k.key, type: ['secret', 'bool', 'int'].includes(k.type) ? k.type : 'string' }}
+                        value={values[k.key] ?? (k.type === 'bool' ? undefined : '')}
+                        onChange={(v) => setValues((prev) => ({ ...prev, [k.key]: v }))}
+                        secretSet={(block?.secretsSet || []).includes(k.key)} />
+                      {k.default !== '' && <Text fontSize='xs' opacity='0.6'>default: {k.default}</Text>}
+                    </FormControl>
+                  ))}
+                </Stack>
+              )
+            })}
+            <Text fontSize='sm' opacity='0.7'>The SSH identity (on/off, private key, credential) is each cluster's: set on the cluster, Configs.</Text>
             <Text fontSize='sm' opacity='0.7'>A key left empty takes its default. Secrets are encrypted with the local key and never shown again.</Text>
             {error && <Text color={theme === 'dark' ? 'red.300' : 'red.500'} fontSize='sm'>{error}</Text>}
           </Stack>
@@ -131,6 +151,14 @@ function OrchestratorBlocks() {
   const [error, setError] = useState('')
   const [editing, setEditing] = useState(null) // the block edited, {} to add one
   const [removeName, setRemoveName] = useState('')
+  const dispatch = useDispatch()
+  // the default of the clusters created without a choice: the instance's prov-orchestrator
+  const defaultOrchestrator = useSelector((state) => state?.globalClusters?.monitor?.defaultOrchestrator)
+  const defaultLock = useGlobalSettingLock('prov-orchestrator')
+  // the default the admin marked (the server refuses removing it); a single block is the default
+  // without being marked, and may be removed
+  const markedDefault = useSelector((state) => state?.globalClusters?.monitor?.config?.provOrchestrator)
+  const markDefault = (name) => dispatch(setGlobalSetting({ setting: 'prov-orchestrator', value: name }))
 
   const fetchList = useCallback(async () => {
     try {
@@ -189,6 +217,12 @@ function OrchestratorBlocks() {
       {list.orchestrators.length === 0 && <Text as='span' color={mutedColor}>no named orchestrator: each cluster uses its own flat settings</Text>}
       {list.orchestrators.map((b) => (
         <Flex key={b.name} align='center' gap='3' wrap='wrap'>
+          <Tooltip label={defaultLock ? 'the default is set in a configuration file: change it there' : 'the orchestrator of the clusters created without a choice'} hasArrow>
+            <span>
+              <Radio isChecked={defaultOrchestrator === b.name} isDisabled={!!defaultLock}
+                onChange={() => markDefault(b.name)}>default</Radio>
+            </span>
+          </Tooltip>
           <Text as='span' fontWeight='semibold'>{b.name}</Text>
           <Badge colorScheme='purple' variant={badgeVariant}>{b.type}</Badge>
           {b.immutable && (
@@ -200,7 +234,7 @@ function OrchestratorBlocks() {
             {b.clusters?.length ? `used by ${b.clusters.join(', ')}` : 'not used'}
           </Text>
           <RMButton size='sm' variant='outline' isDisabled={b.immutable} onClick={() => setEditing(b)}>Edit</RMButton>
-          <RMButton size='sm' variant='outline' isDisabled={b.immutable || b.clusters?.length > 0} onClick={() => setRemoveName(b.name)}>Remove</RMButton>
+          <RMButton size='sm' variant='outline' isDisabled={b.immutable || b.clusters?.length > 0 || markedDefault === b.name} onClick={() => setRemoveName(b.name)}>Remove</RMButton>
         </Flex>
       ))}
       <Flex gap='2' align='center'>

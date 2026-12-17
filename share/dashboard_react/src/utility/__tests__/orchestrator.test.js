@@ -14,7 +14,10 @@ import {
   orchestratorHasHost,
   orchestratorHostBySsh,
   orchestratorBlockOwns,
-  proxyProvisionSupported
+  proxyProvisionSupported,
+  settingJsonKey,
+  orchestratorChoices,
+  orchestratorBlockGroup
 } from '../orchestrator.js'
 
 const flatOnpremise = {
@@ -59,9 +62,31 @@ const tests = [
   ['SSH backend provisions proxysql', () => assert.ok(proxyProvisionSupported(proxmoxBlock, { type: 'proxysql' }))],
   ['SSH backend provisions haproxy', () => assert.ok(proxyProvisionSupported(flatOnpremise, { type: 'haproxy' }))],
   ['SSH backend has nothing for maxscale', () => assert.ok(!proxyProvisionSupported(openstackBlock, { type: 'maxscale' }))],
+  ['local provisions proxysql, nothing for maxscale', () => {
+    const local = { config: { provOrchestrator: 'local' }, orchestratorTraits: { hostIsLocal: true } }
+    assert.ok(proxyProvisionSupported(local, { type: 'proxysql' }) && !proxyProvisionSupported(local, { type: 'maxscale' }))
+  }],
   ['container backend provisions maxscale', () => assert.ok(proxyProvisionSupported(opensvc, { type: 'maxscale' }))],
   ['slapos provisions no proxy', () => assert.ok(!proxyProvisionSupported(slapos, { type: 'proxysql' }))],
-  ['unknown orchestrator provisions no proxy', () => assert.ok(!proxyProvisionSupported({}, { type: 'proxysql' }))]
+  ['unknown orchestrator provisions no proxy', () => assert.ok(!proxyProvisionSupported({}, { type: 'proxysql' }))],
+  ['json key of a setting', () => assert.equal(settingJsonKey('prov-db-host-image-url'), 'provDbHostImageUrl')],
+  ['json key with a digit', () => assert.equal(settingJsonKey('opensvc-p12-secret'), 'opensvcP12Secret')],
+  ['choices: blocks first with their type, enabled types, nothing unavailable', () => assert.deepEqual(
+    orchestratorChoices([
+      { name: 'opensvc', available: true, label: '' },
+      { name: 'kube', available: false, label: '' },
+      { name: 'pve-lab', available: true, label: 'proxmox' }
+    ]),
+    [{ value: 'pve-lab', name: 'pve-lab (proxmox)' }, { value: 'opensvc', name: 'opensvc' }])],
+  ['choices of nothing', () => assert.deepEqual(orchestratorChoices(undefined), [])],
+  ['editor groups', () => {
+    assert.equal(orchestratorBlockGroup('proxmox-api-token'), 'Access')
+    assert.equal(orchestratorBlockGroup('onpremise-ssh-port'), 'SSH')
+    assert.equal(orchestratorBlockGroup('prov-proxy-host-template'), 'VM templates and image')
+    assert.equal(orchestratorBlockGroup('prov-db-host-image-checksum'), 'VM templates and image')
+    assert.equal(orchestratorBlockGroup('prov-orchestrator-cluster'), 'Network and DNS')
+    assert.equal(orchestratorBlockGroup('prov-db-host-reboot-timeout'), 'Upgrade')
+  }]
 ]
 
 let failed = 0

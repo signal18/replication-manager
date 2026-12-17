@@ -60,18 +60,23 @@ type OrchestratorConfig struct {
 	ProvOpensvcImageForcePull       bool   `orchestrator:"opensvc" mapstructure:"opensvc-image-force-pull" toml:"opensvc-image-force-pull" json:"opensvcImageForcePull"`
 	ProvOpensvcUseOrchestratedStart bool   `orchestrator:"opensvc" mapstructure:"opensvc-use-orchestrated-start" toml:"opensvc-use-orchestrated-start" json:"opensvcUseOrchestratedStart"`
 	ProvRegister                    bool   `orchestrator:"opensvc" mapstructure:"opensvc-register" toml:"opensvc-register" json:"opensvcRegister"`
-	ProvOrchestratorCluster         string `orchestrator:"opensvc" mapstructure:"prov-orchestrator-cluster" toml:"prov-orchestrator-cluster" json:"provOrchestratorCluster"`
+	ProvOrchestratorCluster         string `orchestrator:"opensvc,proxmox,script,openstack" mapstructure:"prov-orchestrator-cluster" toml:"prov-orchestrator-cluster" json:"provOrchestratorCluster"`
 	// Kubernetes
 	KubeConfig                string `orchestrator:"kube" mapstructure:"kube-config" toml:"kube-config" json:"kubeConfig"`
 	ProvKubeImageForcePull    bool   `orchestrator:"kube" mapstructure:"prov-kube-image-force-pull" toml:"prov-kube-image-force-pull" json:"provKubeImageForcePull"`
 	ProvKubeStorageClass      string `orchestrator:"kube" mapstructure:"prov-kube-storage-class" toml:"prov-kube-storage-class" json:"provKubeStorageClass"`
 	ProvKubeProxyStorageClass string `orchestrator:"kube" mapstructure:"prov-kube-proxy-storage-class" toml:"prov-kube-proxy-storage-class" json:"provKubeProxyStorageClass"`
-	ProvNetCNICluster         string `orchestrator:"kube" mapstructure:"prov-net-cni-cluster" toml:"prov-net-cni-cluster" json:"provNetCniCluster"`
-	// on-premise: the service operations over SSH, also the generic path of proxmox, script and openstack (exit 3)
-	OnPremiseSSH                 bool   `orchestrator:"onpremise,proxmox,script,openstack" mapstructure:"onpremise-ssh" toml:"onpremise-ssh" json:"onpremiseSsh"`
+	ProvNetCNICluster         string `orchestrator:"kube,proxmox,script,openstack" mapstructure:"prov-net-cni-cluster" toml:"prov-net-cni-cluster" json:"provNetCniCluster"`
+	// on-premise: the service operations over SSH, also the generic path of proxmox, script and openstack (exit 3).
+	// The SSH identity (onpremise-ssh, the private key, the credential) is the cluster's, never a
+	// block's (#2657): its own key file (GetOnPremiseSSHKeyFile) and its credential chain. Tagged
+	// orchestrator-legacy: a block written before still holding one is read, and its value is only
+	// the default of a cluster that has none of its own (ResolveOrchestrator); the API refuses a
+	// new one. The port and the scripts describe the hosts of the infrastructure: the block's.
+	OnPremiseSSH                 bool   `orchestrator-legacy:"onpremise,proxmox,script,openstack" mapstructure:"onpremise-ssh" toml:"onpremise-ssh" json:"onpremiseSsh"`
 	OnPremiseSSHPort             int    `orchestrator:"onpremise,proxmox,script,openstack" mapstructure:"onpremise-ssh-port" toml:"onpremise-ssh-port" json:"onpremiseSshPort"`
-	OnPremiseSSHPrivateKey       string `orchestrator:"onpremise,proxmox,script,openstack" mapstructure:"onpremise-ssh-private-key" toml:"onpremise-ssh-private-key" json:"onpremiseSshPrivateKey"`
-	OnPremiseSSHCredential       string `orchestrator:"onpremise,proxmox,script,openstack" secret:"true" mapstructure:"onpremise-ssh-credential" toml:"onpremise-ssh-credential" json:"onpremiseSshCredential"`
+	OnPremiseSSHPrivateKey       string `orchestrator-legacy:"onpremise,proxmox,script,openstack" mapstructure:"onpremise-ssh-private-key" toml:"onpremise-ssh-private-key" json:"onpremiseSshPrivateKey"`
+	OnPremiseSSHCredential       string `orchestrator-legacy:"onpremise,proxmox,script,openstack" secret:"true" mapstructure:"onpremise-ssh-credential" toml:"onpremise-ssh-credential" json:"onpremiseSshCredential"`
 	OnPremiseSSHStartDbScript    string `orchestrator:"onpremise,proxmox,script,openstack" mapstructure:"onpremise-ssh-start-db-script" toml:"onpremise-ssh-start-db-script" json:"onpremiseSshStartDbScript"`
 	OnPremiseSSHStartProxyScript string `orchestrator:"onpremise,proxmox,script,openstack" mapstructure:"onpremise-ssh-start-proxy-script" toml:"onpremise-ssh-start-proxy-script" json:"onpremiseSshStartProxyScript"`
 	OnPremiseSSHStopProxyScript  string `orchestrator:"onpremise,proxmox,script,openstack" mapstructure:"onpremise-ssh-stop-proxy-script" toml:"onpremise-ssh-stop-proxy-script" json:"onpremiseSshStopProxyScript"`
@@ -90,6 +95,17 @@ type OrchestratorConfig struct {
 	ProxmoxAPIURL      string `orchestrator:"proxmox" mapstructure:"proxmox-api-url" toml:"proxmox-api-url" json:"proxmoxApiUrl"`
 	ProxmoxAPIToken    string `orchestrator:"proxmox" secret:"true" mapstructure:"proxmox-api-token" toml:"proxmox-api-token" json:"proxmoxApiToken"`
 	ProxmoxAPIInsecure bool   `orchestrator:"proxmox" mapstructure:"proxmox-api-insecure" toml:"proxmox-api-insecure" json:"proxmoxApiInsecure"`
+	// The infrastructure under the servers of the backends that drive the hosts (the HasHost
+	// trait: proxmox, script, openstack): the machines are created from it, the same for every
+	// cluster on the block (#2657). The network and the DNS zone are prov-net-cni-cluster and
+	// prov-orchestrator-cluster above. Per cluster stay prov-db-host-vmids (which VM is under
+	// which of the cluster's servers) and prov-db-rolling-upgrade-host (the cluster's upgrade).
+	ProvDbHostTemplate      string `orchestrator:"proxmox,script,openstack" mapstructure:"prov-db-host-template" toml:"prov-db-host-template" json:"provDbHostTemplate"`
+	ProvProxyHostTemplate   string `orchestrator:"proxmox,script,openstack" mapstructure:"prov-proxy-host-template" toml:"prov-proxy-host-template" json:"provProxyHostTemplate"`
+	ProvDbHostImageURL      string `orchestrator:"proxmox,script,openstack" mapstructure:"prov-db-host-image-url" toml:"prov-db-host-image-url" json:"provDbHostImageUrl"`
+	ProvDbHostImageChecksum string `orchestrator:"proxmox,script,openstack" mapstructure:"prov-db-host-image-checksum" toml:"prov-db-host-image-checksum" json:"provDbHostImageChecksum"`
+	ProvDbHostUpgradeScript string `orchestrator:"proxmox,script,openstack" mapstructure:"prov-db-host-upgrade-script" toml:"prov-db-host-upgrade-script" json:"provDbHostUpgradeScript"`
+	ProvDbHostRebootTimeout int    `orchestrator:"proxmox,script,openstack" mapstructure:"prov-db-host-reboot-timeout" toml:"prov-db-host-reboot-timeout" json:"provDbHostRebootTimeout"`
 	// the script contract (ORCHESTRATOR_INTERFACE.md 4.1): the client's executable
 	ProvOrchestratorScript string `orchestrator:"script" mapstructure:"prov-orchestrator-script" toml:"prov-orchestrator-script" json:"provOrchestratorScript"`
 	// the script contract's budget and environment, also for a delivered executable
@@ -115,6 +131,9 @@ type orchestratorField struct {
 	secret bool
 	kind   reflect.Kind
 	def    string
+	// legacy: a key a block no longer carries (orchestrator-legacy tag): read from a block written
+	// before, never listed, never owned, only a default for a cluster without its own
+	legacy bool
 }
 
 func (f orchestratorField) of(typ string) bool {
@@ -140,11 +159,15 @@ var orchestratorFields = func() []orchestratorField {
 	for i := 0; i < ot.NumField(); i++ {
 		f := ot.Field(i)
 		types := f.Tag.Get("orchestrator")
+		legacy := false
+		if types == "" {
+			types, legacy = f.Tag.Get("orchestrator-legacy"), true
+		}
 		if types == "" {
 			continue
 		}
 		of := orchestratorField{index: i, key: f.Tag.Get("mapstructure"), types: strings.Split(types, ","),
-			twin: -1, secret: f.Tag.Get("secret") == "true", kind: f.Type.Kind(), def: f.Tag.Get("default")}
+			twin: -1, secret: f.Tag.Get("secret") == "true", kind: f.Type.Kind(), def: f.Tag.Get("default"), legacy: legacy}
 		if j, ok := twins[of.key]; ok {
 			of.twin = j
 		}
@@ -183,11 +206,18 @@ func IsOrchestratorType(s string) bool {
 func OrchestratorBlockKeys(typ string) []string {
 	var keys []string
 	for _, f := range orchestratorFields {
-		if f.of(typ) {
+		if f.of(typ) && !f.legacy {
 			keys = append(keys, f.key)
 		}
 	}
 	return keys
+}
+
+// IsOrchestratorLegacyKey: key is a setting a block no longer carries (the SSH identity, the
+// cluster's, #2657), read from a block written before as a default of the clusters without one.
+func IsOrchestratorLegacyKey(key string) bool {
+	f, ok := orchestratorFieldOf(key)
+	return ok && f.legacy
 }
 
 // OrchestratorOwnKeys are the settings only the type typ carries (its API and credentials: the
@@ -196,7 +226,7 @@ func OrchestratorBlockKeys(typ string) []string {
 func OrchestratorOwnKeys(typ string) []string {
 	var keys []string
 	for _, f := range orchestratorFields {
-		if len(f.types) == 1 && f.types[0] == typ {
+		if len(f.types) == 1 && f.types[0] == typ && !f.legacy {
 			keys = append(keys, f.key)
 		}
 	}
@@ -243,7 +273,7 @@ func (conf *Config) OrchestratorBlockKeyDefault(key string) string {
 func (conf *Config) NewOrchestratorConfig(name, typ string) *OrchestratorConfig {
 	b := &OrchestratorConfig{Name: name, Type: typ}
 	for _, f := range orchestratorFields {
-		if f.of(typ) {
+		if f.of(typ) && !f.legacy {
 			b.Set(f.key, conf.OrchestratorBlockKeyDefault(f.key))
 		}
 	}
@@ -501,7 +531,7 @@ func (conf *Config) OrchestratorBlocksToml() (text string, withheld []string, er
 		values := map[string]interface{}{}
 		rv := reflect.ValueOf(b).Elem()
 		for _, f := range orchestratorFields {
-			if f.of(b.Type) {
+			if f.of(b.Type) && (!f.legacy || !rv.Field(f.index).IsZero()) {
 				values[f.key] = rv.Field(f.index).Interface()
 			}
 		}
@@ -606,8 +636,8 @@ func (conf *Config) ResolveOrchestrator(value string) error {
 		return fmt.Errorf("prov-orchestrator %q is neither an orchestrator block nor a type (%s)", value, strings.Join(OrchestratorTypes(), ", "))
 	}
 	cv := reflect.ValueOf(conf).Elem()
-	// give back the keys of the block used before
-	for _, k := range conf.orchestratorKeys {
+	// give back the keys of the block used before, and the defaults it gave
+	for _, k := range append(append([]string{}, conf.orchestratorKeys...), conf.orchestratorDefaultKeys...) {
 		own, ok := conf.GetDynamicFlag(k)
 		if !ok {
 			own, ok = conf.GetImmuableFlag(k)
@@ -626,6 +656,8 @@ func (conf *Config) ResolveOrchestrator(value string) error {
 	}
 	conf.orchestratorKeys = nil
 	conf.orchestratorSecrets = nil
+	conf.orchestratorDefaultKeys = nil
+	conf.orchestratorDefaultSecrets = nil
 	conf.ProvOrchestratorName = ""
 	if b == nil {
 		conf.ProvOrchestrator = value
@@ -633,21 +665,42 @@ func (conf *Config) ResolveOrchestrator(value string) error {
 	}
 	bv := reflect.ValueOf(b).Elem()
 	var keys []string
+	var defaultKeys []string
+	defaultSecrets := map[string]string{}
 	for _, f := range orchestratorFields {
 		if f.twin < 0 || !f.of(b.Type) {
 			continue // a block-only key: the delivered executable's (OrchestratorBlockValue)
+		}
+		if f.legacy {
+			// the cluster's own (the SSH identity): the block's value, from a block written
+			// before, is only the default of a cluster without one; never owned, never locked
+			if bv.Field(f.index).IsZero() {
+				continue
+			}
+			if f.secret {
+				defaultSecrets[f.key] = bv.Field(f.index).String() // RebuildSecrets: when the chain has none
+				continue
+			}
+			if !conf.orchestratorOwnIsDefault(f.key, cv.Field(f.twin)) {
+				continue
+			}
+			defaultKeys = append(defaultKeys, f.key)
+			cv.Field(f.twin).Set(bv.Field(f.index))
+			continue
 		}
 		keys = append(keys, f.key)
 		cv.Field(f.twin).Set(bv.Field(f.index))
 	}
 	secrets := map[string]string{}
 	secretFields(b, func(key string, field reflect.Value) {
-		if f, ok := orchestratorFieldOf(key); ok && f.twin >= 0 && f.of(b.Type) && field.String() != "" {
+		if f, ok := orchestratorFieldOf(key); ok && f.twin >= 0 && f.of(b.Type) && !f.legacy && field.String() != "" {
 			secrets[key] = field.String()
 		}
 	})
 	conf.orchestratorKeys = keys
 	conf.orchestratorSecrets = secrets
+	conf.orchestratorDefaultKeys = defaultKeys
+	conf.orchestratorDefaultSecrets = defaultSecrets
 	conf.ProvOrchestratorName = b.Name
 	conf.ProvOrchestrator = b.Type
 	if conf.Secrets != nil {
@@ -656,8 +709,32 @@ func (conf *Config) ResolveOrchestrator(value string) error {
 				conf.Secrets.Set(k, orchestratorSecret(conf, k, raw))
 			}
 		}
+		for k, raw := range defaultSecrets {
+			if s, ok := conf.Secrets.Lookup(k); ok && s.Value == "" {
+				conf.Secrets.Set(k, orchestratorSecret(conf, k, raw))
+			}
+		}
 	}
 	return nil
+}
+
+// orchestratorOwnIsDefault: the cluster holds no value of its own for key (field is the
+// setting's default: nothing set in /etc, by the API or by the cluster's file), so a block's
+// legacy value may stand in for it.
+func (conf *Config) orchestratorOwnIsDefault(key string, field reflect.Value) bool {
+	if _, ok := conf.GetDynamicFlag(key); ok {
+		return false
+	}
+	if _, ok := conf.GetImmuableFlag(key); ok {
+		return false
+	}
+	def := reflect.New(field.Type()).Elem()
+	if v, ok := conf.DefaultFlagMap[key]; ok && v != nil {
+		if err := setFieldText(def, key, fmt.Sprintf("%v", v)); err != nil {
+			return false
+		}
+	}
+	return reflect.DeepEqual(field.Interface(), def.Interface())
 }
 
 // orchestratorSecret is the cache entry of a block's secret: decrypted, its ciphertext kept.

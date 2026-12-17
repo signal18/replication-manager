@@ -722,6 +722,10 @@ type Config struct {
 	// orchestratorKeys and orchestratorSecrets are the keys, and the secrets, the block in use sets
 	orchestratorKeys    []string
 	orchestratorSecrets map[string]string
+	// orchestratorDefaultKeys and orchestratorDefaultSecrets are the cluster's own keys (the SSH
+	// identity) a block written before still holds: its value stands in for a cluster without one
+	orchestratorDefaultKeys    []string
+	orchestratorDefaultSecrets map[string]string
 	// the script contract (ORCHESTRATOR_INTERFACE.md section 4.1)
 	ProvOrchestratorScript        string `mapstructure:"prov-orchestrator-script" toml:"prov-orchestrator-script" json:"provOrchestratorScript"`
 	ProvOrchestratorScriptTimeout int    `mapstructure:"prov-orchestrator-script-timeout" toml:"prov-orchestrator-script-timeout" json:"provOrchestratorScriptTimeout"`
@@ -2499,6 +2503,13 @@ func (conf *Config) RebuildSecrets(source func(key string) (interface{}, bool)) 
 	// the secrets of the orchestrator block the config uses win over its own (orchestrator_block.go)
 	for k, raw := range conf.orchestratorSecrets {
 		if _, ok := secrets[k]; ok {
+			secrets[k] = orchestratorSecret(conf, k, raw)
+		}
+	}
+	// a cluster's own secret a block written before still holds (the SSH credential, #2657): only
+	// when the cluster's chain has none, never over the cluster's own
+	for k, raw := range conf.orchestratorDefaultSecrets {
+		if cur, ok := secrets[k]; ok && cur.Value == "" {
 			secrets[k] = orchestratorSecret(conf, k, raw)
 		}
 	}

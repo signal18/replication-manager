@@ -1932,22 +1932,49 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   (`Config.OrchestratorTypeOf`), never the raw string: the terminal sessions' default at load
   (off unless OpenSVC) is decided once the blocks are read, so a cluster on a block of type
   `opensvc` keeps them, and a value saved at runtime stays the operator's.
-- The GUI (#2657) reads the orchestrator in one place, `share/dashboard_react/src/utility/orchestrator.js`,
-  never from a list of types of its own. The cluster API (`GET /api/clusters/{cluster}`, `buildClusterAPIPayload`)
-  sends:
+- **Infrastructure in the block, the cluster attaches it (#2657).** A block carries the infrastructure the services run on:
+  - its access (the API URL and credentials of its type);
+  - the SSH port and scripts of its hosts;
+  - on the backends that drive the hosts (`proxmox`, `script`, `openstack`: the `HasHost` trait), the VM templates (`prov-db-host-template`, `prov-proxy-host-template`), the image (`prov-db-host-image-url`, `-checksum`), the network (`prov-net-cni-cluster`), the DNS zone (`prov-orchestrator-cluster`), the host upgrade script and reboot timeout (`prov-db-host-upgrade-script`, `prov-db-host-reboot-timeout`).
+
+  These are the same keys as the flat form (T16/T19), and the one mechanism of `ResolveOrchestrator` applies: a block's value overrides the cluster's, and the cluster settings API refuses it with its own 409 (`errOrchestratorBlockSetting`). The network and DNS keys reach a script executable through `REPLICATION_MANAGER_HOST_*`, so they are tagged for `script` too.
+
+  The cluster keeps:
+  - which block it uses (`prov-orchestrator`);
+  - the sizes of its services;
+  - the VM under each of its servers (`prov-db-host-vmids`);
+  - its rolling-upgrade switch (`prov-db-rolling-upgrade-host`);
+  - its SSH identity;
+  - the settings of its own services in the Orchestrator panel (start timeouts, service types, the docker, kube PVC layout, ColumnStore and engines bundle switches).
+
+  A cluster without a block (the flat form) is unchanged.
+- **The SSH identity is the cluster's (#2657).** `onpremise-ssh`, `onpremise-ssh-private-key` (the cluster's own key file, `GetOnPremiseSSHKeyFile`) and `onpremise-ssh-credential` (the credential chain) are tagged `orchestrator-legacy`: a block no longer lists, owns or locks them, and the block API refuses a value for one (`orchestratorSpecRefusal`), though it may clear one.
+  - A block written before that still holds one is read without error, and is saved with it, encrypted (F9).
+  - Its value is only the default of a cluster that has none of its own: for a non-secret key, the field still at the setting's default with no `/etc` or runtime value (`orchestratorOwnIsDefault`); for the credential, an empty value from the cluster's chain (`RebuildSecrets` overlays `orchestratorDefaultSecrets` only then).
+  - Leaving the block gives the defaulted keys back.
+  - This fallback was chosen over a migration: a migration would write a credential into each cluster's file and could not run on an `/etc` block.
+- **Rights (#2657).**
+  - A block is created, changed and removed by the instance administrator only: `isGlobalSettingsAdmin`, checked before anything else in the PUT and DELETE handlers.
+  - Reading blocks needs the global settings grant (`/api/orchestrators` ACL rule), with secrets masked.
+  - Which orchestrator a cluster deploys on (`/settings/actions/set/prov-orchestrator/`) is allowed to the cluster settings grant (the generic rule) and to the provisioning settings grant (`GrantProvSettings`, a specific rule; the trailing slash keeps `prov-orchestrator-cluster` and `-script` out).
+  - The choice lists names and types only: the monitor's `serviceOrchestrators`.
+  - A change is refused (409, `ErrOrchestratorChangeWithServices`) while a database, proxy or app of the cluster carries a provision cookie, when the type changes or the backend drives the hosts. Attaching a block of the same type on a backend without hosts (onpremise) stays allowed.
+- **The default orchestrator (#2657)** is the instance's `prov-orchestrator`, the key of the default section new clusters inherit. No new key.
+  - The admin marks it in Global settings, Orchestrators. That writes the key through the global settings API: local admin only, validated against the blocks and the enabled types, and never fanned out to the clusters, so a change of default never moves a cluster.
+  - While the admin never set it (no `/etc`, no runtime value, the flag default) and a single block exists, that block is the default.
+  - A cluster created without a choice deploys on it (`newClusterOrchestrator`): the add-cluster API without `orchestrator`, the Cloud18 self-service path, a child cluster without one. The new cluster dialog preselects it (`monitor.defaultOrchestrator`).
+  - The marked default block cannot be removed.
+  - The instance-level checks compare the default's TYPE: self-service needs OpenSVC or Kubernetes, the veto script gets the type, and the instance's OpenSVC stats and agents use `OrchestratorTypeOf`.
+- **The GUI reads the orchestrator in one place, `share/dashboard_react/src/utility/orchestrator.js`,** never from a list of types of its own. The cluster API (`GET /api/clusters/{cluster}`, `buildClusterAPIPayload`) sends:
   - `config.provOrchestrator`: the resolved type;
-  - `config.provOrchestratorName`: the block's name;
-  - `orchestratorTraits`: the backend's `OrchestratorTraits`, in camelCase JSON;
-  - `orchestratorBlockSettings`: `Config.OrchestratorBlockKeys()`, the keys the block sets.
+  - `config.provOrchestratorName`: the block;
+  - `orchestratorTraits`: the backend's `OrchestratorTraits`;
+  - `orchestratorBlockSettings`: the keys the block sets.
 
-  The traits gate the GUI exactly as they gate the server:
-  - `hasHost` shows the host actions of the server menu (the host API answers 501 without it)
-    and the host settings of the Configs page (VMs, templates, `prov-net-cni-cluster`,
-    `prov-orchestrator-cluster`, the rolling-upgrade host step);
-  - `hostBySsh` shows the on-premise SSH settings.
+  `hasHost` shows the host actions and host settings; `hostBySsh` shows the SSH settings.
 
-  A key of `orchestratorBlockSettings` is shown locked (`SettingLock` `useOrchestratorBlockLock`)
-  and its control is disabled, because the cluster settings API refuses it.
+  On a block, the Configs page shows a read-only summary of what the block provides (each key, its value from the cluster's masked config) and the cluster's own rows; without a block, every row stays editable. The block editor groups its keys: Access, SSH, VM templates and image, Network and DNS, Upgrade, Storage.
+
   Proxy Provision / Unprovision is offered where `ProvisionProxyService` does something:
   - every proxy on a container backend;
   - ProxySQL, HAProxy and the shard proxy on an SSH host backend;

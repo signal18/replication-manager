@@ -3649,14 +3649,18 @@ func (repman *ReplicationManager) handlerMuxSwitchSettings(w http.ResponseWriter
 						http.Error(w, "Setting Not Found", http.StatusNotImplemented)
 						return
 					}
-					http.Error(w, fmt.Sprintf("Failed to switch value for %s: %s", setting, err.Error()), http.StatusBadRequest)
+					code := http.StatusBadRequest
+					if errors.Is(err, errImmutableGlobalSetting) || errors.Is(err, errOrchestratorBlockSetting) {
+						code = http.StatusConflict
+					}
+					http.Error(w, fmt.Sprintf("Failed to switch value for %s: %s", setting, err.Error()), code)
 					return
 				}
 			} else {
 				err := repman.setClusterSetting(mycluster, setting, value)
 				if err != nil {
 					code := http.StatusBadRequest
-					if errors.Is(err, cluster.ErrCredentialChangeRefused) || errors.Is(err, errImmutableGlobalSetting) {
+					if errors.Is(err, cluster.ErrCredentialChangeRefused) || errors.Is(err, errImmutableGlobalSetting) || errors.Is(err, errOrchestratorBlockSetting) || errors.Is(err, cluster.ErrOrchestratorChangeWithServices) {
 						code = http.StatusConflict
 					}
 					http.Error(w, fmt.Sprintf("Failed to set value for %s: %s", setting, err.Error()), code)
@@ -4703,17 +4707,21 @@ func immutableClusterSetting(mycluster *cluster.Cluster, name string) error {
 	// a key the cluster's orchestrator block sets is the block's: changed in the block
 	// (ORCHESTRATOR_INTERFACE.md 3.1), never per cluster
 	if mycluster.Conf.OrchestratorBlockOwns(name) {
-		return fmt.Errorf("%s is set by orchestrator %s, change it there: %w", name, mycluster.Conf.ProvOrchestratorName, errImmutableGlobalSetting)
+		return fmt.Errorf("%s is set by orchestrator %s: %w", name, mycluster.Conf.ProvOrchestratorName, errOrchestratorBlockSetting)
 	}
 	return nil
 }
+
+// errOrchestratorBlockSetting refuses (409) a cluster setting its orchestrator block sets: the
+// infrastructure is the block's, the cluster only attaches it (#2657).
+var errOrchestratorBlockSetting = errors.New("the orchestrator block sets it: change it in Global settings, Orchestrators (the instance administrator)")
 
 // setSettingErrorCode is the HTTP status of a refused cluster setting.
 func setSettingErrorCode(err error) int {
 	switch {
 	case errors.Is(err, ErrInvalidCredentialFormat):
 		return http.StatusBadRequest
-	case errors.Is(err, cluster.ErrCredentialChangeRefused), errors.Is(err, errImmutableGlobalSetting):
+	case errors.Is(err, cluster.ErrCredentialChangeRefused), errors.Is(err, errImmutableGlobalSetting), errors.Is(err, errOrchestratorBlockSetting), errors.Is(err, cluster.ErrOrchestratorChangeWithServices):
 		return http.StatusConflict
 	case err.Error() == "Setting not found":
 		return http.StatusNotImplemented

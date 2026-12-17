@@ -323,6 +323,10 @@ type ReplicationManager struct {
 	repmanv3.UnimplementedClusterPublicServiceServer `json:"-"`
 	repmanv3.UnimplementedClusterServiceServer       `json:"-"`
 	sync.Mutex
+
+	// DefaultOrchestrator is the orchestrator a cluster created without a choice deploys on
+	// (defaultOrchestrator, #2657): the new cluster dialog preselects it
+	DefaultOrchestrator string `json:"defaultOrchestrator"`
 }
 
 const (
@@ -2909,7 +2913,7 @@ func (repman *ReplicationManager) ReloadOpenSVCStats() {
 	repman.inFetchOpenSVCStats = true
 	defer func() { repman.inFetchOpenSVCStats = false }()
 
-	if repman.Conf.ProvOrchestrator == "opensvc" {
+	if repman.Conf.OrchestratorTypeOf(repman.Conf.ProvOrchestrator) == "opensvc" {
 		globalstat := make([]opensvc.DaemonNodeStats, 0)
 		fetched := false
 
@@ -3199,6 +3203,7 @@ func (repman *ReplicationManager) Run() error {
 	repman.TermsDT = time.Now()
 	repman.InitServicePlans()
 	repman.ServiceOrchestrators = repman.Conf.GetOrchestratorsProv()
+	repman.DefaultOrchestrator = repman.defaultOrchestrator()
 	repman.InitGrants()
 	repman.InitRoles()
 	repman.ReloadTerms()
@@ -3224,7 +3229,7 @@ func (repman *ReplicationManager) Run() error {
 	repman.BinlogParseList = config.GetBinlogParseMode()
 	repman.GraphiteTemplateList = repman.Conf.GetGraphiteTemplateList()
 
-	if repman.Conf.ProvOrchestrator == "opensvc" {
+	if repman.Conf.OrchestratorTypeOf(repman.Conf.ProvOrchestrator) == "opensvc" {
 		repman.Agents = []opensvc.Host{}
 		repman.OpenSVC.Host, repman.OpenSVC.Port = misc.SplitHostPort(repman.Conf.ProvHost)
 		repman.OpenSVC.User, repman.OpenSVC.Pass = misc.SplitPair(repman.Conf.ProvAdminUser)

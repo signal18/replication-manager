@@ -2259,7 +2259,51 @@ Set Prov Orchestrator. Log Module: Orchestrator
 // SetProvOrchestrator points the cluster at an orchestrator: a type of the list, or an
 // [orchestrator.<name>] block (ORCHESTRATOR_INTERFACE.md 3.1). Anything else is refused and
 // changes nothing.
+// ErrOrchestratorChangeWithServices refuses a change of orchestrator under provisioned services
+// (#2657): the machines and services were created by the orchestrator in use, the new one does
+// not know them. Unprovision first.
+var ErrOrchestratorChangeWithServices = errors.New("the cluster has provisioned services: unprovision them before changing its orchestrator")
+
+// orchestratorChangeRefused: changing the configured orchestrator to value is refused while
+// a database, proxy or app of the cluster carries a provision cookie, when the type changes
+// (another backend never created them) or when the backend drives the hosts (another block is
+// another infrastructure: other VMs, another network). Attaching a block of the same type on a
+// backend without hosts (an onpremise cluster moving to an onpremise block) stays allowed: the
+// hosts are the client's, unchanged.
+func (cluster *Cluster) orchestratorChangeRefused(value string) error {
+	if strings.EqualFold(strings.TrimSpace(value), cluster.Conf.ConfiguredOrchestrator()) || !cluster.hasProvisionedServices() {
+		return nil
+	}
+	if cluster.Conf.OrchestratorTypeOf(value) != cluster.Conf.ProvOrchestrator || cluster.Orchestrator().Traits().HasHost {
+		return ErrOrchestratorChangeWithServices
+	}
+	return nil
+}
+
+// hasProvisionedServices: a database, proxy or app of the cluster carries a provision cookie.
+func (cluster *Cluster) hasProvisionedServices() bool {
+	for _, s := range cluster.Servers {
+		if s != nil && s.HasProvisionCookie() {
+			return true
+		}
+	}
+	for _, p := range cluster.Proxies {
+		if p != nil && p.HasProvisionCookie() {
+			return true
+		}
+	}
+	for _, a := range cluster.Apps {
+		if a != nil && a.HasProvisionCookie() {
+			return true
+		}
+	}
+	return false
+}
+
 func (cluster *Cluster) SetProvOrchestrator(value string) error {
+	if err := cluster.orchestratorChangeRefused(value); err != nil {
+		return err
+	}
 	for _, orch := range cluster.Conf.GetOrchestratorsProv() {
 		if orch.Name == value {
 			if err := cluster.applyOrchestrator(value); err != nil {

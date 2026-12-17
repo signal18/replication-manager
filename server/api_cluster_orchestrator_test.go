@@ -5,9 +5,16 @@
 package server
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
+	log "github.com/sirupsen/logrus"
+
+	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/tidwall/gjson"
 )
@@ -52,14 +59,88 @@ func TestClusterAPIPayloadOrchestrator(t *testing.T) {
 	for _, k := range gjson.GetBytes(payload, "orchestratorBlockSettings").Array() {
 		keys = append(keys, k.String())
 	}
-	for _, k := range []string{"proxmox-api-url", "proxmox-api-token", "onpremise-ssh-credential"} {
+	// the block's: its access, and the infrastructure under the servers (#2657)
+	for _, k := range []string{"proxmox-api-url", "proxmox-api-token", "onpremise-ssh-port",
+		"prov-db-host-template", "prov-net-cni-cluster", "prov-orchestrator-cluster", "prov-db-host-reboot-timeout"} {
 		if !slices.Contains(keys, k) {
 			t.Errorf("%s is the block's, missing from %v", k, keys)
 		}
 	}
-	for _, k := range []string{"prov-db-host-template", "prov-net-cni-cluster", "prov-orchestrator-cluster"} {
+	// the cluster's own: its servers' VMs, its rolling-upgrade switch, which block it attaches
+	for _, k := range []string{"prov-db-host-vmids", "prov-db-rolling-upgrade-host", "prov-orchestrator",
+		"onpremise-ssh", "onpremise-ssh-private-key", "onpremise-ssh-credential"} {
 		if slices.Contains(keys, k) {
 			t.Errorf("%s is the cluster's own, listed as the block's", k)
 		}
+	}
+}
+
+// A setting the cluster's block sets is refused by the cluster settings API with its own error
+// (409, "change it in Global settings, Orchestrators"), not the immutable configuration's; the
+// cluster's own host settings are still set. The GUI's lock reads the same list
+// (orchestratorBlockSettings), so the lock and the refusal never differ.
+func TestClusterSettingRefusedByOrchestratorBlock(t *testing.T) {
+	cl := newOnPremiseSSHTestCluster(t)
+	cl.Conf.ProvOrchestrator = "pve-lab"
+	if err := cl.SetOrchestratorBlocks(map[string]*config.OrchestratorConfig{
+		"pve-lab": {Name: "pve-lab", Type: config.ConstOrchestratorProxmox, ProvDbHostTemplate: "pve1/9000"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	repman := &ReplicationManager{}
+	for _, k := range cl.Conf.OrchestratorBlockKeys() {
+		err := repman.setClusterSetting(cl, k, b64("x"))
+		if !errors.Is(err, errOrchestratorBlockSetting) || errors.Is(err, errImmutableGlobalSetting) || setSettingErrorCode(err) != http.StatusConflict {
+			t.Errorf("%s: %v (code %d), want the block's 409", k, err, setSettingErrorCode(err))
+		}
+	}
+	if err := repman.setClusterSetting(cl, "prov-db-host-template", b64("pve2/9100")); err == nil || cl.Conf.ProvDbHostTemplate != "pve1/9000" {
+		t.Fatalf("the block's template changed per cluster: %v %q", err, cl.Conf.ProvDbHostTemplate)
+	}
+	if err := repman.switchClusterSettings(cl, "prov-db-rolling-upgrade-host"); err != nil {
+		t.Fatalf("the rolling-upgrade switch is the cluster's: %v", err)
+	}
+}
+
+// #2657: a block is created, changed and removed by the instance administrator only: another
+// local account, a Cloud18 (SSO) login or no login is refused (403) before anything else, and the
+// API refuses a value for the SSH identity, which is the cluster's.
+func TestOrchestratorBlockWriteAdminOnly(t *testing.T) {
+	repman := &ReplicationManager{Clusters: map[string]*cluster.Cluster{}, Conf: &config.Config{TokenTimeout: 1}, Logrus: log.New()}
+	repman.initKeys()
+	for name, c := range map[string]struct {
+		token string
+		want  int
+	}{
+		"local admin":  {issueGlobalSettingsTestJWT(t, repman, "admin"), http.StatusInternalServerError}, // past the gate: no cluster
+		"local viewer": {issueGlobalSettingsTestJWT(t, repman, "viewer"), http.StatusForbidden},
+		"no login":     {"", http.StatusForbidden},
+	} {
+		for _, h := range []struct {
+			method  string
+			handler func(http.ResponseWriter, *http.Request)
+		}{
+			{http.MethodPost, repman.handlerMuxOrchestratorPut},
+			{http.MethodDelete, repman.handlerMuxOrchestratorDelete},
+		} {
+			req := httptest.NewRequest(h.method, "/api/orchestrators/pve-lab", strings.NewReader(`{"type":"proxmox"}`))
+			req = setMuxVars(req, map[string]string{"orchestratorName": "pve-lab"})
+			if c.token != "" {
+				req.Header.Set("Authorization", "Bearer "+c.token)
+			}
+			rr := httptest.NewRecorder()
+			h.handler(rr, req)
+			if rr.Code != c.want {
+				t.Errorf("%s, %s: got %d, want %d (%s)", name, h.method, rr.Code, c.want, rr.Body.String())
+			}
+		}
+	}
+	for _, k := range []string{"onpremise-ssh", "onpremise-ssh-private-key", "onpremise-ssh-credential"} {
+		if orchestratorSpecRefusal(OrchestratorSpec{Type: "proxmox", Keys: map[string]string{k: "x"}}) == nil {
+			t.Errorf("%s set on a block: it is the cluster's", k)
+		}
+	}
+	if orchestratorSpecRefusal(OrchestratorSpec{Type: "proxmox", Keys: map[string]string{"onpremise-ssh-port": "2222", "prov-db-host-template": "pve1/9000"}}) != nil {
+		t.Error("the port and the template are the block's")
 	}
 }
