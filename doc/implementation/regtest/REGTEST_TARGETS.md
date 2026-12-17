@@ -193,6 +193,13 @@ orchestrator `opensvc`, and a SKIP on OpenSVC v2. The third is functional: any o
 bootstrapped node by its runtime `wsrep_cluster_address` (`gcomm://`): run alone on a cluster whose bootstrap
 node restarted since its provision, it is a SKIP with that reason. Design: `doc/implementation/cluster/GALERA_BOOTSTRAP.md`.
 
+`testGaleraProvisionAfterUnprovision` (#2643), after them in the ALL list, same targets as the third (functional;
+a SKIP on an orchestrator that does not provision): it unprovisions the cluster, waits until the orchestrator no
+longer knows its services, restarts each node's failure count as the unprovision does, so that every node is
+Suspect when the provision starts (the window of #2643, whatever the purge took), then provisions it: the
+provision must succeed, the cluster be whole within 300 s, exactly one node run with the empty member list, and
+no node be in a Primary component of another cluster.
+
 ## Tests
 
 `regtest/regtest_targets_test.go`: `TestSkipReason` covers each condition, matched and missed, the unknown

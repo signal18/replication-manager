@@ -232,6 +232,8 @@ var tests = []string{
 	"testGaleraProvisionEndsBootstrap",
 	"testGaleraBootstrapNodeRestartOutside",
 	"testGaleraFullRestartOneBootstrap",
+	// #2643: a provision right after an unprovision, the old nodes still Suspect
+	"testGaleraProvisionAfterUnprovision",
 	"testK8SProvisionSchedulerVolumeBinding",
 	"testK8SStopStartDatabaseService",
 	"testSchemaPlugin",
@@ -455,8 +457,10 @@ var testTargets = map[string][]TestTarget{
 	"testGaleraBootstrapNodeRestartOutside": {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}, OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC}}},
 	// functional: any orchestrator
 	"testGaleraFullRestartOneBootstrap": {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
-	"testGroupReplicationBootstrap":     {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
-	"testGroupReplicationSwitchover":    {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
+	// #2643: functional, any orchestrator that provisions (the test skips the others)
+	"testGaleraProvisionAfterUnprovision": {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
+	"testGroupReplicationBootstrap":       {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
+	"testGroupReplicationSwitchover":      {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
 	// the group keeps a majority after losing its PRIMARY only from 3 members
 	"testGroupReplicationPrimaryLoss":        {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 3, FlavorTarget: []string{"mysql", "percona"}}},
 	"testK8SProvisionSchedulerVolumeBinding": {{OrchestratorTarget: []string{config.ConstOrchestratorKubernetes}}},

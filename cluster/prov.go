@@ -161,6 +161,8 @@ func (cluster *Cluster) ProvisionServices() error {
 	// node is kept for the whole provision, the order and the rendered configs agree
 	defer cluster.pinGaleraBootstrap()()
 	servers := cluster.galeraProvisionOrder()
+	// the services are provisioned again: the last unprovision's answer no longer holds (#2643)
+	cluster.dbServicesRemoved.Store(false)
 	// one result per server, read below while the mutex is held (startServiceOp)
 	dbResults := make(chan error, len(servers))
 	for _, server := range servers {
@@ -243,6 +245,9 @@ func (cluster *Cluster) InitDatabaseService(server *ServerMonitor) error {
 	release := cluster.holdFailoverState()
 	defer release()
 	server.WipeDeltaConfig()
+	// a database service is provisioned again: the last unprovision's answer no longer holds, and
+	// a full provision after this one must not bootstrap beside it (#2643)
+	cluster.dbServicesRemoved.Store(false)
 	result := make(chan error, 1)
 	startServiceOp(result, func() error { return cluster.orchestrator(server).ProvisionDatabaseService(server) })
 	cluster.ProvisionDatabaseScript(server)
@@ -421,6 +426,10 @@ func (cluster *Cluster) Unprovision() error {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Unprovision error %s on  %s", err, server.ServiceName)
 		}
 	}
+	// what the orchestrator answered, for the next full Galera provision: removed or not found
+	// for every database service, it bootstraps one node without waiting for the monitor's
+	// failure counters (dbServicesGone, #2643)
+	cluster.dbServicesRemoved.Store(allGone)
 	// Every database service answered removed or not found: the cluster is down, the
 	// orchestrator said so. Waiting on monitor states cannot end anyway while the
 	// failover state stops the refresh and topology detection (#1994); the state wait

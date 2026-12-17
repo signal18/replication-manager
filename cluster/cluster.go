@@ -427,6 +427,7 @@ type Cluster struct {
 	injectTrafficInFlight      atomic.Bool            `json:"-"` // traffic marker injection running in the background (cluster_inject_traffic.go)
 	galeraLastNodeUnknown      atomic.Bool            `json:"-"` // several Galera nodes were up when the last seen were lost: the last to leave is unknown (WARN0317)
 	galeraProvisionBootstrap   atomic.Pointer[string] `json:"-"` // Galera bootstrap node URL kept during a full provision (galera_bootstrap.go)
+	dbServicesRemoved          atomic.Bool            `json:"-"` // the last unprovision removed every database service (removed or not found), none provisioned since (dbServicesGone, #2643)
 	injectTrafficSince         atomic.Int64           `json:"-"` // unix time the running injection started
 	injectTrafficStopped       atomic.Bool            `json:"-"` // traffic stopped since the last injection: the next one creates the marker table again (#2195)
 	injectTrafficErr           atomic.Pointer[string] `json:"-"` // last injection error, re-asserted as ERR00050 every tick until one succeeds
