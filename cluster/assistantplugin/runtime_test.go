@@ -24,7 +24,8 @@ import (
 
 // The test binary is also the fake plugin: run with VIGIE_FAKE_PLUGIN set, it answers the frames
 // (or its manifest) as assistantplugin-rag would, and misbehaves on purpose for some questions:
-// "slow" never answers, "eat" allocates memory until it is killed.
+// "slow" never answers, "eat" allocates memory until it is killed, "last words" answers and exits
+// at once, "noisy" writes 200 KB of stderr (a line far over the bound first) before it answers.
 func TestMain(m *testing.M) {
 	if os.Getenv("VIGIE_FAKE_PLUGIN") != "" {
 		fakePlugin()
@@ -54,6 +55,11 @@ func fakePlugin() {
 			switch f.Ask.Question {
 			case "slow":
 				continue // never answers, ignores the cancel
+			case "noisy":
+				os.Stderr.WriteString(strings.Repeat("x", 64<<10) + "\n")
+				for i := 0; i < 2000; i++ {
+					os.Stderr.WriteString("a plugin line of about one hundred bytes, written to stderr again and again, never read by anyone\n")
+				}
 			case "eat":
 				for i := 0; i < 64; i++ {
 					b := make([]byte, 16<<20)
@@ -67,6 +73,9 @@ func fakePlugin() {
 			wire.WriteFrame(os.Stdout, wire.Frame{Type: wire.FrameProgress, Progress: &wire.Progress{ID: f.Ask.ID, Phase: wire.PhaseDecode, Tokens: 3}})
 			wire.WriteFrame(os.Stdout, wire.Frame{Type: wire.FrameAnswer, Answer: &wire.Answer{ID: f.Ask.ID, Text: "echo: " + f.Ask.Question,
 				Writer: wire.WriterLocal, Sources: []wire.Source{{Kind: "state", Ref: "WARN0084"}}}})
+			if f.Ask.Question == "last words" {
+				os.Exit(0)
+			}
 		}
 	}
 }
@@ -177,6 +186,33 @@ func TestAskRoundTrip(t *testing.T) {
 	st := rt.Status()
 	if !st.Installed || !st.Running || !st.Available || st.Variant != "q8_0" {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// TestAnswerThenExit: a plugin that writes its answer and exits at once: the answer is read, never
+// "the assistant process ended" (the pipes are read to their end before Wait closes them), and the
+// next question starts a fresh process. A plugin that floods its stderr (a line far over the bound
+// first) never blocks: it answers.
+func TestAnswerThenExit(t *testing.T) {
+	h := setup(t, 0, 1<<20)
+	rt := New(h)
+	defer rt.Close()
+	for i := 0; i < 5; i++ {
+		q, err := rt.Ask("alice", "c1", "last words", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := wait(t, rt, "alice", q.ID, 20*time.Second)
+		if done.Error != "" || done.Answer == nil || done.Answer.Text != "echo: last words" {
+			t.Fatalf("run %d: %+v", i, done)
+		}
+	}
+	q, err := rt.Ask("alice", "c1", "noisy", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done := wait(t, rt, "alice", q.ID, 20*time.Second); done.Error != "" || done.Answer == nil {
+		t.Fatalf("a plugin flooding its stderr: %+v", done)
 	}
 }
 

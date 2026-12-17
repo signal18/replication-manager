@@ -15,6 +15,7 @@ package assistantplugin
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -84,7 +85,10 @@ func (s Settings) external() bool { return s.Provider != "" && s.Provider != wir
 // key identifies the settings a running process was started with (the API key included, never
 // shown): a change restarts it.
 func (s Settings) key() string {
-	return strings.Join([]string{s.Provider, s.Endpoint, s.Model, s.APIKey}, "\x00")
+	// the key's digest, never the key itself: this string is compared, never shown, but a key is
+	// kept in one place only
+	sum := sha256.Sum256([]byte(s.APIKey))
+	return strings.Join([]string{s.Provider, s.Endpoint, s.Model, hex.EncodeToString(sum[:])}, "\x00")
 }
 
 // ErrNotInstalled: no assistant plugin is delivered on this instance (a free or community one).
@@ -489,20 +493,35 @@ func (r *Runtime) serve(q *Request) {
 	r.mu.Lock()
 	q.Phase = wire.PhaseRetrieval
 	r.mu.Unlock()
-	a, err := proc.Ask(ctx, ask, func(p wire.Progress) {
+	onProgress := func(p wire.Progress) {
 		r.mu.Lock()
 		q.Phase, q.Tokens = p.Phase, p.Tokens
 		r.mu.Unlock()
-	})
-	if err != nil {
+	}
+	a, err := proc.Ask(ctx, ask, onProgress)
+	if errors.Is(err, ErrEndedUnread) && ctx.Err() == nil {
+		// the process had ended between two questions and never read this one: asked again, once,
+		// to a fresh process
 		r.noteExit(proc)
+		if proc, _, err = r.ensure(q, settings); err == nil {
+			a, err = proc.Ask(ctx, ask, onProgress)
+		}
+	}
+	if err != nil {
+		if proc != nil {
+			r.noteExit(proc)
+		}
 		finish(nil, err)
 		return
 	}
 	r.mu.Lock()
 	switch {
 	case a.ProviderError != "" && a.Writer == wire.WriterLocal:
-		r.providerErr = settings.Provider + ": " + a.ProviderError
+		// the plugin names the provider in its error; named here only when it did not
+		r.providerErr = a.ProviderError
+		if !strings.HasPrefix(a.ProviderError, settings.Provider+":") {
+			r.providerErr = settings.Provider + ": " + a.ProviderError
+		}
 	case a.Writer != "" && a.Writer != wire.WriterLocal && a.Error == "":
 		r.providerErr = ""
 	}

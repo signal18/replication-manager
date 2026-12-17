@@ -352,7 +352,7 @@ The bounds are constants (§ Bounds); none is a setting.
 | Queue | 8 waiting; a full queue refuses (HTTP 429), the refusals counted; refusals in 3 distinct minutes of the last 10 open GWARN035, closed when the queue drains |
 | Answer timeout | 600 s with a local model, 120 s with an external provider alone; then `cancel`, 5 s, kill; the next question starts a fresh process |
 | Start | 120 s from `init` to `ready` |
-| Memory cap | the memory available less the reserve, at most 2 GB (512 MB for a plugin without a local model); `VmRSS` read every 500 ms, the process killed above it; `GOMEMLIMIT` set to it; `oom_score_adj` 1000 |
+| Memory cap | the memory available less the reserve, at most 2 GB (512 MB for a plugin without a local model); `VmRSS` read every 500 ms, the process killed above it; `GOMEMLIMIT` set to it (a soft limit for the Go heap only: the model's memory is C++); `oom_score_adj` 1000. A burst between two reads can overshoot the cap: the kernel's OOM killer, which takes the plugin first, covers it (killed on the dev instance under a lowered container limit, the monitor running on) |
 | Threads | half the CPUs the cgroup allows, at least 1, at most 8; nice 19 |
 | Idle stop | 10 minutes without a question |
 | Outputs | 300 tokens; a frame 1 MB; an answer kept 15 minutes, 4 per user, 64 in all; the plugin's stderr 4 KB per line, 120 lines a minute |

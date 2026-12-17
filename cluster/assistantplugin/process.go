@@ -54,6 +54,7 @@ type Process struct {
 	frames  chan wire.Frame
 	exited  chan struct{}
 	stop    chan struct{}
+	readers sync.WaitGroup // the stdout and stderr readers: done before Wait closes their pipes
 	logf    func(level int, format string, args ...any)
 
 	mu       sync.Mutex
@@ -111,14 +112,19 @@ func StartProcess(bin string, init wire.Init, lim Limits, logf func(level int, f
 	if err := lowerPriority(cmd.Process.Pid); err != nil {
 		logf(LvlWarn, "Vigie: plugin pid %d: %v", cmd.Process.Pid, err)
 	}
-	go p.readFrames(stdout)
-	go p.readStderr(stderr)
+	p.readers.Add(2)
+	go func() { defer p.readers.Done(); p.readFrames(stdout) }()
+	go func() { defer p.readers.Done(); p.readStderr(stderr) }()
 	go func() {
+		// Wait closes the pipes: called once both readers have reached their end, so a frame the
+		// plugin wrote just before it exited (its last answer) is never lost (os/exec)
+		p.readers.Wait()
 		err := cmd.Wait()
 		p.mu.Lock()
 		p.exitErr = err
 		p.mu.Unlock()
 		close(p.exited)
+		p.closeStop()
 	}()
 	go p.watchMemory(lim.MemoryCapBytes)
 
@@ -128,29 +134,60 @@ func StartProcess(bin string, init wire.Init, lim Limits, logf func(level int, f
 	}
 	timer := time.NewTimer(lim.ReadyTimeout)
 	defer timer.Stop()
+	ready := func(f wire.Frame) (bool, error) {
+		if f.Type != wire.FrameReady || f.Ready == nil {
+			return false, nil
+		}
+		p.mu.Lock()
+		p.ready = *f.Ready
+		p.mu.Unlock()
+		if f.Ready.Wire != wire.WireVersion {
+			p.Kill("wire refused")
+			return true, wire.WireMismatch("plugin "+bin, f.Ready.Wire)
+		}
+		if f.Ready.Error != "" {
+			p.Kill("not ready")
+			return true, fmt.Errorf("assistant plugin not ready: %s", f.Ready.Error)
+		}
+		return true, nil
+	}
 	for {
 		select {
 		case f := <-p.frames:
-			if f.Type != wire.FrameReady || f.Ready == nil {
-				continue
+			if ok, err := ready(f); ok {
+				if err != nil {
+					return nil, err
+				}
+				return p, nil
 			}
-			p.mu.Lock()
-			p.ready = *f.Ready
-			p.mu.Unlock()
-			if f.Ready.Wire != wire.WireVersion {
-				p.Kill("wire refused")
-				return nil, wire.WireMismatch("plugin "+bin, f.Ready.Wire)
-			}
-			if f.Ready.Error != "" {
-				p.Kill("not ready")
-				return nil, fmt.Errorf("assistant plugin not ready: %s", f.Ready.Error)
-			}
-			return p, nil
 		case <-p.exited:
-			return nil, fmt.Errorf("assistant plugin exited before it was ready: %s", p.ExitReason())
+			// its frames were all read before: a ready frame it wrote before it exited is there
+			for f := range p.pending() {
+				if ok, err := ready(f); ok && err != nil {
+					return nil, err
+				}
+			}
+			return nil, fmt.Errorf("assistant plugin exited before it could answer: %s", p.ExitReason())
 		case <-timer.C:
 			p.Kill("not ready in " + lim.ReadyTimeout.String())
 			return nil, fmt.Errorf("assistant plugin not ready in %s", lim.ReadyTimeout)
+		}
+	}
+}
+
+// pending yields the frames read and not taken yet, without waiting: once the process has exited
+// (its readers done), they are all the frames it wrote.
+func (p *Process) pending() func(yield func(wire.Frame) bool) {
+	return func(yield func(wire.Frame) bool) {
+		for {
+			select {
+			case f := <-p.frames:
+				if !yield(f) {
+					return
+				}
+			default:
+				return
+			}
 		}
 	}
 }
@@ -180,17 +217,24 @@ func (p *Process) readFrames(stdout io.Reader) {
 	}
 }
 
-// readStderr logs the plugin's own lines at debug level, bounded per line and per minute.
+// readStderr logs the plugin's own lines at debug level, bounded per line (the rest of a longer
+// line dropped) and per minute, and reads to the end: a plugin never blocks on a full stderr pipe.
 func (p *Process) readStderr(stderr io.Reader) {
-	sc := bufio.NewScanner(stderr)
-	sc.Buffer(make([]byte, 0, stderrMaxLine), stderrMaxLine)
+	br := bufio.NewReaderSize(stderr, stderrMaxLine)
 	window, n := time.Now(), 0
-	for sc.Scan() {
+	for {
+		line, more, err := br.ReadLine()
+		if err != nil {
+			return
+		}
 		if time.Since(window) > time.Minute {
 			window, n = time.Now(), 0
 		}
 		if n++; n <= stderrMaxLines {
-			p.logf(LvlDbg, "Vigie plugin: %s", sc.Text())
+			p.logf(LvlDbg, "Vigie plugin: %s", line)
+		}
+		for more && err == nil {
+			_, more, err = br.ReadLine()
 		}
 	}
 }
@@ -268,7 +312,9 @@ func (p *Process) Kill(reason string) {
 	case <-p.exited:
 	default:
 		killGroup(p.cmd)
-		// the next question must find it gone, not a process still exiting
+		// the frame reader released first (it may wait on a full channel), then the next question
+		// must find the process gone, not one still exiting: 2 s at most
+		p.closeStop()
 		select {
 		case <-p.exited:
 		case <-time.After(2 * time.Second):
@@ -294,7 +340,6 @@ func (p *Process) Stop() {
 	_ = p.stdin.Close()
 	select {
 	case <-p.exited:
-		p.closeStop()
 	case <-time.After(cancelGrace):
 		p.Kill("stopped")
 	}
@@ -316,6 +361,10 @@ func (p *Process) ExitReason() string {
 // ErrCancelled ends an ask cancelled by its user.
 var ErrCancelled = errors.New("cancelled")
 
+// ErrEndedUnread: the process ended without a frame for the question (it ended between two
+// questions and never read this one): the question can be asked again to a fresh process.
+var ErrEndedUnread = errors.New("the assistant process ended before it read the question")
+
 // Ask sends one question and waits for its answer: progress frames go to progress. When ctx ends
 // (the timeout, or the user's cancel) a cancel frame is sent and the answer awaited for the grace,
 // then the process is killed: the next question starts a fresh one.
@@ -326,11 +375,13 @@ func (p *Process) Ask(ctx context.Context, ask wire.Ask, progress func(wire.Prog
 	}
 	var grace <-chan time.Time
 	done := ctx.Done()
+	read := false // a frame of this question came: the process read it
 	for {
 		select {
 		case f := <-p.frames:
 			switch {
 			case f.Type == wire.FrameProgress && f.Progress != nil && f.Progress.ID == ask.ID:
+				read = true
 				if progress != nil {
 					progress(*f.Progress)
 				}
@@ -341,6 +392,16 @@ func (p *Process) Ask(ctx context.Context, ask wire.Ask, progress func(wire.Prog
 				return *f.Answer, nil
 			}
 		case <-p.exited:
+			// its frames were all read before: an answer it wrote just before it exited is there
+			for f := range p.pending() {
+				if f.Type == wire.FrameAnswer && f.Answer != nil && f.Answer.ID == ask.ID {
+					return *f.Answer, nil
+				}
+				read = read || (f.Type == wire.FrameProgress && f.Progress != nil && f.Progress.ID == ask.ID)
+			}
+			if !read {
+				return wire.Answer{}, fmt.Errorf("%w: %s", ErrEndedUnread, p.ExitReason())
+			}
 			return wire.Answer{}, fmt.Errorf("the assistant process ended: %s", p.ExitReason())
 		case <-done:
 			done = nil

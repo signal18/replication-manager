@@ -94,16 +94,20 @@ func (repman *ReplicationManager) handlerMuxAssistantAsk(w http.ResponseWriter, 
 	}
 	// the user's rights now: the settings (the REST settings rule) and the actions an answer may
 	// propose, each checked as its own REST call would be (a narrowed API token included)
-	can := func(path string) bool {
+	// can checks a call this user may make as the call itself would be checked: the same token
+	// and session (a narrowed API token stays narrowed), its own method and path
+	can := func(method, path string) bool {
 		r2 := r.Clone(r.Context())
+		r2.Method = method
 		r2.URL.Path = path
+		r2.URL.RawPath = ""
 		ok, _ := repman.IsValidClusterACL(r2, cl)
 		return ok
 	}
 	user := repman.GetUserFromRequest(r)
-	host := assistantAsk{settings: can("/api/clusters/" + cl.Name + "/settings")}
+	host := assistantAsk{settings: can(http.MethodGet, "/api/clusters/"+cl.Name+"/settings")}
 	for _, a := range repman.assistantActions(cl, user) {
-		if can(a.Path) {
+		if can(a.Method, a.Path) {
 			host.actions = append(host.actions, a)
 		}
 	}
