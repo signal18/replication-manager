@@ -2669,16 +2669,9 @@ func (cluster *Cluster) Overwrite() (bool, error) {
 				}
 
 			}
-			if _, secret := cluster.Conf.Secrets.Lookup(key); secret && s.Has(key) && !config.IsEncryptedSecretValue(fmt.Sprintf("%v", s.Get(key))) {
-				// a secret left in the file holds its ciphertext, never the field in clear (F9)
-				if enc, encrypted := cluster.GetEncryptedValueFromMemory(key); encrypted && enc != "" {
-					s.Set(key, enc)
-				} else {
-					s.Delete(key)
-					if !encrypted {
-						withheld = append(withheld, key)
-					}
-				}
+			// a secret left in the file holds its ciphertext, never the field in clear (F9)
+			if _, secret := cluster.Conf.Secrets.Lookup(key); secret && cluster.Conf.EncryptSecretInTree(s, key, cluster.GetEncryptedValueFromMemory) {
+				withheld = append(withheld, key)
 			}
 		}
 		cluster.secretsWithheld.Set("overwrite.toml", withheld)

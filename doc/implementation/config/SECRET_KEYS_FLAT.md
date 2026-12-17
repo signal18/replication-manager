@@ -52,7 +52,9 @@ so the rule is enforced in two places, the same for every key:
   would be written (monitoring-save-config on): `ErrNoEncryptionKeyConfig`, naming the key, never
   the value. The versioned store already refused it. In static mode (memory only) the change is
   taken. `CanSet` comes first, so the GUI shows the refusal, and an operation that acts before it
-  stores (the restic password change re-keys the repository) checks it before acting.
+  stores (the restic password change re-keys the repository) checks it before acting. `CanSet`
+  has no value: without a key, clearing a secret or setting a Vault path is refused as well;
+  restore the key first.
 - **A value already held in clear is left out.** A value loaded from a file written before, or
   set by a path outside the chain, is not encrypted at the save: `GetStableEncryptedValue`
   returns `ok` false, each writer leaves the key out of its file (no line at all: an empty one
@@ -61,7 +63,10 @@ so the rule is enforced in two places, the same for every key:
   (the configuration files keep theirs). A file that left a key out is written again at each
   save, so the key comes back encrypted at the first save after the key can be read.
   `IsEncryptedSecretValue` decides: every password part a ciphertext or empty. A cached or
-  loaded value is reused only when it passes it.
+  loaded value is reused only when it passes it. A ciphertext the instance cannot decrypt is
+  written as it is. The overwrite files, written from the
+  marshalled struct, go through `Config.EncryptSecretInTree`: a secret left in clear becomes its
+  ciphertext or is left out; a Vault path stays.
 - **The event log** never records a value in clear: its events come from the saved files. A
   key left out is not an unset (`emitConfigChangeEvents` skips it: a peer would drop its own
   value). The provenance kept in `event-log-state.json` drops a secret's value in clear.
