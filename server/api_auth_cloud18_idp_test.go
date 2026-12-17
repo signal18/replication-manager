@@ -124,8 +124,10 @@ func TestCloud18SSOStatusIdpLabel(t *testing.T) {
 
 // The global settings API: a valid alias is kept, an invalid one refused and the value unchanged.
 func TestSetRepmanSettingCloud18LoginIdp(t *testing.T) {
-	_, issuer := newRegisterFakes(t)
-	repman := ssoRepman(t, issuer)
+	repman := &ReplicationManager{
+		Conf:          &config.Config{Secrets: config.NewSecrets(nil)},
+		ConfigManager: newConfigManagerForTest(),
+	}
 	if err := repman.setRepmanSetting("cloud18-login-idp", " partner-oidc "); err != nil || repman.Conf.Cloud18LoginIdp != "partner-oidc" {
 		t.Fatalf("set: %v %q", err, repman.Conf.Cloud18LoginIdp)
 	}
