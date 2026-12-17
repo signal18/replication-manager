@@ -104,10 +104,12 @@ func TestProxyHostBootstraps(t *testing.T) {
 }
 
 // The HAProxy bootstrap installs the configuration where the packaged service reads it (the
-// external-check one and its checks with externalcheck), only once haproxy -c accepted it, puts
-// the previous file back when the service does not start on the new one, keeps what it downloads
-// in a private directory of its own, never puts the password or the token on a command line
-// (wget gets them through files), and is never traced.
+// external-check one and its checks with externalcheck), only once haproxy -c accepted it, each
+// file written beside its destination then renamed over it; puts the previous file and checks back
+// when the service does not start on the new ones; keeps what it downloads in a private directory
+// of its own, refuses an archive entry outside it and a login answer that is not a token; never
+// puts the password or the token on a command line (wget gets them through files), and is never
+// traced.
 func TestHaproxyBootstrapScript(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(onPremiseBootstrapDir, "repository/debian/haproxy/bootstrap"))
 	if err != nil {
@@ -120,20 +122,27 @@ func TestHaproxyBootstrapScript(t *testing.T) {
 		"$REPLICATION_MANAGER_URL $REPLICATION_MANAGER_URL_DR",
 		`SOURCE="$WORK/etc/haproxy/haproxy.cfg"`,
 		`[ "$REPLICATION_MANAGER_HAPROXY_MODE" = "externalcheck" ]`, `SOURCE="$WORK/etc/haproxy/haproxy_check.cfg"`,
-		`install -m 0755 "$WORK/init/$check" "/usr/bin/$check"`,
+		`put "$WORK/init/$check" "/usr/bin/$check" 0755`, `put "$TMPD/previous-checks/$check" "/usr/bin/$check" 0755`,
 		`haproxy -c -f "$TMPD/haproxy.cfg"`,
 		"systemctl restart haproxy", "systemctl is-active --quiet haproxy",
 		"command -v haproxy",
 		"umask 077", "TMPD=$(mktemp -d ", `trap 'rm -rf "$TMPD"' EXIT`,
 		`--post-file="$TMPD/login"`, `WGETRC="$TMPD/wgetrc"`,
-		`cp -p "$PREVIOUS" "$CONFIG_FILE"`,
+		`put "$PREVIOUS" "$CONFIG_FILE" 0644`, `mv -f "$2.repman-new" "$2"`,
+		`=~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]`, `entries=$(tar tzf "$ARCHIVE")`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("the HAProxy bootstrap lacks %s", want)
 		}
 	}
-	if check, replace := strings.Index(s, `haproxy -c -f "$TMPD/haproxy.cfg"`), strings.Index(s, `mv -f "$CONFIG_FILE.repman-new" "$CONFIG_FILE"`); check < 0 || replace < check {
-		t.Error("the configuration must pass haproxy -c before it replaces the file the service reads")
+	check := strings.Index(s, `haproxy -c -f "$TMPD/haproxy.cfg"`)
+	for _, after := range []string{`put "$TMPD/haproxy.cfg" "$CONFIG_FILE" 0644`, `put "$WORK/init/$check" "/usr/bin/$check" 0755`} {
+		if i := strings.Index(s, after); check < 0 || i < check {
+			t.Errorf("%s must come after haproxy -c accepted the file", after)
+		}
+	}
+	if extract, list := strings.Index(s, `tar xzmf "$ARCHIVE"`), strings.Index(s, `entries=$(tar tzf "$ARCHIVE")`); list < 0 || extract < list {
+		t.Error("the archive's entries must be checked before it is extracted")
 	}
 	for _, never := range []string{"set -x", "--post-data", `--header "Authorization`, "/tmp/replication-manager-haproxy-config", "WORK=\"/bootstrap\""} {
 		if strings.Contains(s, never) {

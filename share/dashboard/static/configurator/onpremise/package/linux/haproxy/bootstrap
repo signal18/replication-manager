@@ -66,10 +66,12 @@ for u in $REPLICATION_MANAGER_URL $REPLICATION_MANAGER_URL_DR; do
 	case " $tried " in *" $u "*) continue ;; esac
 	tried="$tried $u"
 	TOKEN=$($GET -T 10 --post-file="$TMPD/login" --header Accept:text/html $u/api/login)
-	if [ -n "$TOKEN" ]; then
+	# a token is a JWT (three base64url parts): any other answer (a page of a proxy, say) is no login
+	if [[ "$TOKEN" =~ ^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]; then
 		REPLICATION_MANAGER_URL=$u
 		break
 	fi
+	TOKEN=""
 	echo "bootstrap: no login on $u" >&2
 done
 [ -n "$TOKEN" ] || fail "no login on any replication-manager:$tried"
@@ -86,15 +88,21 @@ function get {
 get "$REPLICATION_MANAGER_URL/api/clusters/$REPLICATION_MANAGER_CLUSTER_NAME/servers/$REPLICATION_MANAGER_HOST_NAME/$REPLICATION_MANAGER_HOST_PORT/config" >"$ARCHIVE" ||
 	fail "no configuration for $REPLICATION_MANAGER_HOST_NAME:$REPLICATION_MANAGER_HOST_PORT from $REPLICATION_MANAGER_URL"
 mkdir -p "$WORK"
+# an entry with an absolute path or a .. is refused before anything is extracted (the archive
+# comes over a channel whose certificate is not checked)
+entries=$(tar tzf "$ARCHIVE") || fail "the configuration archive from $REPLICATION_MANAGER_URL cannot be read"
+printf '%s\n' "$entries" | grep -q -E '^/|(^|/)\.\.(/|$)' && fail "the configuration archive from $REPLICATION_MANAGER_URL holds a path outside its directory"
 tar xzmf "$ARCHIVE" -C "$WORK" || fail "the configuration archive from $REPLICATION_MANAGER_URL cannot be read"
 
 SOURCE="$WORK/etc/haproxy/haproxy.cfg"
+CHECKS=""
 if [ "$REPLICATION_MANAGER_HAPROXY_MODE" = "externalcheck" ]; then
 	SOURCE="$WORK/etc/haproxy/haproxy_check.cfg"
-	# the external checks the configuration calls (external-check command /usr/bin/checkmaster, checkslave)
-	for check in checkmaster checkslave; do
+	# the external checks the configuration calls (external-check command /usr/bin/checkmaster,
+	# checkslave), installed with the file below and put back with it
+	CHECKS="checkmaster checkslave"
+	for check in $CHECKS; do
 		[ -f "$WORK/init/$check" ] || fail "no $check in the configuration archive"
-		install -m 0755 "$WORK/init/$check" "/usr/bin/$check" || fail "/usr/bin/$check not written"
 	done
 fi
 [ -f "$SOURCE" ] || fail "no $(basename "$SOURCE") in the configuration archive"
@@ -104,7 +112,12 @@ if ! out=$(haproxy -c -f "$TMPD/haproxy.cfg" 2>&1); then
 	echo "$out" | tail -n 5 >&2
 	fail "the generated configuration does not pass haproxy -c: $CONFIG_FILE is left as it was"
 fi
-mkdir -p "$CONFIG_DIR"
+mkdir -p "$CONFIG_DIR" "$TMPD/previous-checks"
+for check in $CHECKS; do
+	if [ -f "/usr/bin/$check" ]; then
+		cp -p "/usr/bin/$check" "$TMPD/previous-checks/$check" || fail "/usr/bin/$check not saved before its replacement"
+	fi
+done
 PREVIOUS=""
 if [ -f "$CONFIG_FILE" ]; then
 	PREVIOUS="$TMPD/previous.cfg"
@@ -114,21 +127,38 @@ if [ -f "$CONFIG_FILE" ]; then
 		cp -p "$CONFIG_FILE" "$CONFIG_FILE.before-repman"
 	fi
 fi
-# the new file is written beside the old one, then renamed over it in one step
-install -m 0644 "$TMPD/haproxy.cfg" "$CONFIG_FILE.repman-new" && mv -f "$CONFIG_FILE.repman-new" "$CONFIG_FILE" ||
-	{ rm -f "$CONFIG_FILE.repman-new"; fail "$CONFIG_FILE not replaced"; }
+# a file written beside its destination, then renamed over it in one step
+function put {
+	install -m "$3" "$1" "$2.repman-new" && mv -f "$2.repman-new" "$2" || { rm -f "$2.repman-new"; return 1; }
+}
+# the previous file and checks back (a check that did not exist before is removed)
+function put_back {
+	for check in $CHECKS; do
+		if [ -f "$TMPD/previous-checks/$check" ]; then
+			put "$TMPD/previous-checks/$check" "/usr/bin/$check" 0755 || return 1
+		else
+			rm -f "/usr/bin/$check"
+		fi
+	done
+	put "$PREVIOUS" "$CONFIG_FILE" 0644
+}
+for check in $CHECKS; do
+	put "$WORK/init/$check" "/usr/bin/$check" 0755 || fail "/usr/bin/$check not written"
+done
+put "$TMPD/haproxy.cfg" "$CONFIG_FILE" 0644 || fail "$CONFIG_FILE not replaced"
 
 systemctl enable haproxy >/dev/null 2>&1 || echo "bootstrap: haproxy not enabled at boot (systemctl enable haproxy)" >&2
 if ! systemctl restart haproxy || ! systemctl is-active --quiet haproxy; then
 	journalctl -u haproxy -n 5 --no-pager 2>/dev/null | tail -n 5 >&2
 	if [ -n "$PREVIOUS" ]; then
 		# a proxy that ran must not be left down by a configuration it cannot start on
-		cp -p "$PREVIOUS" "$CONFIG_FILE"
+		put_back || fail "haproxy does not start on the generated configuration, and the previous $CONFIG_FILE could not be put back"
 		if systemctl restart haproxy && systemctl is-active --quiet haproxy; then
 			fail "haproxy does not start on the generated configuration: the previous $CONFIG_FILE is back and runs"
 		fi
 		fail "haproxy does not start on the generated configuration, nor on the previous $CONFIG_FILE put back (journalctl -u haproxy)"
 	fi
-	fail "haproxy does not start on $CONFIG_FILE (journalctl -u haproxy)"
+	# a first installation: nothing to put back, the service stays down with the reason
+	fail "haproxy does not start on $CONFIG_FILE, and there was no previous file to put back (journalctl -u haproxy)"
 fi
 echo "bootstrap: haproxy runs the configuration of replication-manager ($(basename "$SOURCE")) from $CONFIG_FILE"
