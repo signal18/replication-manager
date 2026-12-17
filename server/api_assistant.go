@@ -201,6 +201,9 @@ func (repman *ReplicationManager) handlerMuxAssistantCancel(w http.ResponseWrite
 func (repman *ReplicationManager) handlerMuxAssistantStatus(w http.ResponseWriter, r *http.Request) {
 	st := repman.assistant().Status()
 	st.Writer = assistantWriterLabel(st.Writer)
+	if !st.Available {
+		st.Reason = repman.assistantReason(st.Reason)
+	}
 	assistantJSON(w, http.StatusOK, st)
 }
 

@@ -1158,6 +1158,9 @@ func (repman *ReplicationManager) ensurePluginSymlinksAtStartup() {
 // pushed by the back office.  Only files that actually changed (MD5 comparison)
 // are overwritten.
 func (repman *ReplicationManager) syncPluginDataFromPull(pullDir string) {
+	// the outcome of the copy of Vigie's data, kept for its state until the next pull
+	var assistantErr error
+	defer func() { repman.noteAssistantDataSync(assistantErr) }()
 	srcDir := filepath.Join(pullDir, "plugins", "data")
 	if _, err := os.Stat(srcDir); os.IsNotExist(err) {
 		return
@@ -1166,6 +1169,9 @@ func (repman *ReplicationManager) syncPluginDataFromPull(pullDir string) {
 	if err := os.MkdirAll(dstDir, 0755); err != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlErr,
 			"[logplugin] cannot create plugin data dir %s: %v", dstDir, err)
+		if _, serr := os.Stat(filepath.Join(srcDir, assistantwire.DataDirName)); serr == nil {
+			assistantErr = err
+		}
 		return
 	}
 	entries, err := os.ReadDir(srcDir)
@@ -1181,6 +1187,7 @@ func (repman *ReplicationManager) syncPluginDataFromPull(pullDir string) {
 			// copied bounded and atomically, the ones the pull no longer has removed (logplugin.SyncDataDir)
 			if e.Name() == assistantwire.DataDirName {
 				n, err := logplugin.SyncDataDir(filepath.Join(srcDir, e.Name()), filepath.Join(dstDir, e.Name()))
+				assistantErr = err
 				if err != nil {
 					repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlWarn,
 						"[logplugin] plugin data %s not synced: %v", e.Name(), err)

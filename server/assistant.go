@@ -46,10 +46,38 @@ const (
 	assistantMaxLiveBytes = 4 << 10
 )
 
-// assistantState holds the runtime, created at its first use.
+// assistantState holds the runtime, created at its first use, and the last copy of Vigie's data
+// from the -pull repository when it failed.
 type assistantState struct {
 	once sync.Once
 	rt   *assistantplugin.Runtime
+
+	syncMu  sync.Mutex
+	syncErr string
+}
+
+// noteAssistantDataSync keeps the outcome of the pull's copy of Vigie's data (nil: copied, or
+// nothing to copy), until the next pull: a copy that fails (the share directory not writable by
+// the monitor's user, the disk full) is said in GWARN034 and the status, never in a log line only
+// (F7).
+func (repman *ReplicationManager) noteAssistantDataSync(err error) {
+	repman.assistantState.syncMu.Lock()
+	defer repman.assistantState.syncMu.Unlock()
+	repman.assistantState.syncErr = ""
+	if err != nil {
+		repman.assistantState.syncErr = err.Error()
+	}
+}
+
+// assistantReason is why Vigie cannot answer, with the failed copy of its data from the -pull
+// repository when there is one: the state and the status say the same.
+func (repman *ReplicationManager) assistantReason(reason string) string {
+	repman.assistantState.syncMu.Lock()
+	defer repman.assistantState.syncMu.Unlock()
+	if reason == "" || repman.assistantState.syncErr == "" {
+		return reason
+	}
+	return reason + " (the copy of its data from the -pull repository failed: " + repman.assistantState.syncErr + ")"
 }
 
 // assistant is the instance's Vigie runtime.
@@ -333,7 +361,7 @@ func (repman *ReplicationManager) ProduceAssistantStates() {
 	// without a licence, GWARN031 already names the commercial plugin not started: not twice
 	if err := rt.CannotAnswer(); err != nil && !errors.Is(err, config.ErrNoCommercialLicence) {
 		repman.SetState(assistantCannotAnswerKey, state.State{ErrType: "WARNING", ErrKey: "GWARN034",
-			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN034"], err), ErrFrom: "PLUGIN"})
+			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN034"], repman.assistantReason(err.Error())), ErrFrom: "PLUGIN"})
 	}
 	if n := rt.SustainedRefusals(); n > 0 {
 		repman.SetState(assistantRefusedKey, state.State{ErrType: "WARNING", ErrKey: "GWARN035",
