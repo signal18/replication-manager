@@ -5,6 +5,7 @@
 package server
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,5 +82,46 @@ func TestOrchestratorBlockSavedEncrypted(t *testing.T) {
 	}
 	if err := repman.deleteOrchestrator("pve"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestOrchestratorBlockNoKeyRefused: without the local key a block carrying a secret is refused
+// through the API path (putOrchestrator, also the peer replay) and nothing reaches default.toml
+// in clear; a ciphertext from a peer is accepted without the key (it is stored as it came).
+func TestOrchestratorBlockNoKeyRefused(t *testing.T) {
+	const token = "root@pam!repman=nokey-plain-token-value"
+	repman := &ReplicationManager{Conf: &config.Config{WorkingDir: t.TempDir()}} // no key, no key file
+	repman.SetDefaultFlags(viper.New())
+
+	spec := OrchestratorSpec{Type: config.ConstOrchestratorProxmox, Keys: map[string]string{
+		"proxmox-api-url": "https://pve.example:8006", "proxmox-api-token": token}}
+	_, err := repman.putOrchestrator("pve", spec)
+	if !errors.Is(err, config.ErrOrchestratorSecretNoKey) {
+		t.Fatalf("a secret without a key must be refused, got %v", err)
+	}
+	if strings.Contains(err.Error(), "plain-token") {
+		t.Fatalf("the refusal carries the value: %v", err)
+	}
+	if len(repman.Conf.OrchestratorBlocks()) != 0 {
+		t.Fatal("a refused block was installed")
+	}
+	// a block without a secret is accepted
+	if _, err := repman.putOrchestrator("pve", OrchestratorSpec{Type: config.ConstOrchestratorProxmox,
+		Keys: map[string]string{"proxmox-api-url": "https://pve.example:8006"}}); err != nil {
+		t.Fatal(err)
+	}
+	// a ciphertext (a peer's event) is kept as it came
+	if _, err := repman.putOrchestrator("pve", OrchestratorSpec{Keys: map[string]string{"proxmox-api-token": "hash_00ff"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repman.SaveDynamic(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(repman.Conf.WorkingDir, "default.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "plain-token") || !strings.Contains(string(raw), `proxmox-api-token = "hash_00ff"`) {
+		t.Fatalf("default.toml:\n%s", raw)
 	}
 }

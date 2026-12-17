@@ -7,6 +7,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -409,16 +410,63 @@ func (conf *Config) ReadOrchestratorBlocks(v *viper.Viper, immutable bool) (map[
 	return blocks, errs
 }
 
+// ErrOrchestratorSecretNoKey: no local key to encrypt a block's secret with; a block's secret is
+// never stored in clear (F9: default.toml and the event log go to the config repo).
+var ErrOrchestratorSecretNoKey = errors.New("no replication-manager encryption key (monitoring-key-path): an orchestrator secret is never stored in clear (F9)")
+
+// IsEncryptedSecretValue: v holds nothing in clear, every password part of it (a value,
+// user:value, a comma-separated list, as EncryptSecretValue writes them) being a ciphertext
+// (hash_...) or empty. A value saved before in one piece (hash_ of user:value) is one too.
+func IsEncryptedSecretValue(v string) bool {
+	for _, cred := range strings.Split(v, ",") {
+		pass := cred
+		if !strings.HasPrefix(cred, "hash_") && strings.Contains(cred, ":") {
+			_, pass, _ = strings.Cut(cred, ":")
+		}
+		if pass != "" && !strings.HasPrefix(pass, "hash_") {
+			return false
+		}
+	}
+	return true
+}
+
 // EncryptOrchestratorBlockSecrets encrypts, with the local key, every secret of b held in clear
-// (a block typed in /etc, a value from the API), through the tag (secretFields): a block never
-// reaches a file, an answer or a log with a secret in clear (F9, F10). A value already holding a
-// ciphertext (hash_..., alone or user:hash_...) is kept.
-func (conf *Config) EncryptOrchestratorBlockSecrets(b *OrchestratorConfig) {
-	secretFields(b, func(_ string, field reflect.Value) {
-		if v := field.String(); v != "" && !strings.Contains(v, "hash_") && field.CanSet() {
-			field.SetString(conf.GetEncryptedString(v))
+// (a block typed in /etc, a value from the API), through the tag (secretFields) and the flat
+// form's helper (EncryptSecretValue: a user name stays readable, its password is encrypted): a
+// block never reaches a file, an answer or a log with a secret in clear (F9, F10). A value
+// already holding a ciphertext is kept. Without a key a secret cannot be encrypted: it is left
+// as it is (in memory only) and ErrOrchestratorSecretNoKey names it; the callers never write it.
+func (conf *Config) EncryptOrchestratorBlockSecrets(b *OrchestratorConfig) error {
+	var clear []string
+	secretFields(b, func(key string, field reflect.Value) {
+		v := field.String()
+		if IsEncryptedSecretValue(v) || !field.CanSet() {
+			return
+		}
+		enc := conf.EncryptSecretValue(v)
+		if !IsEncryptedSecretValue(enc) {
+			clear = append(clear, key)
+			return
+		}
+		field.SetString(enc)
+	})
+	if len(clear) > 0 {
+		return fmt.Errorf("orchestrator %s: %s: %w", b.Name, strings.Join(clear, ", "), ErrOrchestratorSecretNoKey)
+	}
+	return nil
+}
+
+// withholdClearSecrets empties, on b (a copy for the file), every secret still in clear, and
+// names them: what EncryptOrchestratorBlockSecrets could not encrypt is never written.
+func withholdClearSecrets(b *OrchestratorConfig) []string {
+	var withheld []string
+	secretFields(b, func(key string, field reflect.Value) {
+		if !IsEncryptedSecretValue(field.String()) && field.CanSet() {
+			field.SetString("")
+			withheld = append(withheld, b.Name+"."+key)
 		}
 	})
+	return withheld
 }
 
 // OrchestratorBlockValue is the clear value of key in b: a secret decrypted with the local key.
@@ -447,8 +495,10 @@ func RedactedOrchestratorBlock(b *OrchestratorConfig) (*OrchestratorConfig, []st
 
 // OrchestratorBlocksToml renders the blocks set at runtime (not Immutable) as the top-level
 // [orchestrator.<name>] tables of the global saved file: each key of the block's type typed,
-// each secret encrypted (F9). Written by the global save only (T25).
-func (conf *Config) OrchestratorBlocksToml() (string, error) {
+// each secret encrypted (F9). A secret that cannot be encrypted (no key) is never written: it is
+// left out and named in withheld ("<block>.<key>"), for the caller's error line. Written by the
+// global save only (T25).
+func (conf *Config) OrchestratorBlocksToml() (text string, withheld []string, err error) {
 	blocks := conf.OrchestratorBlocks()
 	names := make([]string, 0, len(blocks))
 	for name, b := range blocks {
@@ -460,7 +510,9 @@ func (conf *Config) OrchestratorBlocksToml() (string, error) {
 	var sb strings.Builder
 	for _, name := range names {
 		b := blocks[name].Clone()
-		conf.EncryptOrchestratorBlockSecrets(b)
+		if conf.EncryptOrchestratorBlockSecrets(b) != nil {
+			withheld = append(withheld, withholdClearSecrets(b)...)
+		}
 		sb.WriteString("\n[" + OrchestratorConfigTable + "." + name + "]\n")
 		values := map[string]interface{}{}
 		rv := reflect.ValueOf(b).Elem()
@@ -470,10 +522,10 @@ func (conf *Config) OrchestratorBlocksToml() (string, error) {
 			}
 		}
 		if err := writeTomlKeys(&sb, map[string]interface{}{"type": b.Type}, values); err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
-	return sb.String(), nil
+	return sb.String(), withheld, nil
 }
 
 // orchestratorBlocksMu guards Config.Orchestrators: the API replaces the map while clusters

@@ -5246,10 +5246,13 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 	}
 	// the orchestrator blocks set at runtime, top-level [orchestrator.<name>] tables, their
 	// secrets encrypted (F9); those of the configuration files are never written (T16)
-	blocks, err := repman.Conf.OrchestratorBlocksToml()
+	blocks, withheld, err := repman.Conf.OrchestratorBlocksToml()
 	if err != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Error rendering the orchestrator blocks: %s", err)
 		return false, err
+	}
+	if len(withheld) > 0 {
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Orchestrator secrets not saved: %s: %s", strings.Join(withheld, ", "), config.ErrOrchestratorSecretNoKey)
 	}
 	file.WriteString(blocks)
 	if previousErr == nil {
