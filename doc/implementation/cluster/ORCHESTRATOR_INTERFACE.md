@@ -459,6 +459,7 @@ terminal, 6 the configuration model (section 5).
 | `DatabaseWorkingNode` | today | step 2: the pod's node (`k8sFindDatabasePod`) | step 2: the host (`server.Host`) | step 2: the monitor host | step 3: the partition's host | hook `working-node` |
 | `AbortDatabaseService` | today (v3) | step 2: cancel the in-flight wait (`K8SWaitRolloutComplete`, `k8sWaitDeploymentGone` contexts) | step 2: close the session running the operation (the SSH command dies) | step 2: kill the in-flight local command | step 3 | hook `abort` |
 | `ClearDatabaseInstanceState` | today (v3) | step 2: delete the failing pod, the Deployment recreates it | step 2: the restart and wait cookies removed, ERR00149 cleared, the start script run again | step 2 | step 3 | hook `clear` |
+| `RemoveDatabaseBootstrapOption` (added with #2636) | today (v3: `galeraCommandPatch` on `container#db`, the patch a joining start applies); v2 and the collector API: not covered (the per-pod section) | not applicable (below) | not applicable | not applicable | not applicable | not applicable |
 | `ProvisionProxyService` | today | today | today for HAProxy and ProxySQL (`OnPremiseProvisionHaProxyService`, `OnPremiseProvisionProxySQLService`, `OnPremiseProvisionBootsrapProxy`); step 3: MaxScale and the shard proxy, the packages from the distribution repositories, the configuration from `GetProxyConfig` | today for HAProxy and ProxySQL (`LocalhostProvisionHaProxyService`, `LocalhostProvisionProxySQLService`); step 3: MaxScale and the shard proxy as local processes | step 3: the two empty methods filled: the partition's proxy configured from `GetProxyConfig` and started through the host session, the error returned | hook |
 | `UnprovisionProxyService` | today | today | today HAProxy/ProxySQL; step 3 the others | today HAProxy/ProxySQL; step 3 the others | step 3 | hook |
 | `StartProxyService`, `StopProxyService` | today | today | today | today | today (cookie), step 3: the partition's service | hook |
@@ -500,6 +501,7 @@ once the steps have landed):
 | `HostOrchestrator` (`StopHost`, `StartHost`, `RebootHost`, `HostStatus`) | OpenSVC, Kubernetes, on-premise, localhost, SlapOS | the backend does not own the machine under the server; only a hypervisor backend (Proxmox, 10.4) or the client's script does | the rolling upgrade with `prov-db-rolling-upgrade-host` on such a backend opens WARN0342 naming the server and skips the host step |
 | `AbortDatabaseService`, `AbortProxyService`, `AbortAppService`, `Clear*InstanceState` | OpenSVC through the collector API (v2) | the v2 API has no abort and no instance-state clear; v2 is not developed further | the API action answers 501 with the reason; no state, the user asked |
 | `secret-check`, `secret-remove` answering exit 3 | script | the client's tooling keeps no copy of the secret to check or remove | the drift check records WARN0275 as unverifiable and does not rewrite; the unprovision logs the absence |
+| `RemoveDatabaseBootstrapOption` | Kubernetes, on-premise, localhost, SlapOS, script | no service definition holds a bootstrap start option: the bootstrap is the empty member list of the rendered configuration, rendered again at each start (Kubernetes: by the init container of each pod start) | the provisioning (`endGaleraBootstrap`) logs it at debug: there is nothing to remove |
 
 Everything marked **step N** is a gap the inventory found: the operation another backend has
 and this one lacks silently today. The matrix test (5.3) carries each cell with its status
@@ -1782,6 +1784,14 @@ on every host so the common step can grant.
 
 A new backend (the Proxmox VM creation, the script backend of section 4) gets the machine up and the
 database started, and inherits the step. It must not create the replication user itself.
+
+On Galera the provisioning then ends its bootstrap (#2636, `endGaleraBootstrap`, design in
+`GALERA_BOOTSTRAP.md`): once the node it bootstrapped (the pinned node of `ProvisionServices`, the
+server of `InitDatabaseService`) is Synced in a Primary component another Synced node shares, read
+on connections of its own within the same budget (`provisionStepWait`, `retryProvisionStep`,
+`newProvisionStepDB`, shared with the replication user), the pin is released and each Synced node
+goes through `RemoveDatabaseBootstrapOption`. The decision and the wait are common; only the
+removal from a service definition is the backend's, and only OpenSVC v3 has one to remove.
 
 | State | Level | Severity | When | Clears |
 |---|---|---|---|---|

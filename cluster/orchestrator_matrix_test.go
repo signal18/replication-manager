@@ -64,6 +64,8 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"DatabaseWorkingNode":              backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
 	"AbortDatabaseService":             backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
 	"ClearDatabaseInstanceState":       backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
+	// the Galera bootstrap option lives in an OpenSVC service definition only (#2636)
+	"RemoveDatabaseBootstrapOption": openSVCOnly(),
 	// ProxyOrchestrator
 	"ProvisionProxyService":         backends(implemented, implemented, implemented, implemented, notSupportedS),
 	"UnprovisionProxyService":       backends(implemented, implemented, implemented, implemented, notSupportedS),

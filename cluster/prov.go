@@ -193,6 +193,8 @@ func (cluster *Cluster) ProvisionServices() error {
 	}
 	// the steps every backend needs once its databases answer, run here once for all of them
 	cluster.afterDatabasesProvisioned(servers)
+	// Galera: once the cluster runs, the node it bootstrapped starts as a joiner (#2636)
+	cluster.endGaleraBootstrap(cluster.galeraPinnedBootstrapNode())
 
 	proxies := cluster.Proxies
 	prxResults := make(chan error, len(proxies))
@@ -245,6 +247,9 @@ func (cluster *Cluster) InitDatabaseService(server *ServerMonitor) error {
 		return err
 	}
 	server.SetProvisionCookie()
+	// Galera: once the server runs in its cluster, no node of it needs a bootstrap option: the one
+	// this provision gave it, alone with the cluster down, or one left on another node (#2636)
+	cluster.endGaleraBootstrap(server)
 	return nil
 }
 

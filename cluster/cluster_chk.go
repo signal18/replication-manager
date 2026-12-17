@@ -1325,8 +1325,13 @@ func (cluster *Cluster) IsSameWsrepUUID() bool {
 
 // wsrepClusterUUIDKnown: the node is in a Primary component with a real cluster UUID.
 func wsrepClusterUUIDKnown(s *ServerMonitor) bool {
-	u := s.Status.Get("WSREP_CLUSTER_STATE_UUID")
-	return u != "" && u != "00000000-0000-0000-0000-000000000000" && s.HasWsrepPrimary()
+	return wsrepUUIDKnown(s.Status.Get("WSREP_CLUSTER_STATE_UUID")) && s.HasWsrepPrimary()
+}
+
+// wsrepUUIDKnown: a real cluster state UUID; a node not read yet has none, and one joining or in
+// its state transfer may report the all-zero one.
+func wsrepUUIDKnown(u string) bool {
+	return u != "" && u != "00000000-0000-0000-0000-000000000000"
 }
 
 func (cluster *Cluster) IsNotHavingMySQLErrantTransaction() bool {
