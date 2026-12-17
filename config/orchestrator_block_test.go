@@ -371,6 +371,7 @@ prov-db-host-reboot-timeout = 900
 	own := func() *Config {
 		return &Config{ProvDbHostTemplate: "pve2/9100", ProvNetCNICluster: "vmbr0", ProvOrchestratorCluster: "own.example",
 			ProvDbHostRebootTimeout: 600, ProvDbHostVmids: "db1=pve1/101", ProvDbRollingUpgradeHost: true,
+			ProvProxyHostTemplate: "pve2/9200", ProvDbHostImageURL: "https://images.example/own.qcow2", ProvDbHostUpgradeScript: "/own/upgrade.sh",
 			DefaultFlagMap: testDefaults}
 	}
 
@@ -387,13 +388,54 @@ prov-db-host-reboot-timeout = 900
 	if conf.ProvDbHostVmids != "db1=pve1/101" || !conf.ProvDbRollingUpgradeHost {
 		t.Fatalf("the cluster's own: %q %v", conf.ProvDbHostVmids, conf.ProvDbRollingUpgradeHost)
 	}
-	for _, k := range infra {
+	// only what the block sets is the block's: the keys it leaves unset keep the cluster's own
+	// value (a cluster that set them on itself before #2657 keeps working, F8) and stay the
+	// cluster's to change
+	for _, k := range []string{"prov-db-host-template", "prov-net-cni-cluster", "prov-orchestrator-cluster", "prov-db-host-reboot-timeout"} {
 		if !conf.OrchestratorBlockOwns(k) {
-			t.Errorf("%s is the block's", k)
+			t.Errorf("%s is set by the block: the block's", k)
 		}
+	}
+	for _, k := range []string{"prov-proxy-host-template", "prov-db-host-image-url", "prov-db-host-image-checksum", "prov-db-host-upgrade-script"} {
+		if conf.OrchestratorBlockOwns(k) {
+			t.Errorf("%s is left unset by the block: the cluster's", k)
+		}
+	}
+	if conf.ProvProxyHostTemplate != "pve2/9200" || conf.ProvDbHostImageURL != "https://images.example/own.qcow2" || conf.ProvDbHostUpgradeScript != "/own/upgrade.sh" {
+		t.Fatalf("an unset block key replaced the cluster's own: %q %q %q", conf.ProvProxyHostTemplate, conf.ProvDbHostImageURL, conf.ProvDbHostUpgradeScript)
 	}
 	if conf.OrchestratorBlockOwns("prov-db-host-vmids") || conf.OrchestratorBlockOwns("prov-db-rolling-upgrade-host") {
 		t.Error("the VMs and the rolling switch stay the cluster's")
+	}
+
+	// a block key at the setting's default is not set by the block: a block created with every
+	// key at its default leaves the cluster's own values
+	withDefaults := map[string]interface{}{"prov-db-host-reboot-timeout": 600, "prov-db-host-image-url": "https://images.example/default.qcow2"}
+	for k, v := range testDefaults {
+		withDefaults[k] = v
+	}
+	atDefault := &Config{DefaultFlagMap: withDefaults}
+	fresh := atDefault.NewOrchestratorConfig("fresh", ConstOrchestratorProxmox)
+	c2 := own()
+	c2.ProvDbHostRebootTimeout = 1200
+	c2.DefaultFlagMap = withDefaults
+	c2.SetOrchestratorBlocks(map[string]*OrchestratorConfig{"fresh": fresh})
+	if err := c2.ResolveOrchestrator("fresh"); err != nil {
+		t.Fatal(err)
+	}
+	if c2.ProvDbHostRebootTimeout != 1200 || c2.ProvDbHostImageURL != "https://images.example/own.qcow2" || c2.ProvDbHostTemplate != "pve2/9100" ||
+		c2.OrchestratorBlockOwns("prov-db-host-reboot-timeout") || c2.OrchestratorBlockOwns("prov-db-host-image-url") {
+		t.Fatalf("a block at its defaults replaced the cluster's own: %d %q %q", c2.ProvDbHostRebootTimeout, c2.ProvDbHostImageURL, c2.ProvDbHostTemplate)
+	}
+	// the block then sets the template: from then on it is the block's
+	fresh2 := fresh.Clone()
+	fresh2.ProvDbHostTemplate = "pve1/9000"
+	c2.SetOrchestratorBlocks(map[string]*OrchestratorConfig{"fresh": fresh2})
+	if err := c2.ResolveOrchestrator("fresh"); err != nil {
+		t.Fatal(err)
+	}
+	if c2.ProvDbHostTemplate != "pve1/9000" || !c2.OrchestratorBlockOwns("prov-db-host-template") {
+		t.Fatalf("a set block key must override: %q", c2.ProvDbHostTemplate)
 	}
 
 	// a cluster without a block: its own values, unchanged

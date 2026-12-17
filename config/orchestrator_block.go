@@ -60,13 +60,13 @@ type OrchestratorConfig struct {
 	ProvOpensvcImageForcePull       bool   `orchestrator:"opensvc" mapstructure:"opensvc-image-force-pull" toml:"opensvc-image-force-pull" json:"opensvcImageForcePull"`
 	ProvOpensvcUseOrchestratedStart bool   `orchestrator:"opensvc" mapstructure:"opensvc-use-orchestrated-start" toml:"opensvc-use-orchestrated-start" json:"opensvcUseOrchestratedStart"`
 	ProvRegister                    bool   `orchestrator:"opensvc" mapstructure:"opensvc-register" toml:"opensvc-register" json:"opensvcRegister"`
-	ProvOrchestratorCluster         string `orchestrator:"opensvc,proxmox,script,openstack" mapstructure:"prov-orchestrator-cluster" toml:"prov-orchestrator-cluster" json:"provOrchestratorCluster"`
+	ProvOrchestratorCluster         string `orchestrator:"opensvc,proxmox,script,openstack" orchestrator-fallback:"true" mapstructure:"prov-orchestrator-cluster" toml:"prov-orchestrator-cluster" json:"provOrchestratorCluster"`
 	// Kubernetes
 	KubeConfig                string `orchestrator:"kube" mapstructure:"kube-config" toml:"kube-config" json:"kubeConfig"`
 	ProvKubeImageForcePull    bool   `orchestrator:"kube" mapstructure:"prov-kube-image-force-pull" toml:"prov-kube-image-force-pull" json:"provKubeImageForcePull"`
 	ProvKubeStorageClass      string `orchestrator:"kube" mapstructure:"prov-kube-storage-class" toml:"prov-kube-storage-class" json:"provKubeStorageClass"`
 	ProvKubeProxyStorageClass string `orchestrator:"kube" mapstructure:"prov-kube-proxy-storage-class" toml:"prov-kube-proxy-storage-class" json:"provKubeProxyStorageClass"`
-	ProvNetCNICluster         string `orchestrator:"kube,proxmox,script,openstack" mapstructure:"prov-net-cni-cluster" toml:"prov-net-cni-cluster" json:"provNetCniCluster"`
+	ProvNetCNICluster         string `orchestrator:"kube,proxmox,script,openstack" orchestrator-fallback:"true" mapstructure:"prov-net-cni-cluster" toml:"prov-net-cni-cluster" json:"provNetCniCluster"`
 	// on-premise: the service operations over SSH, also the generic path of proxmox, script and openstack (exit 3).
 	// The SSH identity (onpremise-ssh, the private key, the credential) is the cluster's, never a
 	// block's (#2657): its own key file (GetOnPremiseSSHKeyFile) and its credential chain. Tagged
@@ -98,14 +98,17 @@ type OrchestratorConfig struct {
 	// The infrastructure under the servers of the backends that drive the hosts (the HasHost
 	// trait: proxmox, script, openstack): the machines are created from it, the same for every
 	// cluster on the block (#2657). The network and the DNS zone are prov-net-cni-cluster and
-	// prov-orchestrator-cluster above. Per cluster stay prov-db-host-vmids (which VM is under
+	// prov-orchestrator-cluster above. Tagged orchestrator-fallback: only a value the block sets
+	// (neither empty nor the setting's default) overrides the cluster's and is refused per cluster;
+	// a key the block leaves unset keeps the cluster's own value (a cluster that set it on itself
+	// before #2657 keeps working at the upgrade, F8). Per cluster stay prov-db-host-vmids (which VM is under
 	// which of the cluster's servers) and prov-db-rolling-upgrade-host (the cluster's upgrade).
-	ProvDbHostTemplate      string `orchestrator:"proxmox,script,openstack" mapstructure:"prov-db-host-template" toml:"prov-db-host-template" json:"provDbHostTemplate"`
-	ProvProxyHostTemplate   string `orchestrator:"proxmox,script,openstack" mapstructure:"prov-proxy-host-template" toml:"prov-proxy-host-template" json:"provProxyHostTemplate"`
-	ProvDbHostImageURL      string `orchestrator:"proxmox,script,openstack" mapstructure:"prov-db-host-image-url" toml:"prov-db-host-image-url" json:"provDbHostImageUrl"`
-	ProvDbHostImageChecksum string `orchestrator:"proxmox,script,openstack" mapstructure:"prov-db-host-image-checksum" toml:"prov-db-host-image-checksum" json:"provDbHostImageChecksum"`
-	ProvDbHostUpgradeScript string `orchestrator:"proxmox,script,openstack" mapstructure:"prov-db-host-upgrade-script" toml:"prov-db-host-upgrade-script" json:"provDbHostUpgradeScript"`
-	ProvDbHostRebootTimeout int    `orchestrator:"proxmox,script,openstack" mapstructure:"prov-db-host-reboot-timeout" toml:"prov-db-host-reboot-timeout" json:"provDbHostRebootTimeout"`
+	ProvDbHostTemplate      string `orchestrator:"proxmox,script,openstack" orchestrator-fallback:"true" mapstructure:"prov-db-host-template" toml:"prov-db-host-template" json:"provDbHostTemplate"`
+	ProvProxyHostTemplate   string `orchestrator:"proxmox,script,openstack" orchestrator-fallback:"true" mapstructure:"prov-proxy-host-template" toml:"prov-proxy-host-template" json:"provProxyHostTemplate"`
+	ProvDbHostImageURL      string `orchestrator:"proxmox,script,openstack" orchestrator-fallback:"true" mapstructure:"prov-db-host-image-url" toml:"prov-db-host-image-url" json:"provDbHostImageUrl"`
+	ProvDbHostImageChecksum string `orchestrator:"proxmox,script,openstack" orchestrator-fallback:"true" mapstructure:"prov-db-host-image-checksum" toml:"prov-db-host-image-checksum" json:"provDbHostImageChecksum"`
+	ProvDbHostUpgradeScript string `orchestrator:"proxmox,script,openstack" orchestrator-fallback:"true" mapstructure:"prov-db-host-upgrade-script" toml:"prov-db-host-upgrade-script" json:"provDbHostUpgradeScript"`
+	ProvDbHostRebootTimeout int    `orchestrator:"proxmox,script,openstack" orchestrator-fallback:"true" mapstructure:"prov-db-host-reboot-timeout" toml:"prov-db-host-reboot-timeout" json:"provDbHostRebootTimeout"`
 	// the script contract (ORCHESTRATOR_INTERFACE.md 4.1): the client's executable
 	ProvOrchestratorScript string `orchestrator:"script" mapstructure:"prov-orchestrator-script" toml:"prov-orchestrator-script" json:"provOrchestratorScript"`
 	// the script contract's budget and environment, also for a delivered executable
@@ -134,6 +137,9 @@ type orchestratorField struct {
 	// legacy: a key a block no longer carries (orchestrator-legacy tag): read from a block written
 	// before, never listed, never owned, only a default for a cluster without its own
 	legacy bool
+	// fallback: a key the block overrides only when it sets it (orchestrator-fallback tag); left
+	// unset, the cluster's own value stays and the cluster may change it
+	fallback bool
 }
 
 func (f orchestratorField) of(typ string) bool {
@@ -167,7 +173,8 @@ var orchestratorFields = func() []orchestratorField {
 			continue
 		}
 		of := orchestratorField{index: i, key: f.Tag.Get("mapstructure"), types: strings.Split(types, ","),
-			twin: -1, secret: f.Tag.Get("secret") == "true", kind: f.Type.Kind(), def: f.Tag.Get("default"), legacy: legacy}
+			twin: -1, secret: f.Tag.Get("secret") == "true", kind: f.Type.Kind(), def: f.Tag.Get("default"), legacy: legacy,
+			fallback: f.Tag.Get("orchestrator-fallback") == "true"}
 		if j, ok := twins[of.key]; ok {
 			of.twin = j
 		}
@@ -532,7 +539,7 @@ func (conf *Config) OrchestratorBlocksToml() (text string, withheld []string, er
 		values := map[string]interface{}{}
 		rv := reflect.ValueOf(b).Elem()
 		for _, f := range orchestratorFields {
-			if f.of(b.Type) && (!f.legacy || conf.orchestratorLegacyHeld(b, f)) {
+			if f.of(b.Type) && (!f.legacy || conf.orchestratorBlockHolds(b, f)) {
 				values[f.key] = rv.Field(f.index).Interface()
 			}
 		}
@@ -675,7 +682,7 @@ func (conf *Config) ResolveOrchestrator(value string) error {
 		if f.legacy {
 			// the cluster's own (the SSH identity): the block's value, from a block written
 			// before, is only the default of a cluster without one; never owned, never locked
-			if !conf.orchestratorLegacyHeld(b, f) {
+			if !conf.orchestratorBlockHolds(b, f) {
 				continue
 			}
 			if f.secret {
@@ -688,6 +695,9 @@ func (conf *Config) ResolveOrchestrator(value string) error {
 			defaultKeys = append(defaultKeys, f.key)
 			cv.Field(f.twin).Set(bv.Field(f.index))
 			continue
+		}
+		if f.fallback && !conf.orchestratorBlockHolds(b, f) {
+			continue // the block leaves it unset: the cluster's own value, the cluster's to change
 		}
 		keys = append(keys, f.key)
 		cv.Field(f.twin).Set(bv.Field(f.index))
@@ -719,10 +729,11 @@ func (conf *Config) ResolveOrchestrator(value string) error {
 	return nil
 }
 
-// orchestratorLegacyHeld: b holds a value of its own for the legacy key f, neither empty nor the
-// setting's default (a block created before #2657 took every key at its default: that is no
-// identity of its own, never written again nor used).
-func (conf *Config) orchestratorLegacyHeld(b *OrchestratorConfig, f orchestratorField) bool {
+// orchestratorBlockHolds: b sets a value of its own for the key f, neither empty nor the setting's
+// default. A legacy key at its default (a block created before #2657 took every key at its
+// default) is no identity of its own, never written again nor used; a fallback key at its
+// default leaves the cluster's own value.
+func (conf *Config) orchestratorBlockHolds(b *OrchestratorConfig, f orchestratorField) bool {
 	v := reflect.ValueOf(b).Elem().Field(f.index)
 	if v.IsZero() {
 		return false

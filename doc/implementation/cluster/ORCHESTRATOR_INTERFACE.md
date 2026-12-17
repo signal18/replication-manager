@@ -1937,7 +1937,11 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   - the SSH port and scripts of its hosts;
   - on the backends that drive the hosts (`proxmox`, `script`, `openstack`: the `HasHost` trait), the VM templates (`prov-db-host-template`, `prov-proxy-host-template`), the image (`prov-db-host-image-url`, `-checksum`), the network (`prov-net-cni-cluster`), the DNS zone (`prov-orchestrator-cluster`), the host upgrade script and reboot timeout (`prov-db-host-upgrade-script`, `prov-db-host-reboot-timeout`).
 
-  These are the same keys as the flat form (T16/T19), and the one mechanism of `ResolveOrchestrator` applies: a block's value overrides the cluster's, and the cluster settings API refuses it with its own 409 (`errOrchestratorBlockSetting`). The network and DNS keys reach a script executable through `REPLICATION_MANAGER_HOST_*`, so they are tagged for `script` too.
+  These are the same keys as the flat form (T16/T19), and the one mechanism of `ResolveOrchestrator` applies. These moved keys are tagged `orchestrator-fallback`:
+  - Only a value the block **sets** (neither empty nor the setting's default, `orchestratorBlockHolds`) overrides the cluster's, is owned, and is refused per cluster with its own 409 (`errOrchestratorBlockSetting`).
+  - A key the block leaves unset keeps the cluster's own value, and the cluster may still change it.
+  - So a cluster that set a template, image, network, DNS zone or host upgrade key on itself before #2657 keeps working at the upgrade (F8). Setting the key in the block takes it over.
+  - The keys a block owned before #2657 keep their rule: every key of the type is the block's. The network and DNS keys reach a script executable through `REPLICATION_MANAGER_HOST_*`, so they are tagged for `script` too.
 
   The cluster keeps:
   - which block it uses (`prov-orchestrator`);
