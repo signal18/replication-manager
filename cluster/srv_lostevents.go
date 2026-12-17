@@ -428,7 +428,11 @@ func (cluster *Cluster) assertRejoinResultStates() {
 			}
 		}
 		switch cr.RejoinResult {
-		case RejoinResultNotFlashback, RejoinResultNoMethod, RejoinResultFailed:
+		// restore-refused (#1979, #2579): an automatic restore refused on a node that holds data, a
+		// remembered former primary above all. The node stays out of the cluster until an operator
+		// reseeds, attaches or re-arms it, and with autoseed off no other state names it (WARN0237 is
+		// raised only with autoseed on): WARN0186 keeps it visible until then.
+		case RejoinResultNotFlashback, RejoinResultNoMethod, RejoinResultFailed, RejoinResultRestoreRefused:
 			cluster.SetState("WARN0186", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0186"], url, cr.RejoinResult), ErrFrom: "REJOIN", ServerUrl: url})
 		case RejoinResultPeerUnreached:
 			cluster.SetState("WARN0187", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0187"], url), ErrFrom: "REJOIN", ServerUrl: url})
