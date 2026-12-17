@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -139,6 +140,7 @@ func (repman *ReplicationManager) PeerResponseHandler(resp *http.Response) (stat
 				from = " from " + resp.Request.URL.Host
 			}
 			log.Warnf("Peer response%s with Content-Encoding %q not decoded: %v", from, encoding, r)
+			log.Debugf("Peer response decoding stack: %s", debug.Stack())
 			status, body = http.StatusInternalServerError, []byte("Failed to read response body: the body could not be decoded")
 		}
 	}()
