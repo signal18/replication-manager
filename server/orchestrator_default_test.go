@@ -8,6 +8,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/spf13/viper"
 )
@@ -81,5 +82,34 @@ func TestDefaultOrchestrator(t *testing.T) {
 	}
 	if err := repman.deleteOrchestrator("op-lab"); err != nil {
 		t.Fatalf("removing a block no longer the default: %v", err)
+	}
+}
+
+// #2657: the global settings API takes prov-orchestrator (a cluster key) as the default of the
+// new clusters, and never fans it out: setServerSetting leaves every cluster where it is.
+func TestDefaultOrchestratorNotFannedOut(t *testing.T) {
+	if !isNewClusterDefaultSetting("prov-orchestrator") || !isNewClusterDefaultSetting("prov-app-template-repo") {
+		t.Fatal("prov-orchestrator and the app template repository are new-cluster defaults")
+	}
+	if isNewClusterDefaultSetting("prov-orchestrator-cluster") {
+		t.Fatal("only prov-orchestrator itself")
+	}
+	repman := newDefaultOrchestratorTestRepman(t)
+	if _, err := repman.putOrchestrator("pve-lab", OrchestratorSpec{Type: config.ConstOrchestratorProxmox}); err != nil {
+		t.Fatal(err)
+	}
+	cl := newOnPremiseSSHTestCluster(t)
+	cl.Conf.ProvOrchestrator = config.ConstOrchestratorOnPremise
+	// the caller passes the cluster's ACL: a fan-out would reach it
+	cl.APIUsers = map[string]cluster.APIUser{"admin": {User: "admin", Grants: map[string]bool{config.GrantClusterSettings: true, config.GrantGlobalSettings: true}}}
+	if !cl.IsURLPassACL("admin", "/api/clusters/settings/actions/set", false) {
+		t.Fatal("the test cluster must pass the ACL, else a fan-out would go unseen")
+	}
+	repman.Clusters = map[string]*cluster.Cluster{cl.Name: cl}
+	if err := repman.setServerSetting("admin", "/api/clusters/settings/actions/set", "prov-orchestrator", "pve-lab"); err != nil {
+		t.Fatal(err)
+	}
+	if repman.Conf.ProvOrchestrator != "pve-lab" || cl.Conf.ProvOrchestrator != config.ConstOrchestratorOnPremise || cl.Conf.ProvOrchestratorName != "" {
+		t.Fatalf("default %q, the cluster moved to %q %q", repman.Conf.ProvOrchestrator, cl.Conf.ProvOrchestrator, cl.Conf.ProvOrchestratorName)
 	}
 }

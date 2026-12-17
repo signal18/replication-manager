@@ -165,7 +165,7 @@ func (repman *ReplicationManager) handlerMuxSetGlobalSettings(w http.ResponseWri
 	vars := mux.Vars(r)
 	setting := vars["settingName"]
 	serverScope := config.IsScope(setting, "server")
-	if !serverScope && !isProvAppTemplateRepoSetting(setting) {
+	if !serverScope && !isNewClusterDefaultSetting(setting) {
 		http.Error(w, "Setting Not Found", http.StatusNotImplemented)
 		return
 	}
@@ -1170,17 +1170,14 @@ func (repman *ReplicationManager) setServerSetting(user string, URL string, name
 	if err != nil {
 		return err
 	}
-	if isProvAppTemplateRepoSetting(name) {
+	if isNewClusterDefaultSetting(name) {
 		// Intentionally do not fan out to clusters: these are global defaults
-		// that clusters may inherit/override independently.
+		// that clusters may inherit/override independently (the default orchestrator:
+		// a change of default never moves a cluster, #2657).
 		return nil
 	}
 	if name == "api-credentials-acl-allow" || name == "api-credentials-acl-discard" {
 		// setRepmanSetting gave it to every cluster already
-		return nil
-	}
-	if name == "prov-orchestrator" {
-		// the default of new clusters: a change of default never moves a cluster (#2657)
 		return nil
 	}
 
