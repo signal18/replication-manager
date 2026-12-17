@@ -57,26 +57,26 @@ func galeraEndTestCluster(t *testing.T) (*Cluster, []*ServerMonitor, *bootstrapO
 	return cl, servers, orch
 }
 
-// galeraAnswers makes each node answer readGaleraNode with what the map says; a node absent from
+// galeraAnswers makes each node answer readGaleraMembership with what the map says; a node absent from
 // the map does not answer. It returns the number of reads.
-func galeraAnswers(t *testing.T, answers map[string]galeraNode) *int {
+func galeraAnswers(t *testing.T, answers map[string]galeraMembership) *int {
 	t.Helper()
-	saved := readGaleraNode
-	t.Cleanup(func() { readGaleraNode = saved })
+	saved := readGaleraMembership
+	t.Cleanup(func() { readGaleraMembership = saved })
 	reads := new(int)
-	readGaleraNode = func(s *ServerMonitor) (galeraNode, error) {
+	readGaleraMembership = func(s *ServerMonitor) (galeraMembership, error) {
 		*reads++
 		if n, ok := answers[s.URL]; ok {
 			return n, nil
 		}
-		return galeraNode{}, errors.New("dial tcp " + s.URL + ": connect: connection refused")
+		return galeraMembership{}, errors.New("dial tcp " + s.URL + ": connect: connection refused")
 	}
 	return reads
 }
 
 const galeraTestUUID = "5A1F3C2E-8D4B-11F0-9C1D-0242AC110002"
 
-var galeraSyncedNode = galeraNode{primary: true, synced: true, uuid: galeraTestUUID}
+var galeraSyncedNode = galeraMembership{primary: true, synced: true, uuid: galeraTestUUID}
 
 func removedOptions(o *bootstrapOptionOrchestrator) []string {
 	o.mu.Lock()
@@ -93,24 +93,24 @@ func removedOptions(o *bootstrapOptionOrchestrator) []string {
 // #2636: the bootstrap is over when the node is Synced in a Primary component that another Synced
 // node of the cluster shares; then every Synced node of it is listed, the node first.
 func TestGaleraUp(t *testing.T) {
-	joiner := galeraNode{primary: true, synced: false, uuid: galeraTestUUID}
-	other := galeraNode{primary: true, synced: true, uuid: "9B2E7A10-8D4B-11F0-9C1D-0242AC110003"}
-	zero := galeraNode{primary: true, synced: true, uuid: "00000000-0000-0000-0000-000000000000"}
-	nonPrimary := galeraNode{primary: false, synced: false, uuid: galeraTestUUID}
+	joiner := galeraMembership{primary: true, synced: false, uuid: galeraTestUUID}
+	other := galeraMembership{primary: true, synced: true, uuid: "9B2E7A10-8D4B-11F0-9C1D-0242AC110003"}
+	zero := galeraMembership{primary: true, synced: true, uuid: "00000000-0000-0000-0000-000000000000"}
+	nonPrimary := galeraMembership{primary: false, synced: false, uuid: galeraTestUUID}
 	cases := []struct {
 		name    string
-		answers map[string]galeraNode
+		answers map[string]galeraMembership
 		want    string // members, comma separated; "" when not up
 		why     string // a part of the reason when not up
 	}{
-		{"every node Synced", map[string]galeraNode{"db1:3306": galeraSyncedNode, "db2:3306": galeraSyncedNode, "db3:3306": galeraSyncedNode}, "db1:3306,db2:3306,db3:3306", ""},
-		{"one other node Synced, one down", map[string]galeraNode{"db1:3306": galeraSyncedNode, "db2:3306": galeraSyncedNode}, "db1:3306,db2:3306", ""},
-		{"alone: the node is the whole cluster", map[string]galeraNode{"db1:3306": galeraSyncedNode}, "", "no other node"},
-		{"the other nodes still in their state transfer", map[string]galeraNode{"db1:3306": galeraSyncedNode, "db2:3306": joiner, "db3:3306": joiner}, "", "no other node"},
-		{"a split: the other node in another cluster", map[string]galeraNode{"db1:3306": galeraSyncedNode, "db2:3306": other}, "", "no other node"},
-		{"the node not in a Primary component", map[string]galeraNode{"db1:3306": nonPrimary, "db2:3306": galeraSyncedNode}, "", "not Synced in a Primary component"},
-		{"the node reports no real cluster", map[string]galeraNode{"db1:3306": zero, "db2:3306": zero}, "", "not Synced in a Primary component"},
-		{"the node does not answer", map[string]galeraNode{"db2:3306": galeraSyncedNode, "db3:3306": galeraSyncedNode}, "", "does not answer"},
+		{"every node Synced", map[string]galeraMembership{"db1:3306": galeraSyncedNode, "db2:3306": galeraSyncedNode, "db3:3306": galeraSyncedNode}, "db1:3306,db2:3306,db3:3306", ""},
+		{"one other node Synced, one down", map[string]galeraMembership{"db1:3306": galeraSyncedNode, "db2:3306": galeraSyncedNode}, "db1:3306,db2:3306", ""},
+		{"alone: the node is the whole cluster", map[string]galeraMembership{"db1:3306": galeraSyncedNode}, "", "no other node"},
+		{"the other nodes still in their state transfer", map[string]galeraMembership{"db1:3306": galeraSyncedNode, "db2:3306": joiner, "db3:3306": joiner}, "", "no other node"},
+		{"a split: the other node in another cluster", map[string]galeraMembership{"db1:3306": galeraSyncedNode, "db2:3306": other}, "", "no other node"},
+		{"the node not in a Primary component", map[string]galeraMembership{"db1:3306": nonPrimary, "db2:3306": galeraSyncedNode}, "", "not Synced in a Primary component"},
+		{"the node reports no real cluster", map[string]galeraMembership{"db1:3306": zero, "db2:3306": zero}, "", "not Synced in a Primary component"},
+		{"the node does not answer", map[string]galeraMembership{"db2:3306": galeraSyncedNode, "db3:3306": galeraSyncedNode}, "", "does not answer"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -136,7 +136,7 @@ func TestGaleraUp(t *testing.T) {
 // node first.
 func TestEndGaleraBootstrapRemovesOptionOnceUp(t *testing.T) {
 	cl, _, orch := galeraEndTestCluster(t)
-	galeraAnswers(t, map[string]galeraNode{"db1:3306": galeraSyncedNode, "db2:3306": galeraSyncedNode, "db3:3306": galeraSyncedNode})
+	galeraAnswers(t, map[string]galeraMembership{"db1:3306": galeraSyncedNode, "db2:3306": galeraSyncedNode, "db3:3306": galeraSyncedNode})
 	release := cl.pinGaleraBootstrap()
 	defer release()
 	boot := cl.galeraPinnedBootstrapNode()
@@ -155,7 +155,7 @@ func TestEndGaleraBootstrapRemovesOptionOnceUp(t *testing.T) {
 // #2636: a node alone, or with joiners still in their state transfer, keeps its option: its next
 // start must bootstrap. The pin stays for the provision to release, no orchestrator call.
 func TestEndGaleraBootstrapKeepsOptionWhileNotUp(t *testing.T) {
-	for name, answers := range map[string]map[string]galeraNode{
+	for name, answers := range map[string]map[string]galeraMembership{
 		"alone":   {"db1:3306": galeraSyncedNode},
 		"joiners": {"db1:3306": galeraSyncedNode, "db2:3306": {primary: true, uuid: galeraTestUUID}},
 		"down":    {},
@@ -180,7 +180,7 @@ func TestEndGaleraBootstrapKeepsOptionWhileNotUp(t *testing.T) {
 // nothing is asked.
 func TestEndGaleraBootstrapOnlyGalera(t *testing.T) {
 	cl, servers, orch := galeraEndTestCluster(t)
-	reads := galeraAnswers(t, map[string]galeraNode{"db1:3306": galeraSyncedNode, "db2:3306": galeraSyncedNode})
+	reads := galeraAnswers(t, map[string]galeraMembership{"db1:3306": galeraSyncedNode, "db2:3306": galeraSyncedNode})
 	cl.endGaleraBootstrap(nil)
 	cl.Conf.TopologyTarget = config.TopoMasterSlave
 	cl.endGaleraBootstrap(servers[0])
@@ -194,7 +194,7 @@ func TestEndGaleraBootstrapOnlyGalera(t *testing.T) {
 // provision, through the cluster's orchestrator.
 func TestInitDatabaseServiceGaleraEndsBootstrap(t *testing.T) {
 	cl, servers, orch := galeraEndTestCluster(t)
-	galeraAnswers(t, map[string]galeraNode{"db1:3306": galeraSyncedNode, "db2:3306": galeraSyncedNode, "db3:3306": galeraSyncedNode})
+	galeraAnswers(t, map[string]galeraMembership{"db1:3306": galeraSyncedNode, "db2:3306": galeraSyncedNode, "db3:3306": galeraSyncedNode})
 	if err := cl.InitDatabaseService(servers[2]); err != nil {
 		t.Fatalf("InitDatabaseService: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestInitDatabaseServiceGaleraEndsBootstrap(t *testing.T) {
 	}
 }
 
-// readGaleraNode reads the wsrep status on a connection of its own (dbhelper.GetStatus).
+// readGaleraMembership reads the wsrep status on a connection of its own (dbhelper.GetStatus).
 func TestReadGaleraNode(t *testing.T) {
 	db, mock := newMockDB(t)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT version()")).WillReturnRows(sqlmock.NewRows([]string{"version()"}).AddRow("11.8.5-MariaDB-log"))
@@ -217,9 +217,9 @@ func TestReadGaleraNode(t *testing.T) {
 	saved := newProvisionStepDB
 	t.Cleanup(func() { newProvisionStepDB = saved })
 	newProvisionStepDB = func(*ServerMonitor) (*sqlx.DB, error) { return db, nil }
-	n, err := readGaleraNode(&ServerMonitor{URL: "db1:3306"})
+	n, err := readGaleraMembership(&ServerMonitor{URL: "db1:3306"})
 	if err != nil {
-		t.Fatalf("readGaleraNode: %v", err)
+		t.Fatalf("readGaleraMembership: %v", err)
 	}
 	if n != galeraSyncedNode {
 		t.Fatalf("read %+v, want %+v", n, galeraSyncedNode)

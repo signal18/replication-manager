@@ -130,32 +130,32 @@ func (cluster *Cluster) galeraPinnedBootstrapNode() *ServerMonitor {
 	return nil
 }
 
-// galeraNode is what a Galera node reports of its cluster.
-type galeraNode struct {
+// galeraMembership is what a Galera node reports of its cluster.
+type galeraMembership struct {
 	primary bool   // in a Primary component (WSREP_CLUSTER_STATUS)
 	synced  bool   // Synced (WSREP_LOCAL_STATE 4)
 	uuid    string // the cluster state UUID (WSREP_CLUSTER_STATE_UUID)
 }
 
-// readGaleraNode reads what server reports of its Galera cluster now (dbhelper.GetStatus), on a
-// pool of its own (newProvisionStepDB): during a provisioning the monitor does not read the
+// readGaleraMembership reads what server reports of its Galera cluster now (dbhelper.GetStatus),
+// on a pool of its own (newProvisionStepDB): during a provisioning the monitor does not read the
 // servers (its failover state), and the node's answer is what counts (F5). A variable so the
 // tests give the nodes' answers.
-var readGaleraNode = func(server *ServerMonitor) (galeraNode, error) {
+var readGaleraMembership = func(server *ServerMonitor) (galeraMembership, error) {
 	db, err := newProvisionStepDB(server)
 	if err != nil {
-		return galeraNode{}, err
+		return galeraMembership{}, err
 	}
 	defer db.Close()
 	ver, _, err := dbhelper.GetDBVersion(db)
 	if err != nil {
-		return galeraNode{}, err
+		return galeraMembership{}, err
 	}
 	status, _, err := dbhelper.GetStatus(db, ver, false, false, false)
 	if err != nil {
-		return galeraNode{}, err
+		return galeraMembership{}, err
 	}
-	return galeraNode{
+	return galeraMembership{
 		primary: status["WSREP_CLUSTER_STATUS"] == "PRIMARY",
 		synced:  status["WSREP_LOCAL_STATE"] == "4",
 		uuid:    status["WSREP_CLUSTER_STATE_UUID"],
@@ -170,7 +170,7 @@ var readGaleraNode = func(server *ServerMonitor) (galeraNode, error) {
 // leaves last, safe_to_bootstrap: 1). A node that does not answer, is not Synced (a joiner in
 // its state transfer), or reports another cluster (a split, ERR00083) is not counted.
 func (cluster *Cluster) galeraUp(node *ServerMonitor, servers []*ServerMonitor) ([]*ServerMonitor, string) {
-	n, err := readGaleraNode(node)
+	n, err := readGaleraMembership(node)
 	if err != nil {
 		return nil, fmt.Sprintf("%s does not answer: %s", node.URL, cluster.redactCredentialError(err))
 	}
@@ -182,7 +182,7 @@ func (cluster *Cluster) galeraUp(node *ServerMonitor, servers []*ServerMonitor) 
 		if s == nil || s.URL == node.URL {
 			continue
 		}
-		if o, err := readGaleraNode(s); err == nil && o.primary && o.synced && o.uuid == n.uuid {
+		if o, err := readGaleraMembership(s); err == nil && o.primary && o.synced && o.uuid == n.uuid {
 			members = append(members, s)
 		}
 	}
