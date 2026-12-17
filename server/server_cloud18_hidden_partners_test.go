@@ -153,3 +153,36 @@ func TestHideNewPartnersNotOffPartnerPlan(t *testing.T) {
 		t.Fatalf("every partner shown: %v", got)
 	}
 }
+
+// A hidden list set in the configuration file (immutable) is the operator's: a new partner is
+// recorded, never added to it.
+func TestHideNewPartnersImmutableListNotExtended(t *testing.T) {
+	conf := &config.Config{Cloud18HideNewPartners: true, Cloud18KnownPartners: "acme", Cloud18HiddenPartners: "acme"}
+	conf.SetImmuableFlag("cloud18-hidden-partners", "acme")
+	rm := hiddenPartnersRepman(t, "partner", "active", conf, "acme", "newco")
+	rm.reconcileHiddenPartners()
+	if conf.Cloud18HiddenPartners != "acme" || conf.Cloud18KnownPartners != "acme,newco" {
+		t.Fatalf("immutable list: known %q hidden %q", conf.Cloud18KnownPartners, conf.Cloud18HiddenPartners)
+	}
+	if got := forSale(t, rm); got["acme-sale"] || !got["newco-sale"] {
+		t.Fatalf("the immutable list applies as set: %v", got)
+	}
+}
+
+// The API path: switched on, the partners present are recorded first, then only later ones
+// are hidden; the list set through it is normalized and applied at once.
+func TestHiddenPartnersSettingPath(t *testing.T) {
+	conf := &config.Config{}
+	rm := hiddenPartnersRepman(t, "partner", "active", conf, "acme", "beta")
+	rm.setHiddenPartnersSetting("cloud18-hide-new-partners", "", true)
+	if !conf.Cloud18HideNewPartners || conf.Cloud18KnownPartners != "acme,beta" || conf.Cloud18HiddenPartners != "" {
+		t.Fatalf("switch on: known %q hidden %q", conf.Cloud18KnownPartners, conf.Cloud18HiddenPartners)
+	}
+	rm.setHiddenPartnersSetting("cloud18-hidden-partners", " Beta ,beta,", false)
+	if conf.Cloud18HiddenPartners != "beta" {
+		t.Fatalf("normalized list: %q", conf.Cloud18HiddenPartners)
+	}
+	if got := forSale(t, rm); got["beta-sale"] || !got["acme-sale"] {
+		t.Fatalf("applied at once: %v", got)
+	}
+}

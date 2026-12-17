@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/peer"
@@ -18,6 +19,12 @@ import (
 // Cloud18 domain (peer/peer_hidden.go). Both settings work on the partner plan only: the plan the
 // back office delivered (the pull repository's cloud18.toml) in the state "active". On any other
 // plan the filter is not applied and the saved values are kept for when the plan comes back.
+
+// hiddenPartnersMu serialises the reads and writes of cloud18-hidden-partners,
+// cloud18-hide-new-partners and cloud18-known-partners between the pull goroutine
+// (reconcileHiddenPartners) and the global settings API. One instance per process, like the
+// ReplicationManager it guards; never held across a save or a peer manager call.
+var hiddenPartnersMu sync.Mutex
 
 // errHiddenPartnersNeedPartnerPlan: the global settings API refuses both settings off the partner plan.
 var errHiddenPartnersNeedPartnerPlan = errors.New("partner plan only: hiding partners needs the Cloud18 partner plan, active")
@@ -79,7 +86,10 @@ func (repman *ReplicationManager) applyHiddenPartners() {
 	var hidden []string
 	if repman.cloud18PartnerPlanActive() {
 		own := repman.ownPartnerDomain()
-		for _, d := range partnerList(repman.Conf.Cloud18HiddenPartners) {
+		hiddenPartnersMu.Lock()
+		saved := repman.Conf.Cloud18HiddenPartners
+		hiddenPartnersMu.Unlock()
+		for _, d := range partnerList(saved) {
 			if d != own {
 				hidden = append(hidden, d)
 			}
@@ -103,6 +113,14 @@ func (repman *ReplicationManager) hiddenPartnersInForce() []string {
 // A list set in the configuration file (immutable) is the operator's: nothing is added to it.
 func (repman *ReplicationManager) recordCatalogPartners(hide bool) bool {
 	catalog := repman.CatalogPartners()
+	hiddenPartnersMu.Lock()
+	defer hiddenPartnersMu.Unlock()
+	return repman.recordCatalogPartnersLocked(catalog, hide)
+}
+
+// recordCatalogPartnersLocked is recordCatalogPartners on a catalogue already read, with
+// hiddenPartnersMu held.
+func (repman *ReplicationManager) recordCatalogPartnersLocked(catalog []string, hide bool) bool {
 	if len(catalog) == 0 {
 		return false // no catalogue read yet: not a baseline
 	}
@@ -140,9 +158,38 @@ func (repman *ReplicationManager) recordCatalogPartners(hide bool) bool {
 // through the config save path; then it applies the list. Off the partner plan nothing is
 // recorded and nothing is hidden.
 func (repman *ReplicationManager) reconcileHiddenPartners() {
-	if repman.cloud18PartnerPlanActive() && repman.recordCatalogPartners(repman.Conf.Cloud18HideNewPartners) {
-		repman.saveConfig()
+	if repman.cloud18PartnerPlanActive() {
+		catalog := repman.CatalogPartners()
+		hiddenPartnersMu.Lock()
+		changed := repman.recordCatalogPartnersLocked(catalog, repman.Conf.Cloud18HideNewPartners)
+		hiddenPartnersMu.Unlock()
+		if changed {
+			// a new partner is a rare event (T17): one save per partner seen, never per pull
+			repman.saveConfig()
+		}
 	}
+	repman.applyHiddenPartners()
+}
+
+// setHiddenPartnersSetting applies a global settings API change of cloud18-hidden-partners,
+// cloud18-hide-new-partners (hideNew: the new state) or cloud18-known-partners under
+// hiddenPartnersMu, then applies the list. Switched on, the catalogue is recorded first, so
+// only the partners that appear afterwards are hidden. The caller saves.
+func (repman *ReplicationManager) setHiddenPartnersSetting(name, value string, hideNew bool) {
+	catalog := repman.CatalogPartners()
+	hiddenPartnersMu.Lock()
+	switch name {
+	case "cloud18-hidden-partners":
+		repman.Conf.Cloud18HiddenPartners = strings.Join(partnerList(value), ",")
+	case "cloud18-known-partners":
+		repman.Conf.Cloud18KnownPartners = strings.Join(partnerList(value), ",")
+	case "cloud18-hide-new-partners":
+		if hideNew && !repman.Conf.Cloud18HideNewPartners {
+			repman.recordCatalogPartnersLocked(catalog, false)
+		}
+		repman.Conf.Cloud18HideNewPartners = hideNew
+	}
+	hiddenPartnersMu.Unlock()
 	repman.applyHiddenPartners()
 }
 

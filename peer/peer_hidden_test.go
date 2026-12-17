@@ -110,3 +110,20 @@ func TestHiddenPartnerUnknownIgnored(t *testing.T) {
 		t.Fatalf("HiddenPartners = %v", got)
 	}
 }
+
+// A cluster without a Cloud18 domain is never hidden nor offered as a choice.
+func TestHiddenPartnerEmptyDomain(t *testing.T) {
+	pm := hiddenFixture(t)
+	pm.BatchUpdateClusters([]*PeerCluster{{ClusterName: "nodomain", ApiPublicUrl: "https://x.example", Cloud18Shared: true, ApiCredentialsAclAllow: "s@x:pw:all"}}, false)
+	pm.SetHiddenPartners([]string{"", " ", "acme", "beta"})
+	if got := pm.CatalogPartners(); len(got) != 2 {
+		t.Fatalf("no empty choice: %v", got)
+	}
+	found := false
+	for _, pc := range pm.GetMarketplaceClusters() {
+		found = found || pc.ClusterName == "nodomain"
+	}
+	if !found || pm.IsHiddenURL("https://x.example") {
+		t.Fatal("a cluster without a domain stays visible")
+	}
+}

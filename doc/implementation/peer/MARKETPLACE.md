@@ -471,7 +471,8 @@ catalogue through (`peer/peer_hidden.go`, predicate `isHidden`): `GetUserCluster
 `GetSaleClustersJSON` (for-sale REST and MCP), `GetMarketplaceClusters` (infrastructures and
 quotes), `GetCluster` (a cluster by name: subscribe, delegated actions), `relevantPeerURLs` (a
 hidden cluster is not polled). `IsHiddenURL` refuses an infrastructure that only runs hidden
-partners' clusters in `peerLoginAs` (MCP quote and creation by URL). The catalogue maps are
+partners' clusters in `peerLoginAs` (MCP quote and creation by URL). A URL that also runs a visible
+partner's clusters stays reachable (the domain is per cluster, not per URL). The catalogue maps are
 kept whole: a change of the list or of the plan applies at once, without a reload of
 `peer.json`.
 
@@ -491,6 +492,10 @@ records the catalogue first, so only the partners that appear afterwards are hid
 recorded off the partner plan. A list set in `/etc` (immutable) is never extended. Each
 automatic hide is logged at INFO. The values are saved through `ConfigManager.SaveConfig` (the
 config save path, T25); a new partner is a rare event (T17).
+
+**Concurrency.** The three keys are read and written under `hiddenPartnersMu` by the pull
+goroutine and the global settings API (`setHiddenPartnersSetting`); the lock is never held
+across a save or a peer manager call.
 
 **When it runs.** `reconcileHiddenPartners` runs at start (after the pull files and the plan are
 read) and at the end of each `PullCloud18Configs` (after `readCloud18PullState`); the API cases
