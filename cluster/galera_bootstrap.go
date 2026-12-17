@@ -69,19 +69,21 @@ func galeraNameWaitPatch(section *ini.Section, host, service string) (changed bo
 //     member list (GetGComm) and the start option are rendered separately, each node
 //     answering true bootstrapped its own cluster (#2191).
 //
-// During a full provision the node chosen when it started is kept (galeraProvisionBootstrap):
-// the discovery running meanwhile can set another master, and the node started first and
-// the node rendered with the empty list would differ again.
+// During a full provision the node chosen when it started is kept (galeraProvisionBootstrap),
+// whatever the monitor's view meanwhile: the discovery running meanwhile can set another master,
+// and the view of a cluster whose services the last unprovision removed lags behind the
+// orchestrator's answer (dbServicesGone, #2643). The node started first and the node rendered
+// with the empty list would differ again, or no node would bootstrap.
 //
 // URLs are compared, never pointers: a config reload recreates the ServerMonitors.
 func (cluster *Cluster) isGaleraBootstrapNode(server *ServerMonitor) bool {
-	if server == nil || cluster.GetTopologyTarget() != config.TopoMultiMasterWsrep || !cluster.TopologyClusterDown() {
+	if server == nil || cluster.GetTopologyTarget() != config.TopoMultiMasterWsrep {
 		return false
 	}
 	if u := cluster.galeraProvisionBootstrap.Load(); u != nil {
 		return *u == server.URL
 	}
-	return cluster.galeraBootstrapURL() == server.URL
+	return cluster.TopologyClusterDown() && cluster.galeraBootstrapURL() == server.URL
 }
 
 // galeraBootstrapURL is the URL of the node a full Galera start bootstraps (see
@@ -103,17 +105,52 @@ func (cluster *Cluster) galeraBootstrapURL() string {
 }
 
 // pinGaleraBootstrap keeps the bootstrap node for the length of a full provision, when the
-// cluster is down at its start; the returned function releases it (unpinGaleraBootstrap).
+// cluster is down at its start: the monitor sees it down (TopologyClusterDown), or the last
+// unprovision removed every database service and none answers (dbServicesGone, #2643). The
+// returned function releases it (unpinGaleraBootstrap).
 func (cluster *Cluster) pinGaleraBootstrap() func() {
-	if cluster.GetTopologyTarget() != config.TopoMultiMasterWsrep || !cluster.TopologyClusterDown() {
+	if cluster.GetTopologyTarget() != config.TopoMultiMasterWsrep {
+		return func() {}
+	}
+	// the monitor's view first, as before (TopologyClusterDown keeps the last node seen)
+	down := cluster.TopologyClusterDown()
+	gone := !down && cluster.dbServicesGone()
+	if !down && !gone {
 		return func() {}
 	}
 	u := cluster.galeraBootstrapURL()
 	if u == "" {
 		return func() {}
 	}
+	if gone {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+			"Galera: the last unprovision removed every database service of %s and none answers: %s bootstraps the cluster (#2643)", cluster.Name, u)
+	}
 	cluster.galeraProvisionBootstrap.Store(&u)
 	return cluster.unpinGaleraBootstrap
+}
+
+// dbServicesGone: the orchestrator answered, at the last unprovision, that every database service
+// of the cluster is removed or does not exist (dbServicesRemoved: not set again until the next
+// unprovision, cleared by any provisioning of a database since), and none of the cluster's servers
+// answers: each is Failed, or Suspect (its checks fail, its retries are not spent). The cluster is
+// down by what is observed (F5): the services are gone and nothing answers at their addresses. The
+// monitor's failure counters only lag behind: ForgetInstance restarted them, and the discovery
+// keeps a Suspect node among the replicas (its last wsrep status, read before the unprovision, says
+// Primary) or as virtual master, so TopologyClusterDown answers "not down" for failcount ticks after
+// an unprovision (#2643). A server in any other state answers, ErrorAuth included (a database that
+// refuses the login): what is observed now wins over the orchestrator's earlier answer.
+func (cluster *Cluster) dbServicesGone() bool {
+	if !cluster.dbServicesRemoved.Load() {
+		return false
+	}
+	own := cluster.ownServers()
+	for _, s := range own {
+		if s.State != stateFailed && s.State != stateSuspect {
+			return false
+		}
+	}
+	return len(own) > 0
 }
 
 // unpinGaleraBootstrap releases the node pinGaleraBootstrap keeps: at the end of the bootstrap
