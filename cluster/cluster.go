@@ -439,6 +439,7 @@ type Cluster struct {
 	// channel read before the mutex is released. The shared errorChan the backends reported on
 	// is gone. See doc/implementation/cluster/ERRORCHAN_PROVISIONING.md.
 	provisioningMutex                   sync.Mutex             `json:"-"`
+	provisionStopped                    atomic.Pointer[string] `json:"-"` // why the last full provisioning stopped before its end, re-asserted as WARN0391 every tick (prov_failover_state.go)
 	dbIdentityLog                       dbIdentityLogState     `json:"-"`
 	xbCatalog                           xtrabackupCatalogCache `json:"-"` // what this cluster read of the image catalog for the xtrabackup injection
 	testStopCluster                     bool                   `json:"-"`
@@ -1675,6 +1676,7 @@ func (cluster *Cluster) tickBody() {
 				}
 				cluster.CheckOrchestratorResolved() // ERR00148 while prov-orchestrator names nothing known
 				cluster.CheckOrchestratorFailures() // ERR00149 while an orchestrator action failed and has not succeeded since
+				cluster.checkProvisionStopped()     // WARN0391 while the last full provisioning stopped before its end
 				cluster.checkTagRefusals()          // WARN0382 while a tag refusal stands
 				cluster.checkVolumeResizeRefusals() // WARN0384 while a volume grow refusal stands
 				if heartbeats%3600 != 0 {

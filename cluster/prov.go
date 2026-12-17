@@ -144,7 +144,14 @@ func (cluster *Cluster) ProvisionServices() error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Provisioning with an incomplete TLS set (WARN0318): %s", err)
 	}
 	hasConfigPath := make(map[string]bool)
-	cluster.StateMachine.SetFailoverState()
+	// released on every way out, an error or a panic included: left behind, the failover state
+	// stops the monitoring of the cluster until another provisioning or a restart (#2642)
+	release := cluster.holdFailoverState()
+	defer release()
+	// what a provisioning that does not reach its end leaves as its state (ErrProvisionStopped): the
+	// cause of an error, a panic as interrupted; the end clears it
+	stopped := "interrupted before its end"
+	defer func() { cluster.setProvisionStopped(stopped) }()
 	// delete the cluster state here
 	path := cluster.WorkingDir + ".json"
 	os.Remove(path)
@@ -189,6 +196,7 @@ func (cluster *Cluster) ProvisionServices() error {
 	}
 	err := cluster.WaitDatabaseCanConn()
 	if err != nil {
+		stopped = err.Error()
 		return err
 	}
 	// the steps every backend needs once its databases answer, run here once for all of them
@@ -218,7 +226,8 @@ func (cluster *Cluster) ProvisionServices() error {
 		}
 	}
 
-	cluster.StateMachine.RemoveFailoverState()
+	stopped = ""
+	release()
 
 	return nil
 
@@ -228,13 +237,15 @@ func (cluster *Cluster) InitDatabaseService(server *ServerMonitor) error {
 	// One provision/unprovision operation of the cluster at a time (#1769).
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
-	cluster.StateMachine.SetFailoverState()
+	// released once the orchestrator answered, and on every other way out, a panic included (#2642)
+	release := cluster.holdFailoverState()
+	defer release()
 	server.WipeDeltaConfig()
 	result := make(chan error, 1)
 	startServiceOp(result, func() error { return cluster.orchestrator(server).ProvisionDatabaseService(server) })
 	cluster.ProvisionDatabaseScript(server)
 	err := <-result
-	cluster.StateMachine.RemoveFailoverState()
+	release()
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		// an orchestrator type without a database service (an unknown prov-orchestrator):
 		// nothing was provisioned, as the default branch of the switch this replaced
@@ -420,6 +431,8 @@ func (cluster *Cluster) Unprovision() error {
 	if err := cluster.Orchestrator().UnprovisionSecret(); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Unprovision of the cluster secret: %s", err)
 	}
+	// a provisioning that stopped before its end is not the last provisioning operation any more
+	cluster.setProvisionStopped("")
 
 	return nil
 }

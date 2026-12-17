@@ -11,7 +11,9 @@ package cluster
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -301,12 +303,21 @@ func (cluster *Cluster) waitMasterDiscovery() error {
 }
 
 func (cluster *Cluster) AllDatabaseCanConn() bool {
+	return len(cluster.unconnectedDatabases()) == 0
+}
+
+// unconnectedDatabases lists the servers the monitor holds no connection pool to: the pool is made
+// at the first answer of a server and kept for the life of its monitor, so these are the servers
+// that never answered since the monitor started (a new cluster, a server added, a restart or a
+// reload of replication-manager).
+func (cluster *Cluster) unconnectedDatabases() []string {
+	var urls []string
 	for _, s := range cluster.Servers {
 		if s.Conn == nil {
-			return false
+			urls = append(urls, s.URL)
 		}
 	}
-	return true
+	return urls
 }
 
 func (cluster *Cluster) WaitDatabaseCanConn() error {
@@ -326,8 +337,10 @@ func (cluster *Cluster) WaitDatabaseCanConn() error {
 	if exitloop == 9999999 {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "All databases can connect")
 	} else {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Timeout waiting for database to be connected")
-		return errors.New("Connections to databases failure")
+		// the servers waited for are named: the provisioning's state says which did not answer (#2642)
+		left := strings.Join(cluster.unconnectedDatabases(), ", ")
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Timeout waiting for database to be connected: %s", left)
+		return fmt.Errorf("Connections to databases failure: %s did not answer within %d monitoring ticks", left, cluster.Conf.MonitorWaitRetry)
 	}
 	return nil
 }

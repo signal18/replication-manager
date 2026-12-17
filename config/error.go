@@ -113,6 +113,7 @@ var ClusterError = map[string]string{
 	"WARN0386":  "Replication plugin %s of %s: its store repaired itself for %s: %s -- give the store more memory (an evicted document is a cache miss of your application)",
 	"WARN0388":  "Replication plugin %s of %s: index %s: %s",
 	"WARN0390":  "Replication user %s not created on %s by its provisioning: %s -- a replica of this server fails with error 1045 (ERR00007); create the account with the replication grant, or provision the server again",
+	"WARN0391":  "Provisioning of cluster %s stopped before its end: %s -- the steps after it did not run (the replication user, the proxies, the replication bootstrap); provision the cluster again once the cause is fixed",
 	"WARN0387":  "Replication plugin %s of %s: the store of index %s lost it: %s -- replication-manager loads the index again from its source; a store that keeps losing it needs persistence or more memory",
 	"WARN0385":  "Replication plugin %s of %s: index %s is not sorted whole by its sort-key in this build: %s -- raise replication-plugin-sort-key-memory-mb, lower replication-plugin-restore-batch-gb, or fix the index's sort-key; the next reload takes it",
 	"WARN0384":  "Volume grow or creation refused by the orchestrator: %s -- the volume keeps its size, or a volume the definition gained is not made (never reprovisioned: it is data or memory in use); the next push of the service definition (update-opensvc-template, update-opensvc-config) asks again",
