@@ -22,10 +22,14 @@ func newDefaultOrchestratorTestRepman(t *testing.T) *ReplicationManager {
 	repman.SetDefaultFlags(viper.New())
 	// the flag is registered per build (server.go): the tests give it the default it has there
 	if v, _ := repman.Conf.DefaultFlagMap["prov-orchestrator"].(string); v == "" {
-		repman.Conf.DefaultFlagMap["prov-orchestrator"] = config.ConstOrchestratorOpenSVC
-		if repman.DefaultFlagMap != nil {
-			repman.DefaultFlagMap["prov-orchestrator"] = config.ConstOrchestratorOpenSVC
+		if repman.Conf.DefaultFlagMap == nil {
+			repman.Conf.DefaultFlagMap = map[string]interface{}{}
 		}
+		if repman.DefaultFlagMap == nil {
+			repman.DefaultFlagMap = map[string]interface{}{}
+		}
+		repman.Conf.DefaultFlagMap["prov-orchestrator"] = config.ConstOrchestratorOpenSVC
+		repman.DefaultFlagMap["prov-orchestrator"] = config.ConstOrchestratorOpenSVC
 	}
 	repman.Conf.ProvOrchestrator, _ = repman.Conf.DefaultFlagMap["prov-orchestrator"].(string)
 	repman.Conf.ProvOrchestratorEnable = "opensvc,onpremise,proxmox"
