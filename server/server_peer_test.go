@@ -106,3 +106,60 @@ func TestPeerResponseHandlerDecodesInCallerGoroutine(t *testing.T) {
 		}
 	}
 }
+
+// endlessZeros reads as an endless run of zero bytes.
+type endlessZeros struct{}
+
+func (endlessZeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+// encodedZeros is n zero bytes under the Content-Encoding, encoded as a stream.
+func encodedZeros(t *testing.T, encoding string, n int64) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	var w io.WriteCloser
+	switch encoding {
+	case "zstd":
+		zw, err := zstd.NewWriter(&b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w = zw
+	case "gzip":
+		w = gzip.NewWriter(&b)
+	default:
+		t.Fatalf("no encoder for %q", encoding)
+	}
+	if _, err := io.Copy(w, io.LimitReader(endlessZeros{}, n)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// An answer is read up to peerAnswerMaxBytes, as received and once decoded: a longer one
+// is an error of the request, a small encoded body included.
+func TestPeerResponseHandlerSizeCap(t *testing.T) {
+	repman := &ReplicationManager{}
+	tooLarge := []byte("Failed to read response body: larger than 64 MiB")
+
+	status, body := repman.PeerResponseHandler(peerAnswer("zstd", bytes.NewReader(encodedZeros(t, "zstd", peerAnswerMaxBytes))))
+	if status != http.StatusOK || len(body) != peerAnswerMaxBytes {
+		t.Errorf("zstd, exactly the cap once decoded: got %d and %d bytes, want 200 and %d", status, len(body), peerAnswerMaxBytes)
+	}
+	for _, enc := range []string{"zstd", "gzip"} {
+		encoded := encodedZeros(t, enc, peerAnswerMaxBytes+1)
+		status, body = repman.PeerResponseHandler(peerAnswer(enc, bytes.NewReader(encoded)))
+		if status != http.StatusInternalServerError || !bytes.Equal(body, tooLarge) {
+			t.Errorf("%s, one byte over the cap once decoded (%d bytes encoded): got %d %q, want 500 %q", enc, len(encoded), status, body, tooLarge)
+		}
+	}
+	status, body = repman.PeerResponseHandler(peerAnswer("", io.LimitReader(endlessZeros{}, peerAnswerMaxBytes+1)))
+	if status != http.StatusInternalServerError || !bytes.Equal(body, tooLarge) {
+		t.Errorf("no encoding, one byte over the cap: got %d %q, want 500 %q", status, body, tooLarge)
+	}
+}
