@@ -693,6 +693,9 @@ type Config struct {
 	ProxmoxAPIInsecure                       bool   `mapstructure:"proxmox-api-insecure" toml:"proxmox-api-insecure" json:"proxmoxApiInsecure"`
 	ProvDbHostVmids                          string `mapstructure:"prov-db-host-vmids" toml:"prov-db-host-vmids" json:"provDbHostVmids"`
 	ProvDbHostTemplate                       string `mapstructure:"prov-db-host-template" toml:"prov-db-host-template" json:"provDbHostTemplate"`
+	ProvProxyHostTemplate                    string `mapstructure:"prov-proxy-host-template" toml:"prov-proxy-host-template" json:"provProxyHostTemplate"`
+	ProvDbHostImageURL                       string `mapstructure:"prov-db-host-image-url" toml:"prov-db-host-image-url" json:"provDbHostImageUrl"`
+	ProvDbHostImageChecksum                  string `mapstructure:"prov-db-host-image-checksum" toml:"prov-db-host-image-checksum" json:"provDbHostImageChecksum"`
 	ProvDbRollingUpgradeHost                 bool   `mapstructure:"prov-db-rolling-upgrade-host" toml:"prov-db-rolling-upgrade-host" json:"provDbRollingUpgradeHost"`
 	ProvDbHostUpgradeScript                  string `mapstructure:"prov-db-host-upgrade-script" toml:"prov-db-host-upgrade-script" json:"provDbHostUpgradeScript"`
 	ProvDbHostRebootTimeout                  int    `mapstructure:"prov-db-host-reboot-timeout" toml:"prov-db-host-reboot-timeout" json:"provDbHostRebootTimeout"`
@@ -1644,6 +1647,18 @@ const (
 // DefaultProvDiskSize is the default of prov-db-disk-size and prov-proxy-disk-size: the one
 // place it is written. The flag registration and every fallback for an unusable size use it.
 const DefaultProvDiskSize = "20G"
+
+// DefaultProvDbHostImageURL and DefaultProvDbHostImageChecksum are the defaults of
+// prov-db-host-image-url and prov-db-host-image-checksum: the cloud image a missing Proxmox
+// template is built from. A dated Debian 12 genericcloud amd64 build (Debian keeps every dated
+// build since 2023, so the URL never moves) and the SHA-512 Debian publishes for that exact file
+// in the SHA512SUMS of its directory: pinned in the release, so a mirror or a man in the middle
+// cannot serve another file, and every replication-manager of a release builds the same template.
+// Proxmox verifies the checksum at the download, before anything is created from the image.
+const (
+	DefaultProvDbHostImageURL      = "https://cloud.debian.org/images/cloud/bookworm/20261209-2687/debian-12-genericcloud-amd64-20261209-2687.qcow2"
+	DefaultProvDbHostImageChecksum = "b2d62a18c4b9101f7c554b23488933d8bd7dffcfc5c0da3126b541601381bab4cd63fd12c75b25dd1cd3fbbcc43a98f796815daedd8f0e73c96e504c047292ab"
+)
 
 // Backup archive mode picker: selects the Restic archive backend (or disables it).
 const (

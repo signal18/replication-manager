@@ -265,15 +265,9 @@ func NewHaproxyProxy(placement int, cluster *Cluster, proxyHost string) *Haproxy
 	// (share/haproxy_config.template) that the local HAProxy process can't
 	// bind to.
 	if conf.ProvNetCNI && conf.HaproxyMode != "standby" {
-		// Falls back "local" -> "cluster.local" on Kubernetes, matching
-		// NewProxySQLProxy: prov-orchestrator-cluster's own CLI default
-		// otherwise leaves the host one ".svc." segment short of the real
-		// Service DNS name and CoreDNS never resolves it.
-		domain := conf.ProvOrchestratorCluster
-		if cluster.GetOrchestrator() == config.ConstOrchestratorKubernetes {
-			domain = k8sClusterDomain(cluster)
-		}
-		prx.Host = prx.Host + "." + cluster.Name + ".svc." + domain
+		// the formula every proxy shares (proxyHostSuffix): the Kubernetes domain falls back
+		// "local" -> "cluster.local"; a backend that creates hosts publishes the VM's name
+		prx.Host = prx.Host + cluster.proxyHostSuffix("", proxyGetsHost(prx))
 	}
 	prx.User = conf.HaproxyUser
 	prx.Pass = cluster.Conf.GetDecryptedValue("haproxy-password")

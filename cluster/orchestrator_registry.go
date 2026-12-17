@@ -343,10 +343,10 @@ func (u *unsupportedOrchestrator) RebootHost(*ServerMonitor) error {
 func (u *unsupportedOrchestrator) HostStatus(*ServerMonitor) (HostStatus, error) {
 	return HostStatus{}, notSupported("HostStatus", u.orch)
 }
-func (u *unsupportedOrchestrator) ProvisionHost(*ServerMonitor) error {
+func (u *unsupportedOrchestrator) ProvisionHost(HostTarget) error {
 	return notSupported("ProvisionHost", u.orch)
 }
-func (u *unsupportedOrchestrator) UnprovisionHost(*ServerMonitor) error {
+func (u *unsupportedOrchestrator) UnprovisionHost(HostTarget) error {
 	return notSupported("UnprovisionHost", u.orch)
 }
 

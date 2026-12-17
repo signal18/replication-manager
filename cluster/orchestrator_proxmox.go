@@ -165,34 +165,45 @@ func (o *proxmoxOrchestrator) HostStatus(server *ServerMonitor) (HostStatus, err
 	return HostStatus{Node: vm.Node, VMID: vm.VMID, State: state, Uptime: time.Duration(st.Uptime) * time.Second}, nil
 }
 
-// ProvisionHost creates the VM of server from prov-db-host-template when the server has none
-// in prov-db-host-vmids. The creation is the delivered orchestrator-proxmox's (a commercial
-// implementation, through the script contract's provision-host: provisionHostThroughContract);
-// nil when the template is not set (the creation off, T14). With a template and no delivered
-// executable, the provisioning stops here and says why.
-func (o *proxmoxOrchestrator) ProvisionHost(server *ServerMonitor) error {
-	if strings.TrimSpace(o.cluster.Conf.ProvDbHostTemplate) == "" {
+// ProvisionHost creates the VM of a database server (prov-db-host-template) or a proxy
+// (prov-proxy-host-template) that has none in prov-db-host-vmids. The creation is the delivered
+// orchestrator-proxmox's (a commercial implementation, through the script contract's
+// provision-host: provisionHostThroughContract), which builds the template first when it does
+// not exist (prov-db-host-image-url, prov-db-host-image-checksum); nil when the kind's template is
+// not set (the creation off, T14). With a template and no delivered executable, the provisioning
+// stops here and says why.
+func (o *proxmoxOrchestrator) ProvisionHost(t HostTarget) error {
+	template := o.cluster.hostTemplate(t)
+	if template == "" {
 		return nil
 	}
 	if _, err := o.contract.executable(); err != nil {
-		return fmt.Errorf("no VM created for %s from prov-db-host-template: %w", server.URL, err)
+		return fmt.Errorf("no VM created for %s from %s: %w", t.URL(), hostTemplateSetting(t), err)
 	}
-	return o.cluster.provisionHostThroughContract(o.contract, server)
+	return o.cluster.provisionHostThroughContract(o.contract, t)
 }
 
-// UnprovisionHost destroys the VM of server through the delivered orchestrator-proxmox
-// (unprovision-host), which destroys only a VM carrying the cluster's tag; without the
-// executable the VM and its entry are kept.
-func (o *proxmoxOrchestrator) UnprovisionHost(server *ServerMonitor) error {
-	vm, ok, err := o.cluster.hostVM(server)
+// hostTemplateSetting is the setting naming the template of a service's VM.
+func hostTemplateSetting(t HostTarget) string {
+	if t.Kind() == hostKindProxy {
+		return "prov-proxy-host-template"
+	}
+	return "prov-db-host-template"
+}
+
+// UnprovisionHost destroys the VM of a database server or a proxy through the delivered
+// orchestrator-proxmox (unprovision-host), which destroys only a VM carrying the cluster's tag;
+// without the executable the VM and its entry are kept.
+func (o *proxmoxOrchestrator) UnprovisionHost(t HostTarget) error {
+	vm, ok, err := o.cluster.hostVMOf(t)
 	if err != nil || !ok {
 		return err
 	}
 	if _, err := o.contract.executable(); err != nil {
-		o.cluster.logHostVM(config.LvlWarn, "the VM %s/%s of %s is kept: %s", vm.Node, vm.VMID, server.URL, err)
+		o.cluster.logHostVM(config.LvlWarn, "the VM %s/%s of %s is kept: %s", vm.Node, vm.VMID, t.URL(), err)
 		return nil
 	}
-	return o.cluster.unprovisionHostThroughContract(o.contract, server)
+	return o.cluster.unprovisionHostThroughContract(o.contract, t)
 }
 
 // parseHostTemplate reads prov-db-host-template: node/vmid, the template a server's VM is

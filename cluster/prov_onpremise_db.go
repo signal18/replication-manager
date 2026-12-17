@@ -214,7 +214,7 @@ func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor)
 // error. On a backend that drives the hosts the server's VM is
 // created first (provisionHostFirst, prov_proxmox_host.go).
 func (cluster *Cluster) onPremiseProvisionDatabase(server *ServerMonitor) error {
-	if err := cluster.provisionHostFirst(server); err != nil {
+	if err := cluster.provisionHostFirst(DatabaseHost(server)); err != nil {
 		return err
 	}
 	client, err := cluster.OnPremiseConnect(server)
@@ -272,7 +272,7 @@ func (cluster *Cluster) redactGuestOutput(server *ServerMonitor, out string) str
 // its database; on a backend that drives the hosts, the VM it created for the server is destroyed
 // (unprovisionHostAfter, prov_proxmox_host.go).
 func (cluster *Cluster) OnPremiseUnprovisionDatabaseService(server *ServerMonitor) error {
-	return cluster.unprovisionHostAfter(server)
+	return cluster.unprovisionHostAfter(DatabaseHost(server))
 }
 
 func (cluster *Cluster) OnPremiseStopDatabaseService(server *ServerMonitor) error {
