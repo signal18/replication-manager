@@ -212,7 +212,12 @@ in the common path, for every orchestrator:
   the cluster is Synced in that same component (the same cluster state UUID, a real one). Each node
   is read on a connection of its own (`readGaleraMembership`: `dbhelper.GetStatus` on
   `newProvisionStepDB`): during a provisioning the monitor does not read the servers (failover
-  state), and what the node answers is what counts (F5).
+  state), and what the node answers is what counts (F5). Each read is bounded by
+  `db-servers-exec-timeout` (`galeraReader`): the connection is bounded by
+  `db-servers-connect-timeout`, but a query only by `db-servers-read-timeout` (an hour by default),
+  and the provisioning holds its mutex and the cluster's failover state meanwhile. A node that does
+  not answer in time is not asked again during the step: at most one read per node is left behind,
+  ending at that read timeout.
   - Not less: a node alone in its component (its joiners not up or failed, a one-node cluster) is
     the whole cluster. Its next start, whoever runs it, must bootstrap again, and Galera lets it (it
     leaves last: `safe_to_bootstrap: 1`). A joiner still in its state transfer is no survivor
@@ -278,7 +283,8 @@ in the common path, for every orchestrator:
 
 Tests: `cluster/galera_bootstrap_end_test.go` (`TestGaleraUp`: the condition, node alone, joiners in
 their state transfer, a split, a zero UUID, a node not answering; `TestEndGaleraBootstrapRemovesOptionOnceUp`,
-`TestEndGaleraBootstrapKeepsOptionWhileNotUp`, `TestEndGaleraBootstrapOnlyGalera`,
+`TestEndGaleraBootstrapKeepsOptionWhileNotUp`, `TestEndGaleraBootstrapNodeNotAnswering` (a node that takes the
+connection and never answers: the step ends within its budget, the node is read once), `TestEndGaleraBootstrapOnlyGalera`,
 `TestInitDatabaseServiceGaleraEndsBootstrap`: through the interface, after the provision;
 `TestReadGaleraMembership`; `TestOpenSVCRemoveGaleraBootstrapCommandV3` against a fake om3 agent: the
 option goes, every other key stays, no write without the option, an operator's command kept;

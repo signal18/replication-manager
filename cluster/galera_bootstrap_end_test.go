@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -116,7 +117,7 @@ func TestGaleraUp(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			cl, servers, _ := galeraEndTestCluster(t)
 			galeraAnswers(t, c.answers)
-			members, why := cl.galeraUp(servers[0], cl.ownServers())
+			members, why := cl.galeraUp(servers[0], cl.ownServers(), cl.newGaleraReader())
 			var got []string
 			for _, s := range members {
 				got = append(got, s.URL)
@@ -173,6 +174,43 @@ func TestEndGaleraBootstrapKeepsOptionWhileNotUp(t *testing.T) {
 				t.Fatal("the bootstrap is not over: the pin is the provision's to release")
 			}
 		})
+	}
+}
+
+// #2636 review: a node that takes the connection and never answers does not hold the provisioning
+// past the step's budget: each read is bounded by the database execution timeout, and the node is
+// not asked again during the step (one read left behind per node at most).
+func TestEndGaleraBootstrapNodeNotAnswering(t *testing.T) {
+	cl, _, orch := galeraEndTestCluster(t)
+	cl.Conf.ExecTimeout = 1
+	cl.Conf.MonitorWaitRetry = 4 // four rounds of a second
+	hang := make(chan struct{})
+	defer close(hang)
+	saved := readGaleraMembership
+	t.Cleanup(func() { readGaleraMembership = saved })
+	var mu sync.Mutex
+	reads := map[string]int{}
+	readGaleraMembership = func(s *ServerMonitor) (galeraMembership, error) {
+		mu.Lock()
+		reads[s.URL]++
+		mu.Unlock()
+		<-hang // took the connection, never answers
+		return galeraMembership{}, errors.New("released")
+	}
+	release := cl.pinGaleraBootstrap()
+	defer release()
+	start := time.Now()
+	cl.endGaleraBootstrap(cl.galeraPinnedBootstrapNode())
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("the step took %s with a node that never answers", took)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if reads["db1:3306"] != 1 {
+		t.Fatalf("db1 read %d times, want once: a node that did not answer in time is not asked again", reads["db1:3306"])
+	}
+	if got := removedOptions(orch); len(got) != 0 {
+		t.Fatalf("bootstrap option removed from %v with no node answering", got)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -162,6 +163,50 @@ var readGaleraMembership = func(server *ServerMonitor) (galeraMembership, error)
 	}, nil
 }
 
+// errGaleraNoAnswer: a node took the connection and did not answer its read in time.
+var errGaleraNoAnswer = errors.New("no answer within the database execution timeout")
+
+// galeraReader reads the nodes for one endGaleraBootstrap, each read bounded by the database
+// execution timeout (db-servers-exec-timeout). The reads are bounded otherwise only by
+// db-servers-read-timeout (an hour by default), and the provisioning holds its mutex and the
+// cluster's failover state while it waits: a node that takes the connection and never answers
+// must not hold them past the step's budget. Such a node is not asked again during the step, so
+// at most one read per node is left behind, which ends at that read timeout.
+type galeraReader struct {
+	timeout time.Duration
+	silent  map[string]bool
+}
+
+func (cluster *Cluster) newGaleraReader() *galeraReader {
+	timeout := time.Duration(cluster.Conf.ExecTimeout) * time.Second
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	return &galeraReader{timeout: timeout, silent: map[string]bool{}}
+}
+
+func (r *galeraReader) read(server *ServerMonitor) (galeraMembership, error) {
+	if r.silent[server.URL] {
+		return galeraMembership{}, errGaleraNoAnswer
+	}
+	type answer struct {
+		m   galeraMembership
+		err error
+	}
+	done := make(chan answer, 1) // the read left behind sends and ends, never blocked
+	go func() {
+		m, err := readGaleraMembership(server)
+		done <- answer{m, err}
+	}()
+	select {
+	case a := <-done:
+		return a.m, a.err
+	case <-time.After(r.timeout):
+		r.silent[server.URL] = true
+		return galeraMembership{}, errGaleraNoAnswer
+	}
+}
+
 // galeraUp says whether the Galera cluster node runs in no longer depends on a bootstrap: node
 // is Synced in a Primary component, and another node of the cluster is Synced in that same
 // component (the same cluster state UUID, a real one). A start of any node of it is then a
@@ -169,8 +214,8 @@ var readGaleraMembership = func(server *ServerMonitor) (galeraMembership, error)
 // first, or why not. Alone, node is the whole cluster: its next start must bootstrap again (it
 // leaves last, safe_to_bootstrap: 1). A node that does not answer, is not Synced (a joiner in
 // its state transfer), or reports another cluster (a split, ERR00083) is not counted.
-func (cluster *Cluster) galeraUp(node *ServerMonitor, servers []*ServerMonitor) ([]*ServerMonitor, string) {
-	n, err := readGaleraMembership(node)
+func (cluster *Cluster) galeraUp(node *ServerMonitor, servers []*ServerMonitor, r *galeraReader) ([]*ServerMonitor, string) {
+	n, err := r.read(node)
 	if err != nil {
 		return nil, fmt.Sprintf("%s does not answer: %s", node.URL, cluster.redactCredentialError(err))
 	}
@@ -182,7 +227,7 @@ func (cluster *Cluster) galeraUp(node *ServerMonitor, servers []*ServerMonitor) 
 		if s == nil || s.URL == node.URL {
 			continue
 		}
-		if o, err := readGaleraMembership(s); err == nil && o.primary && o.synced && o.uuid == n.uuid {
+		if o, err := r.read(s); err == nil && o.primary && o.synced && o.uuid == n.uuid {
 			members = append(members, s)
 		}
 	}
@@ -219,9 +264,10 @@ func (cluster *Cluster) endGaleraBootstrap(node *ServerMonitor) {
 	}
 	var members []*ServerMonitor
 	var why string
+	r := cluster.newGaleraReader()
 	wait, step := cluster.provisionStepWait()
 	if left := retryProvisionStep([]*ServerMonitor{node}, func(s *ServerMonitor, last bool) bool {
-		members, why = cluster.galeraUp(s, cluster.ownServers())
+		members, why = cluster.galeraUp(s, cluster.ownServers(), r)
 		return members == nil
 	}, wait, step); len(left) > 0 {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
