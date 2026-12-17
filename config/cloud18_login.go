@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -680,6 +681,50 @@ type Cloud18SSOMode struct {
 	Hint   string // login_hint: the email typed on repman's login page, never a password
 	Silent bool
 	SignUp bool
+	// IdP: the realm's identity provider the browser goes straight to (kc_idp_hint), the partner's
+	// own one (cloud18-login-idp): the person signs in with the account they already have there and
+	// the realm creates the Cloud18 account at the first login. Ignored by a silent check and a sign-up.
+	IdP string
+}
+
+// cloud18LoginIdpAlias is the charset of a realm identity provider alias the instance accepts: the
+// one an alias needs to travel in an address untouched (letters, digits, dot, underscore, hyphen).
+var cloud18LoginIdpAlias = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
+
+// ValidCloud18LoginIdp says whether alias can be the realm identity provider of the partner's
+// sign-in button (cloud18-login-idp); empty is valid (no button).
+func ValidCloud18LoginIdp(alias string) error {
+	if alias == "" || cloud18LoginIdpAlias.MatchString(alias) {
+		return nil
+	}
+	return errors.New("cloud18-login-idp: an identity provider alias of the realm: letters, digits, dot, underscore and hyphen only, at most 255")
+}
+
+// Cloud18LoginIdpAlias is the realm identity provider of the partner's sign-in button: the
+// cloud18-login-idp alias, empty when unset or not a valid alias (a value that did not come through
+// the global settings API, the back office's pull for one, is checked here, at each use).
+func (conf *Config) Cloud18LoginIdpAlias() string {
+	alias := strings.TrimSpace(conf.Cloud18LoginIdp)
+	if alias == "" || ValidCloud18LoginIdp(alias) != nil {
+		return ""
+	}
+	return alias
+}
+
+// Cloud18LoginIdpButton is the text of the partner's sign-in button (cloud18-login-idp-label, at
+// most 64 characters), a generic one when unset; empty when there is no button (no valid alias).
+func (conf *Config) Cloud18LoginIdpButton() string {
+	if conf.Cloud18LoginIdpAlias() == "" {
+		return ""
+	}
+	label := strings.TrimSpace(conf.Cloud18LoginIdpLabel)
+	if label == "" {
+		return "Sign in with your organization account"
+	}
+	if r := []rune(label); len(r) > 64 {
+		label = string(r[:64])
+	}
+	return label
 }
 
 // Cloud18SSOAuthorizeURL is where the browser goes: the realm's authorization (or sign-up) for the
@@ -701,6 +746,12 @@ func (conf *Config) Cloud18SSOAuthorizeURL(public, state, challenge string, mode
 		endpoint = "/protocol/openid-connect/registrations?"
 	case mode.Silent:
 		q.Set("prompt", "none")
+	case mode.IdP != "":
+		// straight to the partner's identity provider: the realm shows no page of its own
+		if err := ValidCloud18LoginIdp(mode.IdP); err != nil {
+			return "", err
+		}
+		q.Set("kc_idp_hint", mode.IdP)
 	}
 	return issuer + endpoint + q.Encode(), nil
 }

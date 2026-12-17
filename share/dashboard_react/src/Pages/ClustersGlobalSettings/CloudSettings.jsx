@@ -631,6 +631,30 @@ Start create an account in https://gitlab.signal18.io
       )
     }] : []),
     ...(config?.cloud18 ? [{
+      globalSetting: 'cloud18-login-idp',
+      key: 'Partner Identity Provider',
+      help: h(`**Partner Identity Provider**\n\nThe alias of your identity provider in the Cloud18 realm. When set, and Sign in with Cloud18 is on, the login page adds a button (**Partner Sign-In Button**) that sends the browser straight to your identity provider: your customers sign in with the account they already have with you, and Cloud18 creates their Cloud18 account at the first login, with no form.\n\n- The identity provider is declared in the Cloud18 realm by Signal18 with this alias (see the documentation: Cloud18, partner identity provider).\n- Letters, digits, dot, underscore and hyphen only.\n- Sign in with Cloud18 and Sign up stay as they are.\n- Takes effect at once, no restart. Admin only; the back office may set it for your instance.\n\nEmpty: no such button.\n\nConfig: \`cloud18-login-idp\``, 'Partner Identity Provider'),
+      value: (
+        <TextForm
+          value={String(config?.cloud18LoginIdp ?? '')}
+          confirmTitle='Confirm partner identity provider alias to '
+          onSave={(v) => dispatch(setGlobalSetting({ setting: 'cloud18-login-idp', value: v }))}
+        />
+      )
+    }] : []),
+    ...(config?.cloud18 ? [{
+      globalSetting: 'cloud18-login-idp-label',
+      key: 'Partner Sign-In Button',
+      help: h(`**Partner Sign-In Button**\n\nThe text of the login page button that sends the browser to your identity provider (**Partner Identity Provider**), e.g. *Sign up with* and your company name. 64 characters at most.\n\nEmpty: *Sign in with your organization account*.\n\nConfig: \`cloud18-login-idp-label\``, 'Partner Sign-In Button'),
+      value: (
+        <TextForm
+          value={String(config?.cloud18LoginIdpLabel ?? '')}
+          confirmTitle='Confirm partner sign-in button text to '
+          onSave={(v) => dispatch(setGlobalSetting({ setting: 'cloud18-login-idp-label', value: v }))}
+        />
+      )
+    }] : []),
+    ...(config?.cloud18 ? [{
       globalSetting: 'cloud18-auto-reregister',
       key: 'Register Again By Itself',
       help: h(`**Register Again By Itself**\n\nWhen GitLab refuses this instance's git token, it registers again by itself through Cloud18, under the same URI, with the user and password kept by Register (encrypted with this instance's key): the same path as the Register button, new project tokens on the same repositories.\n\n- One attempt at a time; while Cloud18 or GitLab does not answer, tried again at the next refused push, at most every 5 minutes.\n- When Cloud18 refuses the password (changed, account disabled), no new attempt for 24 hours, and the instance asks to register again.\n- Unregister erases the kept user and password.\n\nOff: a person registers again when GitLab refuses the token.\n\nConfig: \`cloud18-auto-reregister\``, 'Register Again By Itself'),
