@@ -416,7 +416,10 @@ var ErrOrchestratorSecretNoKey = errors.New("no replication-manager encryption k
 
 // IsEncryptedSecretValue: v holds nothing in clear, every password part of it (a value,
 // user:value, a comma-separated list, as EncryptSecretValue writes them) being a ciphertext
-// (hash_...) or empty. A value saved before in one piece (hash_ of user:value) is one too.
+// (hash_...) or empty. A value saved before in one piece (hash_ of user:value) is one too. The
+// parts are cut as EncryptSecretValue cuts them (a comma, then the first colon, misc.SplitPair),
+// so the two agree on a password holding a colon. hash_ is the stored form's marker, not a
+// proof: a clear password that itself starts with hash_ passes, as everywhere it is checked.
 func IsEncryptedSecretValue(v string) bool {
 	for _, cred := range strings.Split(v, ",") {
 		pass := cred
