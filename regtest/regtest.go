@@ -270,6 +270,8 @@ var tests = []string{
 	"testAnalyticChildTableMode",
 	"testAnalyticChildIndexFollowsMaster",
 	"testProvisionReplicationUser",
+	// #2642: a provisioning whose database never answers fails without freezing the monitor
+	"testProvisionNodeNeverAnswers",
 }
 
 // TestTarget is the setup a test applies to. An empty target means any: a test without
@@ -514,6 +516,9 @@ var testTargets = map[string][]TestTarget{
 	"testCredentialConfigRotationScheduled": {{FlavorTarget: []string{"mariadb", "mysql"}, ConfigVariableMustSet: map[string]string{"monitoring-secret-versioning": "false", "monitoring-scheduler": "true"}}},
 	// #2295: replication-manager owns the ProxySQL rows only with bootstrap on
 	"testProxySQLStaleOfflineRowRecovery": {{ConfigVariableMustHave: map[string]string{"proxysql": "true", "proxysql-bootstrap": "true"}}},
+	// #2642: functional, any orchestrator that provisions (the test skips the others); a master
+	// and a replica checked replicating once the cluster is provisioned whole again
+	"testProvisionNodeNeverAnswers": masterSlaveMySQL,
 }
 
 // TestResultSkip is the result of a test whose targets the cluster does not match: it did
