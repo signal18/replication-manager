@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,8 +22,8 @@ import (
 // The orchestrator contract is wire 2 (the proxies' VMs). A delivered executable of a wire-1 build
 // is refused, even where no public key is configured to verify signatures, and is asked nothing:
 // the provisioning that needs it stops with the reason, its unprovisioning keeps the VM and its
-// entry, and ERR00149 names it (refused) for each action. This build's executable passes the wire
-// check. A missing executable opens no state.
+// entry, and ERR00149 names it (refused) for each host action. This build's executable passes the
+// wire check. A missing executable opens no state, and closes the refusals.
 func TestDeliveredOrchestratorWire(t *testing.T) {
 	cl, server := hostContractCluster(t, config.ConstOrchestratorProxmox)
 	cl.Conf.WorkingDir = t.TempDir()
@@ -49,14 +50,14 @@ func TestDeliveredOrchestratorWire(t *testing.T) {
 	if err := os.WriteFile(exe, old, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	o := cl.Orchestrator().(*proxmoxOrchestrator)
 	failure := func(action string) string {
-		v, ok := cl.orchestratorFailures.Load(server.URL + "@" + action)
+		v, ok := cl.orchestratorFailures.Load(orchestratorRefusalKey + o.contract.name + ":" + server.URL + "@" + action)
 		if !ok {
 			return ""
 		}
 		return v.(state.State).ErrDesc
 	}
-	o := cl.Orchestrator().(*proxmoxOrchestrator)
 	err = o.ProvisionHost(DatabaseHost(server))
 	if err == nil || !errors.Is(err, pluginsig.ErrWrongWire) || !strings.Contains(err.Error(), "orchestrator wire 1") || !strings.Contains(err.Error(), "orchestrator wire 2") {
 		t.Fatalf("a wire-1 executable: %v", err)
@@ -81,15 +82,63 @@ func TestDeliveredOrchestratorWire(t *testing.T) {
 	if _, err := cl.deliveredOrchestratorExecutable("proxmox"); err != nil && errors.Is(err, pluginsig.ErrWrongWire) {
 		t.Fatalf("this build's executable refused for its wire: %v", err)
 	}
-	// none installed: the provisioning stops and says why, no state
-	cl.orchestratorFailures.Delete(server.URL + "@" + scriptActionProvisionHost)
+	// none installed: the provisioning stops and says why; the refusals close, no state opens
 	if err := os.Remove(exe); err != nil {
 		t.Fatal(err)
 	}
 	if err := o.ProvisionHost(DatabaseHost(server)); err == nil || !strings.Contains(err.Error(), "not installed") {
 		t.Fatalf("no executable: %v", err)
 	}
-	if d := failure(scriptActionProvisionHost); d != "" {
-		t.Fatalf("a missing executable opened %q", d)
+	for _, action := range []string{scriptActionProvisionHost, scriptActionUnprovisionHost} {
+		if d := failure(action); d != "" {
+			t.Fatalf("%s: still open without the refused executable: %q", action, d)
+		}
+	}
+}
+
+// A refused executable opens ERR00149 for a host action only: a service action takes
+// replication-manager's own path, as the delivered executables' exit 3 to every service action,
+// and nothing failed. The refusals close at the first call that finds the executable accepted,
+// whatever its action, even one answered 3 (which never closes a failure): never a state left
+// open by a refusal whose cause is gone.
+func TestOrchestratorRefusalStates(t *testing.T) {
+	cl, server := hostContractCluster(t, config.ConstOrchestratorOpenStack)
+	exe := fakeOrchestratorScript(t, t.TempDir(), `exit 3`)
+	refusal := fmt.Errorf("orchestrator-openstack: %w: built for orchestrator wire 1", pluginsig.ErrWrongWire)
+	deliveredOrchestratorExecutableHook = func(*Cluster, string) (string, error) { return "", refusal }
+	defer func() { deliveredOrchestratorExecutableHook = nil }()
+	o := cl.Orchestrator().(*scriptOrchestrator)
+	open := func() []string {
+		var keys []string
+		cl.orchestratorFailures.Range(func(k, _ interface{}) bool {
+			keys = append(keys, k.(string))
+			return true
+		})
+		return keys
+	}
+	if _, err := o.run(o.dbCall("start", server)); !errors.Is(err, ErrOrchestratorNotSupported) {
+		t.Fatalf("a service action with a refused executable: %v", err)
+	}
+	if keys := open(); len(keys) != 0 {
+		t.Fatalf("a service action opened %v", keys)
+	}
+	if _, err := o.hostAction(scriptActionHostStatus, server, false); !errors.Is(err, ErrOrchestratorNotSupported) {
+		t.Fatalf("a host action with a refused executable: %v", err)
+	}
+	want := orchestratorRefusalKey + o.name + ":" + server.URL + "@" + scriptActionHostStatus
+	if keys := open(); len(keys) != 1 || keys[0] != want {
+		t.Fatalf("the host action's refusal: %v", keys)
+	}
+	cl.CheckOrchestratorFailures()
+	if !cl.StateMachine.IsInState("ERR00149@" + want) {
+		t.Fatal("no ERR00149 for the refusal")
+	}
+	// a build this replication-manager runs: a service action answered 3 closes the refusal
+	deliveredOrchestratorExecutableHook = func(*Cluster, string) (string, error) { return exe, nil }
+	if _, err := o.run(o.dbCall("start", server)); !errors.Is(err, ErrOrchestratorNotSupported) {
+		t.Fatalf("the accepted executable's exit 3: %v", err)
+	}
+	if keys := open(); len(keys) != 0 {
+		t.Fatalf("still open with the executable accepted: %v", keys)
 	}
 }

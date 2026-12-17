@@ -128,9 +128,13 @@ WIRE_VERSION := $(shell grep -m1 'WireVersion = ' cluster/logplugin/plugins/wire
 # older orchestrator wire keep their set (wire-v<N>/) and their release symlinks; a release of the
 # newer wire publishes beside it, its symlink pointing there; the nightly too (the signer's
 # release-lines.json names the line's nightly set: update it with a bump). Empty (a branch without
-# the orchestrator family): the log wire alone, as before.
-ORCHESTRATOR_WIRE_VERSION := $(shell grep -m1 'const OrchestratorWireVersion = ' cluster/pluginsig/pluginsig.go 2>/dev/null | awk '{print $$NF}')
+# the orchestrator family): the log wire alone, as before. Only the number is read (a comment after
+# it is fine); a source that declares the constant and gives no number here stops every target that
+# names the set (PLUGIN_SET_WIRE_GUARD), never the plain wire-v<N> of the older orchestrator wire.
+ORCHESTRATOR_WIRE_VERSION := $(shell sed -n 's/^const OrchestratorWireVersion = \([0-9][0-9]*\).*/\1/p' cluster/pluginsig/pluginsig.go 2>/dev/null)
 PLUGIN_SET_WIRE := wire-v$(WIRE_VERSION)$(if $(filter-out 1,$(ORCHESTRATOR_WIRE_VERSION)),-orchestrator$(ORCHESTRATOR_WIRE_VERSION))
+PLUGIN_SET_WIRE_GUARD = if grep -q 'OrchestratorWireVersion' cluster/pluginsig/pluginsig.go 2>/dev/null && ! printf '%s\n' "$(ORCHESTRATOR_WIRE_VERSION)" | grep -qx '[0-9][0-9]*'; then \
+	echo "ERROR: no orchestrator wire read from cluster/pluginsig/pluginsig.go (const OrchestratorWireVersion = N): the plugin set has no name" >&2; exit 1; fi
 
 # Standalone plugin signing tool — no repman-server dependency.
 PLUGIN_SIGNER_BIN := build/tools/plugin-signer
@@ -227,7 +231,7 @@ endif
 # The set directory this build publishes into, under plugins/<platform>/ (share/scripts/tests/plugin_publish_set).
 .PHONY: plugin-set-dir
 plugin-set-dir:
-	@echo $(PLUGIN_PUBLISH_SUBDIR)
+	@$(PLUGIN_SET_WIRE_GUARD); echo $(PLUGIN_PUBLISH_SUBDIR)
 
 # plugins is always rebuilt unconditionally (.PHONY).
 # Incremental builds are handled by Go's own build cache, which is more
@@ -570,6 +574,7 @@ plugins-enterprise:
 # Skipped silently for dev/source builds.
 plugin-push:
 	@if [ -n "$(PLUGIN_SIGNER_USER)" ] && [ -n "$(PLUGIN_SIGNER_TOKEN)" ] && [ -d "$(PLUGIN_SIGNER_CLONE)/.git" ]; then \
+		$(PLUGIN_SET_WIRE_GUARD); \
 		echo "Publishing plugins to signer repo [$(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)]"; \
 		AUTH_URL=$$(echo "$(PLUGIN_SIGNER_REPO)" | sed "s|https://|https://$(PLUGIN_SIGNER_USER):$(PLUGIN_SIGNER_TOKEN)@|"); \
 		publish() { \

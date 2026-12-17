@@ -822,11 +822,20 @@ older one would misread.
 
 A replication-manager runs a delivered executable of its own wire only: another wire is refused
 before anything is asked of it, even where no public key is configured to verify signatures (the
-signature trailer's meta is read, not verified, by `pluginsig.ReadMeta`; an unsigned source build
-carries no wire and is run as before). The refusal is a state: ERR00149 for each action that needed
-the executable (`refused`, the executable and both wires named), the provisioning that asked for a
-VM stops with the reason, the unprovisioning keeps the VM and its entry; the first success of the
-action with a build of the right wire closes it. A client's own script (`prov-orchestrator-script`)
+signature trailer's meta is read, not verified, by `pluginsig.ReadMeta`). An unsigned executable
+carries no wire: wherever the public key is configured (every package and image ships it) it is
+refused as unsigned before the wire is asked; with no key (a source or development build) no
+plugin is verified, as before, and only the executable's own check of
+`REPLICATION_MANAGER_ORCHESTRATOR_WIRE_VERSION` (wire 2 and later) stands. Signal18 never
+delivered an unsigned one: the orchestrator family was added after the embedded signature. The
+refusal is a state: ERR00149 for each host action that needed the executable (`refused`, the
+executable and both wires named) on its server or proxy; the provisioning that asked for a VM stops
+with the reason, the unprovisioning keeps the VM and its entry. Any other action takes
+replication-manager's own path, as the delivered executables' exit 3 to it gives, and opens nothing:
+nothing failed. A refusal is the executable's, not the action's: the next call that finds the
+executable accepted, or gone, closes every refusal of the orchestrator, whatever action then runs
+(an exit 3 never closes a failure, so a refusal kept until "the same action succeeds" could outlive
+its cause). A client's own script (`prov-orchestrator-script`)
 is not signed and carries no wire: its author follows this table, and may check
 `REPLICATION_MANAGER_ORCHESTRATOR_WIRE_VERSION`, as the delivered executables do (their contract
 module refuses a run of another wire, the replication plugins' rule). The plugin build signs an
@@ -1604,8 +1613,7 @@ script is what kept HAProxy out of the proxies that get a VM (10.6.1).
   `/tmp`; an archive entry with an absolute path or a `..` is refused before anything is
   extracted, and a login answer that is not a token (a JWT) is no login. The password and the
   token reach `wget` through files of that directory (`--post-file`, `WGETRC`), never its
-  arguments, which the host's process list shows (the ProxySQL and MariaDB bootstraps still pass
-  them on `wget`'s command line: a follow-up). The archive's TLS keys are not copied: the TCP-mode
+  arguments (F10). The archive's TLS keys are not copied: the TCP-mode
   configuration uses none. Like the bootstrap's own download (`onPremiseBootstrapCommand`) and the
   other bootstraps, the archive is fetched without verifying replication-manager's certificate
   (`--no-check-certificate`, often self-signed): the provisioning trusts the network between
@@ -1615,8 +1623,7 @@ script is what kept HAProxy out of the proxies that get a VM (10.6.1).
   the operator has the distribution's package installed by the operator, as for ProxySQL and
   MariaDB; the bootstrap refuses with that reason when `haproxy` is missing.
 - **One bootstrap runner** (`onPremiseRunBootstrap`, T2), the database servers' way, for the
-  proxies too: a proxy's bootstrap ran from a command line holding the API password in clear (in
-  the host's process list while it ran) and the public URL (`api-public-url`, by default
+  proxies too: a proxy's bootstrap used the public URL (`api-public-url`, by default
   `https://127.0.0.1:10005`), while the database hosts get `monitoring-address:api-port`. Now the
   proxy's `GetSshEnv` (single-quoted values, as a database server's: a password with a quote, a
   dollar sign or a backslash reaches the script unchanged) and the command go to one shell on its

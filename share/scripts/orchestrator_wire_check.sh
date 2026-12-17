@@ -12,10 +12,20 @@ m=${1:?usage: orchestrator_wire_check.sh <manifest.json> <wire>}
 want=${2:-}
 name=$(basename "$m" .manifest.json)
 [ -n "$want" ] || { echo "orchestrator wire: $name: this build has no orchestrator wire (pluginsig.OrchestratorWireVersion)" >&2; exit 1; }
+# one "wire" key, a number (quoted or not); none is wire 1; several, or one that is not a number,
+# is refused: the manifest does not say which contract its source speaks
 w=1
 if [ -f "$m" ]; then
-	v=$(sed -n 's/.*"wire"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$m" | head -n 1)
-	[ -n "$v" ] && w=$v
+	keys=$(grep -o '"wire"[[:space:]]*:' "$m" | wc -l | tr -d ' ')
+	case "$keys" in
+	0) ;;
+	1)
+		v=$(grep -o '"wire"[[:space:]]*:[[:space:]]*"\{0,1\}[0-9][0-9]*' "$m" | sed 's/.*[^0-9]//')
+		[ -n "$v" ] || { echo "orchestrator wire: $name: the \"wire\" of its manifest is not a number" >&2; exit 1; }
+		w=$v
+		;;
+	*) echo "orchestrator wire: $name: its manifest has $keys \"wire\" keys, which one its source speaks is unknown" >&2; exit 1 ;;
+	esac
 fi
 [ "$w" = "$want" ] && exit 0
 echo "orchestrator wire: $name declares wire $w in its manifest, this build signs orchestrator wire $want" >&2

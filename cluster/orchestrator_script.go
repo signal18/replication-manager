@@ -72,6 +72,11 @@ const (
 	scriptActionResizeDataVolume = "resize-data-volume"
 )
 
+// hostActions are the contract's host actions, the only ones a delivered executable implements: it
+// answers 3 to every other, left to replication-manager.
+var hostActions = []string{scriptActionProvisionHost, scriptActionUnprovisionHost, scriptActionHostStatus,
+	scriptActionHostStart, scriptActionHostStop, scriptActionHostReboot, scriptActionResizeDataVolume}
+
 // scriptExitNotSupported is the exit code of an action the executable leaves to repman.
 const scriptExitNotSupported = 3
 
@@ -120,14 +125,20 @@ type executableMissing struct{ msg string }
 func (e executableMissing) Error() string        { return e.msg }
 func (e executableMissing) Is(target error) bool { return target == errOrchestratorExecutableMissing }
 
-// executableFor is executable() for one action on a target: an executable installed and refused
-// (its signature, its wire, its licence) is asked nothing, and ERR00149 names it for that action
-// on that target until the same action succeeds (a build this replication-manager runs
-// delivered); a missing one opens nothing (the feature unused: the callers say what it stops).
+// executableFor is executable() for one action on a target. An executable installed and refused
+// (its signature, its wire, its licence) is asked nothing. For a host action, the only ones a
+// delivered executable implements, ERR00149 names the refusal on that target; any other action
+// takes replication-manager's own path, as the delivered executables' exit 3 to it gives: nothing
+// failed, no state. A refusal is the executable's, not the action's: the next call that finds the
+// executable accepted (a build this replication-manager runs delivered) or gone closes every
+// refusal of this orchestrator, whatever its action and target. A missing executable opens nothing
+// (the feature unused: the callers say what it stops).
 func (o *scriptOrchestrator) executableFor(action, target string, service bool) (string, error) {
 	exe, err := o.executable()
-	if err != nil && !errors.Is(err, errOrchestratorExecutableMissing) {
-		o.cluster.setOrchestratorFailure(target, action, fmt.Sprintf(clusterError["ERR00149"], o.name, action, target, "refused", err), service)
+	if err == nil || errors.Is(err, errOrchestratorExecutableMissing) {
+		o.cluster.clearOrchestratorRefusals(o.name)
+	} else if slices.Contains(hostActions, action) {
+		o.cluster.setOrchestratorRefusal(o.name, target, action, fmt.Sprintf(clusterError["ERR00149"], o.name, action, target, "refused", err), service)
 	}
 	return exe, err
 }
@@ -383,11 +394,38 @@ func scriptRedactor(env []string) func(string) string {
 // server's level for a service, the cluster's otherwise, until the same action succeeds on it
 // (CheckOrchestratorFailures, per tick).
 func (cluster *Cluster) setOrchestratorFailure(target, action, text string, service bool) {
+	cluster.storeOrchestratorFailure(target+"@"+action, target, text, service)
+}
+
+// orchestratorRefusalKey prefixes the entries of orchestratorFailures that record a refused
+// executable (setOrchestratorRefusal), followed by the orchestrator's name.
+const orchestratorRefusalKey = "refused:"
+
+// setOrchestratorRefusal records that the executable of orchestrator was refused for action on
+// target: ERR00149, as a failure, until the executable is no longer refused
+// (clearOrchestratorRefusals), whatever action then runs.
+func (cluster *Cluster) setOrchestratorRefusal(orchestrator, target, action, text string, service bool) {
+	cluster.storeOrchestratorFailure(orchestratorRefusalKey+orchestrator+":"+target+"@"+action, target, text, service)
+}
+
+// clearOrchestratorRefusals: the executable of orchestrator is accepted, or gone: each of its
+// refusals closes at the next tick.
+func (cluster *Cluster) clearOrchestratorRefusals(orchestrator string) {
+	prefix := orchestratorRefusalKey + orchestrator + ":"
+	cluster.orchestratorFailures.Range(func(k, _ interface{}) bool {
+		if strings.HasPrefix(k.(string), prefix) {
+			cluster.orchestratorFailures.Delete(k)
+		}
+		return true
+	})
+}
+
+func (cluster *Cluster) storeOrchestratorFailure(key, target, text string, service bool) {
 	url := ""
 	if service {
 		url = target
 	}
-	cluster.orchestratorFailures.Store(target+"@"+action, state.State{ErrType: config.LvlErr, ErrKey: "ERR00149", ErrDesc: text, ErrFrom: "PROV", ServerUrl: url})
+	cluster.orchestratorFailures.Store(key, state.State{ErrType: config.LvlErr, ErrKey: "ERR00149", ErrDesc: text, ErrFrom: "PROV", ServerUrl: url})
 	cluster.CheckOrchestratorFailures()
 }
 
