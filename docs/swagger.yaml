@@ -6082,6 +6082,10 @@ definitions:
         type: string
       provDbExpireLogDays:
         type: integer
+      provDbHostImageChecksum:
+        type: string
+      provDbHostImageUrl:
+        type: string
       provDbHostRebootTimeout:
         type: integer
       provDbHostTemplate:
@@ -6274,6 +6278,8 @@ definitions:
       provProxyDockerRunArgs:
         type: string
       provProxyDockerShardproxyImg:
+        type: string
+      provProxyHostTemplate:
         type: string
       provProxyMemory:
         type: string

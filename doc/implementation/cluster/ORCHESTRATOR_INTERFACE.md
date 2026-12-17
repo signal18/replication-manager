@@ -1463,6 +1463,72 @@ creates VMs (`cluster/prov_host_guest.go`):
 The implementation notes of the creation (SDN, IPAM, clone, the lab findings) live with the
 executable's source in the plugin repository.
 
+#### 10.6.1 Proxies and the template built from a cloud image (#2641)
+
+- **One host facet for both kinds (T7).** `ProvisionHost` and `UnprovisionHost` take a
+  `HostTarget`, a database server or a proxy (`DatabaseHost(server)`, `ProxyHost(prx)`), and the
+  shared code of `prov_host_guest.go` (the record, the checks, the waits, the destruction) is the
+  same for both: no per-kind copy. What differs is read from the target: the template
+  (`prov-db-host-template`, `prov-proxy-host-template`), the size (`prov-db-*` or
+  `prov-proxy-cpu-cores`, `-memory`, `-disk-size`), the data directory (the proxy layout's) and
+  the contract's `kind` (`database`, `proxy`). The power and status methods stay on database
+  servers: the rolling upgrade's host step is theirs.
+- **`prov-proxy-host-template`** (`node/vmid`, the same validation; empty, the default: off, T14):
+  `OnPremiseProvisionProxyService` asks for the proxy's VM first (`provisionHostFirst`) and
+  `OnPremiseUnprovisionProxyService` destroys it after (`unprovisionHostAfter`), only when it
+  carries the cluster's tag. A sharding proxy keeps its database path. The proxies' VMs are
+  recorded in `prov-db-host-vmids` beside the servers' (the one list of the VMs repman drives,
+  keyed by the service's `host:port`): no new setting for it.
+- **The proxies' names.** With `prov-net-cni`, a proxy's host was suffixed with the container
+  orchestrators' Service name (`.<cluster>.svc.<domain>`) on every backend, a name no DNS
+  published on Proxmox. One helper now (`proxyHostSuffix`, used by the ProxySQL, HAProxy and
+  MaxScale constructors, T2): on a backend that creates hosts, `.<cluster>.<prov-orchestrator-cluster>`
+  when the proxies get VMs (the name Proxmox publishes), nothing otherwise (the operator's host
+  keeps its name); the Service name elsewhere.
+- **The packages of a created guest.** The on-premise bootstraps configure the service, they do
+  not install it, and download themselves with `wget`. A template made by hand carries them (the
+  documented recipe); one built from a plain cloud image does not, and Proxmox's API offers no way
+  to add packages to an image or to a guest without a shell on the node or a guest agent. So once a
+  created VM answers (SSH, cloud-init, its name), repman installs in it, over SSH, what its service
+  needs and the guest lacks (`prepareCreatedGuest`): `wget`; `mariadb-server` for a database
+  server, its service disabled and the distribution's `my.cnf` removed (the recipe's
+  `virt-customize` step); `proxysql` from ProxySQL's apt repository (2.7 series, signed; it is not
+  in Debian) or `haproxy` for a proxy. Nothing is installed when the template has them. It runs in
+  the background of the guest and is polled (`waitGuestMarker`, shared with the data filesystem
+  grow), bounded by `prov-db-host-reboot-timeout`.
+- **The template built when it does not exist** is the executable's (commercial): it receives
+  `REPLICATION_MANAGER_HOST_IMAGE_URL` and `_HOST_IMAGE_CHECKSUM` (`prov-db-host-image-url`,
+  `prov-db-host-image-checksum`). Through the API only: the image downloaded by the node into a
+  storage of content `import` (`download-url`, SHA-512 verified by Proxmox before the file is
+  kept), a VM created at the template's id with its disk imported from it (`import-from`), a
+  cloud-init drive and its card on the VNet, converted into a template, the image removed. Built
+  once per template id, reused after; a build interrupted before its conversion (the VM tagged
+  `repman-template`) is finished by the next one. **Proxmox VE 8.4 or later** (pve-manager 8.4,
+  libpve-storage-perl 8.3.6: a disk image in an import storage); an older one is refused with the
+  reason, the template is then made by hand as documented.
+- **Two fixes of the on-premise ProxySQL provisioning, found on the lab** (needed by any
+  on-premise ProxySQL, not only on a created VM): after the bootstrap it copied from `/bootstrap`,
+  which the bootstrap had already removed, deleted `/etc/proxysql.cnf` and ran `proxysql –initial`
+  (an en dash, not the option): ProxySQL stayed on the packaged configuration and repman's admin
+  login was refused. It now copies the bootstrap's `/etc/proxysql/proxysql.cnf` to the file the
+  packaged service reads, removes the configuration database the first start created (ProxySQL
+  reads its file only without one) and restarts the service (`onPremiseProxySQLApplyConfig`). And
+  the cluster's provisioning holds the failover state for its whole run (`ProvisionServices`),
+  proxies included, and `OnPremiseConnectProxy` refused to connect in that state ("cancel during
+  connect"): every on-premise proxy of a cluster provisioning failed. The provisioning connects
+  without that check now (`onPremiseConnectProxyToProvision`), as the database path already did
+  (its check is commented out in `OnPremiseConnect`); the start and stop paths keep it.
+- **The image's defaults.** A dated Debian 12 genericcloud amd64 qcow2 and the SHA-512 Debian
+  publishes for that exact file in its directory's `SHA512SUMS`, pinned in the release
+  (`config.DefaultProvDbHostImageURL`, `DefaultProvDbHostImageChecksum`). Pinned rather than
+  fetched: a `SHA512SUMS` read from the same server proves only that the server is consistent with
+  itself (a compromised mirror serves both), while a checksum shipped in the signed release is a
+  second channel; the build is reproducible (every replication-manager of a release builds the
+  same template); Debian keeps every dated build (since 2023), so the URL does not move. A newer
+  image is a setting change (URL and checksum together). A checksum is required: an empty or
+  malformed one is refused before anything is downloaded, a wrong one fails the download task and
+  nothing is created.
+
 ## 11. The secret facet on every backend: on-premise first
 
 ### 11.1 The rule
@@ -1877,9 +1943,9 @@ database started, and inherits the step. It must not create the replication user
 
 | Action | Kind | Extra environment | Answer (one JSON object, the last line of stdout) | Exit 3 |
 |---|---|---|---|---|
-| `provision-host` | database | `REPLICATION_MANAGER_HOST_NAME`, `_CORES`, `_MEMORY_MB`, `_DISK_GB`, `_DATA_VOLUME_TYPE`, `_DATA_FS` (prov-db-disk-fs), `_DATA_DIR` (the data directory), `_SSH_PORT` (onpremise-ssh-port), `_USER`, `_PUBLIC_KEY`, `_TAG`, `_DOMAIN`, `_TEMPLATE`, `_NETWORK`, `_ADDRESS` | `vmid`, `node`, `address` (and on a failure after the creation, `vmid` with a non-zero exit: the VM is recorded for the unprovisioning) | nothing to create |
-| `unprovision-host` | database | `_HOST_NODE`, `_HOST_VMID`, `_HOST_TAG`, `_HOST_DOMAIN` (its DNS record) | `state`: `destroyed`, `absent` (the entry goes) or `kept` (a VM without the tag) | the VM and its entry kept |
-| `host-status` | database | `_HOST_NODE`, `_HOST_VMID` | `vmid`, `node`, `state` (`running`, `stopped`, `paused`, `absent`, `unknown`), `uptime` (s) | not supported (501) |
+| `provision-host` | database, proxy | `REPLICATION_MANAGER_HOST_NAME`, `_CORES`, `_MEMORY_MB`, `_DISK_GB`, `_DATA_VOLUME_TYPE`, `_DATA_FS` (prov-db-disk-fs), `_DATA_DIR` (the data directory), `_SSH_PORT` (onpremise-ssh-port), `_USER`, `_PUBLIC_KEY`, `_TAG`, `_DOMAIN`, `_TEMPLATE` (the kind's), `_IMAGE_URL`, `_IMAGE_CHECKSUM` (a missing template's image and its SHA-512), `_NETWORK`, `_ADDRESS` | `vmid`, `node`, `address` (and on a failure after the creation, `vmid` with a non-zero exit: the VM is recorded for the unprovisioning) | nothing to create |
+| `unprovision-host` | database, proxy | `_HOST_NODE`, `_HOST_VMID`, `_HOST_TAG`, `_HOST_DOMAIN` (its DNS record) | `state`: `destroyed`, `absent` (the entry goes) or `kept` (a VM without the tag) | the VM and its entry kept |
+| `host-status` | database (proxy: the stale-entry check before a creation) | `_HOST_NODE`, `_HOST_VMID` | `vmid`, `node`, `state` (`running`, `stopped`, `paused`, `absent`, `unknown`), `uptime` (s) | not supported (501) |
 | `host-start`, `host-stop`, `host-reboot` | database | `_HOST_NODE`, `_HOST_VMID` | nothing required | not supported (501) |
 | `resize-data-volume` | database | `_HOST_NODE`, `_HOST_VMID`, `REPLICATION_MANAGER_DISK_SIZE_GB` | `dataVolumeSerial`, `dataVolumeSizeGB`, `state` (`grown`, `unchanged`); a size above the one asked is a refused shrink (WARN0221) | the on-premise resize path |
 

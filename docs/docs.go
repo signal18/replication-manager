@@ -38246,6 +38246,12 @@ const docTemplate = `{
                 "provDbExpireLogDays": {
                     "type": "integer"
                 },
+                "provDbHostImageChecksum": {
+                    "type": "string"
+                },
+                "provDbHostImageUrl": {
+                    "type": "string"
+                },
                 "provDbHostRebootTimeout": {
                     "type": "integer"
                 },
@@ -38503,6 +38509,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "provProxyDockerShardproxyImg": {
+                    "type": "string"
+                },
+                "provProxyHostTemplate": {
                     "type": "string"
                 },
                 "provProxyMemory": {
