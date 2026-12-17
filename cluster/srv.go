@@ -393,6 +393,7 @@ type ServerMonitor struct {
 	linkChangesMu               sync.Mutex                         // guards linkChanges: the links record, the refresh drops (#2093)
 	linkChanges                 []linkChange                       // the replication links repman stopped, reset or repointed and that do not run again: WARN0252 (reseed), WARN0352 (srv_link_change.go)
 	linkActionErrs              linkActionErrs                     // an operator's failed stop or start of a channel: WARN0373 (srv_operator_link.go)
+	replicationUserErr          atomic.Pointer[string]             // why the provisioning could not create the replication user here: WARN0390 (prov_replication_user.go)
 	pendingTag                  pendingTagVars                     // the variables of a tag that changed, kept out of the delta until they converge (srv_cnf_pending_tag.go)
 	logicalRestoreGate          atomic.Pointer[logicalRestoreGate] // the pause of a restore writing to the binlog, WARN0254 while paused (#2124)
 	checksumWait                atomic.Pointer[string]             // what a table checksum waits for on this replica, WARN0086 while set (#2465)
@@ -1876,6 +1877,7 @@ func (server *ServerMonitor) Refresh() error {
 	server.ReplicationHealth = server.CheckReplication()
 	server.checkLinkChanges()        // WARN0252, WARN0352: links repman stopped, reset or repointed and that do not run (T27, #2093)
 	server.checkLinkActionErrs()     // WARN0373: an operator's stop or start that failed
+	server.checkReplicationUserErr() // WARN0390: the provisioning could not create the replication user here
 	server.checkFilters()            // WARN0374: filters that differ from the master's refuse it as a candidate
 	server.checkLogicalRestoreGate() // WARN0254: a restore with the binlog on paused for its replicas (#2124)
 	server.checkChecksumWait()       // WARN0086: a table checksum waiting for this replica (#2465)
@@ -2181,18 +2183,23 @@ func (server *ServerMonitor) FlushTables() (string, error) {
 
 func (server *ServerMonitor) Uprovision() {
 	cluster := server.ClusterGroup
-	// Serialise errorChan use against other provision/unprovision ops (#1769).
+	// one provisioning operation of the cluster at a time (#1769)
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
-	go cluster.OpenSVCUnprovisionDatabaseService(server)
-	if err := <-cluster.errorChan; err != nil {
+	if err := cluster.OpenSVCUnprovisionDatabaseService(server); err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision database service %s: %s", server.ServiceName, err)
 	}
 }
 
 func (server *ServerMonitor) Provision() {
 	cluster := server.ClusterGroup
-	cluster.OpenSVCProvisionDatabaseService(server)
+	// one provisioning operation of the cluster at a time (#1769); the result is returned now
+	// (design 2.2): sent on the old shared channel with no reader, it blocked this goroutine
+	cluster.provisioningMutex.Lock()
+	defer cluster.provisioningMutex.Unlock()
+	if err := cluster.OpenSVCProvisionDatabaseService(server); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision database service %s: %s", server.ServiceName, err)
+	}
 }
 
 func (server *ServerMonitor) KillThread(id string) (string, error) {

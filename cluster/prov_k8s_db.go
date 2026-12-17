@@ -1405,47 +1405,41 @@ func (cluster *Cluster) k8sEnsureDatabasePVC(client kubernetes.Interface, pvc *a
 	return layout, nil
 }
 
-func (cluster *Cluster) K8SProvisionDatabaseService(s *ServerMonitor) {
+func (cluster *Cluster) K8SProvisionDatabaseService(s *ServerMonitor) error {
 	cluster.ResolveDatabaseImage(false) // the deployment carries a release, not a pointer (#1862)
 
 	client, err := cluster.K8SConnectAPI()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot init Kubernetes client API %s ", err)
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	cluster.k8sEnsureNamespace(client, cluster.Name)
 	if err := cluster.k8sEnsureDatabaseSecret(client, s.Pass); err != nil {
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	// The jobs key (OpenSVC: openSVCPublishJobsKey) is in the Secret before any Deployment maps it; a monitor that
 	// becomes active later repairs it (initCredentials).
 	if err := cluster.k8sPublishJobsKey(client); err != nil {
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	// Written here at provision/reprovision; an admin password change
 	// afterward is followed by followAdminPassword (cluster_user_rotate.go),
 	// as OpenSVC's REPLICATION_MANAGER_PASSWORD is.
 	if authHeaderValue := k8sAPIAuthHeaderValue(cluster); authHeaderValue != "" {
 		if err := cluster.k8sPatchSecretValues(client, map[string]string{k8sSecretKeyAPIAuthHeader: authHeaderValue}); err != nil {
-			cluster.errorChan <- err
-			return
+			return err
 		}
 	}
 
 	// the layout a new PVC would get is a configuration error before anything is created on it (#2395)
 	if _, cfgErr := k8sConfiguredPVCLayout(cluster.Conf.ProvKubePVCLayout); cfgErr != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot provision %s: %s ", s.Name, cfgErr)
-		cluster.errorChan <- cfgErr
-		return
+		return cfgErr
 	}
 	pvcLayout, pvcerr := cluster.k8sEnsureDatabasePVC(client, cluster.k8sDatabasePVC(s))
 	if pvcerr != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot deploy Kubernetes pvc %s ", pvcerr)
-		cluster.errorChan <- pvcerr
-		return
+		return pvcerr
 	}
 	// reported once the layout of the volume is known: the new layout gives the data to dbVolumeOwner() like OpenSVC
 	cluster.warnDBRunAsVolumeMismatchFor(pvcLayout == k8sLayoutServiceDirs)
@@ -1459,8 +1453,7 @@ func (cluster *Cluster) K8SProvisionDatabaseService(s *ServerMonitor) {
 	port, err := strconv.Atoi(s.Port)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Invalid database port %s: %s ", s.Port, err)
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	if cluster.Conf.ProvNetCNI {
 		cluster.k8sEnsureHeadlessService(client, port)
@@ -1468,8 +1461,7 @@ func (cluster *Cluster) K8SProvisionDatabaseService(s *ServerMonitor) {
 	agent, err := cluster.GetDatabaseAgent(s)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision database  %s ", err)
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	nodeHostnameLabel := cluster.k8sHostnameLabel(agent.HostName)
 	// k8sDatabaseContainerResources/k8sDBJobsContainerResources (called by the
@@ -1508,8 +1500,7 @@ func (cluster *Cluster) K8SProvisionDatabaseService(s *ServerMonitor) {
 	// existing Deployment is not created again, so it is not checked.
 	if guardErr := cluster.k8sWaitBeforeCreatingDeployment(client, deployment, k8sLifecycleWaitTimeout, k8sRolloutPollInterval); guardErr != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot provision %s: %s ", deployment.Name, guardErr)
-		cluster.errorChan <- guardErr
-		return
+		return guardErr
 	}
 
 	// Create Deployment
@@ -1519,27 +1510,23 @@ func (cluster *Cluster) K8SProvisionDatabaseService(s *ServerMonitor) {
 		cluster.SetState("WARN0212", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0212"], cluster.Name), ErrFrom: "CONF"})
 		capErr := fmt.Errorf(clusterError["ERR00113"], s.Name, err)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", capErr)
-		cluster.errorChan <- capErr
-		return
+		return capErr
 	}
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot deploy Kubernetes deployment %s ", err)
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	if apierrors.IsAlreadyExists(err) {
 		// idempotent only for a Deployment that stays: one still being deleted is not a provisioned
 		// service, it disappears when its deletion completes
 		if existErr := cluster.k8sExistingDeploymentUsable(client, deployment.Name); existErr != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot provision %s: %s ", deployment.Name, existErr)
-			cluster.errorChan <- existErr
-			return
+			return existErr
 		}
 		// and only for a Deployment rendered for the layout the volume has (#2395)
 		if layoutErr := cluster.k8sExistingDeploymentMatchesPVCLayout(client, deployment.Name, s.Name, k8sDatabasePVCName(cluster.Name, s.Name), pvcLayout); layoutErr != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot provision %s: %s ", deployment.Name, layoutErr)
-			cluster.errorChan <- layoutErr
-			return
+			return layoutErr
 		}
 	}
 	if err == nil {
@@ -1578,8 +1565,7 @@ func (cluster *Cluster) K8SProvisionDatabaseService(s *ServerMonitor) {
 	result2, err2 := servicesClient.Create(context.TODO(), service, metav1.CreateOptions{})
 	if err2 != nil && !apierrors.IsAlreadyExists(err2) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot deploy Kubernetes service %s ", err2)
-		cluster.errorChan <- err2
-		return
+		return err2
 	}
 	if err2 == nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Created Kubernetes service %s.\n", result2.GetObjectMeta().GetName())
@@ -1593,7 +1579,7 @@ func (cluster *Cluster) K8SProvisionDatabaseService(s *ServerMonitor) {
 	// ProvisionServices gates on WaitDatabaseCanConn.
 	cluster.WaitDatabaseStart(s)
 
-	cluster.errorChan <- nil
+	return nil
 }
 
 // k8sStopDatabaseServiceWithClient scales the Deployment to 0 replicas --
@@ -2347,8 +2333,7 @@ func (cluster *Cluster) k8sWaitDeploymentGone(client kubernetes.Interface, name 
 // k8sUnprovisionDatabaseServiceWithWait deletes the Deployment and the Service, then waits (bounded,
 // k8sLifecycleWaitTimeout) for the Deployment to be gone: the foreground delete returns as soon as the
 // API accepts it, and a reprovision that followed would find the old Deployment still there. The PVC
-// and the namespace are retained as before. Exactly one error is returned (the callers send one value
-// on errorChan).
+// and the namespace are retained as before. Exactly one error is returned.
 func (cluster *Cluster) k8sUnprovisionDatabaseServiceWithWait(client kubernetes.Interface, name string, timeout, poll time.Duration) error {
 	deletePolicy := metav1.DeletePropagationForeground
 	var firstErr error
@@ -2391,13 +2376,13 @@ func (cluster *Cluster) k8sUnprovisionDatabaseServiceWithWait(client kubernetes.
 	return firstErr
 }
 
-// Exactly one value is ever sent on cluster.errorChan.
-func (cluster *Cluster) K8SUnprovisionDatabaseService(s *ServerMonitor) {
+// K8SUnprovisionDatabaseService removes the server's Deployment and Service and returns the result
+// (design 2.2: the backends return their error).
+func (cluster *Cluster) K8SUnprovisionDatabaseService(s *ServerMonitor) error {
 	client, err := cluster.K8SConnectAPI()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot init Kubernetes client API %s ", err)
-		cluster.errorChan <- err
-		return
+		return err
 	}
-	cluster.errorChan <- cluster.k8sUnprovisionDatabaseServiceWithClient(client, s.Name)
+	return cluster.k8sUnprovisionDatabaseServiceWithClient(client, s.Name)
 }

@@ -167,8 +167,7 @@ func (cluster *Cluster) waitHostBack(server *ServerMonitor, orch Orchestrator, b
 			if err := hostGuestReachable(address, 5*time.Second); err != nil {
 				last = "the guest does not answer on " + address + ": " + err.Error()
 			} else {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-					"Rolling upgrade: the host of %s is back on a new boot (node %s, vmid %s, uptime %s)", server.URL, st.Node, st.VMID, st.Uptime)
+				cluster.logHostVM(config.LvlInfo, "the host of %s is up on a new boot (node %s, vmid %s, uptime %s)", server.URL, st.Node, st.VMID, st.Uptime)
 				return nil
 			}
 		}

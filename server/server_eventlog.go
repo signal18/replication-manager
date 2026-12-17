@@ -101,7 +101,9 @@ func (repman *ReplicationManager) ReplayPeerConfigEvents() {
 	// Seed cluster provenance tables from persisted state (no-op for keys
 	// already tracked in memory — memory is newer).
 	for name, prov := range st.Provenance {
-		if cl := repman.getClusterByName(name); cl != nil {
+		if name == orchestratorEventCluster {
+			repman.orchestratorEvents.importEntries(prov) // the orchestrator blocks'
+		} else if cl := repman.getClusterByName(name); cl != nil {
 			cl.ImportEventProvenance(prov)
 		}
 	}
@@ -159,11 +161,38 @@ func (repman *ReplicationManager) ReplayPeerConfigEvents() {
 			}
 			return ti.Before(tj)
 		})
+		// The orchestrator blocks' events of one save apply together (orchestrator_blocks_eventlog.go):
+		// a block created or changed before the clusters' events (a cluster's prov-orchestrator may
+		// name it), a block removed after them (a cluster leaves it first).
+		var blockChanges, blockRemovals [][]cluster.ConfigChangeEvent
+		var others []cluster.ConfigChangeEvent
+		for i := 0; i < len(todo); i++ {
+			if !isOrchestratorEvent(todo[i].ev) {
+				others = append(others, todo[i].ev)
+				continue
+			}
+			group := []cluster.ConfigChangeEvent{todo[i].ev}
+			for i+1 < len(todo) && isOrchestratorEvent(todo[i+1].ev) && sameOrchestratorChange(todo[i].ev, todo[i+1].ev) {
+				i++
+				group = append(group, todo[i].ev)
+			}
+			if removesOrchestrator(group) {
+				blockRemovals = append(blockRemovals, group)
+			} else {
+				blockChanges = append(blockChanges, group)
+			}
+		}
 		applied := 0
-		for _, p := range todo {
-			if repman.applyPeerConfigEvent(p.ev) {
+		for _, g := range blockChanges {
+			applied += repman.applyPeerOrchestratorEvents(g)
+		}
+		for _, ev := range others {
+			if repman.applyPeerConfigEvent(ev) {
 				applied++
 			}
+		}
+		for _, g := range blockRemovals {
+			applied += repman.applyPeerOrchestratorEvents(g)
 		}
 		if applied > 0 {
 			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlInfo, "Event log: replayed %d peer config change event(s)", applied)
@@ -175,6 +204,9 @@ func (repman *ReplicationManager) ReplayPeerConfigEvents() {
 		if cl := repman.getClusterByName(name); cl != nil {
 			st.Provenance[name] = cl.ExportEventProvenance()
 		}
+	}
+	if prov := repman.orchestratorEvents.export(); len(prov) > 0 {
+		st.Provenance[orchestratorEventCluster] = prov
 	}
 	repman.saveEventLogState(st)
 }

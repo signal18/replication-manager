@@ -65,7 +65,7 @@ This test validates the complete mysqldump restic reseed workflow, covering all 
 
 ### Test 3: Auto Strategy Selection
 ```
-1. Corrupt replica data (DELETE FROM test.sbtest LIMIT 10)
+1. Corrupt replica data (DELETE FROM BenchTable() LIMIT 10, the highest val first on the table benchmark, binary log off; rows, and max(val) on the table benchmark, must drop)
 2. Reseed with strategy="auto"
 3. Verify dump strategy was selected (most efficient)
 4. Verify data consistency

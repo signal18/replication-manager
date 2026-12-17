@@ -211,6 +211,20 @@ func (s *MCPServer) sseOptions(transport ...mcpserver.SSEOption) []mcpserver.SSE
 	return opts
 }
 
+// serverOptions are the options of the MCP server: its capabilities, and the recovery of a
+// tool or resource handler that panics, which answers an error to that call only. The SSE
+// transport runs each call in a goroutine of its own.
+func serverOptions() []mcpserver.ServerOption {
+	return []mcpserver.ServerOption{
+		mcpserver.WithRecovery(),
+		mcpserver.WithResourceRecovery(),
+		mcpserver.WithToolCapabilities(true),
+		mcpserver.WithResourceCapabilities(true, true),
+		mcpserver.WithPromptCapabilities(true),
+		mcpserver.WithInstructions(serverInstructions),
+	}
+}
+
 // NewMCPServer creates and configures a new MCPServer instance.
 func NewMCPServer(repman RepmanProvider, conf *config.Config, logger *log.Logger) *MCPServer {
 	s := &MCPServer{
@@ -219,14 +233,7 @@ func NewMCPServer(repman RepmanProvider, conf *config.Config, logger *log.Logger
 		logger: logger,
 	}
 
-	s.mcp = mcpserver.NewMCPServer(
-		"replication-manager",
-		conf.Version,
-		mcpserver.WithToolCapabilities(true),
-		mcpserver.WithResourceCapabilities(true, true),
-		mcpserver.WithPromptCapabilities(true),
-		mcpserver.WithInstructions(serverInstructions),
-	)
+	s.mcp = mcpserver.NewMCPServer("replication-manager", conf.Version, serverOptions()...)
 
 	s.registerResources()
 	// Every tool is registered; whether a caller may run one is decided per user

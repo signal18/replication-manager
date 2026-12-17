@@ -113,6 +113,11 @@ func (cluster *Cluster) ExportEventProvenance() map[string]EventProvenanceEntry 
 	defer cluster.eventProvLock.Unlock()
 	out := make(map[string]EventProvenanceEntry, len(cluster.eventProv))
 	for k, v := range cluster.eventProv {
+		if cluster.Conf != nil && !config.IsEncryptedSecretValue(v.Value) && cluster.Conf.Secrets.Has(k) {
+			// a secret's value in clear (recorded before it was refused without a key) is
+			// never persisted (F9)
+			continue
+		}
 		out[k] = v
 	}
 	return out
@@ -284,6 +289,11 @@ func (cluster *Cluster) emitConfigChangeEvents(oldData []byte, newData []byte, s
 				// its unset would stop using Vault
 				continue
 			}
+			if cluster.secretsWithheld.Has(k) {
+				// a secret left out of the save, it cannot be encrypted (no key, F9): not an
+				// unset, a peer replaying it would drop its own value
+				continue
+			}
 			action, val = "unset", ""
 		}
 		// Echo subtraction: this value was just replayed from a peer, it is
@@ -297,23 +307,36 @@ func (cluster *Cluster) emitConfigChangeEvents(oldData []byte, newData []byte, s
 	if len(events) == 0 {
 		return
 	}
+	if err := AppendConfigChangeEvents(cluster.Conf.WorkingDir, self, events); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Event log: %s", err)
+		return
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlInfo, "Event log: %d config change event(s) recorded for cluster %s", len(events), cluster.Name)
+}
 
+// AppendConfigChangeEvents appends events, in order, to the event log of the instance author:
+// the one writer of event-changed.<id>.log, for the clusters' saves and the global save.
+func AppendConfigChangeEvents(workingDir string, author int, events []ConfigChangeEvent) error {
 	eventLogWriteLock.Lock()
 	defer eventLogWriteLock.Unlock()
-	f, err := os.OpenFile(EventLogPath(cluster.Conf.WorkingDir, self), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	path := EventLogPath(workingDir, author)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Event log: cannot open %s: %s", EventLogPath(cluster.Conf.WorkingDir, self), err)
-		return
+		return fmt.Errorf("cannot open %s: %w", path, err)
 	}
 	defer f.Close()
 	enc := json.NewEncoder(f)
 	for _, ev := range events {
 		if err := enc.Encode(ev); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Event log: cannot append event: %s", err)
-			return
+			return fmt.Errorf("cannot append event: %w", err)
 		}
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlInfo, "Event log: %d config change event(s) recorded for cluster %s", len(events), cluster.Name)
+	return nil
+}
+
+// FlattenTomlValues is flattenTomlValues for the global save's diff: "table.name.key" keys.
+func FlattenTomlValues(data []byte) (map[string]string, error) {
+	return flattenTomlValues(data)
 }
 
 // saveConfigArtifact writes a config file crash-safe and derives config

@@ -692,6 +692,10 @@ type Config struct {
 	ProxmoxAPIToken                          string `secret:"true" mapstructure:"proxmox-api-token" toml:"proxmox-api-token" json:"proxmoxApiToken"`
 	ProxmoxAPIInsecure                       bool   `mapstructure:"proxmox-api-insecure" toml:"proxmox-api-insecure" json:"proxmoxApiInsecure"`
 	ProvDbHostVmids                          string `mapstructure:"prov-db-host-vmids" toml:"prov-db-host-vmids" json:"provDbHostVmids"`
+	ProvDbHostTemplate                       string `mapstructure:"prov-db-host-template" toml:"prov-db-host-template" json:"provDbHostTemplate"`
+	ProvProxyHostTemplate                    string `mapstructure:"prov-proxy-host-template" toml:"prov-proxy-host-template" json:"provProxyHostTemplate"`
+	ProvDbHostImageURL                       string `mapstructure:"prov-db-host-image-url" toml:"prov-db-host-image-url" json:"provDbHostImageUrl"`
+	ProvDbHostImageChecksum                  string `mapstructure:"prov-db-host-image-checksum" toml:"prov-db-host-image-checksum" json:"provDbHostImageChecksum"`
 	ProvDbRollingUpgradeHost                 bool   `mapstructure:"prov-db-rolling-upgrade-host" toml:"prov-db-rolling-upgrade-host" json:"provDbRollingUpgradeHost"`
 	ProvDbHostUpgradeScript                  string `mapstructure:"prov-db-host-upgrade-script" toml:"prov-db-host-upgrade-script" json:"provDbHostUpgradeScript"`
 	ProvDbHostRebootTimeout                  int    `mapstructure:"prov-db-host-reboot-timeout" toml:"prov-db-host-reboot-timeout" json:"provDbHostRebootTimeout"`
@@ -710,6 +714,18 @@ type Config struct {
 	ProvOrchestrator                         string `mapstructure:"prov-orchestrator" toml:"prov-orchestrator" json:"provOrchestrator"`
 	ProvOrchestratorEnable                   string `mapstructure:"prov-orchestrator-enable" toml:"prov-orchestrator-enable" json:"provOrchestratorEnable"`
 	ProvOrchestratorCluster                  string `mapstructure:"prov-orchestrator-cluster" toml:"prov-orchestrator-cluster" json:"provOrchestratorCluster"`
+	// ProvOrchestratorName is the [orchestrator.<name>] block prov-orchestrator names, empty for
+	// the flat form; ProvOrchestrator then holds the block's type (orchestrator_block.go)
+	ProvOrchestratorName string `mapstructure:"-" toml:"-" json:"provOrchestratorName"`
+	// Orchestrators are the named blocks (server level, OrchestratorBlocks / SetOrchestratorBlocks)
+	Orchestrators map[string]*OrchestratorConfig `mapstructure:"-" toml:"-" json:"-"`
+	// orchestratorKeys and orchestratorSecrets are the keys, and the secrets, the block in use sets
+	orchestratorKeys    []string
+	orchestratorSecrets map[string]string
+	// the script contract (ORCHESTRATOR_INTERFACE.md section 4.1)
+	ProvOrchestratorScript        string `mapstructure:"prov-orchestrator-script" toml:"prov-orchestrator-script" json:"provOrchestratorScript"`
+	ProvOrchestratorScriptTimeout int    `mapstructure:"prov-orchestrator-script-timeout" toml:"prov-orchestrator-script-timeout" json:"provOrchestratorScriptTimeout"`
+	ProvOrchestratorScriptEnv     string `mapstructure:"prov-orchestrator-script-env" toml:"prov-orchestrator-script-env" json:"provOrchestratorScriptEnv"`
 	ProvDbUpgradeMajorReprov                 bool   `mapstructure:"prov-db-upgrade-major-reprov" toml:"prov-db-upgrade-major-reprov" json:"provDbUpgradeMajorReprov"`
 	ProvOrchestratorDeploymentUpgradeOnStart bool   `mapstructure:"prov-orchestrator-deployment-upgrade-on-start" toml:"prov-orchestrator-deployment-upgrade-on-start" json:"provOrchestratorDeploymentUpgradeOnStart"`
 	ProvDBApplyDynamicConfig                 bool   `mapstructure:"prov-db-apply-dynamic-config" toml:"prov-db-apply-dynamic-config" json:"provDBApplyDynamicConfig"`
@@ -938,9 +954,9 @@ type Config struct {
 	TemplateStrict                            bool              `mapstructure:"template-strict" toml:"template-strict" json:"templateStrict"`
 	APIUsers                                  string            `secret:"true" scope:"server" mapstructure:"api-credentials" toml:"api-credentials" json:"apiCredentials"`
 	APIUsersExternal                          string            `secret:"true" mapstructure:"api-credentials-external" toml:"api-credentials-external" json:"apiCredentialsExternal"`
-	APIUsersACLAllow                          string            `mapstructure:"api-credentials-acl-allow" toml:"api-credentials-acl-allow" json:"apiCredentialsACLAllow"`
+	APIUsersACLAllow                          string            `scope:"server" mapstructure:"api-credentials-acl-allow" toml:"api-credentials-acl-allow" json:"apiCredentialsACLAllow"`
 	APIUsersACLAllowExternal                  string            `mapstructure:"api-credentials-acl-allow-external" toml:"api-credentials-acl-allow-external" json:"apiCredentialsACLAllowExternal"`
-	APIUsersACLDiscard                        string            `mapstructure:"api-credentials-acl-discard" toml:"api-credentials-acl-discard" json:"apiCredentialsACLDiscard"`
+	APIUsersACLDiscard                        string            `scope:"server" mapstructure:"api-credentials-acl-discard" toml:"api-credentials-acl-discard" json:"apiCredentialsACLDiscard"`
 	APIUsersACLDiscardExternal                string            `mapstructure:"api-credentials-acl-discard-external" toml:"api-credentials-acl-discard-external" json:"apiCredentialsACLDiscardExternal"`
 	APISecureConfig                           bool              `mapstructure:"api-credentials-secure-config" toml:"api-credentials-secure-config" json:"apiCredentialsSecureConfig"`
 	APIAutologin                              bool              `scope:"server" mapstructure:"api-autologin" toml:"api-autologin" json:"apiAutologin"`
@@ -1203,6 +1219,8 @@ type Config struct {
 	Cloud18LoginResume               bool    `scope:"server" mapstructure:"cloud18-login-resume" toml:"cloud18-login-resume" json:"cloud18LoginResume"`
 	Cloud18AutoReregister            bool    `scope:"server" mapstructure:"cloud18-auto-reregister" toml:"cloud18-auto-reregister" json:"cloud18AutoReregister"`
 	Cloud18LoginACR                  string  `scope:"server" mapstructure:"cloud18-login-acr" toml:"cloud18-login-acr" json:"cloud18LoginAcr"`
+	Cloud18LoginIdp                  string  `scope:"server" mapstructure:"cloud18-login-idp" toml:"cloud18-login-idp" json:"cloud18LoginIdp"`
+	Cloud18LoginIdpLabel             string  `scope:"server" mapstructure:"cloud18-login-idp-label" toml:"cloud18-login-idp-label" json:"cloud18LoginIdpLabel"`
 	Cloud18GatewayDomainName         string  `scope:"server" mapstructure:"cloud18-gateway-domain-name" toml:"cloud18-gateway-domain-name"  json:"cloud18GatewayDomainName"`
 	Cloud18GatewayService            string  `scope:"server" mapstructure:"cloud18-gateway-service" toml:"Cloud18-gateway-service" json:"cloud18GatewayService"`
 	Cloud18CrmApiUrl                 string  `scope:"server" mapstructure:"cloud18-crm-api-url" toml:"cloud18-crm-api-url" json:"cloud18CrmApiUrl"`
@@ -1630,6 +1648,18 @@ const (
 // place it is written. The flag registration and every fallback for an unusable size use it.
 const DefaultProvDiskSize = "20G"
 
+// DefaultProvDbHostImageURL and DefaultProvDbHostImageChecksum are the defaults of
+// prov-db-host-image-url and prov-db-host-image-checksum: the cloud image a missing Proxmox
+// template is built from. A dated Debian 12 genericcloud amd64 build (Debian keeps every dated
+// build since 2023, so the URL never moves) and the SHA-512 Debian publishes for that exact file
+// in the SHA512SUMS of its directory: pinned in the release, so a mirror or a man in the middle
+// cannot serve another file, and every replication-manager of a release builds the same template.
+// Proxmox verifies the checksum at the download, before anything is created from the image.
+const (
+	DefaultProvDbHostImageURL      = "https://cloud.debian.org/images/cloud/bookworm/20261209-2687/debian-12-genericcloud-amd64-20261209-2687.qcow2"
+	DefaultProvDbHostImageChecksum = "b2d62a18c4b9101f7c554b23488933d8bd7dffcfc5c0da3126b541601381bab4cd63fd12c75b25dd1cd3fbbcc43a98f796815daedd8f0e73c96e504c047292ab"
+)
+
 // Backup archive mode picker: selects the Restic archive backend (or disables it).
 const (
 	ConstBackupArchiveModeNone        string = "none"
@@ -1832,6 +1862,11 @@ const (
 	// ConstOrchestratorProxmox is the Proxmox VE backend: the on-premise service operations
 	// (SSH into the guest) plus the host facet (the VM, through the Proxmox API).
 	ConstOrchestratorProxmox string = "proxmox"
+	// ConstOrchestratorScript is the client's executable behind the script contract (section 4
+	// of ORCHESTRATOR_INTERFACE.md); ConstOrchestratorOpenStack a delivered executable behind
+	// the same contract, declared in an [orchestrator.<name>] block only.
+	ConstOrchestratorScript    string = "script"
+	ConstOrchestratorOpenStack string = "openstack"
 
 	// DB container memory-cap alignment modes (prov-db-resource-align). The cgroup --memory
 	// cap is deliberately set ABOVE the MySQL config memory (prov-db-memory) so mariadbd's
@@ -2454,6 +2489,12 @@ func (conf *Config) RebuildSecrets(source func(key string) (interface{}, bool)) 
 		//log.Printf("Decrypting secret variable %s=%s", k, secret.Value)
 		secrets[k] = secret
 	}
+	// the secrets of the orchestrator block the config uses win over its own (orchestrator_block.go)
+	for k, raw := range conf.orchestratorSecrets {
+		if _, ok := secrets[k]; ok {
+			secrets[k] = orchestratorSecret(conf, k, raw)
+		}
+	}
 	// a reload of this Config replaces its store under the lock (#2039). A copy (a
 	// cluster's Config is a copy of the server's, made after its decrypt) shares the
 	// pointer: it gets its own store, else every cluster would get the last one's secrets
@@ -2508,6 +2549,25 @@ func (conf *Config) EncryptSecretValue(value string) string {
 	return strings.Join(out, ",")
 }
 
+// IsEncryptedSecretValue: v holds nothing in clear, every password part of it (a value,
+// user:value, a comma-separated list, as EncryptSecretValue writes them) being a ciphertext
+// (hash_...) or empty. A value saved before in one piece (hash_ of user:value) is one too. The
+// parts are cut as EncryptSecretValue cuts them (a comma, then the first colon, misc.SplitPair),
+// so the two agree on a password holding a colon. hash_ is the stored form's marker, not a
+// proof: a clear password that itself starts with hash_ passes, as everywhere it is checked.
+func IsEncryptedSecretValue(v string) bool {
+	for _, cred := range strings.Split(v, ",") {
+		pass := cred
+		if !strings.HasPrefix(cred, "hash_") && strings.Contains(cred, ":") {
+			_, pass, _ = strings.Cut(cred, ":")
+		}
+		if pass != "" && !strings.HasPrefix(pass, "hash_") {
+			return false
+		}
+	}
+	return true
+}
+
 // GetStableEncryptedValue returns a ciphertext for secret <key> that is
 // STABLE across saves: the ciphertext loaded from the config file (or cached
 // from a previous save) is reused as long as it still decrypts to the given
@@ -2515,13 +2575,19 @@ func (conf *Config) EncryptSecretValue(value string) string {
 // value actually changed. Without this, every periodic SaveConfig rewrote all
 // secrets with new IVs, so saved files always differed, git config sync
 // pushed on every cycle, and peer/standby nodes reloaded on every pull.
-func (conf *Config) GetStableEncryptedValue(key string, value string) string {
+//
+// ok is false when value cannot be kept encrypted: a part of it is in clear and there is no
+// local key to encrypt it with (monitoring-key-path). The caller then leaves key out of what it
+// writes and names it (WithheldSecrets): a secret is never saved in clear, the saved files and
+// the event log go to the config repo (F9). An empty value is ("", true); a ciphertext this
+// instance cannot decrypt (no key) is kept as it is.
+func (conf *Config) GetStableEncryptedValue(key string, value string) (string, bool) {
 	if value == "" {
-		return ""
+		return "", true
 	}
 	sec, ok := conf.Secrets.Lookup(key)
-	if ok && sec.Crypted != "" && conf.DecryptSecretValue(key, sec.Crypted) == value {
-		return sec.Crypted
+	if ok && sec.Crypted != "" && IsEncryptedSecretValue(sec.Crypted) && conf.DecryptSecretValue(key, sec.Crypted) == value {
+		return sec.Crypted, true
 	}
 	// Reuse the raw value the config was loaded with when it still encodes
 	// the current value.
@@ -2533,21 +2599,25 @@ func (conf *Config) GetStableEncryptedValue(key string, value string) string {
 	}{{dynamicRaw, inDynamic}, {immuableRaw, inImmuable}} {
 		if raw, found := m.raw, m.found; found {
 			s := fmt.Sprintf("%v", raw)
-			if strings.Contains(s, "hash_") && conf.DecryptSecretValue(key, s) == value {
+			if strings.Contains(s, "hash_") && IsEncryptedSecretValue(s) && conf.DecryptSecretValue(key, s) == value {
 				if ok {
 					sec.Crypted = s
 					conf.Secrets.Set(key, sec)
 				}
-				return s
+				return s, true
 			}
 		}
 	}
 	enc := conf.EncryptSecretValue(value)
+	if !IsEncryptedSecretValue(enc) {
+		// no key: EncryptSecretValue returned the clear value
+		return "", false
+	}
 	if ok {
 		sec.Crypted = enc
 		conf.Secrets.Set(key, sec)
 	}
-	return enc
+	return enc, true
 }
 
 // encryptedTokenRe matches one encrypted value as GetEncryptedString writes it, anywhere
@@ -2902,6 +2972,8 @@ func (conf *Config) LoadEncrytionKey() ([]byte, error) {
 	if err != nil {
 		conf.SecretKey = nil
 	}
+	// kept as it was: a key file read with an error (an empty file, a directory) leaves a key of
+	// zeros, which still reads the values it encrypted; it never encrypts a new one (isZeroKey)
 	conf.SecretKey = sec
 	return conf.SecretKey, err
 }
@@ -2919,7 +2991,9 @@ func (conf *Config) GetEncryptedString(str string) string {
 		conf.LoadEncrytionKey()
 	}
 
-	if conf.SecretKey != nil {
+	// a key of zeros (an empty key file, a directory) is a known key, never used to encrypt: the
+	// value comes back as it is and the savers leave it out (IsEncryptedSecretValue), as without a key
+	if conf.SecretKey != nil && !isZeroKey(conf.SecretKey) {
 		p.Key = conf.SecretKey
 		p.Encrypt()
 		return "hash_" + p.CipherText
@@ -3366,7 +3440,7 @@ func GetBackupLogicalType() map[string]bool {
 
 func (conf *Config) GetOrchestratorsProv() []ConfigVariableType {
 
-	return []ConfigVariableType{
+	list := []ConfigVariableType{
 		ConfigVariableType{
 			Id:        1,
 			Name:      ConstOrchestratorOpenSVC,
@@ -3403,7 +3477,25 @@ func (conf *Config) GetOrchestratorsProv() []ConfigVariableType {
 			Available: strings.Contains(conf.ProvOrchestratorEnable, ConstOrchestratorProxmox),
 			Label:     "",
 		},
+		ConfigVariableType{
+			Id:        7,
+			Name:      ConstOrchestratorScript,
+			Available: strings.Contains(conf.ProvOrchestratorEnable, ConstOrchestratorScript),
+			Label:     "",
+		},
 	}
+	// the [orchestrator.<name>] blocks, beside the types (ORCHESTRATOR_INTERFACE.md 3.2): the
+	// admin declared them, so they are offered; Label is the block's type
+	blocks := conf.OrchestratorBlocks()
+	names := make([]string, 0, len(blocks))
+	for name := range blocks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for i, name := range names {
+		list = append(list, ConfigVariableType{Id: 100 + i, Name: name, Available: true, Label: blocks[name].Type})
+	}
+	return list
 }
 
 func GetMonitorType() map[string]string {

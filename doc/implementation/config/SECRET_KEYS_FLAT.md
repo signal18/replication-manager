@@ -35,7 +35,73 @@ Listing a key in `SecretKeys` alone breaks it. Each of these keys needs all of t
 3. **Setters write through the chain.** `CredentialChain().Set(key, value)` comes first, then the
    field. The save encrypts the chain's value, so a setter that sets the field alone is reverted
    at the next save.
-4. **The change log masks it.** The key is in the `****` case of `GetApiChangeLogFormat`.
+4. **The change log masks it.** `GetApiChangeLogFormat` prints `****` for every key of
+   `SecretKeys`, read from the tag: nothing to add to its list. The same line is printed when a
+   peer's event is replayed (`setClusterSetting`), with the value the replay decrypted.
+
+## No encryption key: a secret is never saved in clear
+
+The saved files of a cluster (`<cluster>.toml`, `immutable.toml`, `cache.toml`, `overwrite.toml`)
+and of the instance (`default.toml`, `immutable.toml`, `overwrite.toml`) hold each secret as
+`GetStableEncryptedValue` gives it. Without a key (`monitoring-key-path`: no key file and none
+could be created, or a key file repman cannot read), `EncryptSecretValue` returns its argument,
+so the rule is enforced in two places, the same for every key:
+
+- **A change is refused.** The stores of the chain that write the saved config, `DynamicConfig`
+  and `ArchiveStore`, refuse a change in their `CanSet` when no key can be loaded and the change
+  would be written (monitoring-save-config on): `ErrNoEncryptionKeyConfig`, naming the key, never
+  the value. The versioned store already refused it. In static mode (memory only) the change is
+  taken. `CanSet` comes first, so the GUI shows the refusal, and an operation that acts before it
+  stores (the restic password change re-keys the repository) checks it before acting. `CanSet`
+  has no value: without a key, clearing a secret or setting a Vault path is refused as well;
+  restore the key first.
+- **A value already held in clear is left out.** A value loaded from a file written before, or
+  set by a path outside the chain, is not encrypted at the save: `GetStableEncryptedValue`
+  returns `ok` false, each writer leaves the key out of its file (no line at all: an empty one
+  would blank the value at the next start) and records it in `config.WithheldSecrets`, by file.
+  The value stays in memory: a restart before the key is restored loses a value set at runtime
+  (the configuration files keep theirs). A file that left a key out is written again at each
+  save, so the key comes back encrypted at the first save after the key can be read.
+  `IsEncryptedSecretValue` (the same check as the orchestrator blocks) decides: every password
+  part a ciphertext or empty. A cached or loaded value is reused only when it passes it. A
+  ciphertext the instance cannot decrypt is written as it is. The overwrite files, written from the
+  marshalled struct, go through `Config.EncryptSecretInTree`: a secret left in clear becomes its
+  ciphertext or is left out; a Vault path stays.
+- **The event log** never records a value in clear: its events come from the saved files. A
+  key left out is not an unset (`emitConfigChangeEvents` skips it: a peer would drop its own
+  value). The provenance kept in `event-log-state.json` drops a secret's value in clear.
+
+States, read from the record at each tick, the names only (F10):
+
+| Code | Level, domain | While |
+|---|---|---|
+| `ERR00151` | cluster, config (`ConfigStateMachine`), ERROR | a file of the cluster left a secret out |
+| `GERR006` | instance, ERROR | a file of the instance left a secret out |
+| `GERR007` | instance, ERROR | the key file is there and gives no key to encrypt with (`Config.KeyUnreadable`): it cannot be read, or it was read with an error (an empty file, a directory) |
+
+The start logs `GERR007`'s text as an error instead of the information line "No existing password
+encryption key" when the key file is there. A missing key file stays `ERR00090`.
+
+The checks (`Config.CanEncrypt` for the refusal, `Config.KeyUnreadable` for `GERR007`) read the key
+file into a local and never set `SecretKey`: the key is loaded where it always was, by
+`GetEncryptedString` at the next encryption, so a file made readable is used from the next save on
+and the API and the tick add no writer of the key the saves read. `crypto.ReadKey` closes the file.
+
+An empty key file or a directory at `monitoring-key-path` is read with an error and gave a key of
+zeros, a known key. The bytes read stay loaded so the values they encrypted are still read
+(`keyReadErr`), but they never encrypt a new value: `GetEncryptedString` returns it as it is and the
+savers leave it out, as without a key, and `GERR007` stays open until a restart with a whole key.
+The values encrypted with the zeros are not read by a new key: set them again after that restart.
+A permission refused, on the contrary, loads nothing: once the file is readable the next save loads
+the key and `GERR007` closes, no restart needed.
+
+Known limit: a key file shorter than a key (1 to 15 bytes, `echo > key` writes one) is read without
+an error and padded with zeros (`crypto.ReadKey` reads once), so it still encrypts, under a key as
+easy to guess. It is left so: refusing it would leave the values it encrypted unreadable, and the
+decrypt command uses the same reader. A key made by repman (`keygen`, the start) is 16 bytes.
+
+Tests: `config/secret_save_test.go`, `config/credstore/nokey_test.go`,
+`cluster/cluster_secret_withheld_test.go`, `server/secret_withheld_test.go`.
 
 ## Legacy key names of a secret
 

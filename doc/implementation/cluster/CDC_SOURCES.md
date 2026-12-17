@@ -120,9 +120,10 @@ guarantees:
   without a faithful equivalent refuses its table with the reason, a value the MariaDB type
   cannot hold (NaN, infinity, a BC date) stops the feed with the table and column. Never a
   silent conversion (LOAD DATA LOCAL would only warn).
-- **DDL**: pgoutput carries none. A relation whose columns changed stops the feed (schema drift)
-  with the state; it resumes once the destination has the same columns, or after a new initial
-  load.
+- **DDL**: pgoutput carries none. With the plugin's setting `replication-plugin-capture-ddl`
+  (off by default: the client's consent) the feed carries the schema changes, below "Schema
+  changes". Off, a relation whose columns changed stops the feed (schema drift) with the state; it
+  resumes once the destination has the same columns, or after a new initial load.
 - **TRUNCATE**: streamed (every table a `TRUNCATE ... CASCADE` empties that the feed carries),
   in its transaction: the destination table emptied, then the rows written after it. A
   publication the feed did not create that does not publish truncate is a warning (WARN0360):
@@ -159,6 +160,142 @@ guarantees:
     (a publication would also make the client's `UPDATE` and `DELETE` fail on it).
 
 Product questions left to the maintainer: the tier of each further capture source.
+
+## Schema changes (#2630)
+
+PostgreSQL replicates rows, never DDL. replication-manager already has a DDL capture for its own
+PostgreSQL logical replication (#1850): an event trigger writes each DDL statement into
+`replication_manager_schema.ddl_log`, a published table. That capture is one piece of code,
+`dbhelper.PostgresDDLCaptureSQL` (schema, log table, `log_ddl()`, the two event triggers), shared by
+the two replication plugins that carry a PostgreSQL source's DDL. Each plugin replays it its own
+way:
+
+| | `repl-postgresql-postgresql-native` (logical replication) | `repl-postgresql-mariadb-cdc` (this feed) |
+|---|---|---|
+| capture | the shared capture, installed by repman on every server of the cluster | the shared capture, installed by the plugin on the source, with consent |
+| replay | its apply trigger on the PostgreSQL subscribers (`postgresDDLApplyInstall`, with the `replication_manager` role) | the CDC core: a DDL element per table, applied by the InnoDB destination (`DDLMapper`) |
+| setting | `replication-plugin-capture-ddl`, default **true** (`replication-pg-logical-ddl` still read as its alias) | `replication-plugin-capture-ddl`, default **false** |
+
+Both declare the setting in their manifest (`ReplicationManifest.Settings`); repman shows and stores
+it per cluster (`[[repl-plugin]]`, Settings, High Availability, Replication Plugins) and hands it
+over (a CDC plugin's environment `REPMAN_REPL_SETTING_REPLICATION_PLUGIN_CAPTURE_DDL`).
+
+**Active while one consumer wants it (Stéphane, 16/12).** The capture of a source has several
+consumers: its own logical replication (the native setting, else `replication-pg-logical-ddl`) and
+every feed of this replication-manager that reads it with its consent. It is ACTIVE (its event
+triggers enabled) while at least one wants it, and INACTIVE (`ALTER EVENT TRIGGER ... DISABLE`:
+nothing logged) when none does. A setting turned off never drops its objects; they go only with an
+explicit removal (the feed's `-drop` of what it installed). One place decides,
+`reconcileDDLCapture` (`cluster/cluster_ddl_capture.go`): run on each server of the source at the
+native bootstrap, subscription and promotion, when either plugin's setting changes, and when a
+feed's source cluster changes (the former and the new source). The native replication wanting it
+installs it whole (capture and replay, enabled); otherwise its event triggers are enabled when a
+feed wants it and disabled when nobody does. A feed with its consent installs the capture when it is
+missing and enables it when it is disabled, at its start: the consent turned on while the feed runs
+reaches it at its next start (stop and start the link), and until then the capture may be missing
+(enabled at once when it is installed). On a physical (streaming) source only the primary is set:
+its standbys follow it by replication and refuse a change in recovery. The changes of a setting
+(either plugin's) and of a feed's source run one at a time (`pgCaptureApplyMu`); the bootstrap,
+subscription and promotion paths are not serialized with them (no global lock in those paths: a
+hung server must never hold them), which is harmless: every path is idempotent and reads the
+consumers at run time, so the end state converges.
+
+**The capture on a feed source (F1).** Installing an event trigger and a table in the client's
+database is a change of it: only with the setting on. The plugin installs the capture part only
+(never the apply trigger, never the role), records `ddl-capture` in `State.Owned` when it created
+the log, puts the log in the feed's own publication (`ALTER PUBLICATION ... ADD TABLE`, or in the
+publication it creates). A publication that is not the feed's is never changed: a warning gives the
+statement. A source where the install fails (an event trigger needs a superuser) is a warning
+(WARN0360): the feed runs as before. Switched off, the capture stays installed, disabled when no
+other consumer wants it (above); `-drop` (the operator's removal of the feed's source objects) drops
+the event triggers, the function, the log and the schema the feed installed, unless another
+publication carries the log (the native replication's): then it stays.
+The guard of `log_ddl()` that keeps a subscriber from logging now only looks at subscriptions
+owned by the `replication_manager` role (repman's own): a client's server that subscribes to
+something else still logs.
+
+**In the stream.** The log row arrives in the DDL's transaction at its place (after the rows before
+the statement, before the relation and the rows after it); a rolled back DDL never arrives. The
+plugin:
+- splits the query string into statements (strings, dollar quotes, comments respected) and parses
+  the subset it carries (no cgo: no libpg_query);
+- resolves an unqualified table with the logged `search_path` (`$user` the session user) and a new
+  type by asking the source (`SELECT NULL::<type>` in a read-only transaction: the row description
+  gives its OID and modifier), then maps it with its one type mapping (`mapColumn`);
+- carries a type change without USING within one family, wider or narrower (Stéphane, 16/12):
+  the integers, varchar and text, numeric, timestamp and time of one kind. A narrowing PostgreSQL
+  logged succeeded on every value (its ALTER fails on one that does not fit); the destination's
+  ALTER runs in a strict session (STRICT_ALL_TABLES, TIME_ROUND_FRACTIONAL), so a value that does
+  not fit there is an error that pauses the table with MariaDB's error, never a silent truncation;
+- reads the value the rows already in the table take for a column added with a default
+  (`pg_attribute.attmissingval`); no stored value means the source rewrote the table (a volatile
+  default): not carried;
+- publishes one DDL element per carried table (`Sink.DDL`), the changes in MariaDB types
+  (`DDLElement.Changes`), or the reason it is not carried (`DDLElement.Reason`), and updates its own
+  description of the table;
+- skips a log row of a query string it already handled in the transaction (a DROP is logged twice,
+  by `sql_drop` and `ddl_command_end`; each statement of a multi-statement string is logged with the
+  whole string).
+
+Carried: ADD COLUMN (nullable, or with a constant default), DROP COLUMN, RENAME COLUMN (key columns
+included), ALTER COLUMN TYPE within one family, wider or narrower (integers, varchar and text,
+numeric, timestamp or time of one kind), DROP NOT NULL. Accepted
+with no change on the destination: SET/DROP DEFAULT, SET NOT NULL, constraints other than the
+primary key, storage and owner settings, CREATE/DROP INDEX. Not carried (the table paused): DROP
+TABLE, a rename of the table, a primary key added or a key column dropped, a type change with USING
+(values rewritten outside the log) or across families, a serial, identity or generated column added, SET UNLOGGED, REPLICA IDENTITY NOTHING or
+USING INDEX, an enum label added to a carried column's type, a DDL inside a function or a DO block
+whose effect then shows as a relation drift. A new table that matches the feed's tables is a
+warning: a rejoin carries it.
+
+**The cut inside a transaction.** `Sink.DDL` flushes the open period (the rows of the transaction
+before the DDL included), publishes the element, and records in the State the number of elements of
+that transaction published (`State.TxCuts`, `<commit LSN>:<n>`), committed with them (`saveState`).
+The position does not move before the commit. After a restart the plugin reads the transaction again
+from its start and skips everything before its n-th element: the rows before a DROP COLUMN are never
+applied after it.
+
+**The apply.** `applyDDL` gains the branch of the tables of the rules (a capture source's tables;
+before, an element reached the indexes and copies only), for an element with `Changes` or `Reason`
+(a MariaDB source's statement alone keeps WARN0341). A denormalizing index whose source table
+changes columns is paused (its own table is the query's).
+
+**Which edition translates (Stéphane, 16/12: every new implementation of an interface is commercial
+by default, only the contract is public).** The public core carries the contract only: the
+element (`Changes`, `Reason`), `Sink.DDL` and its cut counter, the `DDLMapper` interface, the
+rule-table branch and the per-table pause. The public InnoDB destination (`cdc.InnoDB`) does **not**
+implement `DDLMapper`: a DDL element there pauses the table, as before. The translation of the
+column changes into MariaDB ALTERs is the enterprise edition of that destination, in the
+PostgreSQL feed plugin (signer repository, `source/replplugin-postgresql`, signed and
+licence-gated): one ALTER per change, rendered with `dbhelper.ColumnDefSQL` and the dbhelper
+quoting, each checked against the table's columns first (an added column there, a dropped or
+renamed one gone: skipped), so an element applied twice after a crash gives the same table.
+
+**Pause: one decision, one place.** `ddlNotCarried` pauses the table (its key `table:<destination
+schema>.<table>` in `applied.json` Paused, beside the indexes'): its later rows are not applied, the
+others go on, the reason with the statement is the apply's error (WARN0243), a rejoin clears it (a
+new initial load). The rejoin makes the destination tables the feed made (`dest:` entries of
+`State.Owned`, kept by a rejoin) again from the source's description now, so a paused table comes
+back with the source's current columns and types; a table the feed did not make is emptied or
+refused as before, never dropped; the source is never touched. Stopping the whole feed instead is a one-line change there (return the error).
+
+**Guards.** Each relation that follows is checked against the description the elements made (names,
+type OID and modifier); a difference no element explains pauses the table, with the last statement
+the plugin could not read. The first relation of a table after a start gives its columns at that
+place of the stream (the source's catalog may already be past the feed's position after a restart).
+A row of a table whose relation has not come again after a DDL stops the feed: never a row placed
+in columns that moved. The drift check now also compares the type modifier (a `varchar(50)` to
+`varchar(20)` kept the OID and passed before).
+
+**The initial load.** The tables are described again inside the slot's exported snapshot (its
+catalog is the snapshot's): a DDL between the first description and the slot is in the load. A table
+rewritten after the snapshot (a rewriting ALTER, a TRUNCATE) looks empty to the snapshot (not
+MVCC-safe, PostgreSQL's documentation): its `relfilenode` read in the snapshot and again after its
+read differ, the load fails with the reason and starts again.
+
+**The log stays bounded (F3/F4, on the client's disk).** Only when the feed owns the log: every
+check (30 s), above 1000 rows, the rows the destination has applied are deleted down to the last 500,
+each DELETE logged (F11).
 
 ## Bidirectional, for migrations only (design, not coded)
 

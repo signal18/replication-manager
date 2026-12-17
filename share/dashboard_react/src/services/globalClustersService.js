@@ -29,6 +29,9 @@ export const globalClustersService = {
   calibrateIops,
   getCloud18Identity,
   getServerSecretKvList,
+  getOrchestrators,
+  putOrchestrator,
+  removeOrchestrator,
   putServerSecretKv,
   switchServerSecretKv,
   removeServerSecretKv,
@@ -161,6 +164,20 @@ function calibrateSmtGain(apply = true) {
 // The Cloud18 login of this replication-manager (#2159): device login, no token ever returned
 function getCloud18Identity() {
   return getApi().get(`clusters/settings/actions/cloud18-identity`)
+}
+
+// the named orchestrators, [orchestrator.<name>] blocks (ORCHESTRATOR_INTERFACE.md section 3):
+// a change needs the local admin account; secrets go in and never come back (secretsSet)
+function getOrchestrators() {
+  return getApi().get('orchestrators')
+}
+
+function putOrchestrator(name, spec) {
+  return getApi().post(`orchestrators/${encodeURIComponent(name)}`, spec)
+}
+
+function removeOrchestrator(name) {
+  return getApi().delete(`orchestrators/${encodeURIComponent(name)}`)
 }
 
 // the server credential stores, which hold the server secrets: sysops and extsysops only

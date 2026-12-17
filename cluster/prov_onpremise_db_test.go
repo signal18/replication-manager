@@ -35,8 +35,6 @@ func onPremiseTestCluster(t *testing.T, port int, key bool, hosts ...string) *Cl
 		Timeout:          1,
 		ExecTimeout:      1,
 	}}
-	// unbuffered, as in the monitor: nobody receives here
-	c.errorChan = make(chan error)
 	// no ~/.ssh/id_rsa: the key of the test, or none
 	c.OsUser = &user.User{HomeDir: t.TempDir()}
 	c.StateMachine = new(state.StateMachine)
@@ -112,8 +110,8 @@ func within(t *testing.T, d time.Duration, what string, f func()) {
 }
 
 // #2532: with SSH off (the default) or a host out of reach, the node list returns with the error;
-// it never sends on errorChan, which nobody receives in the monitor: the send blocked the
-// goroutine forever at the first host.
+// it never blocks (a result sent on the old shared channel, with no reader, blocked the
+// goroutine forever at the first host).
 func TestOnPremiseGetNodesReturnsWithoutErrorChan(t *testing.T) {
 	c := onPremiseTestCluster(t, 22, false, "db1", "db2")
 	var agents []Agent
@@ -124,11 +122,6 @@ func TestOnPremiseGetNodesReturnsWithoutErrorChan(t *testing.T) {
 	}
 	if len(agents) != 0 {
 		t.Fatalf("no host read, no agent: got %v", agents)
-	}
-	select {
-	case e := <-c.errorChan:
-		t.Fatalf("nothing may be sent on errorChan, got %v", e)
-	default:
 	}
 }
 
@@ -302,5 +295,20 @@ func TestOnPremiseSSHRunCapsTheOutput(t *testing.T) {
 	within(t, 5*time.Second, "OnPremiseSSHRun of a large output", func() { big1, err = c.OnPremiseSSHRun("127.0.0.1", "big") })
 	if err == nil || !strings.Contains(err.Error(), "output above") {
 		t.Fatalf("an output above the cap must fail the read, got %d outputs, %v", len(big1), err)
+	}
+}
+
+// The bootstrap's trace (set -x) carries the credentials GetSshEnv gave it: the log of a
+// failed provisioning masks them (F10).
+func TestRedactGuestOutput(t *testing.T) {
+	cl := &Cluster{Name: "c1", Conf: &config.Config{}}
+	srv := &ServerMonitor{Pass: "dbsecret1", ClusterGroup: cl}
+	out := "+ AUTH_DATA='{\"password\": \"dbsecret1\"}'\n+ wget ... done"
+	if got := cl.redactGuestOutput(srv, out); strings.Contains(got, "dbsecret1") || !strings.Contains(got, "****") {
+		t.Fatalf("not masked: %q", got)
+	}
+	trace := "+ wget --header 'Authorization: Bearer eyJhbGciOi.payload.sig' https://repman:10005/api/version"
+	if got := cl.redactGuestOutput(srv, trace); strings.Contains(got, "eyJhbGciOi") || !strings.Contains(got, "Bearer ****'") {
+		t.Fatalf("token not masked: %q", got)
 	}
 }

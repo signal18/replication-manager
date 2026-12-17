@@ -2594,6 +2594,40 @@ definitions:
           $ref: '#/definitions/cluster.RemediationEntry'
         type: array
     type: object
+  cluster.ReplicationPluginSettingsInfo:
+    properties:
+      entry:
+        $ref: '#/definitions/config.ReplPluginEntry'
+      label:
+        type: string
+      name:
+        type: string
+      settings:
+        items:
+          $ref: '#/definitions/config.PluginSetting'
+        type: array
+      type:
+        type: string
+    type: object
+  cluster.ReplicationPluginSettingsList:
+    properties:
+      pinned:
+        type: boolean
+      plugins:
+        items:
+          $ref: '#/definitions/cluster.ReplicationPluginSettingsInfo'
+        type: array
+    type: object
+  cluster.ReplicationPluginSettingsSpec:
+    properties:
+      settings:
+        additionalProperties: true
+        type: object
+      unset:
+        items:
+          type: string
+        type: array
+    type: object
   cluster.ReplicationStreamStatus:
     properties:
       appliedSeq:
@@ -3802,6 +3836,11 @@ definitions:
         description: |-
           Default: the value a plugin's process gets when the cluster holds none (a replication
           plugin's manifest, the first of its three levels); never for a secret
+        type: string
+      description:
+        description: |-
+          Description: what the setting does, shown beside it (a consent the setting gives, a change
+          it makes on a server)
         type: string
       group:
         description: ConstArchiveSettingGroup*, "" for the main settings
@@ -6043,8 +6082,14 @@ definitions:
         type: string
       provDbExpireLogDays:
         type: integer
+      provDbHostImageChecksum:
+        type: string
+      provDbHostImageUrl:
+        type: string
       provDbHostRebootTimeout:
         type: integer
+      provDbHostTemplate:
+        type: string
       provDbHostUpgradeScript:
         type: string
       provDbHostVmids:
@@ -6175,6 +6220,18 @@ definitions:
         type: boolean
       provOrchestratorEnable:
         type: string
+      provOrchestratorName:
+        description: |-
+          ProvOrchestratorName is the [orchestrator.<name>] block prov-orchestrator names, empty for
+          the flat form; ProvOrchestrator then holds the block's type (orchestrator_block.go)
+        type: string
+      provOrchestratorScript:
+        description: the script contract (ORCHESTRATOR_INTERFACE.md section 4.1)
+        type: string
+      provOrchestratorScriptEnv:
+        type: string
+      provOrchestratorScriptTimeout:
+        type: integer
       provPhpTags:
         type: string
       provPlanIncreaseScript:
@@ -6221,6 +6278,8 @@ definitions:
       provProxyDockerRunArgs:
         type: string
       provProxyDockerShardproxyImg:
+        type: string
+      provProxyHostTemplate:
         type: string
       provProxyMemory:
         type: string
@@ -7833,6 +7892,65 @@ definitions:
       message:
         type: string
     type: object
+  server.OrchestratorBlockView:
+    properties:
+      clusters:
+        items:
+          type: string
+        type: array
+      immutable:
+        type: boolean
+      keys:
+        additionalProperties:
+          type: string
+        type: object
+      name:
+        type: string
+      secretsSet:
+        items:
+          type: string
+        type: array
+      type:
+        type: string
+    type: object
+  server.OrchestratorKeyInfo:
+    properties:
+      default:
+        type: string
+      key:
+        type: string
+      secret:
+        type: boolean
+      type:
+        description: secret, bool, int or string
+        type: string
+    type: object
+  server.OrchestratorListResult:
+    properties:
+      orchestrators:
+        items:
+          $ref: '#/definitions/server.OrchestratorBlockView'
+        type: array
+      types:
+        additionalProperties:
+          items:
+            $ref: '#/definitions/server.OrchestratorKeyInfo'
+          type: array
+        type: object
+    type: object
+  server.OrchestratorSpec:
+    properties:
+      keys:
+        additionalProperties:
+          type: string
+        type: object
+      type:
+        type: string
+      unset:
+        items:
+          type: string
+        type: array
+    type: object
   server.PoolOption:
     properties:
       name:
@@ -8878,7 +8996,8 @@ paths:
       responses:
         "200":
           description: enabled, cloud18Only (the user and password form only in the
-            admin zone), and the reason when it is not enabled
+            admin zone), idpLabel (the text of the partner's identity provider button,
+            cloud18-login-idp, when set), and the reason when it is not enabled
           schema:
             additionalProperties: true
             type: object
@@ -9009,9 +9128,10 @@ paths:
       - Auth
   /api/auth/cloud18/start:
     get:
-      description: Redirects the browser to the Cloud18 realm's sign-in (login_hint),
-        silent check (silent=1) or sign-up (signup=1), back to /api/auth/cloud18/callback
-        (#2185). Public.
+      description: 'Redirects the browser to the Cloud18 realm''s sign-in (login_hint),
+        silent check (silent=1), sign-up (signup=1) or straight to the partner''s identity
+        provider (idp=1: kc_idp_hint, the cloud18-login-idp alias; the realm''s own sign-in
+        when the instance has none), back to /api/auth/cloud18/callback (#2185). Public.'
       parameters:
       - description: the email typed on the login page, prefilled on the realm's page
         in: query
@@ -9024,6 +9144,11 @@ paths:
       - description: '1: the realm''s sign-up form'
         in: query
         name: signup
+        type: string
+      - description: '1: straight to the partner''s identity provider of this instance
+          (cloud18-login-idp)'
+        in: query
+        name: idp
         type: string
       responses:
         "302":
@@ -15955,6 +16080,62 @@ paths:
       summary: Rotate the passwords of the cluster's Spider links
       tags:
       - ClusterReplicationPlugins
+  /api/clusters/{clusterName}/replication-plugin-actions/set-settings/{pluginName}:
+    post:
+      consumes:
+      - application/json
+      description: |-
+        Stores the settings the plugin's manifest declares, each checked against its type; unset removes settings (back to the manifest's default). A secret is encrypted with the replication-manager key before it is saved (refused without a key), never returned, and needs the global-settings grant too; an empty secret keeps the one held. A CDC plugin gets them at its next run in its environment (REPMAN_REPL_SETTING_<NAME>, a secret decrypted as REPMAN_REPL_SECRET_<NAME>); a native plugin's take effect at once. replication-manager stores them without knowing what they mean.
+        Required grant: cluster-settings (and global-settings for a secret)
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      - description: Plugin Name
+        in: path
+        name: pluginName
+        required: true
+        type: string
+      - description: the settings
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/cluster.ReplicationPluginSettingsSpec'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The plugins and their settings after the change
+          schema:
+            $ref: '#/definitions/cluster.ReplicationPluginSettingsList'
+        "400":
+          description: Invalid setting
+          schema:
+            type: string
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "409":
+          description: The settings are set by a config file
+          schema:
+            type: string
+        "500":
+          description: 'No encryption key: a secret is never stored in clear'
+          schema:
+            type: string
+      summary: Set the settings of a replication plugin
+      tags:
+      - ClusterReplicationPlugins
   /api/clusters/{clusterName}/replication-plugin-index-actions/put:
     post:
       consumes:
@@ -16131,6 +16312,41 @@ paths:
           schema:
             type: string
       summary: List the indexes of the denormalize mode
+      tags:
+      - ClusterReplicationPlugins
+  /api/clusters/{clusterName}/replication-plugin-settings:
+    get:
+      description: |-
+        Every replication plugin of the cluster whose manifest declares settings (a native plugin's in replication-manager, a CDC plugin's in its binary's manifest), each with its settings (name, type, default, description) and the values the cluster holds for it (a secret never: only its name in secretsSet). pinned: a config file sets them, the API refuses a change.
+        Required grant: cluster-settings
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Cluster Name
+        in: path
+        name: clusterName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: The plugins and their settings
+          schema:
+            $ref: '#/definitions/cluster.ReplicationPluginSettingsList'
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "500":
+          description: No cluster
+          schema:
+            type: string
+      summary: List the settings of the replication plugins
       tags:
       - ClusterReplicationPlugins
   /api/clusters/{clusterName}/replication-plugin-stream:
@@ -28455,6 +28671,162 @@ paths:
       summary: Count the News cards a user saw
       tags:
       - Monitor
+  /api/orchestrators:
+    get:
+      description: 'The [orchestrator.<name>] blocks of the instance (ORCHESTRATOR_INTERFACE.md
+        section 3): each one''s type, its keys (secrets never returned, their names
+        listed in secretsSet), whether a configuration file sets it (immutable) and
+        the clusters using it; and, per type, the keys a block may set.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/server.OrchestratorListResult'
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+      summary: List the named orchestrators
+      tags:
+      - GlobalSetting
+  /api/orchestrators/{orchestratorName}:
+    delete:
+      description: Removes the [orchestrator.<name>] block. Refused for a block of
+        a configuration file and for a block a cluster uses. Only the local admin
+        account removes it.
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Orchestrator name
+        in: path
+        name: orchestratorName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: name
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: No valid ACL, or not the local admin account
+          schema:
+            type: string
+        "404":
+          description: No such orchestrator
+          schema:
+            type: string
+        "409":
+          description: Set in a configuration file, or used by a cluster
+          schema:
+            type: string
+      summary: Remove a named orchestrator
+      tags:
+      - GlobalSetting
+    get:
+      description: 'One [orchestrator.<name>] block: its type, its keys (secrets never
+        returned, their names listed in secretsSet), whether a configuration file
+        sets it and the clusters using it.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Orchestrator name
+        in: path
+        name: orchestratorName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/server.OrchestratorBlockView'
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "404":
+          description: No such orchestrator
+          schema:
+            type: string
+      summary: Show a named orchestrator
+      tags:
+      - GlobalSetting
+    post:
+      consumes:
+      - application/json
+      description: 'Creates the [orchestrator.<name>] block, or changes it: type,
+        keys to set (the keys of the flat configuration of that type, under the same
+        names; an empty secret keeps the one held), keys to clear. The name is lowercase
+        letters, digits, - and _, never a type. A block of a configuration file is
+        refused. The clusters using it take the change at once; the block is saved
+        in the instance''s default.toml, its secrets encrypted with the local key.
+        Only the local admin account changes it.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Orchestrator name
+        in: path
+        name: orchestratorName
+        required: true
+        type: string
+      - description: type, keys, unset
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/server.OrchestratorSpec'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/server.OrchestratorBlockView'
+        "400":
+          description: Invalid orchestrator
+          schema:
+            type: string
+        "403":
+          description: No valid ACL, or not the local admin account
+          schema:
+            type: string
+        "409":
+          description: Set in a configuration file
+          schema:
+            type: string
+        "500":
+          description: 'No encryption key: a secret is never stored in clear'
+          schema:
+            type: string
+      summary: Create or change a named orchestrator
+      tags:
+      - GlobalSetting
   /api/peers:
     get:
       description: This endpoint retrieves the status of all peer nodes.

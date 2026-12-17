@@ -1325,8 +1325,13 @@ func (cluster *Cluster) IsSameWsrepUUID() bool {
 
 // wsrepClusterUUIDKnown: the node is in a Primary component with a real cluster UUID.
 func wsrepClusterUUIDKnown(s *ServerMonitor) bool {
-	u := s.Status.Get("WSREP_CLUSTER_STATE_UUID")
-	return u != "" && u != "00000000-0000-0000-0000-000000000000" && s.HasWsrepPrimary()
+	return wsrepUUIDKnown(s.Status.Get("WSREP_CLUSTER_STATE_UUID")) && s.HasWsrepPrimary()
+}
+
+// wsrepUUIDKnown: a real cluster state UUID; a node not read yet has none, and one joining or in
+// its state transfer may report the all-zero one.
+func wsrepUUIDKnown(u string) bool {
+	return u != "" && u != "00000000-0000-0000-0000-000000000000"
 }
 
 func (cluster *Cluster) IsNotHavingMySQLErrantTransaction() bool {
@@ -1631,6 +1636,31 @@ func (cluster *Cluster) JobsCheckSchedulerTable() {
 			cluster.SetState("WARN0153", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0153"], server.URL, err), ErrFrom: "CLUSTER"})
 		}
 	}
+}
+
+// CheckOrchestratorResolved opens ERR00148 (config domain, cluster level) while prov-orchestrator
+// names neither an [orchestrator.<name>] block nor a type: the cluster loads, monitors, and has
+// no provisioning action until someone names an orchestrator (ORCHESTRATOR_INTERFACE.md 3.4).
+// Checked every tick (a string compare): the state closes on the first tick it resolves.
+func (cluster *Cluster) CheckOrchestratorResolved() {
+	if cluster.Conf == nil || cluster.Conf.ProvOrchestratorName != "" || config.IsOrchestratorType(cluster.Conf.ProvOrchestrator) {
+		return
+	}
+	cluster.ConfigStateMachine.AddState("ERR00148", state.State{ErrType: config.LvlErr, ErrKey: "ERR00148",
+		ErrDesc: fmt.Sprintf(clusterError["ERR00148"], cluster.Name, cluster.Conf.ProvOrchestrator), ErrFrom: "CONF"})
+}
+
+// CheckSecretsWithheld raises ERR00151 while a config file the last saves wrote left a secret
+// out: it could not be encrypted (no key, monitoring-key-path) and is never written in clear (F9).
+// The config domain, the settings named, never a value (F10); it closes at the first save that
+// writes them all, encrypted.
+func (cluster *Cluster) CheckSecretsWithheld() {
+	keys := cluster.secretsWithheld.Keys()
+	if len(keys) == 0 || cluster.ConfigStateMachine == nil {
+		return
+	}
+	cluster.ConfigStateMachine.AddState("ERR00151", state.State{ErrType: config.LvlErr, ErrKey: "ERR00151",
+		ErrDesc: fmt.Sprintf(clusterError["ERR00151"], strings.Join(keys, ", ")), ErrFrom: "CONF"})
 }
 
 func (cluster *Cluster) CheckGlobalDeprecatedKeys() {

@@ -19,13 +19,14 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
+// LocalhostUnprovisionHaProxyService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) LocalhostUnprovisionHaProxyService(prx *HaproxyProxy) error {
 	cluster.LocalhostStopHaProxyService(prx)
 	os.RemoveAll(prx.Datadir + "/var")
-	cluster.errorChan <- nil
 	return nil
 }
 
+// LocalhostProvisionHaProxyService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) LocalhostProvisionHaProxyService(prx *HaproxyProxy) error {
 
 	out := &bytes.Buffer{}
@@ -38,7 +39,6 @@ func (cluster *Cluster) LocalhostProvisionHaProxyService(prx *HaproxyProxy) erro
 	err := cmd.Run()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
-		cluster.errorChan <- err
 		return err
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Remove datadir done: %s", out.Bytes())
@@ -47,11 +47,9 @@ func (cluster *Cluster) LocalhostProvisionHaProxyService(prx *HaproxyProxy) erro
 
 	err = cluster.LocalhostStartHaProxyService(prx)
 	if err != nil {
-		cluster.errorChan <- err
 		return err
 
 	}
-	cluster.errorChan <- nil
 	return nil
 }
 

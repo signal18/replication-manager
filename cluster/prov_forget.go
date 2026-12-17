@@ -81,6 +81,7 @@ func (cluster *Cluster) ForgetInstance(server *ServerMonitor) {
 	server.ResourceConsumedOverPlanAxes = nil
 	server.ResourceConsumedUnderPlanAxes = nil
 	server.DBUConsumed = nil
+	server.setReplicationUserErr("") // WARN0390 was about the old life
 	if cluster.resources != nil {
 		cluster.resources.SetConsumed(ResourceKey{Cluster: cluster.Name, Server: server.URL}, nil)
 	}

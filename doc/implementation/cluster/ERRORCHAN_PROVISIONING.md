@@ -122,3 +122,25 @@ With per-operation channels, a stray or late send lands in that operation's
 own (dead) channel and is harmless — cross-talk becomes impossible by
 construction, regardless of timing or send count, and the `provisioningMutex`
 can then be removed.
+
+## Phase 2 — done: the backends return their error (design decision 1)
+
+Done as decision 1 of `ORCHESTRATOR_INTERFACE.md` (sections 2.2 and 8): every backend method
+returns its error and the shared `errorChan` is gone (the field, its 83 sends in the backends of
+`prov_k8s_*`, `prov_opensvc_*`, `prov_onpremise_*`, `prov_localhost_*`, `prov_slapos_*`, and the
+adapters' `awaitProvisioning`). The two config-building helpers that sent mid-flight
+(`GetDatabaseServiceConfig`, `OpenSVCGetDBEnvSection`) only log now; their caller's provisioning
+fails on what follows, once. `ServerMonitor.Provision()` and `Uprovision()` call the backend
+directly under `provisioningMutex`: `Provision()` sent on the channel with no reader and blocked
+its goroutine for good.
+
+The only goroutines of an operation are prov.go's: `startServiceOp(results, op)` runs one
+backend method and puts its error on `results`, a channel the caller allocated for that
+operation, buffered for every operation it starts, read before the mutex is released. The
+`provisioningMutex` stays: it serialises the operations of a cluster, which is still what the
+callers want (two provisionings of one cluster at once touch the same services), not a guard of
+the channel any more.
+
+The lock: `TestNoBackendSendsOnErrorChan` (`cluster/prov_orchestrator_dispatch_test.go`) fails on
+any field named `errorChan` or send on a channel of that name in the package; it replaces
+`TestErrorChanOneSendPerPath`, the one-send-per-path lock of the shared channel.

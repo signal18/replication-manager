@@ -42,9 +42,16 @@ the CLA.
 ## Process
 
 1. Open a GitHub issue, or find an existing one, that describes the problem or
-   the feature.
+   the feature. Issues labelled `help wanted` are open to outside contributors.
 2. Create a branch from `develop` and open a pull request against `develop`.
 3. Fill in the pull request template, including the issue link and the CLA box.
 
 The engineering rules for changes are in
 [doc/implementation/DEVELOPMENT_LAWS.md](doc/implementation/DEVELOPMENT_LAWS.md).
+
+## Work reserved for maintainers
+
+Removing dead code, dropping dependencies and similar cleanup are maintenance
+tasks that maintainers do themselves. Please do not open pull requests for
+them, or for any issue labelled `maintainer-only`. Such pull requests are
+closed without review.

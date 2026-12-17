@@ -541,6 +541,7 @@ func (repman *ReplicationManager) apiserver() {
 	repman.apiMonitorRowHandlers(router)
 	// the volume snapshot routes (#2443) on the HTTPS API too, as in http.go
 	repman.apiVolumeSnapshotProtectedHandler(router)
+	repman.apiReplicationPluginSettingsHandler(router)
 	// User-issued API tokens (issue #1835): the HTTPS API router is built here,
 	// separately from the dashboard router in http.go.
 	repman.apiTokenRoutes(router)
@@ -1407,8 +1408,13 @@ func (repman *ReplicationManager) handlerMuxReplicationManager(w http.ResponseWr
 	// line or the environment, refused by the API (immutableGlobalSetting). Each with its value in
 	// the system config, secrets masked, and only to a logged-in caller: the route also answers
 	// without a token.
-	if _, cerr := repman.GetJWTClaims(r); cerr == nil {
+	if claims, cerr := repman.GetJWTClaims(r); cerr == nil {
 		res, err = sjson.SetBytes(res, "immutableSettings", repman.Conf.ImmuableFlagValues())
+		// the instance's account names (api-credentials) for the global settings, to the local
+		// admin only: names, never a password (the value itself is masked below)
+		if err == nil && repman.isInstanceAdminSession(claims) {
+			res, err = sjson.SetBytes(res, "apiCredentialsUsers", config.APIUserListNames(repman.Conf.GetDecryptedValue("api-credentials")))
+		}
 	}
 
 	if err == nil {
@@ -2091,6 +2097,25 @@ func (repman *ReplicationManager) handlerMuxClusterAdd(w http.ResponseWriter, r 
 	}
 }
 
+// dropInheritedExternalUsers starts a new cluster from the instance's accounts only: the external
+// accounts (api-credentials-external) it inherited from the default section are dropped with their
+// ACL, so the ones createCluster adds get a fresh entry (with the ACL blanked but the credentials
+// kept, the Cloud18 git user used to end up a visitor with every grant discarded). The `system`
+// service account initCluster created goes with them and is created again by createCluster.
+// The instance's accounts (api-credentials) and their ACL (api-credentials-acl-allow and
+// -discard, global settings) are never touched: an account declared there, with its roles and
+// grants, is on a new cluster exactly as on the clusters loaded at start.
+func (repman *ReplicationManager) dropInheritedExternalUsers(cl *cluster.Cluster) {
+	cl.Conf.APIUsersExternal = ""
+	cl.Conf.APIUsersACLAllowExternal = ""
+	cl.Conf.APIUsersACLDiscardExternal = ""
+	// through the credential chain (#2075): a reread keeps the cleared value
+	if err := cl.CredentialChain().Set("api-credentials-external", ""); err != nil {
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Cluster %s: the inherited external API users are not cleared: %s", cl.Name, err)
+	}
+	cl.LoadAPIUsers()
+}
+
 // createCluster creates a cluster the way POST /api/clusters/actions/add does, for a
 // creator already authorised by clusterAddAuthorize: the cluster's own ACL (local
 // admin, Cloud18 git user, the system service account), the orchestrator and plan of
@@ -2105,20 +2130,7 @@ func (repman *ReplicationManager) createCluster(name string, cForm cluster.Clust
 	if cl == nil {
 		return nil, fmt.Errorf("cluster %s not found after its creation", name)
 	}
-	// Start from the main credentials only: the external accounts inherited
-	// from the default section are dropped together with their ACL, so the
-	// ones added below get a fresh entry (with the ACL blanked but the
-	// credentials kept, the Cloud18 git user used to end up a visitor with
-	// every grant discarded). The `system` service account initCluster
-	// created goes with them and is created again below.
-	cl.Conf.APIUsersExternal = ""
-	cl.Conf.APIUsersACLAllowExternal = ""
-	cl.Conf.APIUsersACLDiscardExternal = ""
-	// through the credential chain (#2075): a reread keeps the cleared value
-	if err := cl.CredentialChain().Set("api-credentials-external", ""); err != nil {
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Cluster %s: the inherited external API users are not cleared: %s", cl.Name, err)
-	}
-	cl.LoadAPIUsers()
+	repman.dropInheritedExternalUsers(cl)
 
 	repman.AddLocalAdminUserACL(cl, false)
 
@@ -2135,8 +2147,10 @@ func (repman *ReplicationManager) createCluster(name string, cForm cluster.Clust
 	cl.SaveAcls()
 
 	// Adjust cluster based on selected orchestrator
-	if cForm.Orchestrator != "" && cForm.Orchestrator != cl.Conf.ProvOrchestrator {
-		cl.SetProvOrchestrator(cForm.Orchestrator)
+	if cForm.Orchestrator != "" && cForm.Orchestrator != cl.Conf.ConfiguredOrchestrator() {
+		if err := cl.SetProvOrchestrator(cForm.Orchestrator); err != nil {
+			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s: the cluster keeps %s", err, cl.Conf.ConfiguredOrchestrator())
+		}
 	}
 	// on OpenSVC with the ZFS storage template, the split path layout (never on an existing cluster)
 	if cl.SplitPathAtCreation() {

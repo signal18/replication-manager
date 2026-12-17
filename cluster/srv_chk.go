@@ -568,6 +568,9 @@ func (server *ServerMonitor) CheckPrivileges() {
 				if err != nil {
 					cluster.SetState("ERR00015", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00015"], credentialUserLabel("replication-credential"), sv2.URL, cluster.redactCredentialError(err)), ErrFrom: "CONF", ServerUrl: sv2.URL})
 				}
+				if err == nil && rpriv.Repl_slave_priv == "Y" {
+					server.setReplicationUserErr("") // the account is there with its grant: WARN0390 goes (F5)
+				}
 				if rpriv.Repl_slave_priv == "N" {
 					cluster.SetState("ERR00007", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00007"], sv2.URL), ErrFrom: "CONF", ServerUrl: sv2.URL})
 				}

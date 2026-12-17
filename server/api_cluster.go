@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -540,6 +541,8 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxCloud18Identity)),
 	)).Methods(http.MethodGet)
+	// the named orchestrators (ORCHESTRATOR_INTERFACE.md section 3)
+	repman.apiOrchestratorsHandler(router)
 	// the server credential stores: the server secrets' vault entries (CREDENTIAL_STORES.md "Two levels")
 	router.Handle("/api/clusters/settings/actions/server-secret-kv", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
@@ -4559,12 +4562,21 @@ var base64LogValueSettings = map[string]struct{}{
 	"onpremise-ssh-upgrade-db-script":     {},
 	"prov-db-host-upgrade-script":         {},
 	"prov-db-host-vmids":                  {},
+	"prov-db-host-template":               {},
+	"prov-proxy-host-template":            {},
+	"prov-db-host-image-url":              {},
+	"prov-db-host-image-checksum":         {},
 	"proxmox-api-url":                     {},
 	"topology-staging-post-detach-script": {},
 	"topology-staging-refresh-script":     {},
 }
 
 func GetApiChangeLogFormat(name, value string) (string, []interface{}) {
+	if slices.Contains(config.SecretKeys, name) {
+		// every setting tagged secret, read from the tag (one list, T2): the API and the replay
+		// of a peer's event log log the change, never the value (F10)
+		return "API receive set setting %s to ****", []interface{}{name}
+	}
 	switch name {
 	case "replication-credential", "db-servers-credential", "proxysql-servers-credential", "proxy-servers-backend-max-connections", "proxy-servers-backend-max-replication-lag", "maxscale-servers-credential", "shardproxy-servers-credential", "mail-smtp-password", "mail-smtp-user", "mail-to", "mail-from", "cloud18-gitlab-user", "cloud18-gitlab-password", "cloud18-domain-secret", "backup-restic-aws-access-key-id", "backup-restic-aws-access-secret", "backup-restic-password", "cloud18-dba-user-credentials", "cloud18-sponsor-user-credentials", "haproxy-password", "backup-verification-credential", "alert-slack-url", "cloud18-alert-slack-url", "alert-teams-url", "alert-teams-proxy-url", "proxmox-api-token", "alert-alertmanager-password", "alert-alertmanager-bearer-token", "alert-telegram-bot-token", "onpremise-ssh-credential", "onpremise-ssh-private-key", "replication-plugin-feed-cloud18-password", "replication-plugin-publish-cloud18-password":
 		return "API receive set setting %s to ****", []interface{}{name}
@@ -4687,6 +4699,11 @@ var onPremiseSSHSettings = map[string]bool{
 func immutableClusterSetting(mycluster *cluster.Cluster, name string) error {
 	if onPremiseSSHSettings[name] && mycluster.Conf.IsVariableImmutable(name) {
 		return fmt.Errorf("%s: %w", name, errImmutableGlobalSetting)
+	}
+	// a key the cluster's orchestrator block sets is the block's: changed in the block
+	// (ORCHESTRATOR_INTERFACE.md 3.1), never per cluster
+	if mycluster.Conf.OrchestratorBlockOwns(name) {
+		return fmt.Errorf("%s is set by orchestrator %s, change it there: %w", name, mycluster.Conf.ProvOrchestratorName, errImmutableGlobalSetting)
 	}
 	return nil
 }
@@ -5267,7 +5284,7 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 	case "prov-proxy-agents":
 		mycluster.SetProvProxyAgents(value)
 	case "prov-orchestrator":
-		mycluster.SetProvOrchestrator(value)
+		err = mycluster.SetProvOrchestrator(value)
 	case "prov-sphinx-img":
 		mycluster.SetProvSphinxImage(value)
 	case "prov-sphinx-index-name":
@@ -5294,7 +5311,7 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.SetProvDbDiskFS(value)
 	case "prov-db-disk-pool":
 		mycluster.SetProvDbDiskPool(value)
-	case "proxmox-api-url", "prov-db-host-vmids", "prov-db-host-upgrade-script":
+	case "proxmox-api-url", "prov-db-host-vmids", "prov-db-host-template", "prov-proxy-host-template", "prov-db-host-image-url", "prov-db-host-image-checksum", "prov-db-host-upgrade-script":
 		// base64 like every value that may hold a slash (a URL, node/vmid, a path)
 		val, err := base64.StdEncoding.DecodeString(value)
 		if err != nil {
@@ -5509,7 +5526,12 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 			// a feed from the cluster into itself would apply its own changes again, without end
 			return fmt.Errorf("invalid value for %s: %q is this cluster, a feed reads another cluster", name, v)
 		}
+		former := mycluster.Conf.ReplicationPluginFeedSourceCluster
 		mycluster.Conf.ReplicationPluginFeedSourceCluster = v
+		if former != v {
+			// the shared DDL capture of the former and the new source, as their consumers want it now
+			go mycluster.ReconcileFeedSourceDDLCapture(former)
+		}
 	case "replication-plugin-feed-database":
 		mycluster.Conf.ReplicationPluginFeedDatabase = strings.TrimSpace(value)
 	case "replication-plugin-feed-schema-map":

@@ -8,7 +8,6 @@ package cluster
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -19,10 +18,16 @@ import (
 
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
+// LocalhostUnprovisionDatabaseService removes a localhost database server and returns the result
+// (design 2.2); localhostUnprovisionDatabase does the work.
 func (cluster *Cluster) LocalhostUnprovisionDatabaseService(server *ServerMonitor) error {
+	err := cluster.localhostUnprovisionDatabase(server)
+	return err
+}
+
+func (cluster *Cluster) localhostUnprovisionDatabase(server *ServerMonitor) error {
 	cluster.LocalhostStopDatabaseService(server)
 	cmd := exec.Command("rm", "-rf", server.Datadir)
 	out := &bytes.Buffer{}
@@ -30,12 +35,10 @@ func (cluster *Cluster) LocalhostUnprovisionDatabaseService(server *ServerMonito
 	err := cmd.Run()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
-		cluster.errorChan <- err
 		return err
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Remove datadir done: %s", out.Bytes())
 	cluster.master = nil
-	cluster.errorChan <- nil
 	return nil
 }
 
@@ -53,7 +56,17 @@ func (cluster *Cluster) LocalhostProvisionGetVersionFromMysqld(server *ServerMon
 	return strings.ToLower(out.String())
 }
 
+// LocalhostProvisionDatabaseService provisions a localhost database server and returns the
+// result (design 2.2). The work is localhostProvisionDatabase: the shard proxy provisioning
+// calls it directly.
 func (cluster *Cluster) LocalhostProvisionDatabaseService(server *ServerMonitor) error {
+	err := cluster.localhostProvisionDatabase(server)
+	return err
+}
+
+// localhostProvisionDatabase is the localhost provisioning of a database server; it returns its
+// error.
+func (cluster *Cluster) localhostProvisionDatabase(server *ServerMonitor) error {
 
 	out := &bytes.Buffer{}
 	path := server.Datadir + "/var"
@@ -71,7 +84,6 @@ func (cluster *Cluster) LocalhostProvisionDatabaseService(server *ServerMonitor)
 		err := cmd.Run()
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator,config.LvlErr, "%s", err)
-			cluster.errorChan <- err
 			return err
 		}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator,LvlInfo, "Remove datadir done: %s", out.Bytes())*/
@@ -103,7 +115,6 @@ func (cluster *Cluster) LocalhostProvisionDatabaseService(server *ServerMonitor)
 	err = errors.New("No database version found")
 	version := cluster.LocalhostProvisionGetVersionFromMysqld(server)
 	if version == "" {
-		cluster.errorChan <- err
 		return err
 	}
 	if strings.Contains(version, "mariadb") {
@@ -117,7 +128,6 @@ func (cluster *Cluster) LocalhostProvisionDatabaseService(server *ServerMonitor)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "init fresh datadir err: %s", out.Bytes())
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
-		cluster.errorChan <- err
 		return err
 	}
 
@@ -138,11 +148,9 @@ func (cluster *Cluster) LocalhostProvisionDatabaseService(server *ServerMonitor)
 
 	err = cluster.LocalhostStartDatabaseServiceFistTime(server)
 	if err != nil {
-		cluster.errorChan <- err
 		return err
 
 	}
-	cluster.errorChan <- nil
 	return nil
 }
 
@@ -227,44 +235,25 @@ func (cluster *Cluster) LocalhostStartDatabaseServiceFistTime(server *ServerMoni
 
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, " %s %s ", "delete from mysql.user where password=''", err)
 			}
-			grants := "grant all on *.* to '" + server.User + "'@'localhost' identified by '" + server.Pass + "' WITH GRANT OPTION"
-			_, err = conn.Exec(grants)
-			if err != nil {
-				haveerror = true
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, " %s %s ", grants, err)
-			}
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", grants)
-			grants = "grant all on *.* to '" + server.User + "'@'%' identified by '" + server.Pass + "'"
-			_, err = conn.Exec(grants)
-			if err != nil {
-				haveerror = true
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, " %s %s ", grants, err)
-			}
-			grants = "grant all on *.* to '" + server.User + "'@'127.0.0.1' identified by '" + server.Pass + "'"
-			_, err = conn.Exec(grants)
-			if err != nil {
-				haveerror = true
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, " %s %s ", grants, err)
-			}
-			// the replication user: the same creation as the orchestrated provisioning (#2360),
-			// the replication grant only, on a connection of its own
-			if rpl := cluster.GetRplUser(); rpl != "" && rpl != server.User {
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				if rconn, rerr := conn.Connx(ctx); rerr == nil {
-					logs, rerr := dbhelper.CreateReplicationUser(ctx, rconn, server.DBVersion, replicationUserHost, rpl, cluster.GetRplPass())
-					rconn.Close()
-					if rerr != nil {
-						haveerror = true
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s %s", logs, rerr)
-					} else {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", logs)
-					}
-				} else {
+			// the database user, on every host it connects from, with the grant option: the
+			// common provisioning creates the replication user with it (afterDatabasesProvisioned,
+			// #2628), on the server's address, as with the root account of a container. The
+			// statements are logged with the password masked (F10).
+			for _, host := range []string{"localhost", "%", "127.0.0.1"} {
+				grant := "grant all on *.* to '" + server.User + "'@'" + host + "' identified by "
+				_, err = conn.Exec(grant + "'" + server.Pass + "' WITH GRANT OPTION")
+				logged := grant + "'*****' WITH GRANT OPTION"
+				if err != nil {
 					haveerror = true
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot create the replication user: %s", rerr)
+					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, " %s %s ", logged, err)
+				} else {
+					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", logged)
 				}
-				cancel()
 			}
+			// the replication user is not created here: the common provisioning creates it on
+			// every server it brought up, whatever the orchestrator (afterDatabasesProvisioned,
+			// #2628), as the database user above, which therefore holds the grant option on every
+			// host it connects from, as the root account of a container does
 			_, err = conn.Exec("flush privileges")
 			if err != nil {
 				haveerror = true

@@ -22,6 +22,7 @@ import remarkGfm from 'remark-gfm'
 import { HiQuestionMarkCircle } from 'react-icons/hi'
 import SectionFrame from '../../components/SectionFrame'
 import SecretKvEntries from '../Settings/SecretKvEntries'
+import OrchestratorBlocks from '../Settings/OrchestratorBlocks'
 
 // cards (#2268): which of its cards to show, by title (Monitoring Units, HTTP & API, Alerts, Logs, AI
 // Assistant (MCP)); none = all. The Alerts card is shown in Cloud18 > Support.
@@ -47,6 +48,9 @@ function GlobalSettings({ config, cards }) {
   const hBackupSlots = `**Concurrent Backup Slots**\n\nMaximum number of backups allowed to run at the same time across all clusters. Additional backup requests queue until a slot frees up.\n\nConfig: \`backup-concurrent-slots\``
   const hIntervention = `**Global Intervention**\n\nMutes alerting on every cluster while a maintenance intervention is in progress. Suppressed alerts are counted on the Mute pill and released when the intervention ends.`
   const hTokenTimeout = `**API Token Timeout**\n\nLifetime in hours of API session tokens (JWT). Users must log in again after expiry.\n\nConfig: \`api-token-timeout\``
+  const hApiAccounts = `**Instance Accounts**\n\nThe instance's API accounts: each is on every cluster, a cluster created later included. Comma-separated. No password is ever shown: write \`name\` to keep an account and its password, \`name:\` to add an account without a password (it signs in with Cloud18 only), \`name:password\` to set one (no comma or blank in a password). An account left out is removed. \`admin\` always stays. Its rights come from Instance ACL Allow.\n\nRead-only when set in the configuration file under /etc.\n\nConfig: \`api-credentials\``
+  const hApiAclAllow = `**Instance ACL Allow**\n\nThe grants and roles of the instance's accounts, comma-separated entries \`user:grants\` (every cluster, no role), \`user:grants:clusters:roles\` (the listed clusters), or \`user:grants::roles\` (the grants and the roles on every cluster, a cluster created later included). A grant is a prefix (\`db\` = every db-* grant). \`admin\` keeps an entry with the global grant.\n\nExample: \`ops@example.com:cluster db proxy prov show::extsysops\`\n\nRead-only when set in the configuration file under /etc.\n\nConfig: \`api-credentials-acl-allow\``
+  const hApiAclDiscard = `**Instance ACL Discard**\n\nGrants removed from the instance's accounts, entries \`user:grants\`.\n\nRead-only when set in the configuration file under /etc.\n\nConfig: \`api-credentials-acl-discard\``
   const hMailFrom = `**Mail From**\n\nSender address used in alert emails.\nExample: \`replication-manager@company.com\`\n\nConfig: \`mail-from\``
   const hMailTo = `**Mail To**\n\nComma-separated list of recipient addresses for alert emails.\n\nConfig: \`mail-to\``
   const hMailSmtp = `**Mail SMTP Address**\n\nSMTP server in \`host:port\` format.\nExample: \`smtp.company.com:587\`\n\nConfig: \`mail-smtp-addr\``
@@ -196,6 +200,11 @@ function GlobalSettings({ config, cards }) {
       value: <SecretKvEntries level='server' />
     },
     {
+      key: 'Orchestrators',
+      help: h(`**Orchestrators**\n\nNamed orchestrators, shared by clusters: each is a type (opensvc, kube, onpremise, local, slapos, proxmox, script, openstack) and the settings that type uses, under the names of the cluster settings. A cluster's orchestrator setting (prov-orchestrator) names one of them, or a type alone to keep its own settings. A setting the orchestrator sets is changed here, not on the cluster. An orchestrator set in a configuration file is read-only here; one a cluster uses cannot be removed. Saved in the instance's configuration, its secrets encrypted with the local key, never shown again. Only the local admin account changes them.\n\nConfig: \`[orchestrator.<name>]\``, 'Orchestrators'),
+      value: <OrchestratorBlocks />
+    },
+    {
       globalSetting: 'api-token-timeout',
       key: 'API Token Timeout in Hours',
       help: h(hTokenTimeout, 'API Token Timeout'),
@@ -207,6 +216,48 @@ function GlobalSettings({ config, cards }) {
           showConfirmModal={true}
           confirmTitle={`Confirm change 'api-token-timeout' to: `}
           onConfirm={(value) => dispatch(setGlobalSetting({ setting: 'api-token-timeout', value: value }))}
+        />
+      )
+    },
+    {
+      globalSetting: 'api-credentials',
+      key: 'Instance Accounts',
+      help: h(hApiAccounts, 'Instance Accounts'),
+      value: (
+        <TextForm
+          value={(monitor?.apiCredentialsUsers || []).join(',')}
+          confirmTitle={`Confirm the instance accounts: `}
+          onSave={(value) => {
+            dispatch(setGlobalSetting({ setting: 'api-credentials', value: btoa(value) }))
+          }}
+        />
+      )
+    },
+    {
+      globalSetting: 'api-credentials-acl-allow',
+      key: 'Instance ACL Allow',
+      help: h(hApiAclAllow, 'Instance ACL Allow'),
+      value: (
+        <TextForm
+          value={config?.apiCredentialsACLAllow}
+          confirmTitle={`Confirm change 'api-credentials-acl-allow' to `}
+          onSave={(value) => {
+            dispatch(setGlobalSetting({ setting: 'api-credentials-acl-allow', value: value }))
+          }}
+        />
+      )
+    },
+    {
+      globalSetting: 'api-credentials-acl-discard',
+      key: 'Instance ACL Discard',
+      help: h(hApiAclDiscard, 'Instance ACL Discard'),
+      value: (
+        <TextForm
+          value={config?.apiCredentialsACLDiscard}
+          confirmTitle={`Confirm change 'api-credentials-acl-discard' to `}
+          onSave={(value) => {
+            dispatch(setGlobalSetting({ setting: 'api-credentials-acl-discard', value: value || '{undefined}' }))
+          }}
         />
       )
     },

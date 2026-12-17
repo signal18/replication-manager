@@ -111,7 +111,7 @@ const docTemplate = `{
                 "summary": "Sign in with Cloud18: offered or not",
                 "responses": {
                     "200": {
-                        "description": "enabled, cloud18Only (the user and password form only in the admin zone), and the reason when it is not enabled",
+                        "description": "enabled, cloud18Only (the user and password form only in the admin zone), idpLabel (the text of the partner's identity provider button, cloud18-login-idp, when set), and the reason when it is not enabled",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -287,7 +287,7 @@ const docTemplate = `{
         },
         "/api/auth/cloud18/start": {
             "get": {
-                "description": "Redirects the browser to the Cloud18 realm's sign-in (login_hint), silent check (silent=1) or sign-up (signup=1), back to /api/auth/cloud18/callback (#2185). Public.",
+                "description": "Redirects the browser to the Cloud18 realm's sign-in (login_hint), silent check (silent=1), sign-up (signup=1) or straight to the partner's identity provider (idp=1: kc_idp_hint, the cloud18-login-idp alias; the realm's own sign-in when the instance has none), back to /api/auth/cloud18/callback (#2185). Public.",
                 "tags": [
                     "Auth"
                 ],
@@ -309,6 +309,12 @@ const docTemplate = `{
                         "type": "string",
                         "description": "1: the realm's sign-up form",
                         "name": "signup",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "1: straight to the partner's identity provider of this instance (cloud18-login-idp)",
+                        "name": "idp",
                         "in": "query"
                     }
                 ],
@@ -11293,6 +11299,86 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/replication-plugin-actions/set-settings/{pluginName}": {
+            "post": {
+                "description": "Stores the settings the plugin's manifest declares, each checked against its type; unset removes settings (back to the manifest's default). A secret is encrypted with the replication-manager key before it is saved (refused without a key), never returned, and needs the global-settings grant too; an empty secret keeps the one held. A CDC plugin gets them at its next run in its environment (REPMAN_REPL_SETTING_\u003cNAME\u003e, a secret decrypted as REPMAN_REPL_SECRET_\u003cNAME\u003e); a native plugin's take effect at once. replication-manager stores them without knowing what they mean.\nRequired grant: cluster-settings (and global-settings for a secret)",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterReplicationPlugins"
+                ],
+                "summary": "Set the settings of a replication plugin",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Plugin Name",
+                        "name": "pluginName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "the settings",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ReplicationPluginSettingsSpec"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The plugins and their settings after the change",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ReplicationPluginSettingsList"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid setting",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "The settings are set by a config file",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "No encryption key: a secret is never stored in clear",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/replication-plugin-index-actions/put": {
             "post": {
                 "description": "Stores the index (name, sql, slave-schema, slave-table, max-keys-per-batch) and writes it into the analytic child's plugin configuration: the plugin restarts and a new or changed index starts with its init (the denormalized table made from the query's result, then filled on a consistent snapshot of the source). The query returns the primary key columns of every table it reads.",
@@ -11519,6 +11605,55 @@ const docTemplate = `{
                         "description": "OK",
                         "schema": {
                             "$ref": "#/definitions/server.ReplicationPluginIndexList"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/replication-plugin-settings": {
+            "get": {
+                "description": "Every replication plugin of the cluster whose manifest declares settings (a native plugin's in replication-manager, a CDC plugin's in its binary's manifest), each with its settings (name, type, default, description) and the values the cluster holds for it (a secret never: only its name in secretsSet). pinned: a config file sets them, the API refuses a change.\nRequired grant: cluster-settings",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterReplicationPlugins"
+                ],
+                "summary": "List the settings of the replication plugins",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The plugins and their settings",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ReplicationPluginSettingsList"
                         }
                     },
                     "403": {
@@ -27818,6 +27953,218 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/orchestrators": {
+            "get": {
+                "description": "The [orchestrator.\u003cname\u003e] blocks of the instance (ORCHESTRATOR_INTERFACE.md section 3): each one's type, its keys (secrets never returned, their names listed in secretsSet), whether a configuration file sets it (immutable) and the clusters using it; and, per type, the keys a block may set.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GlobalSetting"
+                ],
+                "summary": "List the named orchestrators",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/server.OrchestratorListResult"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/orchestrators/{orchestratorName}": {
+            "get": {
+                "description": "One [orchestrator.\u003cname\u003e] block: its type, its keys (secrets never returned, their names listed in secretsSet), whether a configuration file sets it and the clusters using it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GlobalSetting"
+                ],
+                "summary": "Show a named orchestrator",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Orchestrator name",
+                        "name": "orchestratorName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/server.OrchestratorBlockView"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such orchestrator",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "Creates the [orchestrator.\u003cname\u003e] block, or changes it: type, keys to set (the keys of the flat configuration of that type, under the same names; an empty secret keeps the one held), keys to clear. The name is lowercase letters, digits, - and _, never a type. A block of a configuration file is refused. The clusters using it take the change at once; the block is saved in the instance's default.toml, its secrets encrypted with the local key. Only the local admin account changes it.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GlobalSetting"
+                ],
+                "summary": "Create or change a named orchestrator",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Orchestrator name",
+                        "name": "orchestratorName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "type, keys, unset",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.OrchestratorSpec"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/server.OrchestratorBlockView"
+                        }
+                    },
+                    "400": {
+                        "description": "Invalid orchestrator",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL, or not the local admin account",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "Set in a configuration file",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "500": {
+                        "description": "No encryption key: a secret is never stored in clear",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "description": "Removes the [orchestrator.\u003cname\u003e] block. Refused for a block of a configuration file and for a block a cluster uses. Only the local admin account removes it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "GlobalSetting"
+                ],
+                "summary": "Remove a named orchestrator",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Orchestrator name",
+                        "name": "orchestratorName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "name",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL, or not the local admin account",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such orchestrator",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "Set in a configuration file, or used by a cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/peers": {
             "get": {
                 "description": "This endpoint retrieves the status of all peer nodes.",
@@ -33096,6 +33443,58 @@ const docTemplate = `{
                 }
             }
         },
+        "cluster.ReplicationPluginSettingsInfo": {
+            "type": "object",
+            "properties": {
+                "entry": {
+                    "$ref": "#/definitions/config.ReplPluginEntry"
+                },
+                "label": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "settings": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/config.PluginSetting"
+                    }
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.ReplicationPluginSettingsList": {
+            "type": "object",
+            "properties": {
+                "pinned": {
+                    "type": "boolean"
+                },
+                "plugins": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.ReplicationPluginSettingsInfo"
+                    }
+                }
+            }
+        },
+        "cluster.ReplicationPluginSettingsSpec": {
+            "type": "object",
+            "properties": {
+                "settings": {
+                    "type": "object",
+                    "additionalProperties": true
+                },
+                "unset": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "cluster.ReplicationStreamStatus": {
             "type": "object",
             "properties": {
@@ -34697,6 +35096,10 @@ const docTemplate = `{
             "properties": {
                 "default": {
                     "description": "Default: the value a plugin's process gets when the cluster holds none (a replication\nplugin's manifest, the first of its three levels); never for a secret",
+                    "type": "string"
+                },
+                "description": {
+                    "description": "Description: what the setting does, shown beside it (a consent the setting gives, a change\nit makes on a server)",
                     "type": "string"
                 },
                 "group": {
@@ -37855,8 +38258,17 @@ const docTemplate = `{
                 "provDbExpireLogDays": {
                     "type": "integer"
                 },
+                "provDbHostImageChecksum": {
+                    "type": "string"
+                },
+                "provDbHostImageUrl": {
+                    "type": "string"
+                },
                 "provDbHostRebootTimeout": {
                     "type": "integer"
+                },
+                "provDbHostTemplate": {
+                    "type": "string"
                 },
                 "provDbHostUpgradeScript": {
                     "type": "string"
@@ -38030,6 +38442,20 @@ const docTemplate = `{
                 "provOrchestratorEnable": {
                     "type": "string"
                 },
+                "provOrchestratorName": {
+                    "description": "ProvOrchestratorName is the [orchestrator.\u003cname\u003e] block prov-orchestrator names, empty for\nthe flat form; ProvOrchestrator then holds the block's type (orchestrator_block.go)",
+                    "type": "string"
+                },
+                "provOrchestratorScript": {
+                    "description": "the script contract (ORCHESTRATOR_INTERFACE.md section 4.1)",
+                    "type": "string"
+                },
+                "provOrchestratorScriptEnv": {
+                    "type": "string"
+                },
+                "provOrchestratorScriptTimeout": {
+                    "type": "integer"
+                },
                 "provPhpTags": {
                     "type": "string"
                 },
@@ -38095,6 +38521,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "provProxyDockerShardproxyImg": {
+                    "type": "string"
+                },
+                "provProxyHostTemplate": {
                     "type": "string"
                 },
                 "provProxyMemory": {
@@ -40370,6 +40799,96 @@ const docTemplate = `{
             "properties": {
                 "message": {
                     "type": "string"
+                }
+            }
+        },
+        "server.OrchestratorBlockView": {
+            "type": "object",
+            "properties": {
+                "clusters": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "immutable": {
+                    "type": "boolean"
+                },
+                "keys": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string"
+                },
+                "secretsSet": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "type": {
+                    "type": "string"
+                }
+            }
+        },
+        "server.OrchestratorKeyInfo": {
+            "type": "object",
+            "properties": {
+                "default": {
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "secret": {
+                    "type": "boolean"
+                },
+                "type": {
+                    "description": "secret, bool, int or string",
+                    "type": "string"
+                }
+            }
+        },
+        "server.OrchestratorListResult": {
+            "type": "object",
+            "properties": {
+                "orchestrators": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/server.OrchestratorBlockView"
+                    }
+                },
+                "types": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/definitions/server.OrchestratorKeyInfo"
+                        }
+                    }
+                }
+            }
+        },
+        "server.OrchestratorSpec": {
+            "type": "object",
+            "properties": {
+                "keys": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "type": {
+                    "type": "string"
+                },
+                "unset": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

@@ -106,6 +106,12 @@ type Cluster struct {
 	// read through Orchestrator() and orchestrator(server), never directly.
 	Orchestrators      map[string]Orchestrator `json:"-"`
 	orchestratorsMutex sync.RWMutex            `json:"-"`
+	// orchestratorFailures are the orchestrator actions that failed, by target@action, until the
+	// same action succeeds (ERR00149, orchestrator_script.go)
+	orchestratorFailures sync.Map `json:"-"`
+	// secretsWithheld are the secrets the last saves of the config files left out, by file: they
+	// could not be encrypted (no key) and are never written in clear (ERR00151, F9)
+	secretsWithheld config.WithheldSecrets
 	// ReplicationPlugins are the cluster's replication plugins by name
 	// (newReplicationPluginList); read through ReplicationPlugin(name), never directly.
 	ReplicationPlugins      map[string]ReplicationPlugin `json:"-"`
@@ -113,6 +119,14 @@ type Cluster struct {
 	// hostStepDeadlines: server URL -> the one deadline of a rolling host step (the reboot
 	// and the wait for the host share it, cluster_roll_host.go)
 	hostStepDeadlines sync.Map `json:"-"`
+	// hostVMCreateMutex serialises the clone, configuration and start of the VMs of the servers,
+	// and their deletion (prov_proxmox_host.go): the next free id of the hypervisor is the same
+	// for two clones asked at once, and two starts or deletions at once on an SDN VNet contend
+	// for its IPAM, DHCP and DNS.
+	hostVMCreateMutex sync.Mutex `json:"-"`
+	// hostVMsMutex guards the read-modify-write of prov-db-host-vmids by the VM creation and
+	// destruction, which run for several servers at once.
+	hostVMsMutex sync.Mutex `json:"-"`
 	// MasterChangeTs is when the CURRENT master was designated in this process (failover,
 	// switchover, or first discovery). Anchors the rejoin staleness guards (#1793): a crash
 	// record older than this names a loser that is no longer relevant to the live master.
@@ -396,7 +410,6 @@ type Cluster struct {
 	addtableCond                *nbc.NonBlockingChan `json:"-"`
 	statecloseChan              chan state.State     `json:"-"`
 	switchoverChan              chan bool            `json:"-"`
-	errorChan                   chan error           `json:"-"`
 	net                         *netStore            `json:"-"` // internal network readings per unit (cluster_net.go); on the cluster so a reload never wipes the counters
 	netOnce                     sync.Once            `json:"-"`
 	wait                        *waitStore           `json:"-"` // cgroup wait readings per server (srv_wait.go)
@@ -417,25 +430,20 @@ type Cluster struct {
 	injectTrafficInFlight      atomic.Bool            `json:"-"` // traffic marker injection running in the background (cluster_inject_traffic.go)
 	galeraLastNodeUnknown      atomic.Bool            `json:"-"` // several Galera nodes were up when the last seen were lost: the last to leave is unknown (WARN0317)
 	galeraProvisionBootstrap   atomic.Pointer[string] `json:"-"` // Galera bootstrap node URL kept during a full provision (galera_bootstrap.go)
+	dbServicesRemoved          atomic.Bool            `json:"-"` // the last unprovision removed every database service (removed or not found), none provisioned since (dbServicesGone, #2643)
 	injectTrafficSince         atomic.Int64           `json:"-"` // unix time the running injection started
 	injectTrafficStopped       atomic.Bool            `json:"-"` // traffic stopped since the last injection: the next one creates the marker table again (#2195)
 	injectTrafficErr           atomic.Pointer[string] `json:"-"` // last injection error, re-asserted as ERR00050 every tick until one succeeds
 	binlogServerIDs            *binlogServerIDPool    `json:"-"` // replica server-id leases for every binlog consumer (cluster_binlog_serverid.go, #1886)
 	binlogServerIDsOnce        sync.Once              `json:"-"`
 	resources                  *ResourceManager       `json:"-"` // repman-side RESOURCE authority (see resource_manager.go); injected via SetResourceManager; DBU/APU are unit projections over it, survives ServerMonitor recreation
-	// provisioningMutex serialises every provision/unprovision operation that
-	// reports its result through the shared, unbuffered errorChan (the ~10
-	// receivers in prov.go + srv.go Uprovision). Without it, two overlapping
-	// operations cross-talk on that single channel: one receiver reads the
-	// other operation's result and the other blocks forever, deadlocking the
-	// orchestration and leaving a server stuck (e.g. in maintenance) with no
-	// log (issue #1769). This is the Phase-1 mitigation: it removes cross-op
-	// cross-talk while keeping the shared channel. The residual intra-op
-	// multi-send smell (config-building helpers such as OpenSVCGetDBEnvSection
-	// sending on errorChan mid-flight instead of returning the error) is left
-	// to the Phase-2 per-operation-channel refactor. See
-	// doc/implementation/cluster/ERRORCHAN_PROVISIONING.md.
+	// provisioningMutex serialises the provision and unprovision operations of the cluster
+	// (#1769): one at a time. The backends return their error (design 2.2, decision 1); the
+	// only goroutines of an operation are prov.go's (startServiceOp), each with its own result
+	// channel read before the mutex is released. The shared errorChan the backends reported on
+	// is gone. See doc/implementation/cluster/ERRORCHAN_PROVISIONING.md.
 	provisioningMutex                   sync.Mutex             `json:"-"`
+	provisionStopped                    atomic.Pointer[string] `json:"-"` // why the last full provisioning stopped before its end, re-asserted as WARN0391 every tick (prov_failover_state.go)
 	dbIdentityLog                       dbIdentityLogState     `json:"-"`
 	xbCatalog                           xtrabackupCatalogCache `json:"-"` // what this cluster read of the image catalog for the xtrabackup injection
 	testStopCluster                     bool                   `json:"-"`
@@ -886,7 +894,6 @@ func (cluster *Cluster) InitFromConf() {
 	cluster.switchoverChan = make(chan bool)
 	// should use buffered channels or it will block
 	cluster.statecloseChan = make(chan state.State, 100)
-	cluster.errorChan = make(chan error)
 	cluster.snapshotMetadata = newSnapshotMetadataManager(cluster)
 	cluster.configureSnapshotMetadataExtractorConcurrency(cluster.Conf.BackupResticMetadataExtractorConcurrency)
 	cluster.failoverCond = nbc.New()
@@ -1177,6 +1184,11 @@ func (cluster *Cluster) InitFromConf() {
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not set proxy list %s", err)
 	}
+	// prov-orchestrator names a block or a type, whatever path built this config (load, reload,
+	// a cluster added at runtime from the instance's defaults)
+	if rerr := cluster.Conf.ResolveOrchestrator(cluster.Conf.ConfiguredOrchestrator()); rerr != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s: no provisioning action until it names an orchestrator", rerr)
+	}
 	err = cluster.newOrchestratorList()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not set orchestrator list %s", err)
@@ -1238,7 +1250,10 @@ func (cluster *Cluster) initOrchetratorNodes() {
 	case config.ConstOrchestratorOnPremise:
 		cluster.Agents, cluster.errorInitNodes = cluster.OnPremiseGetNodes()
 	default:
-		log.Fatalln("prov-orchestrator not supported", cluster.Conf.ProvOrchestrator)
+		// an unknown orchestrator (a block removed, a typo) loads without provisioning: never
+		// a stop of the monitor (F2, ORCHESTRATOR_INTERFACE.md 3.4)
+		cluster.errorInitNodes = fmt.Errorf("prov-orchestrator %s not supported", cluster.Conf.ConfiguredOrchestrator())
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", cluster.errorInitNodes)
 	}
 
 	// Per-agent capacity (cpuCores/memBytes) is published through
@@ -1663,6 +1678,10 @@ func (cluster *Cluster) tickBody() {
 				if heartbeats%60 != 0 {
 					cluster.ConfigStateMachine.PreserveState("WARN0369") // the engines bundle, checked with the plugins (%60)
 				}
+				cluster.CheckOrchestratorResolved() // ERR00148 while prov-orchestrator names nothing known
+				cluster.CheckSecretsWithheld()      // ERR00151 while a saved file left a secret out (no key)
+				cluster.CheckOrchestratorFailures() // ERR00149 while an orchestrator action failed and has not succeeded since
+				cluster.checkProvisionStopped()     // WARN0391 while the last full provisioning stopped before its end
 				cluster.checkTagRefusals()          // WARN0382 while a tag refusal stands
 				cluster.checkVolumeResizeRefusals() // WARN0384 while a volume grow refusal stands
 				if heartbeats%3600 != 0 {
@@ -2509,12 +2528,15 @@ func (cluster *Cluster) SaveCallBack() error {
 			cluster.CheckSumConfig["plain-secret"] = new_sh
 		}
 
-		// Only save if the value is changed
-		if non_secret_change || secret_change {
+		// Only save if the value is changed, or if a file left a secret out (no key): written
+		// again at each save, the secret comes back encrypted once the key can be read (ERR00151)
+		if non_secret_change || secret_change || cluster.secretsWithheld.In("immutable.toml", "cache.toml") {
 
-			has_changed = true
+			// a rewrite for a secret left out pushes only when the file changed
+			has_changed = has_changed || non_secret_change || secret_change
 			// Save the immutable configuration file
-			_, err := cluster.SaveImmutableConfig()
+			changed, err := cluster.SaveImmutableConfig()
+			has_changed = has_changed || changed
 			if err != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "Error during save cluster immutable config: %s", err)
 				return err
@@ -2629,8 +2651,20 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 	// config change events (see cluster_eventlog.go).
 	var buf bytes.Buffer
 	buf.WriteString(header)
+	// the secrets that cannot be encrypted (no key): left out, never written in clear (F9)
+	var withheld []string
+
+	// a cluster on an [orchestrator.<name>] block: prov-orchestrator is saved as the block's
+	// name (in memory it holds the type), and the keys the block sets are never saved here
+	if cluster.Conf.ProvOrchestratorName != "" {
+		s.Set("prov-orchestrator", cluster.Conf.ProvOrchestratorName)
+	}
 
 	for _, key := range keys {
+		if cluster.Conf.OrchestratorBlockOwns(key) {
+			s.Delete(key)
+			continue
+		}
 		_, ok := cluster.Conf.GetImmuableFlag(key)
 		if ok && isDynamicResourceKey(key) {
 			// a resource set in /etc is saved too: the start keeps the /etc value while it is
@@ -2651,13 +2685,17 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 			s.Delete(key)
 			cluster.keepCurrentCredentialInConfig(key)
 			if raw, ok := cluster.Conf.GetDynamicFlag(key); ok && raw != nil && fmt.Sprintf("%v", raw) != "" {
-				buf.WriteString(key + " = \"" + cluster.startingValueEncrypted(fmt.Sprintf("%v", raw)) + "\"\n")
+				if v, ok := cluster.startingValueEncrypted(fmt.Sprintf("%v", raw)); ok {
+					buf.WriteString(key + " = \"" + v + "\"\n")
+				} else {
+					withheld = append(withheld, key)
+				}
 			}
 		} else if secret && dynamic {
 			// a secret the dynamic config store holds (#2075): written whatever its raw
 			// field says, a value set at runtime (rotation, API) survives the restart
 			s.Delete(key)
-			buf.WriteString(key + " = \"" + cluster.GetEncryptedValueFromMemory(key) + "\"\n")
+			cluster.writeSecretLine(&buf, key, &withheld)
 		} else {
 			v, ok := cluster.Conf.DefaultFlagMap[key]
 			if ok && fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) {
@@ -2667,12 +2705,12 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 			} else if _, ok = cluster.Conf.Secrets.Lookup(key); ok {
 				s.Delete(key)
 				//to encrypt credentials before writting in the config file
-				encrypt_val := cluster.GetEncryptedValueFromMemory(key)
-				buf.WriteString(key + " = \"" + encrypt_val + "\"\n")
-
+				cluster.writeSecretLine(&buf, key, &withheld)
 			}
 		}
 	}
+	// before the write: the event log never takes a secret left out for an unset
+	cluster.secretsWithheld.Set(filepath.Base(filePath), withheld)
 
 	s.WriteTo(&buf)
 
@@ -2771,6 +2809,7 @@ func (cluster *Cluster) SaveImmutableConfig() (bool, error) {
 	keys = misc.SortKeysAsc(keys)
 
 	var buf bytes.Buffer
+	var withheld []string
 	for _, key := range keys {
 		if config.IsAliasKey(key) {
 			// a legacy name is never written: its current name carries the value, encrypted
@@ -2781,10 +2820,13 @@ func (cluster *Cluster) SaveImmutableConfig() (bool, error) {
 		_, ok := cluster.Conf.Secrets.Lookup(key)
 		if ok && isVersionedKey(key) {
 			// the file's starting value, never the current one (#2227 rule 1)
-			buf.WriteString(key + " = \"" + cluster.startingValueEncrypted(fmt.Sprintf("%v", val)) + "\"\n")
+			if v, ok := cluster.startingValueEncrypted(fmt.Sprintf("%v", val)); ok {
+				buf.WriteString(key + " = \"" + v + "\"\n")
+			} else {
+				withheld = append(withheld, key)
+			}
 		} else if ok {
-			encrypt_val := cluster.GetEncryptedValueFromMemory(key)
-			buf.WriteString(key + " = \"" + encrypt_val + "\"\n")
+			cluster.writeSecretLine(&buf, key, &withheld)
 		} else {
 			if fmt.Sprintf("%T", val) == "string" {
 				buf.WriteString(key + " = \"" + fmt.Sprintf("%v", val) + "\"\n")
@@ -2794,6 +2836,7 @@ func (cluster *Cluster) SaveImmutableConfig() (bool, error) {
 		}
 	}
 
+	cluster.secretsWithheld.Set("immutable.toml", withheld)
 	return cluster.saveConfigArtifact(cluster.Conf.WorkingDir+"/"+cluster.Name+"/immutable.toml", buf.Bytes(), "", true)
 }
 
@@ -2817,14 +2860,26 @@ func (cluster *Cluster) SaveCacheConfig() error {
 
 	keys = misc.SortKeysAsc(keys)
 
+	var withheld []string
 	for _, key := range keys {
 		if _, ok := cluster.Conf.Secrets.Lookup(key); ok {
-			encrypt_val := cluster.GetEncryptedValueFromMemory(key)
-			file.WriteString(key + " = \"" + encrypt_val + "\"\n")
+			cluster.writeSecretLine(file, key, &withheld)
 		}
 	}
+	cluster.secretsWithheld.Set("cache.toml", withheld)
 
 	return nil
+}
+
+// writeSecretLine writes the line of secret key to w, its value as a saved file keeps it
+// (encrypted, GetEncryptedValueFromMemory), or adds key to withheld when the value cannot be
+// encrypted (no key): a secret is never written in clear (F9), ERR00151 names it.
+func (cluster *Cluster) writeSecretLine(w io.StringWriter, key string, withheld *[]string) {
+	if v, ok := cluster.GetEncryptedValueFromMemory(key); ok {
+		w.WriteString(key + " = \"" + v + "\"\n")
+		return
+	}
+	*withheld = append(*withheld, key)
 }
 
 func (cluster *Cluster) Overwrite() (bool, error) {
@@ -2837,6 +2892,8 @@ func (cluster *Cluster) Overwrite() (bool, error) {
 		keys := t.Keys()
 		keys = misc.SortKeysAsc(keys)
 
+		// the secrets that cannot be encrypted (no key): left out, never written in clear (F9)
+		var withheld []string
 		for _, key := range keys {
 			v, ok := cluster.Conf.GetImmuableFlag(key)
 			if !ok {
@@ -2846,17 +2903,24 @@ func (cluster *Cluster) Overwrite() (bool, error) {
 				if ok && fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) && (cluster.Conf.Secrets.Get(key).Value == cluster.Conf.Secrets.Get(key).OldValue || cluster.Conf.Secrets.Get(key).OldValue == "") {
 					s.Delete(key)
 				} else if _, ok = cluster.Conf.Secrets.Lookup(key); ok && cluster.Conf.Secrets.Get(key).Value != v {
-					v := cluster.GetEncryptedValueFromMemory(key)
+					v, encrypted := cluster.GetEncryptedValueFromMemory(key)
 					if v != "" {
 						s.Set(key, v)
 					} else {
 						s.Delete(key)
 					}
+					if !encrypted {
+						withheld = append(withheld, key)
+					}
 				}
 
 			}
-
+			// a secret left in the file holds its ciphertext, never the field in clear (F9)
+			if _, secret := cluster.Conf.Secrets.Lookup(key); secret && cluster.Conf.EncryptSecretInTree(s, key, cluster.GetEncryptedValueFromMemory) {
+				withheld = append(withheld, key)
+			}
 		}
+		cluster.secretsWithheld.Set("overwrite.toml", withheld)
 
 		var buf bytes.Buffer
 		buf.WriteString("[overwrite-" + cluster.Name + "]\n")
@@ -2873,7 +2937,11 @@ func (cluster *Cluster) Overwrite() (bool, error) {
 	return has_changed, nil
 }
 
-func (cluster *Cluster) GetEncryptedValueFromMemory(key string) string {
+// GetEncryptedValueFromMemory is the value a saved file keeps for secret key: the in-memory
+// value encrypted (GetStableEncryptedValue), "" for a key with no save case or a Vault path. ok is
+// false when the value cannot be encrypted (no key): the caller leaves key out of the file and
+// names it (WithheldSecrets), a secret is never written in clear (F9).
+func (cluster *Cluster) GetEncryptedValueFromMemory(key string) (string, bool) {
 	switch key {
 	case "api-credentials", "api-credentials-external":
 		var tab_ApiUser []string
@@ -2887,7 +2955,7 @@ func (cluster *Cluster) GetEncryptedValueFromMemory(key string) string {
 		return cluster.Conf.GetStableEncryptedValue(key, strings.Join(tab_ApiUser, ","))
 	case "db-servers-credential":
 		if cluster.Conf.IsPath(cluster.Conf.User) && cluster.Conf.IsVaultUsed() {
-			return ""
+			return "", true
 		}
 		return cluster.Conf.GetStableEncryptedValue(key, cluster.GetDbUser()+":"+cluster.GetDbPass())
 	case "monitoring-write-heartbeat-credential":
@@ -2897,12 +2965,12 @@ func (cluster *Cluster) GetEncryptedValueFromMemory(key string) string {
 
 	case "replication-credential":
 		if cluster.Conf.IsPath(cluster.Conf.RplUser) && cluster.Conf.IsVaultUsed() {
-			return ""
+			return "", true
 		}
 		return cluster.Conf.GetStableEncryptedValue(key, cluster.GetRplUser()+":"+cluster.GetRplPass())
 	case "shardproxy-credential":
 		if cluster.Conf.IsPath(cluster.Conf.MdbsProxyCredential) && cluster.Conf.IsVaultUsed() {
-			return ""
+			return "", true
 		}
 		return cluster.Conf.GetStableEncryptedValue(key, cluster.GetShardUser()+":"+cluster.GetShardPass())
 	case "backup-restic-password":
@@ -2921,7 +2989,7 @@ func (cluster *Cluster) GetEncryptedValueFromMemory(key string) string {
 		return cluster.Conf.GetStableEncryptedValue("proxysql-password", cluster.Conf.GetDecryptedValue("proxysql-password"))
 	case "proxysql-password":
 		if cluster.Conf.IsPath(cluster.Conf.ProxysqlPassword) && cluster.Conf.IsVaultUsed() {
-			return ""
+			return "", true
 		}
 		return cluster.Conf.GetStableEncryptedValue("proxysql-password", cluster.Conf.GetDecryptedValue("proxysql-password"))
 	case "proxyjanitor-password":
@@ -2964,11 +3032,11 @@ func (cluster *Cluster) GetEncryptedValueFromMemory(key string) string {
 	case "proxysql-user":
 		// the user goes with proxysql-password: a Vault path is kept as it is, like the password's
 		if cluster.Conf.IsPath(cluster.Conf.ProxysqlUser) && cluster.Conf.IsVaultUsed() {
-			return ""
+			return "", true
 		}
 		return cluster.Conf.GetStableEncryptedValue(key, cluster.Conf.GetDecryptedValue(key))
 	default:
-		return ""
+		return "", true
 	}
 }
 

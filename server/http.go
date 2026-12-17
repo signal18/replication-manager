@@ -459,6 +459,7 @@ func (repman *ReplicationManager) httpserver() {
 		// answered 404 to the browser)
 		repman.apiMonitorRowHandlers(router)
 		repman.apiVolumeSnapshotProtectedHandler(router)
+		repman.apiReplicationPluginSettingsHandler(router)
 		repman.apiDatabaseProtectedHandler(router)
 		repman.apiProxyProtectedHandler(router)
 		repman.apiAppProtectedHandler(router)

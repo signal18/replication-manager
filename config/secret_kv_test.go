@@ -346,3 +346,30 @@ func TestEnsureMarketplaceVaultClusterDefaultOn(t *testing.T) {
 		t.Fatalf("two offers: first %v second %v", first.Enabled, other.Enabled)
 	}
 }
+
+// The global settings' list of the instance's accounts: a name keeps its stored password, name:
+// is passwordless, name:pass sets one, an account left out goes, admin always stays.
+func TestMergeAPIUserList(t *testing.T) {
+	stored := "admin:hash_abc,old@x.io:oldpw,gone@x.io:gp"
+	got, err := MergeAPIUserList(stored, "admin, old@x.io ,new@x.io:,set@x.io:newpw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "admin:hash_abc,old@x.io:oldpw,new@x.io:,set@x.io:newpw" {
+		t.Errorf("merged %q", got)
+	}
+	if names := APIUserListNames(got); len(names) != 4 || names[2] != "new@x.io" {
+		t.Errorf("names %v", names)
+	}
+	for _, bad := range []string{
+		"old@x.io",           // admin removed
+		"admin,unknown@x.io", // a new account without : (no stored password)
+		"admin,admin",        // twice
+		"admin,a@x.io:p,w",   // a comma in a password is a new entry "w", unknown
+		"admin,bad name:",    // a blank in a name
+	} {
+		if _, err := MergeAPIUserList(stored, bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

@@ -25,7 +25,6 @@ import (
 func (cluster *Cluster) GetDatabaseServiceConfig(s *ServerMonitor) []byte {
 	agent, err := cluster.OpenSVCFoundDatabaseAgent(s)
 	if err != nil {
-		cluster.errorChan <- err
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't OpenSVCFoundDatabaseAgent in service config %s", err)
 		return []byte("")
 	}
@@ -247,21 +246,19 @@ func (cluster *Cluster) OpenSVCUpdateDatabaseTemplate(s *ServerMonitor) error {
 	return nil
 }
 
-func (cluster *Cluster) OpenSVCProvisionDatabaseService(s *ServerMonitor) {
+func (cluster *Cluster) OpenSVCProvisionDatabaseService(s *ServerMonitor) error {
 	if app := cluster.engineAppOfServer(s); app != nil {
 		// An engine server (PostgreSQL member rendered from an app template): its service
 		// is the app's, provisioned from that template; the database template would deploy
 		// the cluster's default image under the member's name (MariaDB 13 answering on
-		// pg1:5432, pg-logical 2026-10-08). The app provision reports on errorChan itself.
-		cluster.OpenSVCProvisionAppService(app)
-		return
+		// pg1:5432, pg-logical 2026-10-08). The app provision's result is the server's.
+		return cluster.OpenSVCProvisionAppService(app)
 	}
 	cluster.warnDBRunAsVolumeMismatch()
 	svc := cluster.OpenSVCConnect()
 	agent, err := cluster.OpenSVCFoundDatabaseAgent(s)
 	if err != nil {
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	cluster.ResolveDatabaseImage(false) // the service definition carries a release, not a pointer (#1862)
 
@@ -273,13 +270,11 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseService(s *ServerMonitor) {
 		err = cluster.OpenSVCProvisionDatabaseV2(s, svc, agent)
 	}
 	if err != nil {
-		cluster.errorChan <- err
-		return
+		return err
 	}
 	cluster.WaitDatabaseStart(s)
 
-	cluster.errorChan <- nil
-	return
+	return nil
 }
 
 // OpenSVCUpdateDatabaseServiceConfig patches image_pull_policy in the live service config on
@@ -420,9 +415,50 @@ func galeraCommandPatch(section *ini.Section, bootstrap bool) (changed bool) {
 	return false
 }
 
-// openSVCSyncGaleraBootstrapCommandV3 applies galeraCommandPatch to the live service config of a
-// Galera node before it starts (OpenSVC v3). Not a Galera cluster, nothing to change: no write.
+// openSVCSyncGaleraBootstrapCommandV3 brings the live service config of a Galera node in line
+// with the start about to run (OpenSVC v3): galeraCommandPatch for that start, and the wait for
+// its own name (galeraNameWaitPatch). Not a Galera cluster, nothing to change: no write.
 func (cluster *Cluster) openSVCSyncGaleraBootstrapCommandV3(svc opensvc.Collector, server *ServerMonitor) error {
+	var bootstrap, commandChanged, waitChanged bool
+	err := cluster.openSVCPatchGaleraDBContainerV3(svc, server, func(section *ini.Section) bool {
+		bootstrap = cluster.isGaleraBootstrapNode(server)
+		commandChanged = galeraCommandPatch(section, bootstrap)
+		waitChanged = galeraNameWaitPatch(section, server.Host, server.ServiceName)
+		return commandChanged || waitChanged
+	})
+	if err != nil {
+		return err
+	}
+	if waitChanged {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+			"Galera: %s waits for its own name before its database starts (blocking_pre_start set on its container#db)", server.URL)
+	}
+	if commandChanged {
+		cluster.logGaleraBootstrapCommand(server, bootstrap)
+	}
+	return nil
+}
+
+// openSVCRemoveGaleraBootstrapCommandV3 removes the bootstrap option from the live service config
+// of a Galera node that runs in its cluster (OpenSVC v3, #2636): galeraCommandPatch for a start
+// that joins, applied now rather than at the next start by replication-manager. Nothing restarts.
+// An operator's own command is left alone; no option, no write.
+func (cluster *Cluster) openSVCRemoveGaleraBootstrapCommandV3(svc opensvc.Collector, server *ServerMonitor) error {
+	removed := false
+	err := cluster.openSVCPatchGaleraDBContainerV3(svc, server, func(section *ini.Section) bool {
+		removed = galeraCommandPatch(section, false)
+		return removed
+	})
+	if err == nil && removed {
+		cluster.logGaleraBootstrapCommand(server, false)
+	}
+	return err
+}
+
+// openSVCPatchGaleraDBContainerV3 reads the live service config of a Galera node (OpenSVC v3),
+// lets patch change its container#db section and writes the config back when patch says it
+// changed it. Not a Galera cluster, or a service without container#db: nothing is written.
+func (cluster *Cluster) openSVCPatchGaleraDBContainerV3(svc opensvc.Collector, server *ServerMonitor, patch func(section *ini.Section) (changed bool)) error {
 	if cluster.GetTopologyTarget() != config.TopoMultiMasterWsrep {
 		return nil
 	}
@@ -442,34 +478,27 @@ func (cluster *Cluster) openSVCSyncGaleraBootstrapCommandV3(svc opensvc.Collecto
 	if err != nil {
 		return nil // not a database container service: nothing to do
 	}
-	bootstrap := cluster.isGaleraBootstrapNode(server)
-	commandChanged := galeraCommandPatch(section, bootstrap)
-	waitChanged := galeraNameWaitPatch(section, server.Host, server.ServiceName)
-	if !commandChanged && !waitChanged {
+	if !patch(section) {
 		return nil
 	}
 	var buf bytes.Buffer
 	if _, err := cfg.WriteTo(&buf); err != nil {
 		return fmt.Errorf("failed to serialize patched service config for %s: %w", server.ServiceName, err)
 	}
-	if _, err := svc.UpdateObjectV3(parts[0], parts[1], parts[2], buf.Bytes()); err != nil {
-		return err
-	}
-	if waitChanged {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-			"Galera: %s waits for its own name before its database starts (blocking_pre_start set on its container#db)", server.URL)
-	}
-	if !commandChanged {
-		return nil
-	}
+	_, err = svc.UpdateObjectV3(parts[0], parts[1], parts[2], buf.Bytes())
+	return err
+}
+
+// logGaleraBootstrapCommand says in the orchestrator's log what the change of a node's bootstrap
+// option (container#db.command) means for its next start.
+func (cluster *Cluster) logGaleraBootstrapCommand(server *ServerMonitor, bootstrap bool) {
 	if bootstrap {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
 			"Galera: %s bootstraps the cluster (entirely down): %s set on its container#db", server.URL, galeraBootstrapCommand)
-	} else {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-			"Galera: %s joins the cluster: %s removed from its container#db (left by a previous bootstrap, #2350)", server.URL, galeraBootstrapCommand)
+		return
 	}
-	return nil
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+		"Galera: %s joins the cluster at its next start: %s removed from its container#db (left by its bootstrap, #2350)", server.URL, galeraBootstrapCommand)
 }
 
 func (cluster *Cluster) OpenSVCStartDatabaseService(server *ServerMonitor) error {
@@ -638,13 +667,12 @@ func (cluster *Cluster) OpenSVCClearDatabaseInstanceState(server *ServerMonitor,
 	return nil
 }
 
-func (cluster *Cluster) OpenSVCUnprovisionDatabaseService(server *ServerMonitor) {
+func (cluster *Cluster) OpenSVCUnprovisionDatabaseService(server *ServerMonitor) error {
 	if app := cluster.engineAppOfServer(server); app != nil {
 		// An engine server: the app unprovision purges its service and the volume objects
 		// of its template (pg1-drbd, not a database volume named pg1 that answers 404 and
 		// leaves the member's DRBD volumes provisioned on every node, pg-logical 2026-10-08).
-		cluster.errorChan <- cluster.OpenSVCUnprovisionAppService(app)
-		return
+		return cluster.OpenSVCUnprovisionAppService(app)
 	}
 	svc := cluster.OpenSVCConnect()
 	var opErr error
@@ -675,7 +703,7 @@ func (cluster *Cluster) OpenSVCUnprovisionDatabaseService(server *ServerMonitor)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision database:  %s ", err)
 		opErr = err
 	}
-	cluster.errorChan <- opErr
+	return opErr
 }
 
 func (cluster *Cluster) OpenSVCFoundDatabaseAgent(server *ServerMonitor) (opensvc.Host, error) {
@@ -932,7 +960,6 @@ func (server *ServerMonitor) OpenSVCGetDBEnvSection() map[string]string {
 	agent, err := server.ClusterGroup.GetDatabaseAgent(server)
 	if err != nil {
 		server.ClusterGroup.LogModulePrintf(server.ClusterGroup.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision database:  %s ", err)
-		server.ClusterGroup.errorChan <- err
 		return svcenv
 	}
 	svcenv["nodes"] = agent.HostName

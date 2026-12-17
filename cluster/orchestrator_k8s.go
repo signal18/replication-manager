@@ -81,11 +81,11 @@ func (o *k8sOrchestrator) Storages() ([]Storage, error) {
 }
 
 func (o *k8sOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.K8SProvisionDatabaseService(server) })
+	return o.cluster.K8SProvisionDatabaseService(server)
 }
 
 func (o *k8sOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.K8SUnprovisionDatabaseService(server) })
+	return o.cluster.K8SUnprovisionDatabaseService(server)
 }
 
 func (o *k8sOrchestrator) StartDatabaseService(server *ServerMonitor) error {
@@ -117,11 +117,11 @@ func (o *k8sOrchestrator) DatabaseServiceDefinition(server *ServerMonitor) ([]by
 }
 
 func (o *k8sOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.K8SProvisionProxyService(prx) })
+	return o.cluster.K8SProvisionProxyService(prx)
 }
 
 func (o *k8sOrchestrator) UnprovisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.K8SUnprovisionProxyService(prx) })
+	return o.cluster.K8SUnprovisionProxyService(prx)
 }
 
 func (o *k8sOrchestrator) StartProxyService(prx DatabaseProxy) error {

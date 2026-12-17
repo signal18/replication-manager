@@ -220,6 +220,8 @@ var appACLRules = []ACLRule{
 
 // clusterACLRules defines ACL rules for general cluster-level endpoints
 var clusterACLRules = []ACLRule{
+	// the named orchestrators, a server-scope setting (ORCHESTRATOR_INTERFACE.md 3.1)
+	{"/api/orchestrators", nil, []string{config.GrantGlobalSettings, config.GrantGlobalAdminConf}},
 	// the snapshot plugins of the cluster and their settings, never a secret (#2456): read
 	// as the volume snapshots are
 	{"/volume-snapshot-plugins", nil, []string{config.GrantClusterShowBackups, config.GrantDBBackup, config.GrantGlobalSettings}},
@@ -260,6 +262,8 @@ var clusterACLRules = []ACLRule{
 	// the vault entries (#2227): an operator adds, edits and removes them; the cluster's
 	// sponsor (db-config-flag) also sees them and turns them on or off
 	{"/replication-plugin-index-list", nil, []string{config.GrantClusterSettings}},
+	{"/replication-plugin-settings", nil, []string{config.GrantClusterSettings}},
+	{"/replication-plugin-actions/set-settings/", nil, []string{config.GrantClusterSettings}},
 	{"/replication-plugin-stream", nil, []string{config.GrantClusterSettings}},
 	{"/replication-plugin-index-actions/put", nil, []string{config.GrantClusterSettings}},
 	{"/replication-plugin-index-actions/remove/", nil, []string{config.GrantClusterSettings}},

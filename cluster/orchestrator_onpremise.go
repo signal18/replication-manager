@@ -54,11 +54,11 @@ func (o *onPremiseOrchestrator) Check() error {
 func (o *onPremiseOrchestrator) Nodes() ([]Agent, error) { return o.cluster.OnPremiseGetNodes() }
 
 func (o *onPremiseOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.OnPremiseProvisionDatabaseService(server) })
+	return o.cluster.OnPremiseProvisionDatabaseService(server)
 }
 
 func (o *onPremiseOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.OnPremiseUnprovisionDatabaseService(server) })
+	return o.cluster.OnPremiseUnprovisionDatabaseService(server)
 }
 
 func (o *onPremiseOrchestrator) StartDatabaseService(server *ServerMonitor) error {
@@ -75,11 +75,11 @@ func (o *onPremiseOrchestrator) UpgradeDatabaseService(server *ServerMonitor) er
 }
 
 func (o *onPremiseOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.OnPremiseProvisionProxyService(prx) })
+	return o.cluster.OnPremiseProvisionProxyService(prx)
 }
 
 func (o *onPremiseOrchestrator) UnprovisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.OnPremiseUnprovisionProxyService(prx) })
+	return o.cluster.OnPremiseUnprovisionProxyService(prx)
 }
 
 func (o *onPremiseOrchestrator) StartProxyService(prx DatabaseProxy) error {

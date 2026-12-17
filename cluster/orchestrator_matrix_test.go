@@ -64,6 +64,8 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"DatabaseWorkingNode":              backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
 	"AbortDatabaseService":             backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
 	"ClearDatabaseInstanceState":       backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
+	// the Galera bootstrap option lives in an OpenSVC service definition only (#2636)
+	"RemoveDatabaseBootstrapOption": openSVCOnly(),
 	// ProxyOrchestrator
 	"ProvisionProxyService":         backends(implemented, implemented, implemented, implemented, notSupportedS),
 	"UnprovisionProxyService":       backends(implemented, implemented, implemented, implemented, notSupportedS),
@@ -103,12 +105,16 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"StartHost":  allBackends(notSupportedS),
 	"RebootHost": allBackends(notSupportedS),
 	"HostStatus": allBackends(notSupportedS),
+	// the VM creation and destruction at provisioning (prov_proxmox_host.go)
+	"ProvisionHost":   allBackends(notSupportedS),
+	"UnprovisionHost": allBackends(notSupportedS),
 }
 
 // The proxmox column: the on-premise backend's cells (it embeds the on-premise adapter for
 // the services, design 10.4) and the host facet implemented.
 func init() {
-	hostMethods := map[string]bool{"StopHost": true, "StartHost": true, "RebootHost": true, "HostStatus": true}
+	hostMethods := map[string]bool{"StopHost": true, "StartHost": true, "RebootHost": true, "HostStatus": true,
+		"ProvisionHost": true, "UnprovisionHost": true}
 	for method, row := range orchestratorMatrix {
 		if hostMethods[method] {
 			row[config.ConstOrchestratorProxmox] = implemented
@@ -185,7 +191,7 @@ func declaredMethods(t *testing.T, file string) map[string]bool {
 func matrixCluster(t *testing.T, orchestrator string) *Cluster {
 	t.Helper()
 	conf := &config.Config{ProvOrchestrator: orchestrator}
-	return &Cluster{Name: "matrix", Conf: conf, errorChan: make(chan error)}
+	return &Cluster{Name: "matrix", Conf: conf}
 }
 
 func TestOrchestratorMatrix(t *testing.T) {

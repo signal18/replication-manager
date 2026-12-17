@@ -34,9 +34,10 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/orchestrator_k8s.go":       18,
 	"cluster/orchestrator_localhost.go": 10,
 	"cluster/orchestrator_onpremise.go": 12,
-	"cluster/orchestrator_opensvc.go":   36, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped; +1: AppConfigCurrent
-	"cluster/orchestrator_proxmox.go":   1,  // step 3b: its Type()
-	"cluster/orchestrator_registry.go":  8,  // step 3b: the proxmox case, serviceOrchestratorType
+	"cluster/orchestrator_opensvc.go":   37, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped; +1: AppConfigCurrent; +1: RemoveDatabaseBootstrapOption (#2636)
+	"cluster/orchestrator_proxmox.go":   2,  // step 3b: its Type(); the delivered orchestrator-proxmox of the VM creation
+	"cluster/orchestrator_registry.go":  9,  // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
+	"cluster/orchestrator_script.go":    1,  // the script contract: the client's executable for type script, a delivered one otherwise
 	"cluster/orchestrator_slapos.go":    8,
 	// the backends themselves, until they move behind the adapters
 	"cluster/app_resize_dynamic.go":      8, // develop at the 2026-11-23 merge (app live resize, #2417); +1 reloadAppTask, the resize's reload split out for ReloadAppService
@@ -49,12 +50,13 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_k8s_prx.go":            18,
 	"cluster/prov_localhost_db.go":       4,
 	"cluster/prov_localhost_haproxy.go":  2,
-	"cluster/prov_localhost_prx.go":      10,
+	"cluster/prov_localhost_prx.go":      8, // #2628: the shard proxy paths call the database functions that send nothing
 	"cluster/prov_localhost_proxysql.go": 2,
-	"cluster/prov_onpremise_db.go":       6,
-	"cluster/prov_onpremise_haproxy.go":  4,
-	"cluster/prov_onpremise_prx.go":      11,
-	"cluster/prov_onpremise_proxysql.go": 4,
+	"cluster/prov_onpremise_db.go":       5, // #2624: the bootstrap no longer calls OnPremiseSetEnv
+	"cluster/prov_onpremise_haproxy.go":  3,
+	"cluster/prov_onpremise_prx.go":      9, // #2628: the shard proxy paths call the database functions that send nothing
+	"cluster/prov_onpremise_proxysql.go": 3,
+	"cluster/prov_host_guest.go":         4, // #2624: a created VM's guest is reached with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun); #2641: proxyHostSuffix, the one formula of the proxies' names (moved here from three proxy constructors)
 	"cluster/prov_opensvc.go":            7,
 	"cluster/prov_opensvc_app.go":        48, // +2: the app maps marker (openSVCMarkAppMaps, OpenSVCAppConfigCurrent); +1: openSVCResizeAppDisk, moved from app_resize_disk.go (the app's live disk move is OpenSVC backend code)
 	"cluster/prov_opensvc_db.go":         49,
@@ -79,18 +81,16 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/cluster_sec_galera_sst.go":    1,
 	"cluster/cluster_sec_job_login.go":     2,
 	"cluster/cluster_secret_kv.go":         3,
-	"cluster/cluster_set.go":               15,
+	"cluster/cluster_set.go":               13,
 	"cluster/cluster_tst.go":               2,
 	"cluster/cluster_user_rotate.go":       2,
 	"cluster/configurator/configurator.go": 4,
 	"cluster/configurator/distribution.go": 2,
-	"cluster/prov.go":                      156,
+	"cluster/prov.go":                      33, // step 2 (#2628): the provisioning, unprovisioning, start and stop of the databases, proxies and apps go through the interface
 	"cluster/prx.go":                       2,
 	"cluster/prx_get.go":                   4,
-	"cluster/prx_haproxy.go":               2,
+	"cluster/prx_haproxy.go":               1,
 	"cluster/prx_has.go":                   1,
-	"cluster/prx_maxscale.go":              1,
-	"cluster/prx_proxysql.go":              1,
 	"cluster/srv.go":                       4,
 	"cluster/srv_binlog_budget.go":         1,
 	"cluster/srv_cnf.go":                   10,

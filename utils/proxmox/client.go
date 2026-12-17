@@ -4,7 +4,8 @@
 
 // Package proxmox is a minimal client of the Proxmox VE REST API (/api2/json): the calls the
 // proxmox orchestrator needs to drive the virtual machine under a database server (status,
-// start, shutdown, reboot, task status, nodes, version). Authentication is an API token
+// start, shutdown, reboot, task status, nodes, version) and to create it from a template and
+// destroy it (next free id, clone, configuration, disk resize, stop, delete). Authentication is an API token
 // (user@realm!tokenid=secret), sent in the Authorization header and never in an error or a
 // log line (F10). Every request is bounded by the client's timeout (F2).
 //
@@ -22,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -146,7 +148,7 @@ func (c *Client) StartVM(ctx context.Context, node string, vmid string) (string,
 }
 
 // ShutdownVM asks the guest to shut down (ACPI, or the guest agent) and returns the task id.
-// The hard stop (/status/stop) is never used: the guest holds a database.
+// A host action never uses the hard stop (/status/stop): the guest holds a database.
 func (c *Client) ShutdownVM(ctx context.Context, node string, vmid string) (string, error) {
 	return c.task(ctx, vmPath(node, vmid)+"/status/shutdown")
 }
@@ -201,11 +203,29 @@ func (c *Client) task(ctx context.Context, path string) (string, error) {
 	return upid, nil
 }
 
-// do sends one request and decodes the "data" member of the answer into out.
+// do sends one request without parameters and decodes the "data" member of the answer into out.
 func (c *Client) do(ctx context.Context, method, path string, out interface{}) error {
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, nil)
+	return c.doForm(ctx, method, path, nil, out)
+}
+
+// doForm sends one request with its parameters (a form body for POST and PUT, the query
+// string otherwise) and decodes the "data" member of the answer into out.
+func (c *Client) doForm(ctx context.Context, method, path string, params url.Values, out interface{}) error {
+	var body io.Reader
+	target := c.baseURL + path
+	if len(params) > 0 {
+		if method == http.MethodPost || method == http.MethodPut {
+			body = strings.NewReader(params.Encode())
+		} else {
+			target += "?" + params.Encode()
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	req.Header.Set("Authorization", "PVEAPIToken="+c.token)
 	req.Header.Set("Accept", "application/json")
@@ -215,25 +235,36 @@ func (c *Client) do(ctx context.Context, method, path string, out interface{}) e
 		return err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		msg := strings.TrimSpace(resp.Status)
 		var e struct {
-			Message string          `json:"message"`
-			Errors  json.RawMessage `json:"errors"`
+			Message string            `json:"message"`
+			Errors  map[string]string `json:"errors"`
 		}
-		if json.Unmarshal(body, &e) == nil && e.Message != "" {
-			msg = strings.TrimSpace(e.Message)
+		if json.Unmarshal(respBody, &e) == nil {
+			if e.Message != "" {
+				msg = strings.TrimSpace(e.Message)
+			}
+			// the parameter errors of a 400 (the parameter's name and what is wrong with it)
+			keys := make([]string, 0, len(e.Errors))
+			for k := range e.Errors {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				msg += "; " + k + ": " + strings.TrimSpace(e.Errors[k])
+			}
 		}
 		return &APIError{StatusCode: resp.StatusCode, Message: msg}
 	}
 	var envelope struct {
 		Data json.RawMessage `json:"data"`
 	}
-	if err := json.Unmarshal(body, &envelope); err != nil {
+	if err := json.Unmarshal(respBody, &envelope); err != nil {
 		return fmt.Errorf("proxmox API %s %s: invalid answer: %w", method, path, err)
 	}
 	if out == nil || len(envelope.Data) == 0 || string(envelope.Data) == "null" {

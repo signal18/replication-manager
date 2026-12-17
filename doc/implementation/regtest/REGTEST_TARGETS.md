@@ -180,6 +180,26 @@ is a FAIL. Targets: OpenSVC and Kubernetes, the orchestrators that run a jobs co
 on the database. Outside a regtest, the same failure is the state WARN0324 (a server whose
 jobs have not reached replication-manager for 10 minutes, `CheckJobsSilent`).
 
+## The Galera bootstrap option tests (#2636)
+
+Three tests of the ALL list, in this order, each on a Galera cluster (topology `multi-master-wsrep`, MariaDB,
+3 nodes): `testGaleraProvisionEndsBootstrap` unprovisions and provisions the cluster (Bootstrap) and checks
+that no OpenSVC service holds `--wsrep_new_cluster` once the cluster is Synced, nothing restarted;
+`testGaleraBootstrapNodeRestartOutside` restarts the node that provision bootstrapped through the orchestrator
+alone (an instance restart, as `om <service> instance restart` does) and checks it joins the running cluster;
+`testGaleraFullRestartOneBootstrap` stops and starts the whole cluster through replication-manager and checks
+one node bootstraps (#2191). The first two read OpenSVC v3 service definitions and use its restart: target
+orchestrator `opensvc`, and a SKIP on OpenSVC v2. The third is functional: any orchestrator. The second finds the
+bootstrapped node by its runtime `wsrep_cluster_address` (`gcomm://`): run alone on a cluster whose bootstrap
+node restarted since its provision, it is a SKIP with that reason. Design: `doc/implementation/cluster/GALERA_BOOTSTRAP.md`.
+
+`testGaleraProvisionAfterUnprovision` (#2643), after them in the ALL list, same targets as the third (functional;
+a SKIP on an orchestrator that does not provision): it unprovisions the cluster, waits until the orchestrator no
+longer knows its services, restarts each node's failure count as the unprovision does, so that every node is
+Suspect when the provision starts (the window of #2643, whatever the purge took), then provisions it: the
+provision must succeed, the cluster be whole within 300 s, exactly one node run with the empty member list, and
+no node be in a Primary component of another cluster.
+
 ## Tests
 
 `regtest/regtest_targets_test.go`: `TestSkipReason` covers each condition, matched and missed, the unknown
@@ -237,6 +257,19 @@ FAIL stays a FAIL. The branch is read from the general-log ring, which can lose 
 `regtest/test_failover_rejoin_tagged_gtid_divergence_test.go` covers it without a cluster: the registration (not in ALL, no targets, dispatched),
 the branch classification, the boundary and tail checks, the GTID intervals, the declaration (exact names, no wildcard), the log capture, the
 verdict of an unfinished run and the cleanup refusal.
+
+## A provisioning whose database never answers (`testProvisionNodeNeverAnswers`, #2642)
+
+In the ALL list; targets: a MariaDB or MySQL master and a replica (`masterSlaveMySQL`: the end checks they replicate). It
+runs on the orchestrators that provision (OpenSVC, Kubernetes, localhost) and is a SKIP on the others. It unprovisions
+the cluster, then provisions it with its last server unreachable for replication-manager: the split-brain simulator's
+per-server cut (`SimulateServerFailure`: its checks fail, its service is provisioned and runs) and no monitoring pool to
+it, as for a server that never answered since the monitor started (`WaitDatabaseCanConn` waits for that pool; an
+unprovision keeps the pool of the previous life, so the test drops it). The provisioning must fail with an error naming
+the server, leave no failover state, and within a few ticks the cluster must be monitored again (ERR00001 closed,
+WARN0391 open naming the server). It then unprovisions the cluster while the cut holds, lifts the cut and provisions it
+again: the provisioning reaches its end, WARN0391 closes, the replica replicates. Design:
+`doc/implementation/cluster/PROVISION_FAILOVER_STATE.md`.
 
 ## Former primary refused a restore, run by name (`testRejoinOldMasterWithDataRefusedAutoseedOn` / `...Off`)
 

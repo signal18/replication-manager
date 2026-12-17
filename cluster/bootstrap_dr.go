@@ -59,11 +59,12 @@ func (cluster *Cluster) bootstrapDRURLs() string {
 
 // onPremiseBootstrapCommand fetches an on-premise bootstrap script from
 // REPLICATION_MANAGER_URL, then from each REPLICATION_MANAGER_URL_DR URL not
-// tried yet, and runs it with the URL that answered.
+// tried yet, and runs it with the URL that answered, with bash: the scripts are bash
+// (#!/bin/bash), and sh is dash on Debian, where they stopped at their first function.
 func onPremiseBootstrapCommand(path string) string {
 	return `tried=; for u in $REPLICATION_MANAGER_URL $REPLICATION_MANAGER_URL_DR; do case " $tried " in *" $u "*) continue;; esac; tried="$tried $u"; rm -f /tmp/replication-manager-bootstrap; ` +
 		`if wget --no-check-certificate -q -T 10 -O /tmp/replication-manager-bootstrap $u/static/configurator/onpremise/` + path + `/bootstrap; then ` +
-		`REPLICATION_MANAGER_URL=$u sh /tmp/replication-manager-bootstrap; exit $?; fi; echo "bootstrap: $u did not answer" >&2; done; exit 1`
+		`REPLICATION_MANAGER_URL=$u bash /tmp/replication-manager-bootstrap; exit $?; fi; echo "bootstrap: $u did not answer" >&2; done; exit 1`
 }
 
 // bootstrapDRURLMapped reports whether the init container may map the DR URL:

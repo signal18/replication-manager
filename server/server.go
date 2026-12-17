@@ -84,6 +84,8 @@ var RepMan *ReplicationManager
 type ReplicationManager struct {
 	credChain                    *credstore.Chain // CredentialChain (#2075)
 	credChainMu                  sync.Mutex
+	orchestratorBlocksMu         sync.Mutex                         // serializes the orchestrators API changes (api_orchestrators.go)
+	orchestratorEvents           orchestratorEventProvenance        // the blocks' event-log provenance (orchestrator_blocks_eventlog.go)
 	serverSecrets                serverSecrets                      // the server level's versions and file (server_secret_level.go)
 	serverSecretKv               serverSecretKv                     // the server level's credential stores (server_secret_kv.go)
 	selfServiceMu                sync.Mutex                         // guards selfServiceSnap and selfServiceVerdicts
@@ -171,6 +173,9 @@ type ReplicationManager struct {
 	// installedCopyChecks caches the signature check of installed plugin copies (GWARN033),
 	// syncPluginsFromPull's
 	installedCopyChecks map[string]installedCopyCheck `json:"-"`
+	// secretsWithheld are the secrets the last saves of the instance's config files left out, by
+	// file: they could not be encrypted (no key) and are never written in clear (GERR006, F9)
+	secretsWithheld config.WithheldSecrets `json:"-"`
 	// licensePullRefused is why the last license-pull was refused, kept as GWARN023 until
 	// the next license-pull, and licensePullChecksum the checksum of the last package loaded
 	// (#2309); licensePullMu guards both and runs one license-pull at a time.
@@ -727,7 +732,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.BoolVar(&conf.MultiTierSlave, "replication-multi-tier-slave", false, "Relay slaves topology")
 	flags.BoolVar(&conf.MasterSlavePgStream, "replication-master-slave-pg-stream", false, "Postgres streaming replication")
 	flags.BoolVar(&conf.MasterSlavePgLogical, "replication-master-slave-pg-logical", false, "Postgres logical replication")
-	flags.BoolVar(&conf.PgLogicalDDLReplication, "replication-pg-logical-ddl", true, "PostgreSQL logical replication: replicate DDL through an event trigger that logs each statement in a published table, applied by the subscribers (PostgreSQL does not replicate DDL)")
+	flags.BoolVar(&conf.PgLogicalDDLReplication, "replication-pg-logical-ddl", true, "Deprecated: the setting replication-plugin-capture-ddl of the plugin repl-postgresql-postgresql-native replaces it (Settings, High Availability, Replication Plugins), and wins when set; still read when that setting is not set. PostgreSQL logical replication: replicate DDL through an event trigger that logs each statement in a published table, applied by the subscribers (PostgreSQL does not replicate DDL)")
 	flags.BoolVar(&conf.ReplicationNoRelay, "replication-master-slave-never-relay", true, "Do not allow relay server MSS MXS XXM RSM")
 	flags.StringVar(&conf.ReplicationErrorScript, "replication-error-script", "", "Replication error script")
 	flags.StringVar(&conf.ReplicationRestartOnSQLErrorMatch, "replication-restart-on-sqlerror-match", "", "Auto restart replication on SQL Error regexep")
@@ -1440,7 +1445,14 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.ProxmoxAPIURL, "proxmox-api-url", "", "Proxmox VE API endpoint, https://host:8006")
 	flags.StringVar(&conf.ProxmoxAPIToken, "proxmox-api-token", "", "Proxmox VE API token user@realm!tokenid=secret (a secret: encrypted in the config, never logged)")
 	flags.BoolVar(&conf.ProxmoxAPIInsecure, "proxmox-api-insecure", false, "Accept the Proxmox VE API certificate without verification (a lab only)")
+	flags.StringVar(&conf.ProvOrchestratorScript, "prov-orchestrator-script", "", "Executable of the script orchestrator: <script> <action> <kind> <host> <port> <cluster>, secrets in its environment only")
+	flags.IntVar(&conf.ProvOrchestratorScriptTimeout, "prov-orchestrator-script-timeout", 600, "Seconds one run of the orchestrator executable may take (provision, unprovision, host provision); the other actions a third of it")
+	flags.StringVar(&conf.ProvOrchestratorScriptEnv, "prov-orchestrator-script-env", "", "KEY=VALUE,KEY=VALUE added to the orchestrator executable's environment, never a secret")
 	flags.StringVar(&conf.ProvDbHostVmids, "prov-db-host-vmids", "", "The VM under each database server, host=node/vmid pairs comma separated (db1=pve1/101,db2=pve2/102)")
+	flags.StringVar(&conf.ProvDbHostTemplate, "prov-db-host-template", "", "The Proxmox template (node/vmid) a database server's VM is cloned from at its provisioning when the server has no VM in prov-db-host-vmids; empty: no VM is created")
+	flags.StringVar(&conf.ProvProxyHostTemplate, "prov-proxy-host-template", "", "The Proxmox template (node/vmid) a proxy's VM is cloned from at its provisioning when the proxy has no VM in prov-db-host-vmids; empty: no VM is created, the proxies run on hosts you provide over SSH")
+	flags.StringVar(&conf.ProvDbHostImageURL, "prov-db-host-image-url", config.DefaultProvDbHostImageURL, "The cloud image a missing template (prov-db-host-template, prov-proxy-host-template) is built from, downloaded by Proxmox VE 8.4+ into a storage with the import content type")
+	flags.StringVar(&conf.ProvDbHostImageChecksum, "prov-db-host-image-checksum", config.DefaultProvDbHostImageChecksum, "The SHA-512 of prov-db-host-image-url, verified by Proxmox at the download; required: an image whose checksum is not verified is never used")
 	flags.BoolVar(&conf.ProvDbRollingUpgradeHost, "prov-db-rolling-upgrade-host", false, "Rolling upgrade reboots the host (VM) of each server between the database stop and its upgrade, on an orchestrator that drives the hosts")
 	flags.StringVar(&conf.ProvDbHostUpgradeScript, "prov-db-host-upgrade-script", "", "Local script run over ssh in the guest before its reboot in the rolling upgrade host step (kernel and packages); empty: reboot only")
 	flags.IntVar(&conf.ProvDbHostRebootTimeout, "prov-db-host-reboot-timeout", 600, "Seconds for a host action (shutdown, start, reboot) and for the rebooted VM to run and answer on ssh")
@@ -1457,6 +1469,8 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.BoolVar(&conf.Cloud18AutoReregister, "cloud18-auto-reregister", true, "When GitLab refuses the git token of an instance registered on Cloud18, it registers again by itself through the Cloud18 realm with the user and password kept by Register (encrypted with the instance key), under the same URI: the Register button's path, never GitLab's password grant. One attempt at a time, at most every 5 minutes while the realm or GitLab does not answer, none for 24 hours after Cloud18 refused the password. Off: a person registers again (GWARN022)")
 	flags.BoolVar(&conf.Cloud18LoginResume, "cloud18-login-resume", true, "Keep the Cloud18 (OIDC) logins across a restart: the live logins are kept encrypted in the data directory (cloud18-logins.json, never pushed to git) and a session the restart left unverifiable is given again when the realm still accepts its login (#2341). Off: every restart signs the Cloud18 users out, the file is removed")
 	flags.StringVar(&conf.Cloud18LoginACR, "cloud18-login-acr", "", "Authentication levels (OpenID Connect acr values, comma-separated) a Cloud18 login must reach on this repman, e.g. mfa for the password and a one-time code: repman asks the realm for them and refuses a realm token whose acr claim is not literally one of them (Sign in with Cloud18, the Sign in form, a bearer at the API or the MCP, a peer). Set for the Cloud18 Keycloak realm (acr as a string). Empty: any level")
+	flags.StringVar(&conf.Cloud18LoginIdp, "cloud18-login-idp", "", "Where Sign in with Cloud18 is offered (cloud18-sso-login), the alias of the partner's identity provider in the Cloud18 realm: the login page adds a button (cloud18-login-idp-label) that sends the browser straight to that provider (kc_idp_hint), so a customer signs in with the account they already have there and the realm creates the Cloud18 account at the first login. Letters, digits, dot, underscore and hyphen. Empty: no such button")
+	flags.StringVar(&conf.Cloud18LoginIdpLabel, "cloud18-login-idp-label", "", "The text of the button of cloud18-login-idp on the login page, e.g. Sign up with <partner> (64 characters at most). Empty: Sign in with your organization account")
 	flags.StringVar(&conf.Cloud18PlatformDescription, "cloud18-platform-description", "", "Marketing banner display on the cloud18 portal describing the infrastucture")
 	flags.StringVar(&conf.Cloud18ArchiveOfferRequests, "cloud18-archive-offer-requests", "", "Archive offers of the Cloud18 marketplace whose access the cluster asks the back-office for (comma-separated offer names): it delivers the S3 provider or the archive")
 	flags.StringVar(&conf.Cloud18InfraDataCenters, "cloud18-infra-data-centers", "", "Infrastucture datacenters name")
@@ -1704,7 +1718,8 @@ func (repman *ReplicationManager) DiscoverClusters(FirstRead *viper.Viper) strin
 
 		if strings.Contains(k, ".") {
 			mycluster := strings.Split(k, ".")[0]
-			defaults := []string{"default", "saved-default", "overwrite-default"}
+			// the orchestrator blocks' table is never a cluster (ORCHESTRATOR_INTERFACE.md 3.1)
+			defaults := []string{"default", "saved-default", "overwrite-default", config.OrchestratorConfigTable}
 			lowername := strings.ToLower(mycluster)
 			if !slices.Contains(defaults, lowername) {
 				mycluster = strings.TrimPrefix(mycluster, "saved-")
@@ -2101,12 +2116,11 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 		}
 	}
 
+	// the terminal sessions default off unless the orchestrator is OpenSVC: decided once the
+	// orchestrator blocks are known (applyTerminalSessionDefault), on the resolved type
 	_, terminalImmu := ImmuableMap["terminal-session-enabled"]
-	if conf.ProvOrchestrator != "opensvc" {
-		if !terminalImmu {
-			conf.TerminalSessionEnabled = false
-		}
-	}
+	defaultOrchestrator := conf.ProvOrchestrator
+	var clusterOrchestrators []string // of the clusters of the files that do not set the key
 
 	//Add immuatable flag from default section
 
@@ -2156,6 +2170,10 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 		repman.Logrus.Debug("No include directory in default section")
 	}
 
+	// the orchestrator blocks of the configuration files: read-only (T16), before the working
+	// directory's saved file adds the blocks set at runtime
+	etcOrchestrators, orchErrs := repman.orchestratorDefaults().ReadOrchestratorBlocks(firstRead, true)
+
 	repman.ImmutableClusterList = strings.Split(repman.DiscoverClusters(firstRead), ",")
 
 	for _, clusterName := range repman.ImmutableClusterList {
@@ -2167,10 +2185,8 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 				clOrch = clRead.GetString("prov-orchestrator")
 			}
 
-			if clOrch != "opensvc" && conf.TerminalSessionEnabled {
-				if v := clRead.Get("terminal-session-enabled"); v == nil {
-					conf.TerminalSessionEnabled = false
-				}
+			if v := clRead.Get("terminal-session-enabled"); v == nil {
+				clusterOrchestrators = append(clusterOrchestrators, clOrch)
 			}
 		}
 	}
@@ -2378,7 +2394,11 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 		conf.GenerateKey(repman.Logrus)
 	}
 	k, _ := conf.LoadEncrytionKey()
-	if k == nil {
+	if err := conf.KeyUnreadable(); err != nil {
+		// the file is there and gives no key to encrypt with: no secret is saved, GERR007 says it
+		// at each tick
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, config.GlobalError["GERR007"], conf.MonitoringKeyPath, err)
+	} else if k == nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "No existing password encryption key in global section")
 	}
 	// the server's credential stores: read from [default] and [saved-default] only
@@ -2414,6 +2434,12 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 	repman.PeerManager.SetPeerBearer(repman.instancePeerLogin)
 	repman.PeerManager.SetApiPublicURL(conf.APIPublicURL)
 
+	// the orchestrator blocks: those of the configuration files, then those set at runtime
+	// (default.toml), their secrets held encrypted (F9)
+	conf.SetOrchestratorBlocks(repman.loadOrchestratorBlocks(&conf, firstRead, etcOrchestrators, orchErrs))
+	applyTerminalSessionDefault(&conf, terminalImmu, DynamicMap, defaultOrchestrator, clusterOrchestrators)
+	*repman.Conf = conf
+
 	//add config from cluster to the config map
 	for _, cl := range repman.ClusterList {
 		//vipersave := backupvipersave
@@ -2444,6 +2470,25 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 			// repman.Conf — any earlier and this assignment would clobber it back to
 			// the stale pre-sync value. Best-effort: see syncSubscriptionPlanFromCRM.
 			repman.syncSubscriptionPlanFromCRM()
+		}
+	}
+}
+
+// applyTerminalSessionDefault turns the terminal sessions off when an orchestrator in use is
+// not OpenSVC, on the type each value resolves to (a block of type opensvc is OpenSVC): the
+// default section's unless terminal-session-enabled is immutable, a cluster's of the files that
+// does not set the key itself. A value saved at runtime (dynamic) is the operator's and stays.
+func applyTerminalSessionDefault(conf *config.Config, immutable bool, dynamic map[string]interface{}, defaultOrchestrator string, clusterOrchestrators []string) {
+	if _, ok := dynamic["terminal-session-enabled"]; ok {
+		return
+	}
+	openSVC := func(value string) bool { return conf.OrchestratorTypeOf(value) == config.ConstOrchestratorOpenSVC }
+	if !immutable && !openSVC(defaultOrchestrator) {
+		conf.TerminalSessionEnabled = false
+	}
+	for _, o := range clusterOrchestrators {
+		if !openSVC(o) {
+			conf.TerminalSessionEnabled = false
 		}
 	}
 }
@@ -2590,6 +2635,10 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 	}
 	// a cluster never holds the server's credential stores, whatever its section says
 	clusterconf.ServerSecretKvs = nil
+	// prov-orchestrator names a block or a type (ORCHESTRATOR_INTERFACE.md 3.2)
+	if err := clusterconf.ResolveOrchestrator(clusterconf.ProvOrchestrator); err != nil {
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Cluster %s: %s: no provisioning action until it names an orchestrator", cluster, err)
+	}
 	return clusterconf
 }
 
@@ -3548,6 +3597,7 @@ func (repman *ReplicationManager) Run() error {
 		repman.ProducePluginKeyStates()
 		repman.ProduceNewsState()
 		repman.ProduceLicenceState()
+		repman.ProduceEncryptionStates()
 		if counter%60 == 0 {
 			repman.ProduceCloud18ConnectivityStates()
 		} else {
@@ -5001,7 +5051,10 @@ func maintenanceLogPath(logFile string) string {
 	return base + "-maintenance" + ext
 }
 
-func (repman *ReplicationManager) GetEncryptedValueFromMemory(key string) string {
+// GetEncryptedValueFromMemory is the value the instance's saved files keep for secret key, as
+// the cluster's (cluster.GetEncryptedValueFromMemory): ok is false when it cannot be encrypted (no
+// key), the key is then left out and named, never written in clear (F9).
+func (repman *ReplicationManager) GetEncryptedValueFromMemory(key string) (string, bool) {
 	switch key {
 	case "api-credentials", "api-credentials-external":
 		var tab_ApiUser []string
@@ -5026,7 +5079,7 @@ func (repman *ReplicationManager) GetEncryptedValueFromMemory(key string) string
 		return repman.Conf.GetStableEncryptedValue("proxysql-password", repman.Conf.GetDecryptedValue("proxysql-password"))
 	case "proxysql-password":
 		if repman.Conf.IsPath(repman.Conf.ProxysqlPassword) && repman.Conf.IsVaultUsed() {
-			return ""
+			return "", true
 		}
 		return repman.Conf.GetStableEncryptedValue("proxysql-password", repman.Conf.GetDecryptedValue("proxysql-password"))
 	case "proxyjanitor-password":
@@ -5063,7 +5116,21 @@ func (repman *ReplicationManager) GetEncryptedValueFromMemory(key string) string
 		"cloud18-domain-secret":
 		return repman.Conf.GetStableEncryptedValue(key, repman.Conf.GetDecryptedValue(key))
 	default:
-		return ""
+		return "", true
+	}
+}
+
+// writeSecretLine writes the line of secret key to w, its value as the instance's saved files keep
+// it (encrypted, GetEncryptedValueFromMemory), nothing for an empty one, or adds key to withheld
+// when the value cannot be encrypted (no key): never written in clear (F9), GERR006 names it.
+func (repman *ReplicationManager) writeSecretLine(w io.StringWriter, key string, withheld *[]string) {
+	v, ok := repman.GetEncryptedValueFromMemory(key)
+	if !ok {
+		*withheld = append(*withheld, key)
+		return
+	}
+	if v != "" {
+		w.WriteString(key + " = \"" + v + "\"\n")
 	}
 }
 
@@ -5086,6 +5153,8 @@ func (repman *ReplicationManager) Overwrite() (bool, error) {
 		keys := t.Keys()
 		keys = misc.SortKeysAsc(keys)
 
+		// the secrets that cannot be encrypted (no key): left out, never written in clear (F9)
+		var withheld []string
 		for _, key := range keys {
 			v, ok := repman.Conf.GetImmuableFlag(key)
 			if !ok {
@@ -5094,17 +5163,24 @@ func (repman *ReplicationManager) Overwrite() (bool, error) {
 				if ok && fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) && (repman.Conf.Secrets.Get(key).Value == repman.Conf.Secrets.Get(key).OldValue || repman.Conf.Secrets.Get(key).OldValue == "") {
 					s.Delete(key)
 				} else if _, ok = repman.Conf.Secrets.Lookup(key); ok && repman.Conf.Secrets.Get(key).Value != v {
-					v := repman.GetEncryptedValueFromMemory(key)
+					v, encrypted := repman.GetEncryptedValueFromMemory(key)
 					if v != "" {
 						s.Set(key, v)
 					} else {
 						s.Delete(key)
 					}
+					if !encrypted {
+						withheld = append(withheld, key)
+					}
 				}
 
 			}
-
+			// a secret left in the file holds its ciphertext, never the field in clear (F9)
+			if _, secret := repman.Conf.Secrets.Lookup(key); secret && repman.Conf.EncryptSecretInTree(s, key, repman.GetEncryptedValueFromMemory) {
+				withheld = append(withheld, key)
+			}
 		}
+		repman.secretsWithheld.Set("overwrite.toml", withheld)
 
 		file.WriteString("[overwrite-default]\n")
 		s.WriteTo(file)
@@ -5134,6 +5210,8 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 
 	filePath := repman.Conf.WorkingDir + "/default.toml"
 	header := "[saved-default]\ntitle = \"default\" \n"
+	// the previous content: the orchestrator blocks' changes go to the event log (peers)
+	previous, previousErr := os.ReadFile(filePath)
 
 	// Marshal and write TOML configuration
 	readconf, err := toml.Marshal(repman.Conf)
@@ -5161,6 +5239,8 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 	// Write header
 	file.WriteString(header)
 
+	// the secrets that cannot be encrypted (no key): left out, never written in clear (F9)
+	var withheld []string
 	for _, key := range keys {
 		_, ok := repman.Conf.GetImmuableFlag(key)
 		_, dynamic := repman.Conf.GetDynamicFlag(key)
@@ -5170,9 +5250,7 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 		} else if secret && dynamic {
 			// a secret the dynamic config store holds (#2075): written whatever its raw
 			// field says, a value set at runtime survives the restart
-			if encrypt_val := repman.GetEncryptedValueFromMemory(key); encrypt_val != "" {
-				file.WriteString(key + " = \"" + encrypt_val + "\"\n")
-			}
+			repman.writeSecretLine(&file, key, &withheld)
 			s.Delete(key)
 		} else {
 			v, ok := repman.DefaultFlagMap[key]
@@ -5182,10 +5260,7 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 				} else {
 					if _, ok = repman.Conf.Secrets.Lookup(key); ok {
 						//to encrypt credentials before writting in the config file
-						encrypt_val := repman.GetEncryptedValueFromMemory(key)
-						if encrypt_val != "" {
-							file.WriteString(key + " = \"" + encrypt_val + "\"\n")
-						}
+						repman.writeSecretLine(&file, key, &withheld)
 						s.Delete(key)
 					}
 				}
@@ -5194,6 +5269,7 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 			}
 		}
 	}
+	repman.secretsWithheld.Set("default.toml", withheld)
 
 	s.WriteTo(&file)
 	// the server's credential stores, unless a config file sets them (then they are the file's)
@@ -5204,6 +5280,22 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 			return false, err
 		}
 		file.WriteString(kvs)
+	}
+	// the orchestrator blocks set at runtime, top-level [orchestrator.<name>] tables, their
+	// secrets encrypted (F9); those of the configuration files are never written (T16)
+	blocks, withheld, err := repman.Conf.OrchestratorBlocksToml()
+	if err != nil {
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Error rendering the orchestrator blocks: %s", err)
+		return false, err
+	}
+	if len(withheld) > 0 {
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Orchestrator secrets not saved: %s: %s", strings.Join(withheld, ", "), config.ErrOrchestratorSecretNoKey)
+	}
+	file.WriteString(blocks)
+	if previousErr == nil {
+		// a first save is a baseline, not a change (as the clusters' saves); the diff is against
+		// the content of the last save whose events were appended, so a failed append is retried
+		repman.emitOrchestratorBlockEvents(previous, file.Bytes())
 	}
 	if err := misc.WriteFileDurable(filePath, file.Bytes(), 0o640, ".default.toml-*.tmp"); err != nil {
 		if os.IsPermission(err) {
@@ -5254,6 +5346,9 @@ func (repman *ReplicationManager) SaveImmutable() (bool, error) {
 	}
 	defer file2.Close()
 
+	// the secrets that cannot be encrypted (no key): left out, never written in clear (F9)
+	var withheld []string
+	defer func() { repman.secretsWithheld.Set("immutable.toml", withheld) }()
 	for _, key := range keys {
 		if config.IsAliasKey(key) {
 			// a legacy name is never written: its current name carries the value, encrypted
@@ -5263,8 +5358,7 @@ func (repman *ReplicationManager) SaveImmutable() (bool, error) {
 		val, _ := repman.Conf.GetImmuableFlag(key)
 		_, ok := repman.Conf.Secrets.Lookup(key)
 		if ok {
-			encrypt_val := repman.GetEncryptedValueFromMemory(key)
-			file2.WriteString(key + " = \"" + encrypt_val + "\"\n")
+			repman.writeSecretLine(file2, key, &withheld)
 		} else {
 			if fmt.Sprintf("%T", val) == "string" {
 				file2.WriteString(key + " = \"" + fmt.Sprintf("%v", val) + "\"\n")
@@ -5381,10 +5475,12 @@ func (repman *ReplicationManager) SaveGlobalConfigs() error {
 			repman.CheckSumConfig["plain-secret"] = new_sh
 		}
 
-		// Only save if the value is changed
-		if non_secret_change || secret_change {
+		// Only save if the value is changed, or if the file left a secret out (no key): written
+		// again at each save, the secret comes back encrypted once the key can be read (GERR006)
+		if non_secret_change || secret_change || repman.secretsWithheld.In("immutable.toml") {
 
-			has_changed = true
+			// a rewrite for a secret left out alone pushes nothing (the file is not staged)
+			has_changed = has_changed || non_secret_change || secret_change
 			// Save the immutable configuration file
 			_, err := repman.SaveImmutable()
 			if err != nil {

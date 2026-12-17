@@ -59,6 +59,9 @@ type PluginSetting struct {
 	// Default: the value a plugin's process gets when the cluster holds none (a replication
 	// plugin's manifest, the first of its three levels); never for a secret
 	Default string `json:"default,omitempty"`
+	// Description: what the setting does, shown beside it (a consent the setting gives, a change
+	// it makes on a server)
+	Description string `json:"description,omitempty"`
 }
 
 // ArchivePluginSetting is one setting of an archive plugin's config.

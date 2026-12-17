@@ -86,9 +86,8 @@ func (cluster *Cluster) Bootstrap() error {
 	// provision failed after the service was up (#2004). The same for any cluster of one
 	// server: a one-database ColumnStore or analytic child (#2440)
 	if !cluster.HasConfigTopoActivePassive() && len(cluster.Servers) > 1 {
-		// the containers only get the root password: a separate replication user must exist on
-		// every server before the replicas connect (#2360)
-		cluster.createReplicationUser()
+		// the replication user was created by ProvisionServices, on every server it brought up
+		// (afterDatabasesProvisioned, #2360, #2628)
 		err = cluster.BootstrapReplication(true, false)
 		if err != nil {
 			return err
@@ -133,9 +132,8 @@ func (cluster *Cluster) Bootstrap() error {
 }
 
 func (cluster *Cluster) ProvisionServices() error {
-	// Serialise against every other provision/unprovision op on this cluster:
-	// they all report through the shared errorChan and would otherwise
-	// cross-talk (issue #1769). The fan-out below still launches its per-server
+	// Serialise against every other provision/unprovision op on this cluster
+	// (issue #1769). The fan-out below still launches its per-server
 	// goroutines in parallel under this single hold, so bulk provisioning
 	// (volume creation, etc.) keeps its concurrency.
 	cluster.provisioningMutex.Lock()
@@ -146,7 +144,14 @@ func (cluster *Cluster) ProvisionServices() error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Provisioning with an incomplete TLS set (WARN0318): %s", err)
 	}
 	hasConfigPath := make(map[string]bool)
-	cluster.StateMachine.SetFailoverState()
+	// released on every way out, an error or a panic included: left behind, the failover state
+	// stops the monitoring of the cluster until another provisioning or a restart (#2642)
+	release := cluster.holdFailoverState()
+	defer release()
+	// what a provisioning that does not reach its end leaves as its state (ErrProvisionStopped): the
+	// cause of an error, a panic as interrupted; the end clears it
+	stopped := "interrupted before its end"
+	defer func() { cluster.setProvisionStopped(stopped) }()
 	// delete the cluster state here
 	path := cluster.WorkingDir + ".json"
 	os.Remove(path)
@@ -156,25 +161,15 @@ func (cluster *Cluster) ProvisionServices() error {
 	// node is kept for the whole provision, the order and the rendered configs agree
 	defer cluster.pinGaleraBootstrap()()
 	servers := cluster.galeraProvisionOrder()
+	// the services are provisioned again: the last unprovision's answer no longer holds (#2643)
+	cluster.dbServicesRemoved.Store(false)
+	// one result per server, read below while the mutex is held (startServiceOp)
+	dbResults := make(chan error, len(servers))
 	for _, server := range servers {
 		hasConfigPath[server.HostCnf] = server.HasConfigPathCookie()
 		server.DelConfigPathCookie() // remove the config path cookie since we are going to provision it
 		server.WipeDeltaConfig()
-		switch cluster.GetOrchestrator() {
-		case config.ConstOrchestratorOpenSVC:
-			go cluster.OpenSVCProvisionDatabaseService(server)
-		case config.ConstOrchestratorKubernetes:
-			go cluster.K8SProvisionDatabaseService(server)
-		case config.ConstOrchestratorSlapOS:
-			go cluster.SlapOSProvisionDatabaseService(server)
-		case config.ConstOrchestratorLocalhost:
-			go cluster.LocalhostProvisionDatabaseService(server)
-		case config.ConstOrchestratorOnPremise:
-			go cluster.OnPremiseProvisionDatabaseService(server)
-
-		default:
-
-		}
+		startServiceOp(dbResults, func() error { return cluster.orchestrator(server).ProvisionDatabaseService(server) })
 		cluster.ProvisionDatabaseScript(server)
 		// Galera is always serialized: the bootstrap node first, then each joiner takes
 		// its SST alone; started together, two joiners raced for the one donor and Galera
@@ -186,7 +181,7 @@ func (cluster *Cluster) ProvisionServices() error {
 	}
 
 	for _, server := range servers {
-		err := <-cluster.errorChan
+		err := <-dbResults
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Provisionning error %s on  %s", err, server.ServiceName)
 
@@ -203,115 +198,130 @@ func (cluster *Cluster) ProvisionServices() error {
 	}
 	err := cluster.WaitDatabaseCanConn()
 	if err != nil {
+		stopped = err.Error()
 		return err
 	}
-	for _, prx := range cluster.Proxies {
-		switch cluster.proxyServiceOrchestrator(prx) {
-		case config.ConstOrchestratorOpenSVC:
-			go cluster.OpenSVCProvisionProxyService(prx)
-		case config.ConstOrchestratorKubernetes:
-			go cluster.K8SProvisionProxyService(prx)
-		case config.ConstOrchestratorSlapOS:
-			go cluster.SlapOSProvisionProxyService(prx)
-		case config.ConstOrchestratorLocalhost:
-			go cluster.LocalhostProvisionProxyService(prx)
-		case config.ConstOrchestratorOnPremise:
-			go cluster.OnPremiseProvisionProxyService(prx)
-		default:
+	// the steps every backend needs once its databases answer, run here once for all of them
+	cluster.afterDatabasesProvisioned(servers)
+	// Galera: once the cluster runs, the node it bootstrapped starts as a joiner (#2636)
+	cluster.endGaleraBootstrap(cluster.galeraPinnedBootstrapNode())
 
-		}
+	proxies := cluster.Proxies
+	prxResults := make(chan error, len(proxies))
+	for _, prx := range proxies {
+		startServiceOp(prxResults, func() error { return cluster.proxyOrchestrator(prx).ProvisionProxyService(prx) })
 		cluster.ProvisionProxyScript(prx)
 	}
-	for _, pri := range cluster.Proxies {
-		prx, ok := pri.(*Proxy)
-		if !ok {
-			continue
-		}
-		err := <-cluster.errorChan
-		if err != nil {
+	// every proxy's result is read, while the mutex is held: the loop read only the values of
+	// type *Proxy, which no proxy is (each is a *HaproxyProxy, *ProxySQLProxy...), so no
+	// result was ever read and each provisioning goroutine stayed blocked, its result read by the
+	// next provisioning operation of the cluster (#1769)
+	for _, prx := range proxies {
+		err := <-prxResults
+		switch {
+		case errors.Is(err, ErrOrchestratorNotSupported):
+			// a provision that does not exist is not a provision that failed (design 9.4)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "No proxy provisioning for %s: %s", cluster.Name+"/svc/"+prx.GetName(), err)
+		case err != nil:
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Provisionning proxy error %s on  %s", err, cluster.Name+"/svc/"+prx.GetName())
-		} else {
+		default:
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Provisionning done for proxy %s", cluster.Name+"/svc/"+prx.GetName())
 			prx.SetProvisionCookie()
 		}
 	}
 
-	cluster.StateMachine.RemoveFailoverState()
+	stopped = ""
+	release()
 
 	return nil
 
 }
 
 func (cluster *Cluster) InitDatabaseService(server *ServerMonitor) error {
-	// Serialise errorChan use against other provision/unprovision ops (#1769).
+	// One provision/unprovision operation of the cluster at a time (#1769).
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
-	cluster.StateMachine.SetFailoverState()
+	// released once the orchestrator answered, and on every other way out, a panic included (#2642)
+	release := cluster.holdFailoverState()
+	defer release()
 	server.WipeDeltaConfig()
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		go cluster.OpenSVCProvisionDatabaseService(server)
-	case config.ConstOrchestratorKubernetes:
-		go cluster.K8SProvisionDatabaseService(server)
-	case config.ConstOrchestratorSlapOS:
-		go cluster.SlapOSProvisionDatabaseService(server)
-	case config.ConstOrchestratorLocalhost:
-		go cluster.LocalhostProvisionDatabaseService(server)
-	case config.ConstOrchestratorOnPremise:
-		go cluster.OnPremiseProvisionDatabaseService(server)
-	default:
-		cluster.StateMachine.RemoveFailoverState()
+	// a database service is provisioned again: the last unprovision's answer no longer holds, and
+	// a full provision after this one must not bootstrap beside it (#2643)
+	cluster.dbServicesRemoved.Store(false)
+	result := make(chan error, 1)
+	startServiceOp(result, func() error { return cluster.orchestrator(server).ProvisionDatabaseService(server) })
+	cluster.ProvisionDatabaseScript(server)
+	err := <-result
+	release()
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		// an orchestrator type without a database service (an unknown prov-orchestrator):
+		// nothing was provisioned, as the default branch of the switch this replaced
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "No database provisioning for %s: %s", server.URL, err)
 		return nil
 	}
-	cluster.ProvisionDatabaseScript(server)
-	err := <-cluster.errorChan
-	cluster.StateMachine.RemoveFailoverState()
-	if err == nil {
-		server.SetProvisionCookie()
-	} else {
+	if err != nil {
 		return err
 	}
-
+	server.SetProvisionCookie()
+	// Galera: once the server runs in its cluster, no node of it needs a bootstrap option: the one
+	// this provision gave it, alone with the cluster down, or one left on another node (#2636)
+	cluster.endGaleraBootstrap(server)
 	return nil
 }
 
-// proxyServiceOrchestrator returns config.ConstOrchestratorLocalhost when prx
-// is HAProxy running haproxy-mode=standby, and cluster.GetOrchestrator()
-// otherwise. Databases may be provisioned under any orchestrator, but
-// standby always runs a repman-local HAProxy instance started/reloaded via
-// its own local PID (HaproxyProxy.Init(), cluster/prx_haproxy.go) -- there's
-// no remote equivalent, so the proxy-service dispatch switches below must
-// route standby to the Localhost* implementations regardless of where the
-// cluster's databases actually live. Only used for proxy-service dispatch;
-// database dispatch is unaffected and keeps calling cluster.GetOrchestrator()
-// directly.
+// proxyRunsOnMonitor: an HAProxy in haproxy-mode=standby always runs on the monitor's own
+// host, started and reloaded through its own local PID (HaproxyProxy.Init(),
+// cluster/prx_haproxy.go), whatever orchestrator runs the cluster's databases: there is no
+// remote equivalent.
+func (cluster *Cluster) proxyRunsOnMonitor(prx DatabaseProxy) bool {
+	return prx.GetType() == config.ConstProxyHaproxy && cluster.Conf.HaproxyMode == "standby"
+}
+
+// proxyServiceOrchestrator is the orchestrator type a proxy's service runs on:
+// config.ConstOrchestratorLocalhost for a proxy that runs on the monitor
+// (proxyRunsOnMonitor), cluster.GetOrchestrator() otherwise. Read by
+// startReappliesProxyConfig; the operations go through proxyOrchestrator.
 func (cluster *Cluster) proxyServiceOrchestrator(prx DatabaseProxy) string {
-	if prx.GetType() == config.ConstProxyHaproxy && cluster.Conf.HaproxyMode == "standby" {
+	if cluster.proxyRunsOnMonitor(prx) {
 		return config.ConstOrchestratorLocalhost
 	}
 	return cluster.GetOrchestrator()
 }
 
+// proxyOrchestrator is the orchestrator a proxy's service is driven by (design 9.4): the
+// localhost backend for a proxy that runs on the monitor (proxyRunsOnMonitor), the
+// cluster's otherwise.
+func (cluster *Cluster) proxyOrchestrator(prx DatabaseProxy) Orchestrator {
+	if cluster.proxyRunsOnMonitor(prx) {
+		return newLocalhostOrchestrator(cluster, config.ConstOrchestratorLocalhost)
+	}
+	return cluster.Orchestrator()
+}
+
+// startServiceOp runs one orchestrator operation in its own goroutine and reports its error on
+// results, which the caller reads once per operation started, while it holds
+// provisioningMutex: the backends return their error (design 2.2), this is the only goroutine
+// of an operation, and every result is read before the mutex is released (#1769). results is
+// buffered for every operation
+// the caller starts: a goroutine never blocks on it.
+func startServiceOp(results chan<- error, op func() error) {
+	go func() { results <- op() }()
+}
+
 func (cluster *Cluster) InitProxyService(prx DatabaseProxy) error {
-	// Serialise errorChan use against other provision/unprovision ops (#1769).
+	// One provision/unprovision operation of the cluster at a time (#1769).
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
-	switch cluster.proxyServiceOrchestrator(prx) {
-	case config.ConstOrchestratorOpenSVC:
-		go cluster.OpenSVCProvisionProxyService(prx)
-	case config.ConstOrchestratorKubernetes:
-		go cluster.K8SProvisionProxyService(prx)
-	case config.ConstOrchestratorSlapOS:
-		go cluster.SlapOSProvisionProxyService(prx)
-	case config.ConstOrchestratorLocalhost:
-		go cluster.LocalhostProvisionProxyService(prx)
-	case config.ConstOrchestratorOnPremise:
-		go cluster.OnPremiseProvisionProxyService(prx)
-	default:
+	result := make(chan error, 1)
+	startServiceOp(result, func() error { return cluster.proxyOrchestrator(prx).ProvisionProxyService(prx) })
+	cluster.ProvisionProxyScript(prx)
+	err := <-result
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		// no proxy service on this orchestrator (SlapOS, an unknown type): nothing was
+		// provisioned, nothing failed (design 9.4); SlapOS waited forever before
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "No proxy provisioning for %s: %s", cluster.Name+"/svc/"+prx.GetName(), err)
 		return nil
 	}
-	cluster.ProvisionProxyScript(prx)
-	err := <-cluster.errorChan
 	cluster.StateMachine.RemoveFailoverState()
 	if err == nil {
 		prx.SetProvisionCookie()
@@ -340,17 +350,14 @@ func (cluster *Cluster) InitAppService(app *App) error {
 	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
 		return err
 	}
-	// Serialise errorChan use against other provision/unprovision ops (#1769).
+	// One provision/unprovision operation of the cluster at a time (#1769).
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		go cluster.OpenSVCProvisionAppService(app)
-	default:
-		return nil
-	}
 	// cluster.ProvisionAppScript(app)
-	err := <-cluster.errorChan
+	err := cluster.Orchestrator().ProvisionAppService(app)
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return nil // an orchestrator without app services: nothing to provision, as before
+	}
 	cluster.StateMachine.RemoveFailoverState()
 	if err == nil {
 		app.DelUnprovisionCookie()
@@ -372,34 +379,19 @@ func (cluster *Cluster) Unprovision() error {
 	// The failover state stops the refresh and topology detection: never left behind (#1994).
 	defer cluster.StateMachine.RemoveFailoverState()
 	// Unprovision proxies first, since they are dependent on databases
-	for _, prx := range cluster.Proxies {
-		/*	prx, ok := pri.(*Proxy)
-			if !ok {
-				continue
-			}*/
-		switch cluster.proxyServiceOrchestrator(prx) {
-		case config.ConstOrchestratorOpenSVC:
-			go cluster.OpenSVCUnprovisionProxyService(prx)
-		case config.ConstOrchestratorKubernetes:
-			go cluster.K8SUnprovisionProxyService(prx)
-		case config.ConstOrchestratorSlapOS:
-			go cluster.SlapOSUnprovisionProxyService(prx)
-		case config.ConstOrchestratorLocalhost:
-			go cluster.LocalhostUnprovisionProxyService(prx)
-		case config.ConstOrchestratorOnPremise:
-			go cluster.OnPremiseUnprovisionProxyService(prx)
-		default:
-
-		}
+	proxies := cluster.Proxies
+	prxResults := make(chan error, len(proxies))
+	for _, prx := range proxies {
+		startServiceOp(prxResults, func() error { return cluster.proxyOrchestrator(prx).UnprovisionProxyService(prx) })
 		cluster.UnprovisionProxyScript(prx)
 	}
-	for _, prx := range cluster.Proxies {
-		/*	prx, ok := pri.(*Proxy)
-			if !ok {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral,config.LvlErr, "Unprovision proxy continue ")
-				continue
-			}*/
-		err := <-cluster.errorChan
+	for _, prx := range proxies {
+		err := <-prxResults
+		if errors.Is(err, ErrOrchestratorNotSupported) {
+			// no proxy service on this orchestrator: nothing to remove (design 9.4)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "No proxy unprovisioning for %s: %s", cluster.Name+"/svc/"+prx.GetName(), err)
+			continue
+		}
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Unprovision proxy error %s on  %s", err, cluster.Name+"/svc/"+prx.GetName())
 		} else {
@@ -413,25 +405,14 @@ func (cluster *Cluster) Unprovision() error {
 
 	// the cluster's own servers only: a child's server monitored here is its own cluster's
 	ownDB := cluster.ownServers()
+	dbResults := make(chan error, len(ownDB))
 	for _, server := range ownDB {
-		switch cluster.GetOrchestrator() {
-		case config.ConstOrchestratorOpenSVC:
-			go cluster.OpenSVCUnprovisionDatabaseService(server)
-		case config.ConstOrchestratorKubernetes:
-			go cluster.K8SUnprovisionDatabaseService(server)
-		case config.ConstOrchestratorSlapOS:
-			go cluster.SlapOSUnprovisionDatabaseService(server)
-		case config.ConstOrchestratorLocalhost:
-			go cluster.LocalhostUnprovisionDatabaseService(server)
-		case config.ConstOrchestratorOnPremise:
-			go cluster.OnPremiseUnprovisionDatabaseService(server)
-		default:
-		}
+		startServiceOp(dbResults, func() error { return cluster.orchestrator(server).UnprovisionDatabaseService(server) })
 		cluster.UnprovisionDatabaseScript(server)
 	}
 	allGone := true
 	for _, server := range ownDB {
-		err := <-cluster.errorChan
+		err := <-dbResults
 		switch {
 		case err == nil:
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Unprovision done for database %s", server.ServiceName)
@@ -445,6 +426,10 @@ func (cluster *Cluster) Unprovision() error {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Unprovision error %s on  %s", err, server.ServiceName)
 		}
 	}
+	// what the orchestrator answered, for the next full Galera provision: removed or not found
+	// for every database service, it bootstraps one node without waiting for the monitor's
+	// failure counters (dbServicesGone, #2643)
+	cluster.dbServicesRemoved.Store(allGone)
 	// Every database service answered removed or not found: the cluster is down, the
 	// orchestrator said so. Waiting on monitor states cannot end anyway while the
 	// failover state stops the refresh and topology detection (#1994); the state wait
@@ -456,34 +441,30 @@ func (cluster *Cluster) Unprovision() error {
 	} else {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Failed to wait for all databases down : %s", err)
 	}
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		cluster.OpenSVCUnprovisionSecret()
-	default:
+	// the shared secret the services read (OpenSVC); the other backends have none to remove
+	if err := cluster.Orchestrator().UnprovisionSecret(); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Unprovision of the cluster secret: %s", err)
 	}
+	// a provisioning that stopped before its end is not the last provisioning operation any more
+	cluster.setProvisionStopped("")
 
 	return nil
 }
 
 func (cluster *Cluster) UnprovisionProxyService(prx DatabaseProxy) error {
-	// Serialise errorChan use against other provision/unprovision ops (#1769).
+	// One provision/unprovision operation of the cluster at a time (#1769).
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
-	switch cluster.proxyServiceOrchestrator(prx) {
-	case config.ConstOrchestratorOpenSVC:
-		go cluster.OpenSVCUnprovisionProxyService(prx)
-	case config.ConstOrchestratorKubernetes:
-		go cluster.K8SUnprovisionProxyService(prx)
-	case config.ConstOrchestratorSlapOS:
-		go cluster.SlapOSUnprovisionProxyService(prx)
-	case config.ConstOrchestratorLocalhost:
-		go cluster.LocalhostUnprovisionProxyService(prx)
-	case config.ConstOrchestratorOnPremise:
-		go cluster.OnPremiseUnprovisionProxyService(prx)
-	default:
-	}
+	result := make(chan error, 1)
+	startServiceOp(result, func() error { return cluster.proxyOrchestrator(prx).UnprovisionProxyService(prx) })
 	cluster.UnprovisionProxyScript(prx)
-	err := <-cluster.errorChan
+	err := <-result
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		// no proxy service on this orchestrator: nothing to remove (design 9.4); SlapOS waited
+		// forever on errorChan before
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "No proxy unprovisioning for %s: %s", cluster.Name+"/svc/"+prx.GetName(), err)
+		return nil
+	}
 	if err == nil {
 		cluster.ForgetProxyInstance(prx) // clean slate: datadir (cookies included)
 		if hprx, ok := prx.(*HaproxyProxy); ok {
@@ -494,26 +475,16 @@ func (cluster *Cluster) UnprovisionProxyService(prx DatabaseProxy) error {
 }
 
 func (cluster *Cluster) UnprovisionDatabaseService(server *ServerMonitor) error {
-	// Serialise errorChan use against other provision/unprovision ops (#1769).
+	// One provision/unprovision operation of the cluster at a time (#1769).
 	// This is the path that hung in the reported incident: a config-building
 	// send racing this unprovision's <-errorChan left the server in maintenance.
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
 	cluster.ResetCrashes()
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		go cluster.OpenSVCUnprovisionDatabaseService(server)
-	case config.ConstOrchestratorKubernetes:
-		go cluster.K8SUnprovisionDatabaseService(server)
-	case config.ConstOrchestratorSlapOS:
-		go cluster.SlapOSUnprovisionDatabaseService(server)
-	case config.ConstOrchestratorOnPremise:
-		go cluster.OnPremiseUnprovisionDatabaseService(server)
-	default:
-		go cluster.LocalhostUnprovisionDatabaseService(server)
-	}
+	result := make(chan error, 1)
+	startServiceOp(result, func() error { return cluster.orchestrator(server).UnprovisionDatabaseService(server) })
 	cluster.UnprovisionDatabaseScript(server)
-	err := <-cluster.errorChan
+	err := <-result
 	if err == nil {
 		cluster.ForgetInstance(server) // clean slate: datadir, crash events, tracked state (cookies included)
 	} else {
@@ -538,7 +509,10 @@ func (cluster *Cluster) UpgradeDatabaseService(server *ServerMonitor) error {
 	var err error
 	switch cluster.GetOrchestrator() {
 	case config.ConstOrchestratorOnPremise:
-		err = cluster.OnPremiseUpgradeDatabaseService(server)
+		// the backend's upgrade: the on-premise upgrade script, or the script contract's upgrade
+		// action (the client's host step, ORCHESTRATOR_INTERFACE.md 10.3) with the on-premise one
+		// on an exit 3
+		err = cluster.orchestrator(server).UpgradeDatabaseService(server)
 	default:
 		// Same two-phase pull/clean cycle RollingUpgrade (cluster_roll.go) runs
 		// per node, applied here to a single server via the shared
@@ -569,7 +543,7 @@ func (cluster *Cluster) UpgradeDatabaseService(server *ServerMonitor) error {
 // Gated by prov-orchestrator-deployment-upgrade-on-start (default on). Returns nil (no-op)
 // when off, or when the orchestrator/API has no full-deployment push (OpenSVC v2 legacy).
 // Called SYNCHRONOUSLY from the rolling loop and returns its error directly -- it must NOT
-// go through cluster.errorChan (per-op cross-talk, issue #1769).
+// go through a goroutine (per-op cross-talk, issue #1769).
 //
 // keepImage (the rolling RESTART): the service keeps the image it runs, whatever
 // prov-db-image says -- a restart never changes the database version, only the rolling
@@ -687,21 +661,9 @@ func (cluster *Cluster) StopDatabaseServiceClean(server *ServerMonitor) error {
 
 func (cluster *Cluster) StopDatabaseService(server *ServerMonitor) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Stopping database service %s", server.ServiceName)
-	var err error
-
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		err = cluster.OpenSVCStopDatabaseService(server)
-	case config.ConstOrchestratorKubernetes:
-		err = cluster.K8SStopDatabaseService(server)
-	case config.ConstOrchestratorSlapOS:
-		err = cluster.SlapOSStopDatabaseService(server)
-	case config.ConstOrchestratorOnPremise:
-		err = cluster.OnPremiseStopDatabaseService(server)
-	case config.ConstOrchestratorLocalhost:
-		err = cluster.OnPremiseStopDatabaseService(server)
-	default:
-		return errors.New("No valid orchestrator")
+	err := cluster.orchestrator(server).StopDatabaseService(server)
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
 	cluster.StopDatabaseScript(server)
 	if err == nil {
@@ -712,21 +674,9 @@ func (cluster *Cluster) StopDatabaseService(server *ServerMonitor) error {
 
 func (cluster *Cluster) StopProxyService(server DatabaseProxy) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Stopping Proxy service %s", cluster.Name+"/svc/"+server.GetName())
-	var err error
-
-	switch cluster.proxyServiceOrchestrator(server) {
-	case config.ConstOrchestratorOpenSVC:
-		err = cluster.OpenSVCStopProxyService(server)
-	case config.ConstOrchestratorKubernetes:
-		err = cluster.K8SStopProxyService(server)
-	case config.ConstOrchestratorSlapOS:
-		err = cluster.SlapOSStopProxyService(server)
-	case config.ConstOrchestratorOnPremise:
-		err = cluster.OnPremiseStopProxyService(server)
-	case config.ConstOrchestratorLocalhost:
-		err = cluster.LocalhostStopProxyService(server)
-	default:
-		return errors.New("No valid orchestrator")
+	err := cluster.proxyOrchestrator(server).StopProxyService(server)
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
 	cluster.StopProxyScript(server)
 	if err == nil {
@@ -737,20 +687,9 @@ func (cluster *Cluster) StopProxyService(server DatabaseProxy) error {
 
 func (cluster *Cluster) StartProxyService(server DatabaseProxy) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Starting Proxy service %s", cluster.Name+"/svc/"+server.GetName())
-	var err error
-	switch cluster.proxyServiceOrchestrator(server) {
-	case config.ConstOrchestratorOpenSVC:
-		err = cluster.OpenSVCStartProxyService(server)
-	case config.ConstOrchestratorKubernetes:
-		err = cluster.K8SStartProxyService(server)
-	case config.ConstOrchestratorSlapOS:
-		err = cluster.SlapOSStartProxyService(server)
-	case config.ConstOrchestratorOnPremise:
-		err = cluster.OnPremiseStartProxyService(server)
-	case config.ConstOrchestratorLocalhost:
-		err = cluster.LocalhostStartProxyService(server)
-	default:
-		return errors.New("No valid orchestrator")
+	err := cluster.proxyOrchestrator(server).StartProxyService(server)
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
 	cluster.StartProxyScript(server)
 	if err == nil {
@@ -793,20 +732,9 @@ func (cluster *Cluster) ShutdownDatabase(server *ServerMonitor) error {
 
 func (cluster *Cluster) StartDatabaseService(server *ServerMonitor) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Starting Database service %s", server.ServiceName)
-	var err error
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		err = cluster.OpenSVCStartDatabaseService(server)
-	case config.ConstOrchestratorKubernetes:
-		err = cluster.K8SStartDatabaseService(server)
-	case config.ConstOrchestratorSlapOS:
-		err = cluster.SlapOSStartDatabaseService(server)
-	case config.ConstOrchestratorOnPremise:
-		err = cluster.OnPremiseStartDatabaseService(server)
-	case config.ConstOrchestratorLocalhost:
-		err = cluster.LocalhostStartDatabaseService(server)
-	default:
-		return errors.New("No valid orchestrator")
+	err := cluster.orchestrator(server).StartDatabaseService(server)
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
 	cluster.StartDatabaseScript(server)
 	if err == nil {

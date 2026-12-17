@@ -16,7 +16,14 @@ import SSHPrivateKeyModal from '../../../components/Modals/SSHPrivateKeyModal'
 
 // the configurator's Databases / Proxies tabs (#2268): scope 'proxy' keeps the proxy rows, 'db' the
 // others (the database rows and those both share); no scope keeps every row
-const PROXY_ROWS = ['Proxy Start Timeout', 'Proxy VM', 'Kubernetes Proxy Storage Class', 'SSH Start Proxy Script', 'SSH Stop Proxy Script']
+const PROXY_ROWS = [
+  'Proxy Start Timeout',
+  'Proxy VM',
+  'Kubernetes Proxy Storage Class',
+  'SSH Start Proxy Script',
+  'SSH Stop Proxy Script',
+  'Create Proxy VMs From Template (node/vmid)'
+]
 const scopedRows = (rows, scope) =>
   !scope ? rows : rows.filter((row) => (scope === 'proxy') === PROXY_ROWS.includes(row.key))
 
@@ -276,6 +283,63 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
                 confirmTitle='Database Host VMs Change'
                 confirmBody='The VM under each database server, host=node/vmid pairs comma separated. Change "prov-db-host-vmids" to: '
                 onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-host-vmids', value: btoa(value) }))}
+              />
+            )
+          },
+          {
+            clusterSetting: 'prov-db-host-template',
+            key: 'Create VMs From Template (node/vmid)',
+            value: (
+              <TextForm
+                value={selectedCluster?.config?.provDbHostTemplate}
+                placeholder='pve1/9000'
+                confirmTitle='Database Host Template Change'
+                confirmBody='The Proxmox template a server without a VM is cloned from at its provisioning; empty: no VM is created. Change "prov-db-host-template" to: '
+                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-host-template', value: btoa(value) }))}
+              />
+            )
+          },
+          {
+            clusterSetting: 'prov-proxy-host-template',
+            key: 'Create Proxy VMs From Template (node/vmid)',
+            value: (
+              <TextForm
+                value={selectedCluster?.config?.provProxyHostTemplate}
+                placeholder='pve1/9000'
+                isDisabled={!canEdit}
+                confirmTitle='Proxy Host Template Change'
+                confirmBody='The Proxmox template a proxy without a VM is cloned from at its provisioning (it may be the database one); empty: no VM is created, the proxies run on hosts you provide over SSH. Change "prov-proxy-host-template" to: '
+                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-proxy-host-template', value: btoa(value) }))}
+              />
+            )
+          },
+          {
+            clusterSetting: 'prov-db-host-image-url',
+            key: 'Template Image URL (a missing template is built from it)',
+            value: (
+              <TextForm
+                value={selectedCluster?.config?.provDbHostImageUrl}
+                placeholder='https://cloud.debian.org/images/cloud/bookworm/<date>/debian-12-genericcloud-amd64-<date>.qcow2'
+                isDisabled={!canEdit}
+                maxLength={1024}
+                confirmTitle='Template Image URL Change'
+                confirmBody='The cloud image (qcow2) Proxmox VE 8.4+ downloads to build a template that does not exist; set its SHA-512 with it. Change "prov-db-host-image-url" to: '
+                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-host-image-url', value: btoa(value) }))}
+              />
+            )
+          },
+          {
+            clusterSetting: 'prov-db-host-image-checksum',
+            key: 'Template Image SHA-512',
+            value: (
+              <TextForm
+                value={selectedCluster?.config?.provDbHostImageChecksum}
+                placeholder='128 hexadecimal characters'
+                isDisabled={!canEdit}
+                maxLength={128}
+                confirmTitle='Template Image SHA-512 Change'
+                confirmBody='The SHA-512 of the template image, verified by Proxmox at the download: an image whose checksum does not match is never used. Change "prov-db-host-image-checksum" to: '
+                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-host-image-checksum', value: btoa(value) }))}
               />
             )
           },

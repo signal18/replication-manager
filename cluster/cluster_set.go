@@ -9,6 +9,7 @@ package cluster
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/signal18/replication-manager/cluster/configurator"
@@ -2255,18 +2256,20 @@ func (cluster *Cluster) SetDbServerHosts(value string) error {
 /*
 Set Prov Orchestrator. Log Module: Orchestrator
 */
+// SetProvOrchestrator points the cluster at an orchestrator: a type of the list, or an
+// [orchestrator.<name>] block (ORCHESTRATOR_INTERFACE.md 3.1). Anything else is refused and
+// changes nothing.
 func (cluster *Cluster) SetProvOrchestrator(value string) error {
-	orchetrators := cluster.Conf.GetOrchestratorsProv()
-	for _, orch := range orchetrators {
+	for _, orch := range cluster.Conf.GetOrchestratorsProv() {
 		if orch.Name == value {
+			if err := cluster.applyOrchestrator(value); err != nil {
+				return err
+			}
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Cluster orchestrator set to %s", orch.Name)
-			cluster.Conf.ProvOrchestrator = value
 			return nil
 		}
 	}
-	cluster.Conf.ProvOrchestrator = config.ConstOrchestratorOnPremise
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cluster orchestrator set to default %s", config.ConstOrchestratorOnPremise)
-	return nil
+	return fmt.Errorf("prov-orchestrator %q: not an orchestrator of this instance", value)
 }
 
 // SetProvDBImage declares the database image. A pinned image (prov-db-docker-img in the
@@ -3109,6 +3112,9 @@ func (cluster *Cluster) SetProxmoxAPIToken(token string) error {
 
 // SetProxmoxSetting sets one of the plain settings of the proxmox orchestrator:
 // proxmox-api-url, prov-db-host-vmids (validated: host=node/vmid pairs),
+// prov-db-host-template (validated: node/vmid, empty turns the VM creation off),
+// prov-proxy-host-template (the same for the proxies' VMs), prov-db-host-image-url (an http(s)
+// URL) and prov-db-host-image-checksum (a SHA-512: the image a missing template is built from),
 // prov-db-host-upgrade-script.
 func (cluster *Cluster) SetProxmoxSetting(name string, value string) error {
 	value = strings.TrimSpace(value)
@@ -3120,12 +3126,49 @@ func (cluster *Cluster) SetProxmoxSetting(name string, value string) error {
 			return err
 		}
 		cluster.Conf.ProvDbHostVmids = value
+	case "prov-db-host-template":
+		// node/vmid on the Proxmox backend; for a delivered or client executable (openstack: the
+		// Glance image) what the executable reads, checked by it at each creation
+		if _, proxmox := cluster.Orchestrator().(*proxmoxOrchestrator); value != "" && proxmox {
+			if _, err := parseHostTemplate(value); err != nil {
+				return err
+			}
+		}
+		cluster.Conf.ProvDbHostTemplate = value
+	case "prov-proxy-host-template":
+		// the same format and checks as prov-db-host-template: the template of the proxies' VMs
+		if _, proxmox := cluster.Orchestrator().(*proxmoxOrchestrator); value != "" && proxmox {
+			if _, err := parseHostTemplate(value); err != nil {
+				return fmt.Errorf("prov-proxy-host-template: %w", err)
+			}
+		}
+		cluster.Conf.ProvProxyHostTemplate = value
+	case "prov-db-host-image-url":
+		if value != "" && !strings.HasPrefix(value, "https://") && !strings.HasPrefix(value, "http://") {
+			return fmt.Errorf("prov-db-host-image-url: %q is not an http(s) URL", value)
+		}
+		cluster.Conf.ProvDbHostImageURL = value
+	case "prov-db-host-image-checksum":
+		value = strings.ToLower(value)
+		if value != "" && !isSHA512Hex(value) {
+			return errors.New("prov-db-host-image-checksum: a SHA-512 is 128 hexadecimal characters")
+		}
+		cluster.Conf.ProvDbHostImageChecksum = value
 	case "prov-db-host-upgrade-script":
 		cluster.Conf.ProvDbHostUpgradeScript = value
 	default:
 		return fmt.Errorf("%s is not a proxmox orchestrator setting", name)
 	}
 	return nil
+}
+
+// isSHA512Hex tells whether s is a SHA-512 written in hexadecimal (128 characters).
+func isSHA512Hex(s string) bool {
+	if len(s) != 128 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 // SetProvDbHostRebootTimeout sets prov-db-host-reboot-timeout: the seconds a host action and

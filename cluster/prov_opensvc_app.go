@@ -605,7 +605,6 @@ func (cluster *Cluster) OpenSVCProvisionAppService(app *App) error {
 	agent, err := cluster.OpenSVCFoundAppAgent(app)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not find app agent:  %s ", err)
-		cluster.errorChan <- err
 		return err
 	}
 
@@ -614,7 +613,6 @@ func (cluster *Cluster) OpenSVCProvisionAppService(app *App) error {
 	// Database auto-create (#1870): the schema and the user exist before the service runs;
 	// a refusal (foreign schema or user) aborts the provision.
 	if err := cluster.ProvisionAppDatabase(app); err != nil {
-		cluster.errorChan <- err
 		return err
 	}
 	// API token (#2158): renewed before the variables are pushed when close to expiry; a
@@ -627,7 +625,6 @@ func (cluster *Cluster) OpenSVCProvisionAppService(app *App) error {
 		err = cluster.OpenSVCProvisionAppV3(app, svc, agent)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision app:  %s ", err)
-			cluster.errorChan <- err
 			return err
 		}
 		if err = cluster.OpenSVCProvisionRoute(app); err != nil {
@@ -637,20 +634,17 @@ func (cluster *Cluster) OpenSVCProvisionAppService(app *App) error {
 		// om3 applies the pg keywords on a pg update only: armed here like after a start,
 		// or a new app runs uncapped until its first restart
 		app.ArmOpenSVCPGCap()
-		cluster.errorChan <- nil
 		return nil
 	}
 
 	if err := validateAppVolumeSizes(app); err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision app: %s", err)
-		cluster.errorChan <- err
 		return err
 	}
 
 	err = cluster.OpenSVCCreateAppVariableMaps(agent.Node_name, app)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not create maps:  %s ", err)
-		cluster.errorChan <- err
 		return err
 	}
 
@@ -659,7 +653,6 @@ func (cluster *Cluster) OpenSVCProvisionAppService(app *App) error {
 	res, err := cluster.OpenSVCGetAppTemplateV2(app)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not get app template:  %s ", err)
-		cluster.errorChan <- err
 		return err
 	}
 
@@ -674,7 +667,6 @@ func (cluster *Cluster) OpenSVCProvisionAppService(app *App) error {
 	err = svc.CreateTemplateV2(cluster.Name, app.ServiceName, app.Agent, res)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not create app template:  %s ", err)
-		cluster.errorChan <- err
 		return err
 	}
 	if err = cluster.OpenSVCProvisionRoute(app); err != nil {
@@ -682,7 +674,6 @@ func (cluster *Cluster) OpenSVCProvisionAppService(app *App) error {
 			"App %s service provisioned but route publication failed: %s — retry via update-routes when DNS and gateway are ready", app.GetId(), err)
 	}
 	app.ArmOpenSVCPGCap()
-	cluster.errorChan <- nil
 	return nil
 }
 

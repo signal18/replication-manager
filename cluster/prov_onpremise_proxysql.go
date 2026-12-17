@@ -3,6 +3,7 @@ package cluster
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -10,32 +11,39 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
+// onPremiseProxySQLApplyConfig makes the ProxySQL service run on the configuration the bootstrap
+// wrote (/etc/proxysql/proxysql.cnf, the bootstrap's CONFIG_DIR): the packaged service reads
+// /etc/proxysql.cnf, and ProxySQL reads its configuration file only without a configuration
+// database (/var/lib/proxysql/proxysql.db, which its start by the bootstrap created from the
+// packaged file). It replaces a sequence that copied from /bootstrap, which the bootstrap had
+// already removed, then removed /etc/proxysql.cnf and ran "proxysql –initial" (an en dash: not the
+// option), leaving ProxySQL on the packaged configuration.
+const onPremiseProxySQLApplyConfig = `set -e; test -f /etc/proxysql/proxysql.cnf; systemctl stop proxysql; ` +
+	`cp -f /etc/proxysql/proxysql.cnf /etc/proxysql.cnf; chown proxysql:proxysql /etc/proxysql.cnf 2>/dev/null || true; ` +
+	`rm -f /var/lib/proxysql/proxysql.db; systemctl start proxysql; systemctl is-active proxysql`
+
+// OnPremiseProvisionProxySQLService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) OnPremiseProvisionProxySQLService(prx *ProxySQLProxy) error {
-	client, err := cluster.OnPremiseConnectProxy(prx)
+	client, err := cluster.onPremiseConnectProxyToProvision(prx)
 	if err != nil {
-		cluster.errorChan <- err
 		return err
 	}
 	defer client.Close()
 	err = cluster.OnPremiseProvisionBootsrapProxy(prx, client)
 	if err != nil {
-		cluster.errorChan <- err
 		return err
 	}
-	out, err := client.Cmd("rm -f /etc/proxysql.cnf").Cmd("cp -rp /bootstrap/etc/proxysql.cnf /etc").Cmd("proxysql –initial ").SmartOutput()
+	out, err := client.Cmd(onPremiseProxySQLApplyConfig).SmartOutput()
 	if err != nil {
-		cluster.errorChan <- err
-		return err
+		return fmt.Errorf("ProxySQL configuration of %s not applied: %w (%s)", prx.GetURL(), err, strings.TrimSpace(string(out)))
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning  : %s", string(out))
-	cluster.errorChan <- nil
 	return nil
 }
 
+// OnPremiseUnprovisionProxySQLService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) OnPremiseUnprovisionProxySQLService(prx *ProxySQLProxy) {
-
-	cluster.errorChan <- nil
-
+	// nothing to remove on the host
 }
 
 func (cluster *Cluster) OnPremiseStopProxySQLService(server DatabaseProxy) error {

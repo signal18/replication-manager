@@ -9,6 +9,7 @@ package server
 import (
 	"fmt"
 	"maps"
+	"strings"
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
@@ -33,6 +34,10 @@ func (repman *ReplicationManager) AddCluster(clusterName string, clusterHead str
 	// the same cluster name and double-start it.
 	if repman.hasLocalCluster(clusterName) {
 		return fmt.Errorf("cluster %s already exists", clusterName)
+	}
+	if strings.EqualFold(clusterName, config.OrchestratorConfigTable) {
+		// the [orchestrator] table holds the orchestrator blocks (ORCHESTRATOR_INTERFACE.md 3.1)
+		return fmt.Errorf("cluster name %s is reserved", clusterName)
 	}
 
 	repman.Lock()
