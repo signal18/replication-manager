@@ -1,0 +1,75 @@
+// The cluster's orchestrator, as the cluster API describes it (GET /api/clusters/{cluster}):
+// - config.provOrchestrator: the resolved TYPE (opensvc, kube, onpremise, local, slapos, proxmox,
+//   script, openstack), also for a cluster whose prov-orchestrator names an [orchestrator.<name>]
+//   block: the server resolves the block to its type (config.ResolveOrchestrator);
+// - config.provOrchestratorName: the block's name, empty for the flat form;
+// - orchestratorTraits: the backend's traits (cluster.OrchestratorTraits), the facts that gate its
+//   actions on the server (hasHost: the host actions, hostBySsh: the services over SSH);
+// - orchestratorBlockSettings: the cluster settings the block sets, which the cluster settings API
+//   refuses (409): they are changed in the block (Global settings, Orchestrators).
+// Every page reads the orchestrator through these functions, never config.provOrchestrator nor a
+// list of types of its own (ORCHESTRATOR_INTERFACE.md 14.1).
+
+const configOf = (cluster) => cluster?.config || {}
+
+// orchestratorType is the resolved type of the cluster's orchestrator ('' when unknown).
+export function orchestratorType(cluster) {
+  return configOf(cluster).provOrchestrator || ''
+}
+
+// orchestratorName is the block the cluster uses, '' for the flat form.
+export function orchestratorName(cluster) {
+  return configOf(cluster).provOrchestratorName || ''
+}
+
+// orchestratorLabel is what a page shows: "pve-lab (proxmox)" for a block, the type otherwise.
+export function orchestratorLabel(cluster) {
+  const type = orchestratorType(cluster)
+  const name = orchestratorName(cluster)
+  return name && name !== type ? `${name} (${type})` : type
+}
+
+// isOrchestrator: the cluster's orchestrator is one of the types given.
+export function isOrchestrator(cluster, ...types) {
+  return types.includes(orchestratorType(cluster))
+}
+
+// orchestratorTraits are the backend's traits; all false when the API does not send them.
+export function orchestratorTraits(cluster) {
+  return cluster?.orchestratorTraits || {}
+}
+
+// orchestratorHasHost: the backend drives the machine under each database server (Proxmox, the
+// script contract, OpenStack): the host settings and the host actions (status, start, stop,
+// reboot) of the server menu. The host API answers 501 without it (api_database_host.go).
+export function orchestratorHasHost(cluster) {
+  return !!orchestratorTraits(cluster).hasHost
+}
+
+// orchestratorHostBySsh: the services run on hosts reached over SSH (on-premise and the backends
+// built on it: Proxmox, script, OpenStack): the on-premise SSH settings apply.
+export function orchestratorHostBySsh(cluster) {
+  return !!orchestratorTraits(cluster).hostBySsh
+}
+
+// orchestratorBlockOwns: the setting is set by the cluster's orchestrator block, changed there.
+export function orchestratorBlockOwns(cluster, setting) {
+  const owned = cluster?.orchestratorBlockSettings
+  return !!setting && Array.isArray(owned) && owned.includes(setting)
+}
+
+// The proxies an SSH host backend provisions (cluster/prov_onpremise_prx.go
+// OnPremiseProvisionProxyService): ProxySQL and HAProxy installed over SSH, the database of a
+// shard proxy; on Proxmox and OpenStack the VM of a ProxySQL proxy is created first. Another
+// proxy type has nothing to provision there.
+const SSH_PROVISIONED_PROXIES = ['proxysql', 'haproxy', 'shardproxy']
+
+// proxyProvisionSupported: the Provision / Unprovision Proxy actions do something for this proxy
+// on the cluster's orchestrator (cluster/orchestrator_matrix_test.go, ProvisionProxyService): the
+// container backends provision every proxy, an SSH host backend the types above, SlapOS none.
+export function proxyProvisionSupported(cluster, proxy) {
+  const type = orchestratorType(cluster)
+  if (!type || type === 'slapos') return false
+  if (orchestratorHostBySsh(cluster)) return SSH_PROVISIONED_PROXIES.includes(proxy?.type)
+  return true
+}

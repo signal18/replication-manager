@@ -14,6 +14,7 @@ import {
   unprovisionProxy
 } from '../../../../redux/clusterSlice'
 import { useHref } from 'react-router-dom'
+import { isOrchestrator, proxyProvisionSupported } from '../../../../utility/orchestrator'
 
 function ProxyMenu({
   clusterName,
@@ -22,16 +23,22 @@ function ProxyMenu({
   colorScheme,
   from = 'tableView',
   user,
-  isMenuOptionsVisible = false,
   showTerminal,
   topoStaging,
-  orchestrator
+  cluster
 }) {
   const dispatch = useDispatch()
+  // a table row carries proxyId and proxyType, a grid card the proxy itself (id, type)
+  const proxyId = row?.proxyId ?? row?.id
+  const proxyType = row?.proxyType ?? row?.type
+  // Provision / Unprovision only where the orchestrator provisions this proxy (Proxmox and OpenStack
+  // included: a ProxySQL proxy gets its VM there); Abort and Clear are OpenSVC's
+  const canProvision = proxyProvisionSupported(cluster, { type: proxyType })
+  const isOpenSVC = isOrchestrator(cluster, 'opensvc')
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [confirmTitle, setConfirmTitle] = useState('')
   const [confirmHandler, setConfirmHandler] = useState(null)
-  const proxyName = row?.proxyId ? `${row.server} (${row.proxyId})` : ''
+  const proxyName = proxyId ? `${row.server ?? `${row.host}:${row.port}`} (${proxyId})` : ''
   const rawHref = useHref('/')
   const getHref = useMemo(() => rawHref.replace(/\/+$/, ''), [rawHref])
 
@@ -65,7 +72,7 @@ function ProxyMenu({
                     onClick: () => {
                       openConfirmModal()
                       setConfirmTitle(`Confirm provision proxy ${proxyName}?`)
-                      setConfirmHandler(() => () => dispatch(stagingProxy({ clusterName, proxyId: row.proxyId, staging: false })))
+                      setConfirmHandler(() => () => dispatch(stagingProxy({ clusterName, proxyId, staging: false })))
                     }
                   }
                 ]
@@ -76,12 +83,12 @@ function ProxyMenu({
                     onClick: () => {
                       openConfirmModal()
                       setConfirmTitle(`Confirm provision proxy ${proxyName}?`)
-                      setConfirmHandler(() => () => dispatch(stagingProxy({ clusterName, proxyId: row.proxyId, staging: true })))
+                      setConfirmHandler(() => () => dispatch(stagingProxy({ clusterName, proxyId, staging: true })))
                     }
                   }
                 ]
             : []),
-          ...(isMenuOptionsVisible
+          ...(canProvision
             ? [
                 {
                   name: 'Provision Proxy',
@@ -89,7 +96,7 @@ function ProxyMenu({
                   onClick: () => {
                     openConfirmModal()
                     setConfirmTitle(`Confirm provision proxy ${proxyName}?`)
-                    setConfirmHandler(() => () => dispatch(provisionProxy({ clusterName, proxyId: row.proxyId })))
+                    setConfirmHandler(() => () => dispatch(provisionProxy({ clusterName, proxyId })))
                   }
                 },
                 {
@@ -98,7 +105,7 @@ function ProxyMenu({
                   onClick: () => {
                     openConfirmModal()
                     setConfirmTitle(`Confirm unprovision proxy ${proxyName}?`)
-                    setConfirmHandler(() => () => dispatch(unprovisionProxy({ clusterName, proxyId: row.proxyId })))
+                    setConfirmHandler(() => () => dispatch(unprovisionProxy({ clusterName, proxyId })))
                   }
                 }
               ]
@@ -109,7 +116,7 @@ function ProxyMenu({
             onClick: () => {
               openConfirmModal()
               setConfirmTitle(`Confirm start proxy ${proxyName}?`)
-              setConfirmHandler(() => () => dispatch(startProxy({ clusterName, proxyId: row.proxyId })))
+              setConfirmHandler(() => () => dispatch(startProxy({ clusterName, proxyId })))
             }
           },
           {
@@ -118,7 +125,7 @@ function ProxyMenu({
             onClick: () => {
               openConfirmModal()
               setConfirmTitle(`Confirm stop proxy ${proxyName}?`)
-              setConfirmHandler(() => () => dispatch(stopProxy({ clusterName, proxyId: row.proxyId })))
+              setConfirmHandler(() => () => dispatch(stopProxy({ clusterName, proxyId })))
             }
           },
           {
@@ -127,10 +134,10 @@ function ProxyMenu({
             onClick: () => {
               openConfirmModal()
               setConfirmTitle(`Confirm restart proxy ${proxyName}? (stop, definition refresh, start, waited back)`)
-              setConfirmHandler(() => () => dispatch(restartProxy({ clusterName, proxyId: row.proxyId })))
+              setConfirmHandler(() => () => dispatch(restartProxy({ clusterName, proxyId })))
             }
           },
-          ...(orchestrator === 'opensvc'
+          ...(isOpenSVC
             ? [
                 {
                   name: 'Abort Orchestration',
@@ -138,7 +145,7 @@ function ProxyMenu({
                   onClick: () => {
                     openConfirmModal()
                     setConfirmTitle(`Confirm orchestration abort for ${proxyName}?`)
-                    setConfirmHandler(() => () => dispatch(abortProxy({ clusterName, proxyId: row.proxyId })))
+                    setConfirmHandler(() => () => dispatch(abortProxy({ clusterName, proxyId })))
                   }
                 },
                 {
@@ -147,7 +154,7 @@ function ProxyMenu({
                   onClick: () => {
                     openConfirmModal()
                     setConfirmTitle(`Confirm clear instance state for ${proxyName}?`)
-                    setConfirmHandler(() => () => dispatch(clearProxy({ clusterName, proxyId: row.proxyId })))
+                    setConfirmHandler(() => () => dispatch(clearProxy({ clusterName, proxyId })))
                   }
                 }
               ]
@@ -160,17 +167,17 @@ function ProxyMenu({
                     {
                       name: 'MySQL Terminal',
                       isDisabled: !user?.grants['terminal-proxy'],
-                      onClick: () => openTerminalPage(clusterName, row.proxyId, 'mysql')
+                      onClick: () => openTerminalPage(clusterName, proxyId, 'mysql')
                     },
                     {
                       name: 'MyTop Terminal',
                       isDisabled: !user?.grants['terminal-proxy'],
-                      onClick: () => openTerminalPage(clusterName, row.proxyId, 'mytop')
+                      onClick: () => openTerminalPage(clusterName, proxyId, 'mytop')
                     },
                     {
                       name: 'Shell Terminal',
                       isDisabled: !user?.grants['terminal-global'],
-                      onClick: () => openTerminalPage(clusterName, row.proxyId)
+                      onClick: () => openTerminalPage(clusterName, proxyId)
                     }
                   ]
                 }
@@ -182,7 +189,7 @@ function ProxyMenu({
             onClick: () => {
               openConfirmModal()
               setConfirmTitle(`Confirm removing monitor for ${proxyName}?`)
-              setConfirmHandler(() => () => dispatch(dropServerByName({ clusterName, serverName: row.proxyId })))
+              setConfirmHandler(() => () => dispatch(dropServerByName({ clusterName, serverName: proxyId })))
             }
           }
         ]}

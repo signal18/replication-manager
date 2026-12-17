@@ -8638,6 +8638,19 @@ func buildClusterAPIPayload(mycluster *cluster.Cluster) ([]byte, error) {
 		return nil, fmt.Errorf("immutable settings: %w", err)
 	}
 
+	// the cluster's orchestrator for the GUI: the traits that gate its actions on the server (the
+	// host actions, HasHost) and the cluster settings its [orchestrator.<name>] block sets, which
+	// the cluster settings API refuses (shown locked, changed in the block). The resolved type and
+	// the block's name are config.provOrchestrator and config.provOrchestratorName.
+	cl, err = sjson.SetBytes(cl, "orchestratorTraits", mycluster.Orchestrator().Traits())
+	if err != nil {
+		return nil, fmt.Errorf("orchestrator traits: %w", err)
+	}
+	cl, err = sjson.SetBytes(cl, "orchestratorBlockSettings", mycluster.Conf.OrchestratorBlockKeys())
+	if err != nil {
+		return nil, fmt.Errorf("orchestrator block settings: %w", err)
+	}
+
 	// Reduce the content of the cluster object: "apps", "servers" and "proxies" are the
 	// empty placeholders of MarshalForWire, "config.apps" the cleared (nil) Apps of the
 	// wire snapshot, which config.Config's `json:"apps"` tag would emit as null.

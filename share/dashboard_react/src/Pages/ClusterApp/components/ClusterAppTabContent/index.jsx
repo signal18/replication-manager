@@ -10,6 +10,7 @@ import ServerStatus from '../../../../components/ServerStatus'
 import StoragePage from '../Storage'
 import Templates from '../Templates'
 import Configurator from '../Configurator'
+import { orchestratorType } from '../../../../utility/orchestrator'
 
 function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, config }) {
   const [currentTab, setCurrentTab] = useState('')
@@ -107,7 +108,7 @@ function ClusterAppTabContent({ appId, tab, clusterName, user, selectedApp, conf
                 clusterName={clusterName}
                 row={selectedApp}
                 user={user}
-                orchestrator={config?.provOrchestrator}
+                orchestrator={orchestratorType({ config })}
                 collectorAPI={config?.opensvcUseCollectorApi}
               />
               <ServerStatus state={selectedApp?.state} />

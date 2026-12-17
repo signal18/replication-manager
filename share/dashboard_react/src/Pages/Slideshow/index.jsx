@@ -31,6 +31,7 @@ import Maintenance from '../Maintenance'
 import PageContainer from '../PageContainer'
 import AccordionComponent from '../../components/AccordionComponent'
 import { AppSettings } from '../../AppSettings'
+import { orchestratorType } from '../../utility/orchestrator'
 
 // Duration in milliseconds each slide is displayed
 const SLIDE_DURATION_MS = 15000
@@ -302,7 +303,7 @@ function Slideshow() {
                 backupLogicalType={clusterData.config?.backupLogicalType}
                 backupPhysicalType={clusterData.config?.backupPhysicalType}
                 backupRestic={clusterData.config?.backupRestic}
-                orchestrator={clusterData.config?.provOrchestrator}
+                orchestrator={orchestratorType(clusterData)}
                 user={user}
                 showTerminal={clusterData.config?.terminalSessionEnabled}
                 showTableView={() => {}}

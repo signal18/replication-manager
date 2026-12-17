@@ -46,7 +46,7 @@ function TableType2({
             </GridItem>
           ) : (
             <GridItem className={`${styles.row} ${rowClassName}`}>
-              <Box className={`${styles.value} ${valueClassName}`}><SettingValue setting={item.globalSetting}>{item.value}</SettingValue></Box>
+              <Box className={`${styles.value} ${valueClassName}`}><SettingValue setting={item.globalSetting} clusterSetting={item.clusterSetting}>{item.value}</SettingValue></Box>
             </GridItem>
           )}
           {Array.isArray(item.value) &&
@@ -64,7 +64,7 @@ function TableType2({
                         </GridItem>
                       )}
                       <GridItem colSpan={span} className={`${styles.row} ${rowClassName}`}>
-                        <Box className={`${styles.value} ${valueClassName}`}><SettingValue setting={subItem.globalSetting}>{subItem.value}</SettingValue></Box>
+                        <Box className={`${styles.value} ${valueClassName}`}><SettingValue setting={subItem.globalSetting} clusterSetting={subItem.clusterSetting}>{subItem.value}</SettingValue></Box>
                       </GridItem>
                     </>
                   ) : (
@@ -76,7 +76,7 @@ function TableType2({
                       </GridItem>
                       {renderHelpCell(subItem.help, true)}
                       <GridItem className={`${styles.row} ${rowClassName}`}>
-                        <Box className={`${styles.value} ${valueClassName}`}><SettingValue setting={subItem.globalSetting}>{subItem.value}</SettingValue></Box>
+                        <Box className={`${styles.value} ${valueClassName}`}><SettingValue setting={subItem.globalSetting} clusterSetting={subItem.clusterSetting}>{subItem.value}</SettingValue></Box>
                       </GridItem>
                     </>
                   )}

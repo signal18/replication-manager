@@ -1939,6 +1939,26 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   (`Config.OrchestratorTypeOf`), never the raw string: the terminal sessions' default at load
   (off unless OpenSVC) is decided once the blocks are read, so a cluster on a block of type
   `opensvc` keeps them, and a value saved at runtime stays the operator's.
+- The GUI (#2657) reads the orchestrator in one place, `share/dashboard_react/src/utility/orchestrator.js`,
+  never from a list of types of its own. The cluster API (`GET /api/clusters/{cluster}`, `buildClusterAPIPayload`)
+  sends:
+  - `config.provOrchestrator`: the resolved type;
+  - `config.provOrchestratorName`: the block's name;
+  - `orchestratorTraits`: the backend's `OrchestratorTraits`, in camelCase JSON;
+  - `orchestratorBlockSettings`: `Config.OrchestratorBlockKeys()`, the keys the block sets.
+
+  The traits gate the GUI exactly as they gate the server:
+  - `hasHost` shows the host actions of the server menu (the host API answers 501 without it)
+    and the host settings of the Configs page (VMs, templates, `prov-net-cni-cluster`,
+    `prov-orchestrator-cluster`, the rolling-upgrade host step);
+  - `hostBySsh` shows the on-premise SSH settings.
+
+  A key of `orchestratorBlockSettings` is shown locked (`SettingLock` `useOrchestratorBlockLock`)
+  and its control is disabled, because the cluster settings API refuses it.
+  Proxy Provision / Unprovision is offered where `ProvisionProxyService` does something:
+  - every proxy on a container backend;
+  - ProxySQL, HAProxy and the shard proxy on an SSH host backend;
+  - none on SlapOS.
 
 ### 14.2 The script contract (section 4) and its host actions
 

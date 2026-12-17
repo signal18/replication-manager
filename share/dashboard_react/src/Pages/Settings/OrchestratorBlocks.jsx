@@ -102,7 +102,7 @@ function OrchestratorFormModal({ isOpen, closeModal, types, block, onSave }) {
             {keys.map((k) => (
               <FormControl key={k.key}>
                 <FormLabel fontSize='sm' mb='1'>{k.key}</FormLabel>
-                <SettingField st={{ name: k.key, type: k.type === 'secret' || k.type === 'bool' ? k.type : 'string' }}
+                <SettingField st={{ name: k.key, type: ['secret', 'bool', 'int'].includes(k.type) ? k.type : 'string' }}
                   value={values[k.key] ?? (k.type === 'bool' ? undefined : '')}
                   onChange={(v) => setValues((prev) => ({ ...prev, [k.key]: v }))}
                   secretSet={(block?.secretsSet || []).includes(k.key)} />

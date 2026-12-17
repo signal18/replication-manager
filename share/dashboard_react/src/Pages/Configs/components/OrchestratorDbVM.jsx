@@ -13,19 +13,21 @@ import RMSwitch from '../../../components/RMSwitch'
 import RMButton from '../../../components/RMButton'
 import SetCredentialsModal from '../../../components/Modals/SetCredentialsModal'
 import SSHPrivateKeyModal from '../../../components/Modals/SSHPrivateKeyModal'
+import { isOrchestrator, orchestratorHasHost, orchestratorHostBySsh } from '../../../utility/orchestrator'
 
 // the configurator's Databases / Proxies tabs (#2268): scope 'proxy' keeps the proxy rows, 'db' the
-// others (the database rows and those both share); no scope keeps every row
-const PROXY_ROWS = [
-  'Proxy Start Timeout',
-  'Proxy VM',
-  'Kubernetes Proxy Storage Class',
-  'SSH Start Proxy Script',
-  'SSH Stop Proxy Script',
-  'Create Proxy VMs From Template (node/vmid)'
+// others (the database rows and those both share); no scope keeps every row. A row is placed by
+// its setting, never by its label, which changes with the orchestrator.
+const PROXY_SETTINGS = [
+  'prov-proxy-start-timeout',
+  'prov-proxy-service-type',
+  'prov-kube-proxy-storage-class',
+  'onpremise-ssh-start-proxy-script',
+  'onpremise-ssh-stop-proxy-script',
+  'prov-proxy-host-template'
 ]
 const scopedRows = (rows, scope) =>
-  !scope ? rows : rows.filter((row) => (scope === 'proxy') === PROXY_ROWS.includes(row.key))
+  !scope ? rows : rows.filter((row) => (scope === 'proxy') === PROXY_SETTINGS.includes(row.clusterSetting))
 
 function OrchestratorDbVM({ selectedCluster, user, scope }) {
   const dispatch = useDispatch()
@@ -37,10 +39,18 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
   const [isSSHCredentialOpen, setIsSSHCredentialOpen] = useState(false)
   const [isSSHKeyOpen, setIsSSHKeyOpen] = useState(false)
   const canEdit = user?.grants?.['cluster-settings'] !== false
-  const orchestrator = selectedCluster?.config?.provOrchestrator
-  // the on-premise SSH settings: the onpremise orchestrator, and proxmox, which runs its host
-  // scripts in the guests over the same SSH
-  const usesSSH = orchestrator === 'onpremise' || orchestrator === 'proxmox'
+  const isKube = isOrchestrator(selectedCluster, 'kube')
+  const isProxmox = isOrchestrator(selectedCluster, 'proxmox')
+  const isOpenstack = isOrchestrator(selectedCluster, 'openstack')
+  // the on-premise SSH settings: every backend whose services run on hosts reached over SSH
+  // (onpremise, proxmox, script, openstack: the hostBySsh trait)
+  const usesSSH = orchestratorHostBySsh(selectedCluster)
+  // the host settings: every backend that drives the machine under a server (the hasHost trait)
+  const hasHost = orchestratorHasHost(selectedCluster)
+  // what a host template is on this backend: a Proxmox template, a Glance image on OpenStack, what
+  // the executable reads on a script backend
+  const templateFormat = isProxmox ? 'node/vmid' : isOpenstack ? 'Glance image' : 'image'
+  const templateName = isOpenstack ? 'Glance image' : isProxmox ? 'Proxmox template' : 'image the orchestrator script reads'
   // a local script of the replication-manager host, sent over SSH; base64 like every path
   const sshScriptRow = (setting, key, field, body) => ({
     clusterSetting: setting,
@@ -65,10 +75,10 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
   }, [monitor?.serviceVM])
 
   useEffect(() => {
-    if (selectedCluster?.name && selectedCluster?.config?.provOrchestrator === 'kube') {
+    if (selectedCluster?.name && isKube) {
       dispatch(getKubeStorageClasses({ clusterName: selectedCluster.name }))
     }
-  }, [selectedCluster?.name, selectedCluster?.config?.provOrchestrator])
+  }, [selectedCluster?.name, isKube])
 
   const dataObject = [
     {
@@ -151,7 +161,7 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
         />
       )
     },
-    selectedCluster?.config?.provOrchestrator === 'kube' && {
+    isKube && {
       clusterSetting: 'prov-kube-storage-class',
       key: 'Kubernetes Storage Class',
       value: (
@@ -172,7 +182,7 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
         />
       )
     },
-    selectedCluster?.config?.provOrchestrator === 'kube' && {
+    isKube && {
       clusterSetting: 'prov-kube-proxy-storage-class',
       key: 'Kubernetes Proxy Storage Class',
       value: (
@@ -193,7 +203,7 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
         />
       )
     },
-    selectedCluster?.config?.provOrchestrator === 'kube' && {
+    isKube && {
       // The layout of a database PVC that does not exist yet (#2395); an existing PVC keeps the layout its annotation says.
       clusterSetting: 'prov-kube-pvc-layout',
       key: 'Kubernetes Database PVC Layout (new volumes)',
@@ -218,7 +228,7 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
         />
       )
     },
-    selectedCluster?.config?.provOrchestrator === 'kube' && {
+    isKube && {
       clusterSetting: 'prov-kube-image-force-pull',
       key: 'Kubernetes Force Image Pull',
       value: (
@@ -232,7 +242,7 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
         />
       )
     },
-    ...(selectedCluster?.config?.provOrchestrator === 'proxmox'
+    ...(isProxmox
       ? [
           {
             clusterSetting: 'proxmox-api-url',
@@ -274,46 +284,6 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
             )
           },
           {
-            clusterSetting: 'prov-db-host-vmids',
-            key: 'Database Host VMs (host=node/vmid)',
-            value: (
-              <TextForm
-                value={selectedCluster?.config?.provDbHostVmids}
-                placeholder='db1=pve1/101,db2=pve2/102'
-                confirmTitle='Database Host VMs Change'
-                confirmBody='The VM under each database server, host=node/vmid pairs comma separated. Change "prov-db-host-vmids" to: '
-                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-host-vmids', value: btoa(value) }))}
-              />
-            )
-          },
-          {
-            clusterSetting: 'prov-db-host-template',
-            key: 'Create VMs From Template (node/vmid)',
-            value: (
-              <TextForm
-                value={selectedCluster?.config?.provDbHostTemplate}
-                placeholder='pve1/9000'
-                confirmTitle='Database Host Template Change'
-                confirmBody='The Proxmox template a server without a VM is cloned from at its provisioning; empty: no VM is created. Change "prov-db-host-template" to: '
-                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-host-template', value: btoa(value) }))}
-              />
-            )
-          },
-          {
-            clusterSetting: 'prov-proxy-host-template',
-            key: 'Create Proxy VMs From Template (node/vmid)',
-            value: (
-              <TextForm
-                value={selectedCluster?.config?.provProxyHostTemplate}
-                placeholder='pve1/9000'
-                isDisabled={!canEdit}
-                confirmTitle='Proxy Host Template Change'
-                confirmBody='The Proxmox template a proxy without a VM is cloned from at its provisioning (it may be the database one); empty: no VM is created, the proxies run on hosts you provide over SSH. Change "prov-proxy-host-template" to: '
-                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-proxy-host-template', value: btoa(value) }))}
-              />
-            )
-          },
-          {
             clusterSetting: 'prov-db-host-image-url',
             key: 'Template Image URL (a missing template is built from it)',
             value: (
@@ -340,6 +310,78 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
                 confirmTitle='Template Image SHA-512 Change'
                 confirmBody='The SHA-512 of the template image, verified by Proxmox at the download: an image whose checksum does not match is never used. Change "prov-db-host-image-checksum" to: '
                 onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-host-image-checksum', value: btoa(value) }))}
+              />
+            )
+          }
+        ]
+      : []),
+    ...(hasHost
+      ? [
+          {
+            clusterSetting: 'prov-db-host-vmids',
+            key: 'Database Host VMs (host=node/vmid)',
+            value: (
+              <TextForm
+                value={selectedCluster?.config?.provDbHostVmids}
+                placeholder='db1=pve1/101,db2=pve2/102'
+                confirmTitle='Database Host VMs Change'
+                confirmBody='The VM under each database server, host=node/vmid pairs comma separated. Change "prov-db-host-vmids" to: '
+                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-host-vmids', value: btoa(value) }))}
+              />
+            )
+          },
+          {
+            clusterSetting: 'prov-db-host-template',
+            key: `Create VMs From Template (${templateFormat})`,
+            value: (
+              <TextForm
+                value={selectedCluster?.config?.provDbHostTemplate}
+                placeholder={isProxmox ? 'pve1/9000' : ''}
+                confirmTitle='Database Host Template Change'
+                confirmBody={`The ${templateName} a server without a VM is created from at its provisioning; empty: no VM is created. Change "prov-db-host-template" to: `}
+                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-db-host-template', value: btoa(value) }))}
+              />
+            )
+          },
+          {
+            clusterSetting: 'prov-proxy-host-template',
+            key: `Create Proxy VMs From Template (${templateFormat})`,
+            value: (
+              <TextForm
+                value={selectedCluster?.config?.provProxyHostTemplate}
+                placeholder={isProxmox ? 'pve1/9000' : ''}
+                isDisabled={!canEdit}
+                confirmTitle='Proxy Host Template Change'
+                confirmBody={`The ${templateName} a proxy without a VM is created from at its provisioning (it may be the database one); empty: no VM is created, the proxies run on hosts you provide over SSH. Change "prov-proxy-host-template" to: `}
+                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-proxy-host-template', value: btoa(value) }))}
+              />
+            )
+          },
+          {
+            clusterSetting: 'prov-net-cni-cluster',
+            key: 'VM Network',
+            value: (
+              <TextForm
+                value={selectedCluster?.config?.provNetCniCluster}
+                placeholder='default'
+                isDisabled={!canEdit}
+                confirmTitle='VM Network Change'
+                confirmBody='The network the VMs of the servers are attached to (a Proxmox bridge, an OpenStack network). Change "prov-net-cni-cluster" to: '
+                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-net-cni-cluster', value }))}
+              />
+            )
+          },
+          {
+            clusterSetting: 'prov-orchestrator-cluster',
+            key: 'DNS Zone Of The Hosts',
+            value: (
+              <TextForm
+                value={selectedCluster?.config?.provOrchestratorCluster}
+                placeholder='local'
+                isDisabled={!canEdit}
+                confirmTitle='DNS Zone Of The Hosts Change'
+                confirmBody='The DNS zone or domain the host names of the servers are built with. Change "prov-orchestrator-cluster" to: '
+                onSave={(value) => dispatch(setSetting({ clusterName: selectedCluster?.name, setting: 'prov-orchestrator-cluster', value }))}
               />
             )
           },
