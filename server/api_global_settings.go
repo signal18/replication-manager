@@ -16,12 +16,14 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/gorilla/mux"
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/netguard"
 	"github.com/signal18/replication-manager/utils/s18log"
 )
@@ -266,6 +268,41 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 	}
 
 	switch name {
+	case "api-credentials":
+		// the instance's accounts, on every cluster: the edited list (base64) names the accounts,
+		// a password is never sent back (MergeAPIUserList); setServerSetting holds the server
+		// secrets' lock and has every cluster reload its users (applyServerSecret)
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		list, err := config.MergeAPIUserList(repman.Conf.GetDecryptedValue("api-credentials"), string(val))
+		if err != nil {
+			return err
+		}
+		if err := repman.CredentialChain().Set("api-credentials", list); err != nil {
+			return err
+		}
+		repman.Conf.APIUsers = list
+	case "api-credentials-acl-allow", "api-credentials-acl-discard":
+		// the instance's ACL (user:grants[:clusters[:roles]], user:grants::roles on every
+		// cluster): every cluster reads it, from the next request
+		if err := validInstanceACL(name, value); err != nil {
+			return err
+		}
+		if name == "api-credentials-acl-allow" {
+			repman.Conf.APIUsersACLAllow = value
+		} else {
+			repman.Conf.APIUsersACLDiscard = value
+		}
+		for _, cl := range repman.clustersSnapshot() {
+			if name == "api-credentials-acl-allow" {
+				cl.Conf.APIUsersACLAllow = value
+			} else {
+				cl.Conf.APIUsersACLDiscard = value
+			}
+			cl.ReloadAPIUsers()
+		}
 	case "api-token-timeout":
 		val, _ := strconv.Atoi(value)
 		repman.Conf.SetApiTokenTimeout(val)
@@ -1064,6 +1101,10 @@ func (repman *ReplicationManager) setServerSetting(user string, URL string, name
 		// that clusters may inherit/override independently.
 		return nil
 	}
+	if name == "api-credentials-acl-allow" || name == "api-credentials-acl-discard" {
+		// setRepmanSetting gave it to every cluster already
+		return nil
+	}
 
 	for _, cl := range repman.Clusters {
 		//Don't print error with no valid ACL
@@ -1116,6 +1157,30 @@ func (repman *ReplicationManager) switchServerSetting(user string, URL string, n
 		}
 	}
 
+	return nil
+}
+
+// validInstanceACL checks an instance ACL list before it reaches every cluster: entries
+// user:grants[:clusters[:roles]], and for api-credentials-acl-allow an entry for admin that keeps
+// the global grant, without which the instance's own administration is locked out.
+func validInstanceACL(name, value string) error {
+	adminGlobal := false
+	for _, e := range strings.Split(value, ",") {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		user, grants, _, _ := misc.SplitAcls(e)
+		if strings.TrimSpace(user) == "" || !strings.Contains(e, ":") {
+			return fmt.Errorf("%s: invalid entry %q, expected user:grants[:clusters[:roles]]", name, e)
+		}
+		if user == "admin" && slices.ContainsFunc(strings.Fields(grants), func(g string) bool { return strings.HasPrefix(g, "global") }) {
+			adminGlobal = true
+		}
+	}
+	if name == "api-credentials-acl-allow" && !adminGlobal {
+		return fmt.Errorf("%s: admin must keep its entry with the global grant", name)
+	}
 	return nil
 }
 
