@@ -237,3 +237,16 @@ FAIL stays a FAIL. The branch is read from the general-log ring, which can lose 
 `regtest/test_failover_rejoin_tagged_gtid_divergence_test.go` covers it without a cluster: the registration (not in ALL, no targets, dispatched),
 the branch classification, the boundary and tail checks, the GTID intervals, the declaration (exact names, no wildcard), the log capture, the
 verdict of an unfinished run and the cleanup refusal.
+
+## A provisioning whose database never answers (`testProvisionNodeNeverAnswers`, #2642)
+
+In the ALL list; targets: a MariaDB or MySQL master and a replica (`masterSlaveMySQL`: the end checks they replicate). It
+runs on the orchestrators that provision (OpenSVC, Kubernetes, localhost) and is a SKIP on the others. It unprovisions
+the cluster, then provisions it with its last server unreachable for replication-manager: the split-brain simulator's
+per-server cut (`SimulateServerFailure`: its checks fail, its service is provisioned and runs) and no monitoring pool to
+it, as for a server that never answered since the monitor started (`WaitDatabaseCanConn` waits for that pool; an
+unprovision keeps the pool of the previous life, so the test drops it). The provisioning must fail with an error naming
+the server, leave no failover state, and within a few ticks the cluster must be monitored again (ERR00001 closed,
+WARN0391 open naming the server). It then unprovisions the cluster while the cut holds, lifts the cut and provisions it
+again: the provisioning reaches its end, WARN0391 closes, the replica replicates. Design:
+`doc/implementation/cluster/PROVISION_FAILOVER_STATE.md`.
