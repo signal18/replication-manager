@@ -99,8 +99,10 @@ func galeraSecondPrimary(cl *cluster.Cluster, uuid string) string {
 // galeraNotFailed names a node replication-manager has not declared failed, "" when every node is.
 // It bootstraps a node only for a cluster it sees down (pinGaleraBootstrap at a provision,
 // isGaleraBootstrapNode at a start), and a stopped master is declared failed only after its
-// retries: a provision or a start sent before that bootstraps no node (seen on dev3: a provision
-// started while the master was Suspect pinned no node, every node waited for a Primary component).
+// retries: a start sent before that bootstraps no node. A provision did not either (seen on dev3: a
+// provision started while the master was Suspect pinned no node, every node waited for a Primary
+// component); since #2643 one right after an unprovision that removed the services does
+// (testGaleraProvisionAfterUnprovision).
 func galeraNotFailed(cl *cluster.Cluster) string {
 	for _, s := range cl.Servers {
 		if !s.IsFailed() {

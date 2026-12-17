@@ -484,6 +484,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testGaleraFullRestartOneBootstrap" {
 				res = regtest.TestGaleraFullRestartOneBootstrap(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testGaleraProvisionAfterUnprovision" {
+				res = regtest.TestGaleraProvisionAfterUnprovision(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testReplicationTLSAutoCertificate" {
 				res = regtest.TestReplicationTLSAutoCertificate(cl, test.ConfigFile, &test)
 			}

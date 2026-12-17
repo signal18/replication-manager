@@ -83,11 +83,76 @@ The bootstrap node is chosen once, when the provision starts on a down cluster, 
 until it ends (`pinGaleraBootstrap`, `galeraProvisionBootstrap`). Without it the order was
 computed at the start and each config at its render: the discovery running meanwhile can set
 a master (the ERR00012 path takes the first failed server with an empty state), and the
-node started first and the node rendered with the empty list could differ again. The pin
-still applies only while the cluster is down. Only a full provision pins: a single-node
-reprovision uses the live rule. A config reload during the provision that removes the
-pinned server leaves no bootstrap node, and the provision fails as before the fix
-("failed to reach primary view").
+node started first and the node rendered with the empty list could differ again. While a node
+is pinned, the pin alone decides every render of the provision (#2643). It used to be checked
+against `TopologyClusterDown` at each render as well: for a provision that started on a cluster
+seen down this never changed the answer (the discovery is off for the length of the provision,
+its failover state), and for the case below it kept the pinned node from bootstrapping. Only a
+full provision pins: a single-node reprovision uses the live rule. A config reload during the
+provision that removes the pinned server leaves no bootstrap node, and the provision fails as
+before the fix ("failed to reach primary view").
+
+### A provision right after an unprovision (#2643)
+
+A provision sent right after an unprovision, before every node was declared failed, pinned no
+node: every node rendered the full member list, waited for a Primary component nobody formed,
+and the provision failed (seen on a dev instance, 3 nodes on OpenSVC v3: the old master still
+Suspect). The monitor's view lags behind the orchestrator's answer for `failcount` ticks after
+an unprovision: `ForgetInstance` restarts each node's failure count, so each node is Suspect
+again before being declared failed; the discovery keeps the Suspect nodes among the replicas
+(their last wsrep status, read before the unprovision, says Primary) or as virtual master; and
+`TopologyClusterDown` counts a Suspect replica as alive and a Suspect master as up.
+
+`pinGaleraBootstrap` now pins a node when the monitor sees the cluster down
+(`TopologyClusterDown`, as before, called first for what it records), or when
+`dbServicesGone` holds:
+
+1. the last unprovision got "removed" or "not found" from the orchestrator for every database
+   service of the cluster (`Unprovision` stores it in `dbServicesRemoved`; a removal that failed
+   stores false: that service may still run);
+2. no database was provisioned since: `ProvisionServices` (after its pin) and
+   `InitDatabaseService` clear it at their start, whatever their outcome;
+3. none of the cluster's own servers answers: each is Failed, or Suspect (its checks fail, its
+   retries are not spent). A server in any other state answers, ErrorAuth included (a database
+   that refuses the login), and what is observed now wins over the orchestrator's earlier answer.
+
+The pinned node is chosen as for a cluster entirely down (`galeraBootstrapURL`): after an
+unprovision every node starts with an empty datadir, any one of them is right. The pin is logged
+at INFO in the orchestrator module (`Galera: the last unprovision removed every database service
+of <cluster> and none answers: <node> bootstraps the cluster (#2643)`).
+
+Why this condition (F5): the decision follows what is observed, the orchestrator's answer and
+the servers that do not answer, never the failure counters, which only lag behind. The answer is
+the one the unprovision received, kept in memory: asking the orchestrator again at the provision
+would add nothing for a provision right after an unprovision (during an OpenSVC v3 purge the
+services still exist and the provision fails on them anyway), and would need an existence method
+on every backend for the one case the kept answer misses, services removed outside
+replication-manager, which the counters still catch after `failcount` ticks.
+
+Never two bootstrap nodes (#2191): one node is pinned for the whole provision and the pin decides
+every render; a database provisioned since the unprovision (a node provisioned alone, a provision
+that stopped half-way) clears the answer, so a later full provision follows the monitor's view and
+joins it; a node that answers disables it.
+
+| Situation when the full provision starts | Monitor's view | Pinned before | Pinned now |
+|---|---|---|---|
+| New cluster, never provisioned (nodes never answered) | down | one node | one node |
+| Every node declared failed | down | one node | one node |
+| Unprovision removed every service, provision before the nodes are declared failed | not down (Suspect nodes) | **none: the provision fails** | one node |
+| Same, but a removal failed (the service may still run) | not down | none | none (monitor's view) |
+| Same, but a node answers (any state but Failed or Suspect) | not down | none | none (what is observed wins) |
+| Unprovision, a node provisioned alone, then a full provision | node up: not down | none (joins it) | none (answer cleared) |
+| Unprovision, a full provision that stopped half-way, another full provision | as observed | as observed | as observed (answer cleared by the first) |
+| Cluster up | not down | none | none |
+| Restart of replication-manager between the unprovision and the provision | down (new monitors never answered) | one node | one node (the answer is in memory only) |
+| The monitor's view changes during the provision | | the pinned node only while `TopologyClusterDown` held | the pinned node |
+| Not Galera | | none | none |
+
+Not covered: a node provisioned alone (`InitDatabaseService`) right after an unprovision follows
+the live rule and waits for the counters, as before; an arbitration peer that did not run the
+unprovision keeps its own view; services removed outside replication-manager wait for the counters.
+No setting (T14): it decides which node bootstraps in one more situation, with the rule of a
+cluster entirely down. No replication link is touched (T27).
 
 ## Detection
 
@@ -120,9 +185,17 @@ replication re-reads its PRIMARY every tick).
   node), `TestGaleraBootstrapPinnedDuringProvision` (a master set during the provision does
   not move the bootstrap node), `TestGaleraBootstrapAfterSwitchoverThenTotalLoss` (the new
   master is saved as lastmaster and bootstraps).
+- `cluster/galera_bootstrap_unprovision_test.go` (#2643): `TestGaleraProvisionAfterUnprovisionBootstrapsOne`
+  (the monitor's view after an unprovision: no node without the unprovision's answer, exactly
+  one with it, the same for every render while the view changes, the start option and the empty
+  list always on the same node), `TestGaleraDBServicesGone` (a node answering in any state but
+  Failed or Suspect wins; a child's server does not count), `TestUnprovisionRecordsDBServicesRemoved`
+  (removed, not found: set; a removal that failed: not), `TestProvisioningClearsDBServicesRemoved`.
 - Regtests (#2186): `testGaleraBootstrap`, `testGaleraSwitchover`, `testGaleraMasterLoss`;
   #2350: `testGaleraFullRestartNotLastFirst`; #2636 (last section): `testGaleraProvisionEndsBootstrap`,
-  `testGaleraBootstrapNodeRestartOutside`, `testGaleraFullRestartOneBootstrap`.
+  `testGaleraBootstrapNodeRestartOutside`, `testGaleraFullRestartOneBootstrap`; #2643:
+  `testGaleraProvisionAfterUnprovision` (unprovision, every node Suspect, provision: one node
+  bootstraps, one Primary component).
 
 ## After the bootstrap: losing the virtual master, and the rejoin (#2350)
 
