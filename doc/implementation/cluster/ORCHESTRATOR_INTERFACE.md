@@ -1941,7 +1941,9 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   - Only a value the block **sets** (neither empty nor the setting's default, `orchestratorBlockHolds`) overrides the cluster's, is owned, and is refused per cluster with its own 409 (`errOrchestratorBlockSetting`).
   - A key the block leaves unset keeps the cluster's own value, and the cluster may still change it.
   - So a cluster that set a template, image, network, DNS zone or host upgrade key on itself before #2657 keeps working at the upgrade (F8). Setting the key in the block takes it over.
-  - The keys a block owned before #2657 keep their rule: every key of the type is the block's. The network and DNS keys reach a script executable through `REPLICATION_MANAGER_HOST_*`, so they are tagged for `script` too.
+  - The keys a block owned before #2657 keep their rule: every key of the type is the block's.
+  - **Limit:** a block value equal to the setting's default counts as unset, so a block cannot impose the default on a cluster that holds another value. A block created through the API starts with every key at its default, and the same test that lets those keys leave the cluster's values tells "set" from "created". To impose the default value, leave the key out of the clusters' own settings.
+  - When an edit of the block a cluster stays on moves a key between the block and the cluster, the cluster log says so at INFO (`logOrchestratorKeysTaken`), with the key only, never the value. The network and DNS keys reach a script executable through `REPLICATION_MANAGER_HOST_*`, so they are tagged for `script` too.
 
   The cluster keeps:
   - which block it uses (`prov-orchestrator`);
@@ -1956,6 +1958,7 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   - A block written before that still holds one is read without error, and is saved with it, encrypted (F9).
   - Its value is only the default of a cluster that has none of its own: for a non-secret key, the field still at the setting's default with no `/etc` or runtime value (`orchestratorOwnIsDefault`); for the credential, an empty value from the cluster's chain (`RebuildSecrets` overlays `orchestratorDefaultSecrets` only then).
   - Leaving the block gives the defaulted keys back.
+  - **Corner case:** a cluster whose own value equals the setting's default (`onpremise-ssh` off, an empty key path) counts as having none, so it takes the block's legacy value. It cannot opt out while the block holds one; clearing the legacy value from the block (unset) ends it.
   - This fallback was chosen over a migration: a migration would write a credential into each cluster's file and could not run on an `/etc` block.
 - **Rights (#2657).**
   - A block is created, changed and removed by the instance administrator only: `isGlobalSettingsAdmin`, checked before anything else in the PUT and DELETE handlers.
@@ -1968,7 +1971,9 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   - While the admin never set it (no `/etc`, no runtime value, the flag default) and a single block exists, that block is the default.
   - A cluster created without a choice deploys on it (`newClusterOrchestrator`): the add-cluster API without `orchestrator`, the Cloud18 self-service path, a child cluster without one. The new cluster dialog preselects it (`monitor.defaultOrchestrator`).
   - The marked default block cannot be removed.
-  - The instance-level checks compare the default's TYPE: self-service needs OpenSVC or Kubernetes, the veto script gets the type, and the instance's OpenSVC stats and agents use `OrchestratorTypeOf`.
+  - The mark is recorded as a runtime value of the key (`SetDynamicFlag`) and saved even when it equals the setting's default (`SaveDynamic`), so marking that type with a single block present is kept across restarts.
+  - The instance-level checks compare a TYPE, never a block name. Self-service, and the veto script that receives the type, use the default's type (`defaultOrchestratorType`).
+  - The instance's own OpenSVC stats and agents use `OrchestratorTypeOf` of the instance's `prov-orchestrator`, not the implicit single-block default. They connect with the instance's flat OpenSVC settings (`opensvc-host`, the admin user, the p12): they run on an OpenSVC instance, also once an OpenSVC block is marked as the default, and never against a host the instance does not configure. An OpenSVC block's own collector is reached through its clusters.
 - **The GUI reads the orchestrator in one place, `share/dashboard_react/src/utility/orchestrator.js`,** never from a list of types of its own. The cluster API (`GET /api/clusters/{cluster}`, `buildClusterAPIPayload`) sends:
   - `config.provOrchestrator`: the resolved type;
   - `config.provOrchestratorName`: the block;

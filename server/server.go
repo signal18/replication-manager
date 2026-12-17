@@ -5266,7 +5266,9 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 		} else {
 			v, ok := repman.DefaultFlagMap[key]
 			if ok {
-				if fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) {
+				if fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) && !(key == "prov-orchestrator" && dynamic) {
+					// at its default: not written. The default orchestrator the admin marked is
+					// kept even at the setting's default: marked, a single block is not the default (#2657)
 					s.Delete(key)
 				} else {
 					if _, ok = repman.Conf.Secrets.Lookup(key); ok {
