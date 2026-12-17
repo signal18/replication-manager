@@ -376,6 +376,18 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 		repman.Conf.Cloud18GitPassword = string(val)
 	case "cloud18-identity-url":
 		repman.Conf.Cloud18IdentityURL = value
+	case "cloud18-login-idp":
+		// scope:"server" — persisted to default.toml by SaveDynamic (value != default); the back
+		// office may deliver it in the pull repository's cloud18.toml too. Read at each login page and
+		// sign-in (Cloud18LoginIdpAlias), so the partner's button appears or goes at once.
+		alias := strings.TrimSpace(value)
+		if err := config.ValidCloud18LoginIdp(alias); err != nil {
+			return err
+		}
+		repman.Conf.Cloud18LoginIdp = alias
+	case "cloud18-login-idp-label":
+		// scope:"server", as cloud18-login-idp: the text of its button
+		repman.Conf.Cloud18LoginIdpLabel = strings.TrimSpace(value)
 	case "cloud18-gateway-domain-name":
 		repman.Conf.Cloud18GatewayDomainName = value
 	case "cloud18-gateway-service":

@@ -104,7 +104,7 @@ func clearCloud18SSOCookie(w http.ResponseWriter) {
 // @Description On a partner repman with a public address (cloud18 on, plan partner, a public https api-public-url, cloud18-sso-login on), the login page offers Sign in with Cloud18 (#2185). Public.
 // @Tags Auth
 // @Produce json
-// @Success 200 {object} map[string]interface{} "enabled, cloud18Only (the user and password form only in the admin zone), and the reason when it is not enabled"
+// @Success 200 {object} map[string]interface{} "enabled, cloud18Only (the user and password form only in the admin zone), idpLabel (the text of the partner's identity provider button, cloud18-login-idp, when set), and the reason when it is not enabled"
 // @Router /api/auth/cloud18 [get]
 func (repman *ReplicationManager) handlerMuxCloud18SSO(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -113,19 +113,24 @@ func (repman *ReplicationManager) handlerMuxCloud18SSO(w http.ResponseWriter, r 
 	out := map[string]interface{}{"enabled": err == nil, "cloud18Only": repman.Conf.Cloud18LoginRequired()}
 	if err != nil {
 		out["reason"] = err.Error()
+	} else if label := repman.Conf.Cloud18LoginIdpButton(); label != "" {
+		// the partner's identity provider (cloud18-login-idp): one more button, start?idp=1
+		out["idpLabel"] = label
 	}
 	repman.jsonResponse(out, w)
 }
 
 // handlerMuxCloud18SSOStart starts the browser sign-in: a state and a PKCE verifier kept here, the
 // browser sent to the realm: to sign in (login_hint: the email already typed on the login page),
-// silently (silent=1: the login page's check on opening, no page shown), or to sign up (signup=1).
+// silently (silent=1: the login page's check on opening, no page shown), to sign up (signup=1), or
+// straight to the partner's identity provider (idp=1, cloud18-login-idp: kc_idp_hint).
 // @Summary Sign in with Cloud18: start
-// @Description Redirects the browser to the Cloud18 realm's sign-in (login_hint), silent check (silent=1) or sign-up (signup=1), back to /api/auth/cloud18/callback (#2185). Public.
+// @Description Redirects the browser to the Cloud18 realm's sign-in (login_hint), silent check (silent=1), sign-up (signup=1) or straight to the partner's identity provider (idp=1: kc_idp_hint, the cloud18-login-idp alias; the realm's own sign-in when the instance has none), back to /api/auth/cloud18/callback (#2185). Public.
 // @Tags Auth
 // @Param login_hint query string false "the email typed on the login page, prefilled on the realm's page"
 // @Param silent query string false "1: sign in only if the person has a realm session, nothing shown"
 // @Param signup query string false "1: the realm's sign-up form"
+// @Param idp query string false "1: straight to the partner's identity provider of this instance (cloud18-login-idp)"
 // @Success 302 {string} string "to the realm, or back to /login?cloud18_error= when it cannot start"
 // @Router /api/auth/cloud18/start [get]
 func (repman *ReplicationManager) handlerMuxCloud18SSOStart(w http.ResponseWriter, r *http.Request) {
@@ -155,6 +160,10 @@ func (repman *ReplicationManager) handlerMuxCloud18SSOStart(w http.ResponseWrite
 	mode := config.Cloud18SSOMode{Hint: q.Get("login_hint"), Silent: q.Get("silent") == "1", SignUp: q.Get("signup") == "1"}
 	if len(mode.Hint) > 254 || !strings.Contains(mode.Hint, "@") {
 		mode.Hint = "" // an email only: an internal name means nothing to the realm
+	}
+	if q.Get("idp") == "1" && !mode.Silent && !mode.SignUp {
+		// the alias is the instance's own, never one from the address; none: the realm's sign-in
+		mode.IdP = repman.Conf.Cloud18LoginIdpAlias()
 	}
 	target, err := repman.Conf.Cloud18SSOAuthorizeURL(public, state, challenge, mode)
 	if err != nil {

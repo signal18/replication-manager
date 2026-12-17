@@ -1216,6 +1216,8 @@ type Config struct {
 	Cloud18LoginResume               bool    `scope:"server" mapstructure:"cloud18-login-resume" toml:"cloud18-login-resume" json:"cloud18LoginResume"`
 	Cloud18AutoReregister            bool    `scope:"server" mapstructure:"cloud18-auto-reregister" toml:"cloud18-auto-reregister" json:"cloud18AutoReregister"`
 	Cloud18LoginACR                  string  `scope:"server" mapstructure:"cloud18-login-acr" toml:"cloud18-login-acr" json:"cloud18LoginAcr"`
+	Cloud18LoginIdp                  string  `scope:"server" mapstructure:"cloud18-login-idp" toml:"cloud18-login-idp" json:"cloud18LoginIdp"`
+	Cloud18LoginIdpLabel             string  `scope:"server" mapstructure:"cloud18-login-idp-label" toml:"cloud18-login-idp-label" json:"cloud18LoginIdpLabel"`
 	Cloud18GatewayDomainName         string  `scope:"server" mapstructure:"cloud18-gateway-domain-name" toml:"cloud18-gateway-domain-name"  json:"cloud18GatewayDomainName"`
 	Cloud18GatewayService            string  `scope:"server" mapstructure:"cloud18-gateway-service" toml:"Cloud18-gateway-service" json:"cloud18GatewayService"`
 	Cloud18CrmApiUrl                 string  `scope:"server" mapstructure:"cloud18-crm-api-url" toml:"cloud18-crm-api-url" json:"cloud18CrmApiUrl"`
