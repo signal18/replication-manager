@@ -139,8 +139,11 @@ func TestKeyUnreadable(t *testing.T) {
 		t.Fatalf("no key file: %v, want nil", err)
 	}
 	conf.MonitoringKeyPath = writeTestKey(t)
-	if err := conf.KeyUnreadable(); err != nil || conf.SecretKey == nil {
-		t.Fatalf("a readable key: %v, key loaded %v", err, conf.SecretKey != nil)
+	if err := conf.KeyUnreadable(); err != nil || !conf.CanEncrypt() {
+		t.Fatalf("a readable key: %v, can encrypt %v", err, conf.CanEncrypt())
+	}
+	if conf.SecretKey != nil {
+		t.Fatal("the check set the key: only GetEncryptedString loads it (one writer)")
 	}
 
 	// there and not readable: below a regular file (as root, the permissions would not stop it)
@@ -151,8 +154,8 @@ func TestKeyUnreadable(t *testing.T) {
 	conf = newNoKeyConf(t)
 	conf.MonitoringKeyPath = filepath.Join(notDir, ".replication-manager.key")
 	err := conf.KeyUnreadable()
-	if err == nil || conf.SecretKey != nil || !strings.HasPrefix(err.Error(), "open: ") || strings.Contains(err.Error(), notDir) {
-		t.Fatalf("an unreadable key file: %v, key %v", err, conf.SecretKey)
+	if err == nil || conf.CanEncrypt() || !strings.HasPrefix(err.Error(), "open: ") || strings.Contains(err.Error(), notDir) {
+		t.Fatalf("an unreadable key file: %v, can encrypt %v", err, conf.CanEncrypt())
 	}
 
 	if os.Geteuid() != 0 {
