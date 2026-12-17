@@ -184,8 +184,29 @@ the plugin's module: it is young and has one maintainer, so an upstream change n
 build unreviewed. It is behind `Writer` only; replacing it (goinfer, dlgo, a later engine)
 touches one file.
 
-The model: **Qwen2.5-1.5B-Instruct**, GGUF, Apache-2.0, from the official Qwen repository. The
-0.5B model is rejected (§ Prototype results). The file is a **plugin asset**:
+**Updated 2026-12-17 (Stéphane), superseding the two paragraphs above where they differ:**
+
+- **Engine:** replication-manager stays pure Go (`CGO_ENABLED=0`), but the assistant plugin is a
+  separate executable (never a Go `plugin.Open` shared object), so it may be built **with cgo
+  and embed llama.cpp** (MIT): a crash in C code only stops the plugin (F2). GopherLLM stays the
+  pure-Go fallback behind the same `Writer` interface. The choice between them is made on
+  measured speed and memory (pure Go: 10 to 28 s per answer on an Apple M5, against about 2 s
+  with an optimised engine).
+- **Default model: Qwen2.5-0.5B-Instruct fine-tuned** on our corpus (LoRA, merged), the
+  smallest memory footprint (~0.8 GB resident in Q8_0 with the pure-Go engine). Fine-tuning
+  turned it from unusable into the default: on 187 held-out questions, 29 correct for the base
+  model against 162 after fine-tuning, no hallucination, 41 of 41 correct refusals.
+- **Variants, chosen by the core from the memory it has:** the plugin asset ships the model in
+  several quantizations (Q8_0, Q4_K_M; Q4_K_M is the expected default if its quality stays
+  within 2 to 3 points of Q8_0), each declared with its measured resident memory. At start,
+  the core (not the plugin) reads the memory available to replication-manager (its cgroup
+  limit, else the host's available memory) minus a reserve kept for monitoring, and starts
+  the assistant with the best variant that fits. If none fits: the assistant does not start,
+  a state says why (with the memory needed and available), and an external provider is used
+  only if one is configured. Monitoring always keeps its reserve (F2): the assistant is never
+  allowed to push replication-manager into memory pressure.
+
+The model file is a **plugin asset**:
 
 - its name, size and sha256 are compiled into the plugin binary (signed with it);
 - it is never in the replication-manager binary or the plugin binary;
