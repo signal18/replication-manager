@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/sirupsen/logrus"
 )
 
 // An instance ACL entry with roles and no cluster list (user:grants::roles) gives its grants and
@@ -31,5 +32,26 @@ func TestInstanceACLRolesOnEveryCluster(t *testing.T) {
 	}
 	if _, ok := acls["elsewhere@x.io"]; ok {
 		t.Error("an entry for another cluster does not apply")
+	}
+}
+
+// An instance account loaded once without a role is recorded as a visitor in the cluster's own
+// ACL (SaveAcls); when the instance ACL gives it a role later, it is that role, not visitor too.
+func TestInstanceRoleReplacesARecordedVisitor(t *testing.T) {
+	cl := &Cluster{
+		Name: "c1",
+		Conf: &config.Config{
+			Secrets:                  config.NewSecrets(map[string]config.Secret{"api-credentials": {Value: "admin:pw,platform@x.io:"}}),
+			APIUsersACLAllow:         "admin:cluster global,platform@x.io:cluster show::extsysops",
+			APIUsersACLAllowExternal: "platform@x.io:cluster show:c1:visitor",
+		},
+		Grants:         config.GetGrantType(),
+		Roles:          config.GetRoleType(),
+		SecurityLogrus: logrus.New(),
+	}
+	cl.LoadAPIUsers()
+	r := cl.GetAPIUsers()["platform@x.io"].Roles
+	if !r[config.RoleExtSysOps] || r[config.RoleVisitor] {
+		t.Fatalf("roles %v, want extsysops without visitor", r)
 	}
 }

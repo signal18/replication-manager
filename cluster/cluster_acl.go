@@ -458,6 +458,11 @@ func (cluster *Cluster) LoadAPIUsers() error {
 
 		if visitor {
 			newapiuser.Roles[config.RoleVisitor] = true
+		} else {
+			// a real role drops visitor (the rule of AppendRoles, #1971): SaveAcls records every
+			// account's roles in the cluster's own ACL, so an instance account loaded once
+			// without a role kept "visitor" there next to the role the instance ACL gave later
+			delete(newapiuser.Roles, config.RoleVisitor)
 		}
 
 		cluster.logUserGrantAssignment(newapiuser)
