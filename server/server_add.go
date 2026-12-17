@@ -137,12 +137,19 @@ func (repman *ReplicationManager) AddLocalAdminUserACL(cl *cluster.Cluster, relo
 	return fmt.Errorf("User %s not found in cluster %s", username, cl.Name)
 }
 
+// platformSysOpsMinOthers is the number of other clusters an account must be extsysops of before a
+// new cluster takes it: with one other cluster, "on every other cluster" says nothing, and a
+// customer's external sysops sold for that cluster would follow onto every new one.
+const platformSysOpsMinOthers = 2
+
 // platformExtSysOps returns the accounts that hold the extsysops role on every other cluster of
 // this Cloud18 instance (the platform's sysops on a partner instance), and the cluster to copy them
 // from (the first other cluster in the cluster order). Nothing when the instance is not Cloud18,
-// when the cluster is its only one, or when one other cluster lacks the account: an external
-// sysops named on some clusters only is a per-cluster relationship, not the platform's. The
-// instance's owner (the Cloud18 git user) and the instance's own accounts are never in the list.
+// when it has fewer than platformSysOpsMinOthers other clusters, or when one other cluster lacks
+// the account: an external sysops named on some clusters only is a per-cluster relationship, not
+// the platform's. The instance's owner (the Cloud18 git user), an account that is also sysops and
+// the instance's own accounts are never in the list.
+// Doc: doc/implementation/cloud18/PLATFORM_SYSOPS_ON_NEW_CLUSTER.md
 func (repman *ReplicationManager) platformExtSysOps(cl *cluster.Cluster) (*cluster.Cluster, []string) {
 	if cl == nil || repman.Conf == nil || !repman.Conf.Cloud18 {
 		return nil, nil
@@ -158,7 +165,7 @@ func (repman *ReplicationManager) platformExtSysOps(cl *cluster.Cluster) (*clust
 		}
 	}
 	repman.Unlock()
-	if len(others) == 0 {
+	if len(others) < platformSysOpsMinOthers {
 		return nil, nil
 	}
 
@@ -190,7 +197,8 @@ func (repman *ReplicationManager) platformExtSysOps(cl *cluster.Cluster) (*clust
 // accounts (platformExtSysOps): each with the roles, grants and credential it has on the other
 // clusters, so the platform sees the cluster from its creation, whatever path created it (the
 // API and GUI add, self-service, staging, a git import). An account the cluster already has is
-// left as it is. It returns the accounts added.
+// left as it is. Each add is in the cluster's security log (user, delegator admin, grants). It
+// returns the accounts added (the callers ignore it; the tests read it).
 func (repman *ReplicationManager) AddPlatformExtSysOps(cl *cluster.Cluster) []string {
 	from, accounts := repman.platformExtSysOps(cl)
 	var added []string

@@ -87,6 +87,17 @@ func TestPlatformExtSysOpsIsOnEveryOtherCluster(t *testing.T) {
 	if _, accounts := platformTestRepman(true, alone).platformExtSysOps(alone); len(accounts) != 0 {
 		t.Fatalf("the only cluster: no platform account, got %v", accounts)
 	}
+	// a single other cluster: its external sysops may be a service sold for it, never inferred
+	if _, accounts := platformTestRepman(true, a, created).platformExtSysOps(created); len(accounts) != 0 {
+		t.Fatalf("one other cluster only: no platform account, got %v", accounts)
+	}
+	// an account that is also sysops on the others is an owner, not the platform's extsysops
+	for _, o := range []*cluster.Cluster{a, b} {
+		o.APIUsers["both@ops.example"] = platformTestUser(o, "both@ops.example", "sysops extsysops", "cluster")
+	}
+	if _, accounts := repman.platformExtSysOps(created); slices.Contains(accounts, "both@ops.example") {
+		t.Fatal("an account that is also sysops must not be copied as the platform's")
+	}
 	// one other cluster without it: a per-cluster relationship, not the platform's
 	c := platformTestCluster("c")
 	if _, accounts := platformTestRepman(true, a, b, c, created).platformExtSysOps(created); len(accounts) != 0 {
