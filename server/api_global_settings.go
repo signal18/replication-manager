@@ -856,6 +856,9 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 			return err
 		}
 		repman.Conf.ProvOrchestrator = strings.TrimSpace(value)
+		// marked: explicit from now on, also when it equals the setting's default (a single
+		// block is then no longer the default), and saved so (SaveDynamic keeps it)
+		repman.Conf.SetDynamicFlag("prov-orchestrator", repman.Conf.ProvOrchestrator)
 		repman.Lock()
 		repman.DefaultOrchestrator = repman.defaultOrchestrator()
 		repman.Unlock()

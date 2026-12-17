@@ -6,6 +6,9 @@ package server
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/signal18/replication-manager/cluster"
@@ -111,5 +114,40 @@ func TestDefaultOrchestratorNotFannedOut(t *testing.T) {
 	}
 	if repman.Conf.ProvOrchestrator != "pve-lab" || cl.Conf.ProvOrchestrator != config.ConstOrchestratorOnPremise || cl.Conf.ProvOrchestratorName != "" {
 		t.Fatalf("default %q, the cluster moved to %q %q", repman.Conf.ProvOrchestrator, cl.Conf.ProvOrchestrator, cl.Conf.ProvOrchestratorName)
+	}
+}
+
+// #2657 review: with a single block, the admin marking the type that is the setting's default
+// is a real choice: recorded (the single block is no longer the default, nor protected from
+// removal) and saved in default.toml although it equals the setting's default.
+func TestDefaultOrchestratorMarkedAtFlagDefault(t *testing.T) {
+	repman := newDefaultOrchestratorTestRepman(t)
+	repman.Conf.SecretKey = []byte("0123456789abcdef")
+	flagDefault := repman.Conf.ProvOrchestrator
+	repman.Conf.ProvOrchestratorEnable += "," + flagDefault
+	if _, err := repman.putOrchestrator("pve-lab", OrchestratorSpec{Type: config.ConstOrchestratorProxmox}); err != nil {
+		t.Fatal(err)
+	}
+	if repman.newClusterOrchestrator("") != "pve-lab" {
+		t.Fatal("unmarked, the single block is the default")
+	}
+	if err := repman.setRepmanSetting("prov-orchestrator", flagDefault); err != nil {
+		t.Fatal(err)
+	}
+	if got := repman.newClusterOrchestrator(""); got != flagDefault || repman.DefaultOrchestrator != flagDefault {
+		t.Fatalf("the marked type at the setting's default is ignored: %q (%q)", got, repman.DefaultOrchestrator)
+	}
+	if repman.isDefaultOrchestratorBlock("pve-lab") {
+		t.Fatal("the single block is no longer the default once another is marked")
+	}
+	if _, err := repman.SaveDynamic(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(repman.Conf.WorkingDir, "default.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `prov-orchestrator = "`+flagDefault+`"`) {
+		t.Fatalf("the mark is lost at the restart: not in default.toml\n%s", raw)
 	}
 }

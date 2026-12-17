@@ -85,3 +85,5 @@ jobs:
 
       - run: npm ci
       - run: npm run build
+      # the one reader of the cluster's orchestrator (utility/orchestrator.js, #2657)
+      - run: npm run test:orchestrator
