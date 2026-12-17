@@ -12,6 +12,7 @@ import { useTheme } from '../../ThemeProvider'
 import { clearCluster } from '../../redux/clusterSlice'
 import { clearClusters } from '../../redux/globalClustersSlice'
 import { authService } from '../../services/authService'
+import { cloud18PartnerLoginLabel, cloud18PartnerLoginStart } from '../../utility/cloud18PartnerLogin'
 
 function Login({ dashboard = false }) {
   // The admin zone (/login?admin) is the API (local) login only, with the local admin pre-filled.
@@ -25,6 +26,8 @@ function Login({ dashboard = false }) {
   // Cloud18 logins only (#2262): the login goes straight to Cloud18; the user and password form is
   // the admin zone's, at /login?admin
   const [cloud18Only, setCloud18Only] = useState(false)
+  // the partner's identity provider button (cloud18-login-idp): its text, null when none
+  const [partnerLoginLabel, setPartnerLoginLabel] = useState(null)
   const [cloud18Loading, setCloud18Loading] = useState(false)
   // the Cloud18 status is known and no silent check is under way: autologin may run
   const [cloud18Ready, setCloud18Ready] = useState(false)
@@ -111,9 +114,14 @@ function Login({ dashboard = false }) {
           const enabled = resp.status === 200 && resp?.data?.enabled === true
           setCloud18Enabled(enabled)
           setCloud18Only(enabled && resp?.data?.cloud18Only === true)
+          const partnerLabel = cloud18PartnerLoginLabel(resp?.data)
+          setPartnerLoginLabel(partnerLabel)
           // Cloud18 logins only: straight to the Cloud18 sign-in (its page offers Sign up; an open
-          // Cloud18 session comes straight back), except the admin zone and a return from Cloud18
-          if (enabled && resp?.data?.cloud18Only === true && !cloud18Back && !adminZone && !isAuthorized()) {
+          // Cloud18 session comes straight back), except the admin zone and a return from Cloud18.
+          // With a partner identity provider (cloud18-login-idp), the page shows its button beside
+          // Sign in with Cloud18 instead, after the silent check below (an open session still comes
+          // straight back).
+          if (enabled && resp?.data?.cloud18Only === true && !partnerLabel && !cloud18Back && !adminZone && !isAuthorized()) {
             window.location.assign('/api/auth/cloud18/start')
             return
           }
@@ -308,6 +316,15 @@ function Login({ dashboard = false }) {
               {cloud18Only && !adminZone ? (
                 <>
                   {errorMessage && <Message message={errorMessage} />}
+                  {partnerLoginLabel && (
+                    <RMButton
+                      id='btnCloud18PartnerLogin'
+                      type='button'
+                      size='medium'
+                      onClick={() => window.location.assign(cloud18PartnerLoginStart)}>
+                      {partnerLoginLabel}
+                    </RMButton>
+                  )}
                   <RMButton
                     id='btnCloud18Login'
                     type='button'
@@ -361,6 +378,15 @@ function Login({ dashboard = false }) {
                         <Text fontSize='sm' color='gray.500' whiteSpace='nowrap'>or</Text>
                         <Divider />
                       </HStack>
+                      {partnerLoginLabel && (
+                        <RMButton
+                          id='btnCloud18PartnerLogin'
+                          type='button'
+                          size='medium'
+                          onClick={() => window.location.assign(cloud18PartnerLoginStart)}>
+                          {partnerLoginLabel}
+                        </RMButton>
+                      )}
                       <RMButton
                         id='btnCloud18Login'
                         type='button'

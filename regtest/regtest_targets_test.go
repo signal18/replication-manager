@@ -137,6 +137,8 @@ func TestTargetsDeclared(t *testing.T) {
 
 // A consistency check names the table the benchmark writes (Cluster.BenchTable), never
 // test.sbtest: nothing writes it, and a table that cannot be checksummed fails (#2228).
+// The corruption before a reseed must change that same table, so no regtest names
+// test.sbtest at all (corruptReplicaBenchTable).
 // It catches a literal table only: a name held in a variable passes it.
 func TestConsistencyChecksUseBenchTable(t *testing.T) {
 	files, err := filepath.Glob("*.go")
@@ -153,6 +155,36 @@ func TestConsistencyChecksUseBenchTable(t *testing.T) {
 		}
 		if strings.Contains(string(src), `CheckTableConsistency("`) {
 			t.Errorf("%s: CheckTableConsistency with a literal table, use BenchTable()", f)
+		}
+		if strings.Contains(string(src), `FROM test.sbtest`) {
+			t.Errorf("%s: a statement on test.sbtest, which nothing writes: corrupt BenchTable() with corruptReplicaBenchTable", f)
+		}
+	}
+}
+
+// The restic reseed tests read the snapshot of the backup they started in the attached archive
+// (waitResticSnapshot): since #2091 a cluster with an archive leaves ResticSnapshotID empty.
+// They and waitResticSnapshot read it under the server's backup metadata lock
+// (GetBackupArchiveSnapshot), never with ArchiveSnapshot directly: the restic callback records it
+// concurrently.
+func TestResticReseedTestsReadAttachedArchive(t *testing.T) {
+	files, err := filepath.Glob("test_restic_reseed_*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("no restic reseed test found")
+	}
+	for _, f := range append(files, "restic_reseed_snapshot.go") {
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(src), `.ResticSnapshotID`) {
+			t.Errorf("%s: reads ResticSnapshotID, empty with an attached archive: use waitResticSnapshot on the backup started", f)
+		}
+		if strings.Contains(string(src), `.ArchiveSnapshot(`) {
+			t.Errorf("%s: reads ArchiveSnapshot without the backup metadata lock: use GetBackupArchiveSnapshot", f)
 		}
 	}
 }

@@ -111,7 +111,7 @@ const docTemplate = `{
                 "summary": "Sign in with Cloud18: offered or not",
                 "responses": {
                     "200": {
-                        "description": "enabled, cloud18Only (the user and password form only in the admin zone), and the reason when it is not enabled",
+                        "description": "enabled, cloud18Only (the user and password form only in the admin zone), idpLabel (the text of the partner's identity provider button, cloud18-login-idp, when set), and the reason when it is not enabled",
                         "schema": {
                             "type": "object",
                             "additionalProperties": true
@@ -287,7 +287,7 @@ const docTemplate = `{
         },
         "/api/auth/cloud18/start": {
             "get": {
-                "description": "Redirects the browser to the Cloud18 realm's sign-in (login_hint), silent check (silent=1) or sign-up (signup=1), back to /api/auth/cloud18/callback (#2185). Public.",
+                "description": "Redirects the browser to the Cloud18 realm's sign-in (login_hint), silent check (silent=1), sign-up (signup=1) or straight to the partner's identity provider (idp=1: kc_idp_hint, the cloud18-login-idp alias; the realm's own sign-in when the instance has none), back to /api/auth/cloud18/callback (#2185). Public.",
                 "tags": [
                     "Auth"
                 ],
@@ -309,6 +309,12 @@ const docTemplate = `{
                         "type": "string",
                         "description": "1: the realm's sign-up form",
                         "name": "signup",
+                        "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "1: straight to the partner's identity provider of this instance (cloud18-login-idp)",
+                        "name": "idp",
                         "in": "query"
                     }
                 ],
@@ -28093,6 +28099,12 @@ const docTemplate = `{
                         "schema": {
                             "type": "string"
                         }
+                    },
+                    "500": {
+                        "description": "No encryption key: a secret is never stored in clear",
+                        "schema": {
+                            "type": "string"
+                        }
                     }
                 }
             },
@@ -38256,6 +38268,12 @@ const docTemplate = `{
                 "provDbExpireLogDays": {
                     "type": "integer"
                 },
+                "provDbHostImageChecksum": {
+                    "type": "string"
+                },
+                "provDbHostImageUrl": {
+                    "type": "string"
+                },
                 "provDbHostRebootTimeout": {
                     "type": "integer"
                 },
@@ -38513,6 +38531,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "provProxyDockerShardproxyImg": {
+                    "type": "string"
+                },
+                "provProxyHostTemplate": {
                     "type": "string"
                 },
                 "provProxyMemory": {

@@ -135,7 +135,7 @@ exit 0`)
 	}
 	// provision-host: an exit 3 is nothing to create
 	cl.Conf.OnPremiseSSHPrivateKey = ""
-	if err := o.ProvisionHost(server); err != nil {
+	if err := o.ProvisionHost(DatabaseHost(server)); err != nil {
 		// the spec needs a key: the exit 3 is reached only with one, so accept the spec refusal
 		if !strings.Contains(err.Error(), "no VM created") {
 			t.Fatalf("provision-host: %v", err)
@@ -158,7 +158,7 @@ func TestScriptOrchestratorDeliveredMissing(t *testing.T) {
 	if _, err := o.HostStatus(server); !errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatalf("no executable: %v", err)
 	}
-	if err := o.UnprovisionHost(server); err != nil {
+	if err := o.UnprovisionHost(DatabaseHost(server)); err != nil {
 		t.Fatalf("nothing recorded, nothing to destroy: %v", err)
 	}
 }

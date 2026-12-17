@@ -107,7 +107,21 @@ func (s *ArchiveStore) CanSet(key string) error {
 		// no archive connected, or its plugin has no such secret: the flat config takes it
 		return fmt.Errorf("%s: %w", err, ErrNotHeld)
 	}
-	return nil
+	// the archive list is written to the saved config (monitoring-save-config on)
+	return canStoreEncrypted(s.conf, key, s.conf.ConfRewrite)
+}
+
+// canStoreEncrypted is nil when a store that writes the saved config (persistent: monitoring-
+// save-config on) can keep a new value encrypted: a key is loaded, or the key file reads
+// (Config.CanEncrypt, which loads nothing: GetEncryptedString does at the encryption). Without it
+// EncryptSecretValue returns the value in clear: the change is refused, the saved config and the
+// event log go to the config repo and a secret never reaches them in clear (F9). The refusal names
+// the key, never a value (F10).
+func canStoreEncrypted(conf *config.Config, key string, persistent bool) error {
+	if !persistent || conf.CanEncrypt() {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", key, ErrNoEncryptionKeyConfig)
 }
 
 func (s *ArchiveStore) Set(key, value string) error {
@@ -206,7 +220,7 @@ func (s *DynamicConfig) CanSet(key string) error {
 	if _, pinned := s.conf.GetImmuableFlag(key); pinned {
 		return fmt.Errorf("%s is set in a config file (immutable): a new value would be lost at the next restart", key)
 	}
-	return nil
+	return canStoreEncrypted(s.conf, key, s.Persistent())
 }
 
 func (s *DynamicConfig) Set(key, value string) error {

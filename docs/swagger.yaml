@@ -6093,6 +6093,10 @@ definitions:
         type: string
       provDbExpireLogDays:
         type: integer
+      provDbHostImageChecksum:
+        type: string
+      provDbHostImageUrl:
+        type: string
       provDbHostRebootTimeout:
         type: integer
       provDbHostTemplate:
@@ -6285,6 +6289,8 @@ definitions:
       provProxyDockerRunArgs:
         type: string
       provProxyDockerShardproxyImg:
+        type: string
+      provProxyHostTemplate:
         type: string
       provProxyMemory:
         type: string
@@ -9001,7 +9007,8 @@ paths:
       responses:
         "200":
           description: enabled, cloud18Only (the user and password form only in the
-            admin zone), and the reason when it is not enabled
+            admin zone), idpLabel (the text of the partner's identity provider button,
+            cloud18-login-idp, when set), and the reason when it is not enabled
           schema:
             additionalProperties: true
             type: object
@@ -9132,9 +9139,10 @@ paths:
       - Auth
   /api/auth/cloud18/start:
     get:
-      description: Redirects the browser to the Cloud18 realm's sign-in (login_hint),
-        silent check (silent=1) or sign-up (signup=1), back to /api/auth/cloud18/callback
-        (#2185). Public.
+      description: 'Redirects the browser to the Cloud18 realm''s sign-in (login_hint),
+        silent check (silent=1), sign-up (signup=1) or straight to the partner''s identity
+        provider (idp=1: kc_idp_hint, the cloud18-login-idp alias; the realm''s own sign-in
+        when the instance has none), back to /api/auth/cloud18/callback (#2185). Public.'
       parameters:
       - description: the email typed on the login page, prefilled on the realm's page
         in: query
@@ -9147,6 +9155,11 @@ paths:
       - description: '1: the realm''s sign-up form'
         in: query
         name: signup
+        type: string
+      - description: '1: straight to the partner''s identity provider of this instance
+          (cloud18-login-idp)'
+        in: query
+        name: idp
         type: string
       responses:
         "302":
@@ -28819,6 +28832,10 @@ paths:
             type: string
         "409":
           description: Set in a configuration file
+          schema:
+            type: string
+        "500":
+          description: 'No encryption key: a secret is never stored in clear'
           schema:
             type: string
       summary: Create or change a named orchestrator

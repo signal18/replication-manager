@@ -704,3 +704,16 @@ func (server *ServerMonitor) GetBackupVerification(meta *backupmgr.BackupMetadat
 	v := *meta.Verification
 	return &v
 }
+
+// GetBackupArchiveSnapshot returns the snapshot of meta, a backup of this server, in archive
+// ("" none), read under backupMetaMutex as the restic and archive plugin callbacks record it
+// (UpdateBackupMetadataWithRestic). It reads meta itself, never the server's last backup, so a
+// caller keeps reading the backup it holds. Never call it with backupMetaMutex held.
+func (server *ServerMonitor) GetBackupArchiveSnapshot(meta *backupmgr.BackupMetadata, archive string) string {
+	server.backupMetaMutex.Lock()
+	defer server.backupMetaMutex.Unlock()
+	if meta == nil {
+		return ""
+	}
+	return strings.TrimSpace(meta.ArchiveSnapshot(archive))
+}

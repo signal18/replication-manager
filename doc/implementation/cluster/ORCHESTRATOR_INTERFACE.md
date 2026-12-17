@@ -459,6 +459,7 @@ terminal, 6 the configuration model (section 5).
 | `DatabaseWorkingNode` | today | step 2: the pod's node (`k8sFindDatabasePod`) | step 2: the host (`server.Host`) | step 2: the monitor host | step 3: the partition's host | hook `working-node` |
 | `AbortDatabaseService` | today (v3) | step 2: cancel the in-flight wait (`K8SWaitRolloutComplete`, `k8sWaitDeploymentGone` contexts) | step 2: close the session running the operation (the SSH command dies) | step 2: kill the in-flight local command | step 3 | hook `abort` |
 | `ClearDatabaseInstanceState` | today (v3) | step 2: delete the failing pod, the Deployment recreates it | step 2: the restart and wait cookies removed, ERR00149 cleared, the start script run again | step 2 | step 3 | hook `clear` |
+| `RemoveDatabaseBootstrapOption` (added with #2636) | today (v3: `galeraCommandPatch` on `container#db`, the patch a joining start applies); v2 and the collector API: not covered (the per-pod section) | not applicable (below) | not applicable | not applicable | not applicable | not applicable |
 | `ProvisionProxyService` | today | today | today for HAProxy and ProxySQL (`OnPremiseProvisionHaProxyService`, `OnPremiseProvisionProxySQLService`, `OnPremiseProvisionBootsrapProxy`); step 3: MaxScale and the shard proxy, the packages from the distribution repositories, the configuration from `GetProxyConfig` | today for HAProxy and ProxySQL (`LocalhostProvisionHaProxyService`, `LocalhostProvisionProxySQLService`); step 3: MaxScale and the shard proxy as local processes | step 3: the two empty methods filled: the partition's proxy configured from `GetProxyConfig` and started through the host session, the error returned | hook |
 | `UnprovisionProxyService` | today | today | today HAProxy/ProxySQL; step 3 the others | today HAProxy/ProxySQL; step 3 the others | step 3 | hook |
 | `StartProxyService`, `StopProxyService` | today | today | today | today | today (cookie), step 3: the partition's service | hook |
@@ -500,6 +501,7 @@ once the steps have landed):
 | `HostOrchestrator` (`StopHost`, `StartHost`, `RebootHost`, `HostStatus`) | OpenSVC, Kubernetes, on-premise, localhost, SlapOS | the backend does not own the machine under the server; only a hypervisor backend (Proxmox, 10.4) or the client's script does | the rolling upgrade with `prov-db-rolling-upgrade-host` on such a backend opens WARN0342 naming the server and skips the host step |
 | `AbortDatabaseService`, `AbortProxyService`, `AbortAppService`, `Clear*InstanceState` | OpenSVC through the collector API (v2) | the v2 API has no abort and no instance-state clear; v2 is not developed further | the API action answers 501 with the reason; no state, the user asked |
 | `secret-check`, `secret-remove` answering exit 3 | script | the client's tooling keeps no copy of the secret to check or remove | the drift check records WARN0275 as unverifiable and does not rewrite; the unprovision logs the absence |
+| `RemoveDatabaseBootstrapOption` | Kubernetes, on-premise, localhost, SlapOS, script | no service definition holds a bootstrap start option: the bootstrap is the empty member list of the rendered configuration, rendered again at each start (Kubernetes: by the init container of each pod start) | the provisioning (`endGaleraBootstrap`) logs it at debug: there is nothing to remove |
 
 Everything marked **step N** is a gap the inventory found: the operation another backend has
 and this one lacks silently today. The matrix test (5.3) carries each cell with its status
@@ -609,6 +611,20 @@ server-scope settings, changed through the global settings API and GUI (`GET/POS
 /api/orchestrators[/{name}]`, Swagger, grant `GrantGlobalSettings` in
 `globalSettingsACLRules`; T6), immutable when set in `/etc` as every setting. They are
 written by `repman.SaveCallBack()` only (T25).
+
+Secrets of a block (F9, F10): every field tagged `secret:"true"` is encrypted with the local
+key by one function, `EncryptOrchestratorBlockSecrets`, with the flat form's helper
+(`EncryptSecretValue`: a user name stays readable, its password is encrypted), at load, on an
+API change and again at the save; `IsEncryptedSecretValue` tells a stored ciphertext from a
+clear value. The API view masks them (`RedactedOrchestratorBlock`), the event log carries the
+ciphertext only. **Without a key** (no key file, or one repman cannot read) a secret cannot be
+encrypted and is never written: the API change carrying it is refused (500,
+`ErrOrchestratorSecretNoKey`, the error names the key, never the value), a peer's change
+carrying a clear value is refused the same way, and a secret already held in clear in memory
+(a file written before the key existed) is left out of `default.toml` with an ERROR line naming
+`<block>.<key>`. It stays in memory for the backend until the restart. While a block holds a secret it cannot
+encrypt, every API change of that block is refused the same way (500) until the secret is unset
+(`unset`) or the key exists.
 
 Discovery: `DiscoverClusters` (`server/server.go:1535`) treats every top-level table as a
 cluster, except `default`, `saved-default` and `overwrite-default`. `orchestrator` joins
@@ -1463,6 +1479,76 @@ creates VMs (`cluster/prov_host_guest.go`):
 The implementation notes of the creation (SDN, IPAM, clone, the lab findings) live with the
 executable's source in the plugin repository.
 
+#### 10.6.1 Proxies and the template built from a cloud image (#2641)
+
+- **One host facet for both kinds (T7).** `ProvisionHost` and `UnprovisionHost` take a
+  `HostTarget`, a database server or a proxy (`DatabaseHost(server)`, `ProxyHost(prx)`), and the
+  shared code of `prov_host_guest.go` (the record, the checks, the waits, the destruction) is the
+  same for both: no per-kind copy. What differs is read from the target: the template
+  (`prov-db-host-template`, `prov-proxy-host-template`), the size (`prov-db-*` or
+  `prov-proxy-cpu-cores`, `-memory`, `-disk-size`), the data directory (the proxy layout's) and
+  the contract's `kind` (`database`, `proxy`). The power and status methods stay on database
+  servers: the rolling upgrade's host step is theirs.
+- **`prov-proxy-host-template`** (`node/vmid`, the same validation; empty, the default: off, T14):
+  `OnPremiseProvisionProxyService` asks for the proxy's VM first (`provisionHostFirst`) and
+  `OnPremiseUnprovisionProxyService` destroys it after (`unprovisionHostAfter`), only when it
+  carries the cluster's tag. Only ProxySQL gets a VM (`proxyGetsHost`): HAProxy has no on-premise
+  bootstrap script yet (`repository/debian/haproxy`), so its VM would be created for an
+  installation that fails, and waits for that script; the other proxies have no on-premise
+  installation, a VM would stay empty; a sharding proxy keeps its database path. The proxies' VMs are recorded in `prov-db-host-vmids` beside the servers' (the
+  one list of the VMs repman drives, keyed by the service's `host:port`): no new setting for it. A
+  proxy's entry is looked up by its `host:port` only, never by a bare host or name an operator's
+  entry for a database server may use. An empty `HostTarget` is refused.
+- **The proxies' names.** With `prov-net-cni`, a proxy's host was suffixed with the container
+  orchestrators' Service name (`.<cluster>.svc.<domain>`) on every backend, a name no DNS
+  published on Proxmox. One helper now (`proxyHostSuffix`, used by the ProxySQL, HAProxy and
+  MaxScale constructors, T2): on a backend that creates hosts, `.<cluster>.<prov-orchestrator-cluster>`
+  when the proxies get VMs (the name Proxmox publishes), nothing otherwise (the operator's host
+  keeps its name); the Service name elsewhere.
+- **The packages of a created guest.** The on-premise bootstraps configure the service, they do
+  not install it, and download themselves with `wget`. A template made by hand carries them (the
+  documented recipe); one built from a plain cloud image does not, and Proxmox's API offers no way
+  to add packages to an image or to a guest without a shell on the node or a guest agent. So once a
+  created VM answers (SSH, cloud-init, its name), repman installs in it, over SSH, what its service
+  needs and the guest lacks (`prepareCreatedGuest`): `wget`; `mariadb-server` for a database
+  server, its service disabled and the distribution's `my.cnf` removed (the recipe's
+  `virt-customize` step); `proxysql` from ProxySQL's apt repository (2.7 series, signed; it is not
+  in Debian) or `haproxy` for a proxy. Nothing is installed when the template has them. It runs in
+  the background of the guest and is polled (`waitGuestMarker`, shared with the data filesystem
+  grow), bounded by `prov-db-host-reboot-timeout`.
+- **The template built when it does not exist** is the executable's (commercial): it receives
+  `REPLICATION_MANAGER_HOST_IMAGE_URL` and `_HOST_IMAGE_CHECKSUM` (`prov-db-host-image-url`,
+  `prov-db-host-image-checksum`). Through the API only: the image downloaded by the node into a
+  storage of content `import` (`download-url`, SHA-512 verified by Proxmox before the file is
+  kept), a VM created at the template's id with its disk imported from it (`import-from`), a
+  cloud-init drive and its card on the VNet, converted into a template, the image removed. Built
+  once per template id, reused after; a build interrupted before its conversion (the VM tagged
+  `repman-template`) is finished by the next one. **Proxmox VE 8.4 or later** (pve-manager 8.4,
+  libpve-storage-perl 8.3.6: a disk image in an import storage); an older one is refused with the
+  reason, the template is then made by hand as documented.
+- **Two fixes of the on-premise ProxySQL provisioning, found on the lab** (needed by any
+  on-premise ProxySQL, not only on a created VM): after the bootstrap it copied from `/bootstrap`,
+  which the bootstrap had already removed, deleted `/etc/proxysql.cnf` and ran `proxysql –initial`
+  (an en dash, not the option): ProxySQL stayed on the packaged configuration and repman's admin
+  login was refused. It now copies the bootstrap's `/etc/proxysql/proxysql.cnf` to the file the
+  packaged service reads, removes the configuration database the first start created (ProxySQL
+  reads its file only without one) and restarts the service (`onPremiseProxySQLApplyConfig`). And
+  the cluster's provisioning holds the failover state for its whole run (`ProvisionServices`),
+  proxies included, and `OnPremiseConnectProxy` refused to connect in that state ("cancel during
+  connect"): every on-premise proxy of a cluster provisioning failed. The provisioning connects
+  without that check now (`onPremiseConnectProxyToProvision`), as the database path already did
+  (its check is commented out in `OnPremiseConnect`); the start and stop paths keep it.
+- **The image's defaults.** A dated Debian 12 genericcloud amd64 qcow2 and the SHA-512 Debian
+  publishes for that exact file in its directory's `SHA512SUMS`, pinned in the release
+  (`config.DefaultProvDbHostImageURL`, `DefaultProvDbHostImageChecksum`). Pinned rather than
+  fetched: a `SHA512SUMS` read from the same server proves only that the server is consistent with
+  itself (a compromised mirror serves both), while a checksum shipped in the signed release is a
+  second channel; the build is reproducible (every replication-manager of a release builds the
+  same template); Debian keeps every dated build (since 2023), so the URL does not move. A newer
+  image is a setting change (URL and checksum together). A checksum is required: an empty or
+  malformed one is refused before anything is downloaded, a wrong one fails the download task and
+  nothing is created.
+
 ## 11. The secret facet on every backend: on-premise first
 
 ### 11.1 The rule
@@ -1783,6 +1869,14 @@ on every host so the common step can grant.
 A new backend (the Proxmox VM creation, the script backend of section 4) gets the machine up and the
 database started, and inherits the step. It must not create the replication user itself.
 
+On Galera the provisioning then ends its bootstrap (#2636, `endGaleraBootstrap`, design in
+`GALERA_BOOTSTRAP.md`): once the node it bootstrapped (the pinned node of `ProvisionServices`, the
+server of `InitDatabaseService`) is Synced in a Primary component another Synced node shares, read
+on connections of its own within the same budget (`provisionStepWait`, `retryProvisionStep`,
+`newProvisionStepDB`, shared with the replication user), the pin is released and each Synced node
+goes through `RemoveDatabaseBootstrapOption`. The decision and the wait are common; only the
+removal from a service definition is the backend's, and only OpenSVC v3 has one to remove.
+
 | State | Level | Severity | When | Clears |
 |---|---|---|---|---|
 | WARN0390 | server | WARNING | the provisioning could not create the replication user on the server. Text: `Replication user %s not created on %s by its provisioning: %s -- ...` | a later provisioning creates it; the server is unprovisioned; the monitor sees the account with its replication grant (`CheckPrivileges`) |
@@ -1877,9 +1971,9 @@ database started, and inherits the step. It must not create the replication user
 
 | Action | Kind | Extra environment | Answer (one JSON object, the last line of stdout) | Exit 3 |
 |---|---|---|---|---|
-| `provision-host` | database | `REPLICATION_MANAGER_HOST_NAME`, `_CORES`, `_MEMORY_MB`, `_DISK_GB`, `_DATA_VOLUME_TYPE`, `_DATA_FS` (prov-db-disk-fs), `_DATA_DIR` (the data directory), `_SSH_PORT` (onpremise-ssh-port), `_USER`, `_PUBLIC_KEY`, `_TAG`, `_DOMAIN`, `_TEMPLATE`, `_NETWORK`, `_ADDRESS` | `vmid`, `node`, `address` (and on a failure after the creation, `vmid` with a non-zero exit: the VM is recorded for the unprovisioning) | nothing to create |
-| `unprovision-host` | database | `_HOST_NODE`, `_HOST_VMID`, `_HOST_TAG`, `_HOST_DOMAIN` (its DNS record) | `state`: `destroyed`, `absent` (the entry goes) or `kept` (a VM without the tag) | the VM and its entry kept |
-| `host-status` | database | `_HOST_NODE`, `_HOST_VMID` | `vmid`, `node`, `state` (`running`, `stopped`, `paused`, `absent`, `unknown`), `uptime` (s) | not supported (501) |
+| `provision-host` | database, proxy | `REPLICATION_MANAGER_HOST_NAME`, `_CORES`, `_MEMORY_MB`, `_DISK_GB`, `_DATA_VOLUME_TYPE`, `_DATA_FS` (prov-db-disk-fs), `_DATA_DIR` (the data directory), `_SSH_PORT` (onpremise-ssh-port), `_USER`, `_PUBLIC_KEY`, `_TAG`, `_DOMAIN`, `_TEMPLATE` (the kind's), `_IMAGE_URL`, `_IMAGE_CHECKSUM` (a missing template's image and its SHA-512), `_NETWORK`, `_ADDRESS` | `vmid`, `node`, `address` (and on a failure after the creation, `vmid` with a non-zero exit: the VM is recorded for the unprovisioning) | nothing to create |
+| `unprovision-host` | database, proxy | `_HOST_NODE`, `_HOST_VMID`, `_HOST_TAG`, `_HOST_DOMAIN` (its DNS record) | `state`: `destroyed`, `absent` (the entry goes) or `kept` (a VM without the tag) | the VM and its entry kept |
+| `host-status` | database (proxy: the stale-entry check before a creation) | `_HOST_NODE`, `_HOST_VMID` | `vmid`, `node`, `state` (`running`, `stopped`, `paused`, `absent`, `unknown`), `uptime` (s) | not supported (501) |
 | `host-start`, `host-stop`, `host-reboot` | database | `_HOST_NODE`, `_HOST_VMID` | nothing required | not supported (501) |
 | `resize-data-volume` | database | `_HOST_NODE`, `_HOST_VMID`, `REPLICATION_MANAGER_DISK_SIZE_GB` | `dataVolumeSerial`, `dataVolumeSizeGB`, `state` (`grown`, `unchanged`); a size above the one asked is a refused shrink (WARN0221) | the on-premise resize path |
 

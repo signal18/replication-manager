@@ -332,10 +332,33 @@ func (cluster *Cluster) GetClusterUserAllowACLs(acls string) map[string]ListUser
 			}
 
 			results[useracl] = acl
+		} else if list1 == "" && cluster.isRoleList(list2) {
+			// user:grants::roles, no cluster list: the grants and the roles on every cluster, a
+			// new one included (the instance's accounts in api-credentials, e.g. the platform's
+			// extsysops on a partner instance). A list of cluster names is never read as roles.
+			acl.User = useracl
+			acl.ACLs = listacls
+			acl.Roles = list2
+			results[useracl] = acl
 		}
 	}
 
 	return results
+}
+
+// isRoleList: list is a non-empty space-separated list of role names repman knows.
+func (cluster *Cluster) isRoleList(list string) bool {
+	roles := strings.Fields(list)
+	if len(roles) == 0 {
+		return false
+	}
+	known := config.GetRoleType()
+	for _, r := range roles {
+		if _, ok := known[r]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func (cluster *Cluster) GetClusterUserDiscardACLs(acls string) map[string]ListUserACL {
@@ -435,6 +458,11 @@ func (cluster *Cluster) LoadAPIUsers() error {
 
 		if visitor {
 			newapiuser.Roles[config.RoleVisitor] = true
+		} else {
+			// a real role drops visitor (the rule of AppendRoles, #1971): SaveAcls records every
+			// account's roles in the cluster's own ACL, so an instance account loaded once
+			// without a role kept "visitor" there next to the role the instance ACL gave later
+			delete(newapiuser.Roles, config.RoleVisitor)
 		}
 
 		cluster.logUserGrantAssignment(newapiuser)

@@ -237,6 +237,9 @@ func (u *unsupportedOrchestrator) AbortDatabaseService(*ServerMonitor) error {
 func (u *unsupportedOrchestrator) ClearDatabaseInstanceState(*ServerMonitor, string) error {
 	return notSupported("ClearDatabaseInstanceState", u.orch)
 }
+func (u *unsupportedOrchestrator) RemoveDatabaseBootstrapOption(*ServerMonitor) error {
+	return notSupported("RemoveDatabaseBootstrapOption", u.orch)
+}
 
 func (u *unsupportedOrchestrator) ProvisionProxyService(DatabaseProxy) error {
 	return notSupported("ProvisionProxyService", u.orch)
@@ -340,10 +343,10 @@ func (u *unsupportedOrchestrator) RebootHost(*ServerMonitor) error {
 func (u *unsupportedOrchestrator) HostStatus(*ServerMonitor) (HostStatus, error) {
 	return HostStatus{}, notSupported("HostStatus", u.orch)
 }
-func (u *unsupportedOrchestrator) ProvisionHost(*ServerMonitor) error {
+func (u *unsupportedOrchestrator) ProvisionHost(HostTarget) error {
 	return notSupported("ProvisionHost", u.orch)
 }
-func (u *unsupportedOrchestrator) UnprovisionHost(*ServerMonitor) error {
+func (u *unsupportedOrchestrator) UnprovisionHost(HostTarget) error {
 	return notSupported("UnprovisionHost", u.orch)
 }
 

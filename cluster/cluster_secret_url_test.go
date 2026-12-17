@@ -173,7 +173,7 @@ func TestFlatSecretsHaveSaveCase(t *testing.T) {
 	}
 	cl := newSecretURLTestCluster(t, dynamic)
 	for k, v := range values {
-		enc := cl.GetEncryptedValueFromMemory(k)
+		enc, _ := cl.GetEncryptedValueFromMemory(k)
 		if !strings.Contains(enc, "hash_") {
 			t.Fatalf("%s: saved as %q, want it encrypted", k, enc)
 		}
