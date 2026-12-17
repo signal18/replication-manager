@@ -446,10 +446,20 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
 - **Unit tests of the plugin**: the providers against mock servers (Anthropic's thinking blocks and
   refusal, an error body echoing the key redacted, the OpenAI-compatible payload cap), the fallback to
   the local model, the wire and data refusals, the manifest of each build, the index parity with v2.
-- **On a real instance** (dev, AVX-only Xeon): the build in the container, the data delivered and
-  verified, the variant by memory and a docker memory limit forcing Q4_K_M, the ten questions with
-  their sources and the out-of-domain one gated, an external provider (a mock endpoint), the plugin
-  killed by the kernel's OOM killer under a lowered limit while the monitor keeps running, the GUI.
+- **On a real instance** (dev, AVX-only Xeon, 2026-12-17): the build in the container; the data
+  delivered through the pull and verified (GWARN034 opened, then resolved; a rebuilt plugin refusing
+  the old index); the variant by memory (Q8_0 with 16 GB, Q4_K_M under a 2 GB container limit,
+  GWARN034 "not enough memory" under 1.4 GB); 14 questions through the API on a cluster in error;
+  an external provider through a mock endpoint (answer, 503 and the local fallback with GINF008, the
+  key in no log); the kernel's OOM killer taking the plugin first under a lowered limit (a limit
+  below the monitor's own needs then takes the monitor too, with or without Vigie: the test's limit,
+  300 MB, did); the GUI.
+- **What the 0.5B model answered there** (the final plugin; the retrieval found the pages in every
+  case): useful answers for the states asked (WARN0084, ERR00119, WARN0179), `failover-limit`, the
+  MCP server setting and the backup retention; "I don't know" for the replica in error 1236 (no such
+  state open), the partner identity provider, "why is my cluster not healthy" and the French
+  retention question; the French MCP question answered poorly; the out-of-domain questions refused by
+  the program in both languages. 9 to 25 s per answer on that processor (Q8_0).
 
 ## Prototype results (2026-12-17)
 
@@ -557,9 +567,11 @@ paraphrasing a state. The Sources lines were right in every answer: the program 
 2. **Q4_K_M against Q8_0.** On three questions on the EPYC, Q4_K_M answered "I don't know" to the
    retention question Q8_0 answered: the quality parity of the two quantizations of the fine-tuned
    model is to measure on the held-out set before Q4_K_M is shipped alone (point 1).
-3. **French how-to questions.** The retrieval finds the right pages (the French list), but the 0.5B
-   model, fine-tuned on English questions, answers some French how-to questions "I don't know" with
-   the right context: French questions in the next fine-tune, or an external provider for them.
+3. **The model's answers.** The retrieval finds the right pages (the French list included), but the
+   0.5B model, fine-tuned on English questions, answers "I don't know" to some questions whose
+   context holds the answer (French how-to questions, the generic "why is my cluster not
+   healthy" with its open errors in the context): French and cluster-health questions in the next
+   fine-tune (later fine-tunes exist, v3 and v4, not evaluated here), or an external provider.
 4. **Proposed actions.** The plumbing is there (the actions offered, the check, the button); the
    model was not trained to propose one, so none is proposed until a fine-tune teaches it.
 5. **Memory growth across calls** (prototype: 735 to 929 MB over 10 questions with the pure-Go
