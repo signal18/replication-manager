@@ -6,6 +6,8 @@ cluster?", "why is my replica in error 1236?", "how do I configure the backup re
 two things only: the documentation of the running release and the cluster's own tracked state.
 A prototype measured the approach; its results are below (§ Prototype results).
 
+**Product name: Vigie** (French for the lookout in the crow's nest; decided by Stéphane on 2026-12-17). The GUI, the docs and the API descriptions call the assistant "Vigie"; the code keeps the technical names (`assistant` plugin family, `assistantplugin-rag`, the `assistant-*` settings).
+
 The decisions, not reopened here:
 
 1. **Pure Go.** `CGO_ENABLED=0`, no cgo, no purego, no llama.cpp. The plugin builds with the same
