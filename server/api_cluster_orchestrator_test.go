@@ -40,7 +40,8 @@ func TestClusterAPIPayloadOrchestrator(t *testing.T) {
 	// prov-orchestrator = "pve-lab", a block of type proxmox (resolved as at load)
 	cl.Conf.ProvOrchestrator = "pve-lab"
 	if err := cl.SetOrchestratorBlocks(map[string]*config.OrchestratorConfig{
-		"pve-lab": {Name: "pve-lab", Type: config.ConstOrchestratorProxmox, ProxmoxAPIURL: "https://pve.example:8006"},
+		"pve-lab": {Name: "pve-lab", Type: config.ConstOrchestratorProxmox, ProxmoxAPIURL: "https://pve.example:8006",
+			ProvDbHostTemplate: "pve1/9000", ProvNetCNICluster: "vmbr1", ProvOrchestratorCluster: "lab.example", ProvDbHostRebootTimeout: 900},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +67,9 @@ func TestClusterAPIPayloadOrchestrator(t *testing.T) {
 			t.Errorf("%s is the block's, missing from %v", k, keys)
 		}
 	}
-	// the cluster's own: its servers' VMs, its rolling-upgrade switch, which block it attaches
-	for _, k := range []string{"prov-db-host-vmids", "prov-db-rolling-upgrade-host", "prov-orchestrator",
+	// the cluster's own: its servers' VMs, its rolling-upgrade switch, which block it attaches,
+	// its SSH identity, and an infrastructure key the block leaves unset (the cluster's value stays)
+	for _, k := range []string{"prov-db-host-vmids", "prov-db-rolling-upgrade-host", "prov-orchestrator", "prov-proxy-host-template", "prov-db-host-upgrade-script",
 		"onpremise-ssh", "onpremise-ssh-private-key", "onpremise-ssh-credential"} {
 		if slices.Contains(keys, k) {
 			t.Errorf("%s is the cluster's own, listed as the block's", k)
@@ -99,6 +101,11 @@ func TestClusterSettingRefusedByOrchestratorBlock(t *testing.T) {
 	}
 	if err := repman.switchClusterSettings(cl, "prov-db-rolling-upgrade-host"); err != nil {
 		t.Fatalf("the rolling-upgrade switch is the cluster's: %v", err)
+	}
+	// an infrastructure key the block leaves unset stays the cluster's: set per cluster (F8: a
+	// cluster that set it on itself before keeps working)
+	if err := repman.setClusterSetting(cl, "prov-db-host-upgrade-script", b64("/own/upgrade.sh")); err != nil || cl.Conf.ProvDbHostUpgradeScript != "/own/upgrade.sh" {
+		t.Fatalf("an unset block key refused per cluster: %v %q", err, cl.Conf.ProvDbHostUpgradeScript)
 	}
 }
 
