@@ -29,7 +29,7 @@ func TestSecretKeysHaveSaveCase(t *testing.T) {
 		if _, excluded := secretKeysWithoutSaveCase[k]; excluded {
 			continue
 		}
-		if enc := cl.GetEncryptedValueFromMemory(k); !strings.Contains(enc, "hash_") {
+		if enc, _ := cl.GetEncryptedValueFromMemory(k); !strings.Contains(enc, "hash_") {
 			t.Errorf("%s has no save case: GetEncryptedValueFromMemory gives %q", k, enc)
 		}
 	}

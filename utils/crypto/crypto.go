@@ -110,6 +110,7 @@ func ReadKey(keyPath string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer file.Close()
 	key := make([]byte, 16)
 	_, err = file.Read(key)
 	return key, err
