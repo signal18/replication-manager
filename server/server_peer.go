@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"compress/gzip"
 	"compress/zlib"
 	"encoding/json"
 	"io"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
-	"github.com/klauspost/pgzip"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/peer"
 	log "github.com/sirupsen/logrus"
@@ -125,43 +125,53 @@ func (repman *ReplicationManager) PeerRequestForwarder(parsedPeerURL *url.URL, r
 	return repman.PeerResponseHandler(resp)
 }
 
-func (repman *ReplicationManager) PeerResponseHandler(resp *http.Response) (int, []byte) {
-	var body []byte
-	var err error
-	switch resp.Header.Get("Content-Encoding") {
+// PeerResponseHandler reads the answer of another instance and decodes its
+// Content-Encoding in the caller's goroutine: the zstd decoder runs with one thread, the
+// caller's, and gzip uses the standard reader, which has no read-ahead goroutine. A body
+// that cannot be read or decoded, however its decoder fails, is an error of this request
+// only, whoever the caller is (the peer forward, a peer login, an MCP tool).
+func (repman *ReplicationManager) PeerResponseHandler(resp *http.Response) (status int, body []byte) {
+	encoding := resp.Header.Get("Content-Encoding")
+	defer func() {
+		if r := recover(); r != nil {
+			from := ""
+			if resp.Request != nil && resp.Request.URL != nil {
+				from = " from " + resp.Request.URL.Host
+			}
+			log.Warnf("Peer response%s with Content-Encoding %q not decoded: %v", from, encoding, r)
+			status, body = http.StatusInternalServerError, []byte("Failed to read response body: the body could not be decoded")
+		}
+	}()
+
+	var reader io.Reader = resp.Body
+	switch encoding {
 	case "zstd":
-		// Handle zstd encoding
-		decoder, err := zstd.NewReader(resp.Body)
+		decoder, err := zstd.NewReader(resp.Body, zstd.WithDecoderConcurrency(1))
 		if err != nil {
 			return http.StatusInternalServerError, []byte("Failed to create zstd decoder: " + err.Error())
 		}
 		defer decoder.Close()
-		body, _ = io.ReadAll(decoder)
+		reader = decoder
 
 	case "gzip":
-		// Handle gzip encoding
-		reader, err := pgzip.NewReader(resp.Body)
+		gz, err := gzip.NewReader(resp.Body)
 		if err != nil {
 			return http.StatusInternalServerError, []byte("Failed to create gzip reader: " + err.Error())
 		}
-		defer reader.Close()
-		body, err = io.ReadAll(reader)
+		defer gz.Close()
+		reader = gz
 
 	case "deflate":
-		// Handle deflate encoding
-		reader, err := zlib.NewReader(resp.Body)
+		zr, err := zlib.NewReader(resp.Body)
 		if err != nil {
 			return http.StatusInternalServerError, []byte("Failed to create deflate reader: " + err.Error())
 		}
-		defer reader.Close()
-		body, err = io.ReadAll(reader)
-
-	default:
-		// Handle uncompressed response
-		body, err = io.ReadAll(resp.Body)
+		defer zr.Close()
+		reader = zr
 	}
 
-	if err != nil {
+	var err error
+	if body, err = io.ReadAll(reader); err != nil {
 		return http.StatusInternalServerError, []byte("Failed to read response body: " + err.Error())
 	}
 
