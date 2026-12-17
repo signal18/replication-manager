@@ -42,6 +42,17 @@ func DatabaseHost(server *ServerMonitor) HostTarget { return HostTarget{Server: 
 // ProxyHost is the host of a proxy.
 func ProxyHost(prx DatabaseProxy) HostTarget { return HostTarget{Proxy: prx} }
 
+// proxyGetsHost tells whether a proxy's provisioning creates its VM: the proxies the on-premise
+// path installs over SSH (ProxySQL, HAProxy). The others (MaxScale, the sharding proxy, Spider,
+// the embedded proxy) have no on-premise installation: a VM would stay empty.
+func proxyGetsHost(prx DatabaseProxy) bool {
+	switch prx.(type) {
+	case *ProxySQLProxy, *HaproxyProxy:
+		return true
+	}
+	return false
+}
+
 // The kinds of the script contract a host belongs to.
 const (
 	hostKindDatabase = "database"
@@ -160,7 +171,14 @@ func (cluster *Cluster) hostVMOf(t HostTarget) (hostVMRef, bool, error) {
 		return hostVMRef{}, false, err
 	}
 	host := misc.Unbracket(t.Host())
-	for _, key := range []string{t.URL(), host + ":" + t.Port(), t.Host(), host, t.Name()} {
+	keys := []string{t.URL(), host + ":" + t.Port(), t.Host(), host, t.Name()}
+	if t.Kind() == hostKindProxy {
+		// a proxy's VM is always recorded by repman under its host:port: never the bare host or
+		// name, which a database server's entry written by the operator may use (a proxy beside
+		// a database on the same host must not take the server's VM for its own)
+		keys = keys[:2]
+	}
+	for _, key := range keys {
 		if key == "" {
 			continue
 		}
@@ -452,6 +470,9 @@ func (cluster *Cluster) waitGuestCloudInit(ctx context.Context, t HostTarget, ad
 // provisioning, on a backend that drives the hosts (ProvisionHost: nil when there is nothing to
 // create).
 func (cluster *Cluster) provisionHostFirst(t HostTarget) error {
+	if !t.valid() {
+		return errors.New("no service to create a host for")
+	}
 	orch := cluster.orchestrator(t.Server)
 	if !orch.Traits().HasHost {
 		return nil
@@ -466,6 +487,9 @@ func (cluster *Cluster) provisionHostFirst(t HostTarget) error {
 // unprovisionHostAfter destroys the VM the backend created for a database server or a proxy,
 // after its on-premise unprovisioning, on a backend that drives the hosts (UnprovisionHost).
 func (cluster *Cluster) unprovisionHostAfter(t HostTarget) error {
+	if !t.valid() {
+		return errors.New("no service to destroy a host of")
+	}
 	orch := cluster.orchestrator(t.Server)
 	if !orch.Traits().HasHost {
 		return nil

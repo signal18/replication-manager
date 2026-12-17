@@ -158,3 +158,27 @@ func TestProxmoxImageSettings(t *testing.T) {
 		t.Fatal("the defaults")
 	}
 }
+
+// Only the proxies the on-premise path installs get a VM; a proxy's VM is looked up by its
+// host:port only, never by a bare host a database server's entry may use; an empty target is
+// refused.
+func TestProxyHostScope(t *testing.T) {
+	cl, _ := hostContractCluster(t, config.ConstOrchestratorScript)
+	if !proxyGetsHost(testHostProxy(cl)) || !proxyGetsHost(&HaproxyProxy{}) || proxyGetsHost(&MaxscaleProxy{}) || proxyGetsHost(&MariadbShardProxy{}) {
+		t.Fatal("proxyGetsHost")
+	}
+	cl.Conf.ProvDbHostVmids = "10.0.0.8=pve1/101"
+	if _, ok, err := cl.hostVMOf(ProxyHost(testHostProxy(cl))); err != nil || ok {
+		t.Fatalf("a proxy took the bare host's entry: %v %v", ok, err)
+	}
+	cl.Conf.ProvDbHostVmids = "10.0.0.8:6032=pve1/102"
+	if vm, ok, _ := cl.hostVMOf(ProxyHost(testHostProxy(cl))); !ok || vm.VMID != "102" {
+		t.Fatalf("the proxy's own entry: %+v %v", vm, ok)
+	}
+	if err := cl.provisionHostFirst(HostTarget{}); err == nil {
+		t.Fatal("an empty target is accepted")
+	}
+	if err := cl.unprovisionHostAfter(HostTarget{}); err == nil {
+		t.Fatal("an empty target is accepted")
+	}
+}

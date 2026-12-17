@@ -65,10 +65,11 @@ func (cluster *Cluster) OnPremiseConnectProxy(server DatabaseProxy) (*sshclient.
 }
 
 // OnPremiseProvisionProxyService provisions a proxy over SSH. On a backend that drives the hosts
-// with prov-proxy-host-template set, the proxy's VM is created first (provisionHostFirst, as for
-// a database server); a sharding proxy's database server takes the database path below.
+// with prov-proxy-host-template set, the VM of a ProxySQL or HAProxy proxy is created first
+// (provisionHostFirst, as for a database server; proxyGetsHost); a sharding proxy's database
+// server takes the database path below.
 func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error {
-	if _, shard := pri.(*MariadbShardProxy); !shard {
+	if proxyGetsHost(pri) {
 		if err := cluster.provisionHostFirst(ProxyHost(pri)); err != nil {
 			return err
 		}
@@ -134,7 +135,7 @@ func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) erro
 		cluster.OnPremiseUnprovisionProxySQLService(prx)
 	}
 
-	if _, shard := pri.(*MariadbShardProxy); shard {
+	if !proxyGetsHost(pri) {
 		return nil
 	}
 	return cluster.unprovisionHostAfter(ProxyHost(pri))

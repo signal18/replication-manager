@@ -1476,9 +1476,12 @@ executable's source in the plugin repository.
 - **`prov-proxy-host-template`** (`node/vmid`, the same validation; empty, the default: off, T14):
   `OnPremiseProvisionProxyService` asks for the proxy's VM first (`provisionHostFirst`) and
   `OnPremiseUnprovisionProxyService` destroys it after (`unprovisionHostAfter`), only when it
-  carries the cluster's tag. A sharding proxy keeps its database path. The proxies' VMs are
-  recorded in `prov-db-host-vmids` beside the servers' (the one list of the VMs repman drives,
-  keyed by the service's `host:port`): no new setting for it.
+  carries the cluster's tag. Only ProxySQL and HAProxy get a VM (`proxyGetsHost`): the other
+  proxies have no on-premise installation, a VM would stay empty; a sharding proxy keeps its
+  database path. The proxies' VMs are recorded in `prov-db-host-vmids` beside the servers' (the
+  one list of the VMs repman drives, keyed by the service's `host:port`): no new setting for it. A
+  proxy's entry is looked up by its `host:port` only, never by a bare host or name an operator's
+  entry for a database server may use. An empty `HostTarget` is refused.
 - **The proxies' names.** With `prov-net-cni`, a proxy's host was suffixed with the container
   orchestrators' Service name (`.<cluster>.svc.<domain>`) on every backend, a name no DNS
   published on Proxmox. One helper now (`proxyHostSuffix`, used by the ProxySQL, HAProxy and
