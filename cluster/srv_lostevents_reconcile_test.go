@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
@@ -38,5 +39,62 @@ func TestAssertRejoinResultStatesBrokenLinkNotRecovered(t *testing.T) {
 	}
 	if open := cl.StateMachine.GetOpenStates(); len(open) != 1 || open[0].ErrKey != "WARN0186" || open[0].ServerUrl != old.URL {
 		t.Fatalf("WARN0186 not raised for the failed rejoin: %+v", cl.StateMachine.GetOpenStates())
+	}
+}
+
+// A remembered former primary whose automatic restore the rejoin refused (restore-refused, #2579) keeps
+// WARN0186 open, naming it and the result, at every tick while it is not a healthy replica of the elected
+// master, whatever autoseed is: with autoseed off no other state names it (WARN0237 needs autoseed on).
+// Once it replicates from the elected master the outcome is reconciled to recovered and WARN0186 closes
+// at that tick, as for the other failed outcomes.
+func TestRejoinRefusedOldMasterKeepsWarn0186UntilAttached(t *testing.T) {
+	ns := func(v string) sql.NullString { return sql.NullString{String: v, Valid: true} }
+	for _, autoseed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "autoseed-off", true: "autoseed-on"}[autoseed], func(t *testing.T) {
+			c, former, _, _ := oldMasterRejoinFixture(t, 259201, 259200, []string{"replication_manager_schema", "app"})
+			// as the monitor fills them: GetServerFromURL matches Host:Port
+			former.Host, former.Port = "db2", "3306"
+			c.Conf.Autoseed = autoseed
+			c.Conf.AutorejoinMysqldump = true
+			if err := former.rejoinMaster(); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := historyResult(c, former.URL); got != RejoinResultRestoreRefused {
+				t.Fatalf("result %q, want %q", got, RejoinResultRestoreRefused)
+			}
+			warn0186 := func(states []state.State) *state.State {
+				for i := range states {
+					if states[i].ErrKey == "WARN0186" && states[i].ServerUrl == former.URL {
+						return &states[i]
+					}
+				}
+				return nil
+			}
+			// refused: StandAlone, no replication channel, for as many ticks as it stays so
+			for tick := 1; tick <= 3; tick++ {
+				c.StateMachine.ClearState()
+				c.assertRejoinResultStates()
+				s := warn0186(c.StateMachine.GetOpenStates())
+				if s == nil || !strings.Contains(s.ErrDesc, former.URL) || !strings.Contains(s.ErrDesc, RejoinResultRestoreRefused) {
+					t.Fatalf("tick %d: WARN0186 naming %s and %s not open: %+v", tick, former.URL, RejoinResultRestoreRefused, c.StateMachine.GetOpenStates())
+				}
+			}
+			// attached by an operator: a healthy replica of the elected master
+			c.master.ServerID, former.ServerID = 1, 2
+			former.State, former.IsSlave = stateSlave, true
+			former.Replications = nativeRows(dbhelper.SlaveStatus{ConnectionName: ns(""), MasterHost: ns("db1"), MasterPort: ns("3306"), MasterServerID: 1,
+				SlaveIORunning: ns("Yes"), SlaveSQLRunning: ns("Yes")})
+			c.StateMachine.ClearState()
+			c.assertRejoinResultStates()
+			if s := warn0186(c.StateMachine.GetOpenStates()); s != nil {
+				t.Fatalf("WARN0186 still raised once the node replicates from the elected master: %+v", *s)
+			}
+			if warn0186(c.StateMachine.GetResolvedStates()) == nil {
+				t.Fatalf("WARN0186 not reported resolved: %+v", c.StateMachine.GetResolvedStates())
+			}
+			if got, _ := historyResult(c, former.URL); got != RejoinResultRecovered {
+				t.Fatalf("outcome %q once attached, want %q", got, RejoinResultRecovered)
+			}
+		})
 	}
 }
