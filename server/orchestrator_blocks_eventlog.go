@@ -32,7 +32,10 @@ const orchestratorEventCluster = ""
 // orchestratorEventProvenance is the blocks' provenance table: the LWW table of the replay and
 // the echo subtraction of the save diff, as a cluster's (cluster.EventProvenanceEntry).
 type orchestratorEventProvenance struct {
-	mu   sync.Mutex
+	// emitMu makes one emission at a time (the global save runs on the config-sync gate, and at
+	// a shutdown or a registration): the base is read, diffed and moved by one of them only
+	emitMu sync.Mutex
+	mu     sync.Mutex
 	prov map[string]cluster.EventProvenanceEntry
 	// base is the global file as of the last save whose block events were appended (nil before
 	// the first: the file on disk then): an append that fails leaves it, and the next save
@@ -178,6 +181,8 @@ func (repman *ReplicationManager) orchestratorBlockEvents(oldData, newData []byt
 // to this instance's event log. Called by the global save only (T25).
 func (repman *ReplicationManager) emitOrchestratorBlockEvents(oldData, newData []byte) {
 	p := &repman.orchestratorEvents
+	p.emitMu.Lock()
+	defer p.emitMu.Unlock()
 	p.mu.Lock()
 	if p.base != nil {
 		oldData = p.base

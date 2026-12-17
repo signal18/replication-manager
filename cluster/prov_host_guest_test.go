@@ -212,3 +212,23 @@ func TestScriptRedactorSecrets(t *testing.T) {
 		t.Errorf("a value that is no secret masked: %q", line)
 	}
 }
+
+// Every secret setting of every block type is masked under its environment name.
+func TestScriptRedactorEveryBlockSecret(t *testing.T) {
+	seen := map[string]bool{}
+	for _, typ := range config.OrchestratorTypes() {
+		for _, k := range config.OrchestratorBlockKeys(typ) {
+			if !config.IsOrchestratorBlockSecret(k) || seen[k] {
+				continue
+			}
+			seen[k] = true
+			env := "REPLICATION_MANAGER_" + strings.ToUpper(strings.ReplaceAll(k, "-", "_")) + "=value-of-" + k
+			if line := scriptRedactor([]string{env})("value-of-" + k); line != "*****" {
+				t.Errorf("%s not masked: %q", k, line)
+			}
+		}
+	}
+	if len(seen) == 0 {
+		t.Fatal("no secret setting found")
+	}
+}

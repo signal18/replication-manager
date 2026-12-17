@@ -212,3 +212,55 @@ func TestOrchestratorBlockEventsRetried(t *testing.T) {
 		t.Fatalf("the change was not emitted again: %+v", evs)
 	}
 }
+
+// A retried emission spanning a peer's change does not send that change back as this
+// instance's: the replay's provenance subtracts it.
+func TestOrchestratorBlockEventsRetryKeepsPeerEcho(t *testing.T) {
+	a := newBlockPeer(t, 1)
+	b := newBlockPeer(t, 2)
+	for _, r := range []*ReplicationManager{a, b} {
+		if _, err := r.SaveDynamic(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// b fails to append its own change
+	logPath := cluster.EventLogPath(b.Conf.WorkingDir, 2)
+	if err := os.Mkdir(logPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.putOrchestrator("mine", OrchestratorSpec{Type: config.ConstOrchestratorOnPremise}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SaveDynamic(); err != nil {
+		t.Fatal(err)
+	}
+	// a peer's change reaches b
+	if _, err := a.putOrchestrator("theirs", OrchestratorSpec{Type: config.ConstOrchestratorOnPremise}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SaveDynamic(); err != nil {
+		t.Fatal(err)
+	}
+	if n := replayGroups(b, readBlockEvents(t, a)); n == 0 {
+		t.Fatal("the peer's change not applied")
+	}
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.SaveDynamic(); err != nil {
+		t.Fatal(err)
+	}
+	var mine, theirs int
+	for _, ev := range readBlockEvents(t, b) {
+		name, _, _ := splitOrchestratorEventKey(ev.Key)
+		switch name {
+		case "mine":
+			mine++
+		case "theirs":
+			theirs++
+		}
+	}
+	if mine == 0 || theirs != 0 {
+		t.Fatalf("retry: %d events of its own block, %d of the peer's (want >0, 0)", mine, theirs)
+	}
+}
