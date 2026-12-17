@@ -4421,6 +4421,13 @@ func applyIsActive(oldValue bool, isactive *bool) bool {
 	return *isactive
 }
 
+// isNewClusterDefaultSetting: a cluster setting the global settings API sets as the default the
+// new clusters inherit, never fanned out to the existing clusters: the app template repository,
+// and the default orchestrator (prov-orchestrator, #2657).
+func isNewClusterDefaultSetting(name string) bool {
+	return isProvAppTemplateRepoSetting(name) || name == "prov-orchestrator"
+}
+
 func isProvAppTemplateRepoSetting(name string) bool {
 	switch name {
 	case "prov-app-template-repo",
