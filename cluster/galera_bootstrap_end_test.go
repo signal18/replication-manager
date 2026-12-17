@@ -182,7 +182,7 @@ func TestEndGaleraBootstrapOnlyGalera(t *testing.T) {
 	cl, servers, orch := galeraEndTestCluster(t)
 	reads := galeraAnswers(t, map[string]galeraMembership{"db1:3306": galeraSyncedNode, "db2:3306": galeraSyncedNode})
 	cl.endGaleraBootstrap(nil)
-	cl.Conf.TopologyTarget = config.TopoMasterSlave
+	cl.Conf.TopologyTarget, cl.Conf.MultiMasterWsrep = config.TopoMasterSlave, false
 	cl.endGaleraBootstrap(servers[0])
 	if *reads != 0 || len(removedOptions(orch)) != 0 {
 		t.Fatalf("%d reads, %v removed: nothing to do off Galera or with no node", *reads, removedOptions(orch))
