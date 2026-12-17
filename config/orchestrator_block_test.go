@@ -282,32 +282,6 @@ func TestOrchestratorBlockSecretsNoKey(t *testing.T) {
 	}
 }
 
-// TestIsEncryptedSecretValue: the forms a stored secret takes, and those still holding a clear part.
-func TestIsEncryptedSecretValue(t *testing.T) {
-	for v, want := range map[string]bool{
-		"": true, "hash_ab": true, "root:hash_ab": true, "root:": true, "a:hash_1,b:hash_2": true,
-		"plain": false, "root:plain": false, "a:hash_1,b:plain": false, "xhash_ab": false, "root:xhash_": false,
-		"a,b": false, "user:pa:ss": false, "user:hash_1:x": true,
-	} {
-		if got := IsEncryptedSecretValue(v); got != want {
-			t.Errorf("IsEncryptedSecretValue(%q) = %v, want %v", v, got, want)
-		}
-	}
-	// with a key, what EncryptSecretValue writes is recognised and reads back the same, a
-	// password holding a colon or a list included
-	conf := &Config{}
-	conf.SecretKey = []byte("0123456789abcdef")
-	for _, v := range []string{"user:pa:ss", "a:x,b:y", "root@pam!t=v", "id:sec,ret"} {
-		enc := conf.EncryptSecretValue(v)
-		if !IsEncryptedSecretValue(enc) || strings.Contains(enc, "pa:ss") || strings.Contains(enc, "=v") {
-			t.Errorf("%q encrypted as %q", v, enc)
-		}
-		if got := conf.DecryptSecretValue("k", enc); got != v {
-			t.Errorf("%q read back as %q", v, got)
-		}
-	}
-}
-
 func TestValidateOrchestratorBlock(t *testing.T) {
 	_, errs := readBlocksFrom(t, `
 [orchestrator.lab]

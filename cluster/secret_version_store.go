@@ -157,7 +157,7 @@ func (cluster *Cluster) getTrackedSecretStoreValuesWithWarnings(logWarnings bool
 			continue
 		}
 
-		storedValue := cluster.GetEncryptedValueFromMemory(key)
+		storedValue, _ := cluster.GetEncryptedValueFromMemory(key)
 		if storedValue == "" || !containsHashPrefixToken(storedValue) {
 			storedValue = secret.Value
 		}

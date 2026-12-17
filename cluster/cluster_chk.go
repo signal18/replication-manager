@@ -1650,6 +1650,19 @@ func (cluster *Cluster) CheckOrchestratorResolved() {
 		ErrDesc: fmt.Sprintf(clusterError["ERR00148"], cluster.Name, cluster.Conf.ProvOrchestrator), ErrFrom: "CONF"})
 }
 
+// CheckSecretsWithheld raises ERR00151 while a config file the last saves wrote left a secret
+// out: it could not be encrypted (no key, monitoring-key-path) and is never written in clear (F9).
+// The config domain, the settings named, never a value (F10); it closes at the first save that
+// writes them all, encrypted.
+func (cluster *Cluster) CheckSecretsWithheld() {
+	keys := cluster.secretsWithheld.Keys()
+	if len(keys) == 0 || cluster.ConfigStateMachine == nil {
+		return
+	}
+	cluster.ConfigStateMachine.AddState("ERR00151", state.State{ErrType: config.LvlErr, ErrKey: "ERR00151",
+		ErrDesc: fmt.Sprintf(clusterError["ERR00151"], strings.Join(keys, ", ")), ErrFrom: "CONF"})
+}
+
 func (cluster *Cluster) CheckGlobalDeprecatedKeys() {
 	gkeys := cluster.GetGlobalDeprecatedKeys()
 	if len(gkeys) > 0 {
