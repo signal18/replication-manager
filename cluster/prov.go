@@ -132,9 +132,8 @@ func (cluster *Cluster) Bootstrap() error {
 }
 
 func (cluster *Cluster) ProvisionServices() error {
-	// Serialise against every other provision/unprovision op on this cluster:
-	// they all report through the shared errorChan and would otherwise
-	// cross-talk (issue #1769). The fan-out below still launches its per-server
+	// Serialise against every other provision/unprovision op on this cluster
+	// (issue #1769). The fan-out below still launches its per-server
 	// goroutines in parallel under this single hold, so bulk provisioning
 	// (volume creation, etc.) keeps its concurrency.
 	cluster.provisioningMutex.Lock()
@@ -203,8 +202,8 @@ func (cluster *Cluster) ProvisionServices() error {
 	}
 	// every proxy's result is read, while the mutex is held: the loop read only the values of
 	// type *Proxy, which no proxy is (each is a *HaproxyProxy, *ProxySQLProxy...), so no
-	// result was ever read and each provisioning goroutine stayed blocked on errorChan, to be
-	// read by the next provisioning operation of the cluster (#1769)
+	// result was ever read and each provisioning goroutine stayed blocked, its result read by the
+	// next provisioning operation of the cluster (#1769)
 	for _, prx := range proxies {
 		err := <-prxResults
 		switch {
@@ -226,7 +225,7 @@ func (cluster *Cluster) ProvisionServices() error {
 }
 
 func (cluster *Cluster) InitDatabaseService(server *ServerMonitor) error {
-	// Serialise errorChan use against other provision/unprovision ops (#1769).
+	// One provision/unprovision operation of the cluster at a time (#1769).
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
 	cluster.StateMachine.SetFailoverState()
@@ -280,16 +279,16 @@ func (cluster *Cluster) proxyOrchestrator(prx DatabaseProxy) Orchestrator {
 
 // startServiceOp runs one orchestrator operation in its own goroutine and reports its error on
 // results, which the caller reads once per operation started, while it holds
-// provisioningMutex: the backends still report through the shared errorChan, and the
-// interface's adapters read it (awaitProvisioning), so every errorChan reader of an operation
-// has returned before the mutex is released (#1769). results is buffered for every operation
+// provisioningMutex: the backends return their error (design 2.2), this is the only goroutine
+// of an operation, and every result is read before the mutex is released (#1769). results is
+// buffered for every operation
 // the caller starts: a goroutine never blocks on it.
 func startServiceOp(results chan<- error, op func() error) {
 	go func() { results <- op() }()
 }
 
 func (cluster *Cluster) InitProxyService(prx DatabaseProxy) error {
-	// Serialise errorChan use against other provision/unprovision ops (#1769).
+	// One provision/unprovision operation of the cluster at a time (#1769).
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
 	result := make(chan error, 1)
@@ -298,7 +297,7 @@ func (cluster *Cluster) InitProxyService(prx DatabaseProxy) error {
 	err := <-result
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		// no proxy service on this orchestrator (SlapOS, an unknown type): nothing was
-		// provisioned, nothing failed (design 9.4); SlapOS waited forever on errorChan before
+		// provisioned, nothing failed (design 9.4); SlapOS waited forever before
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "No proxy provisioning for %s: %s", cluster.Name+"/svc/"+prx.GetName(), err)
 		return nil
 	}
@@ -330,7 +329,7 @@ func (cluster *Cluster) InitAppService(app *App) error {
 	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
 		return err
 	}
-	// Serialise errorChan use against other provision/unprovision ops (#1769).
+	// One provision/unprovision operation of the cluster at a time (#1769).
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
 	// cluster.ProvisionAppScript(app)
@@ -426,7 +425,7 @@ func (cluster *Cluster) Unprovision() error {
 }
 
 func (cluster *Cluster) UnprovisionProxyService(prx DatabaseProxy) error {
-	// Serialise errorChan use against other provision/unprovision ops (#1769).
+	// One provision/unprovision operation of the cluster at a time (#1769).
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
 	result := make(chan error, 1)
@@ -449,7 +448,7 @@ func (cluster *Cluster) UnprovisionProxyService(prx DatabaseProxy) error {
 }
 
 func (cluster *Cluster) UnprovisionDatabaseService(server *ServerMonitor) error {
-	// Serialise errorChan use against other provision/unprovision ops (#1769).
+	// One provision/unprovision operation of the cluster at a time (#1769).
 	// This is the path that hung in the reported incident: a config-building
 	// send racing this unprovision's <-errorChan left the server in maintenance.
 	cluster.provisioningMutex.Lock()
@@ -483,7 +482,10 @@ func (cluster *Cluster) UpgradeDatabaseService(server *ServerMonitor) error {
 	var err error
 	switch cluster.GetOrchestrator() {
 	case config.ConstOrchestratorOnPremise:
-		err = cluster.OnPremiseUpgradeDatabaseService(server)
+		// the backend's upgrade: the on-premise upgrade script, or the script contract's upgrade
+		// action (the client's host step, ORCHESTRATOR_INTERFACE.md 10.3) with the on-premise one
+		// on an exit 3
+		err = cluster.orchestrator(server).UpgradeDatabaseService(server)
 	default:
 		// Same two-phase pull/clean cycle RollingUpgrade (cluster_roll.go) runs
 		// per node, applied here to a single server via the shared
@@ -514,7 +516,7 @@ func (cluster *Cluster) UpgradeDatabaseService(server *ServerMonitor) error {
 // Gated by prov-orchestrator-deployment-upgrade-on-start (default on). Returns nil (no-op)
 // when off, or when the orchestrator/API has no full-deployment push (OpenSVC v2 legacy).
 // Called SYNCHRONOUSLY from the rolling loop and returns its error directly -- it must NOT
-// go through cluster.errorChan (per-op cross-talk, issue #1769).
+// go through a goroutine (per-op cross-talk, issue #1769).
 //
 // keepImage (the rolling RESTART): the service keeps the image it runs, whatever
 // prov-db-image says -- a restart never changes the database version, only the rolling

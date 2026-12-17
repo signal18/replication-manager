@@ -182,3 +182,13 @@ Related authoring hygiene, found during live validation:
 - Not a general CRDT: scalar keys rely on LWW; no vector clocks.
 - No BO involvement; marketplace flows may later choose to write through
   this same path but that is out of scope here.
+
+## Server-level entries: the orchestrator blocks (2026-12)
+
+The `[orchestrator.<name>]` blocks set at runtime are the instance's, not a cluster's: the
+global save (`SaveDynamic`) diffs them in `default.toml` and appends `orchestrator.<name>.<key>`
+events with an empty `cluster`, to the same log, same schema, same LWW and echo subtraction; their
+provenance is kept under the cluster `""` of `event-log-state.json`. The replay applies one save
+of one block together, block changes before the clusters' events and removals after them. See
+`doc/implementation/cluster/ORCHESTRATOR_INTERFACE.md` 14.1 and
+`server/orchestrator_blocks_eventlog.go`.

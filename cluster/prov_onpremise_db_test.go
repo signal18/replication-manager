@@ -35,8 +35,6 @@ func onPremiseTestCluster(t *testing.T, port int, key bool, hosts ...string) *Cl
 		Timeout:          1,
 		ExecTimeout:      1,
 	}}
-	// unbuffered, as in the monitor: nobody receives here
-	c.errorChan = make(chan error)
 	// no ~/.ssh/id_rsa: the key of the test, or none
 	c.OsUser = &user.User{HomeDir: t.TempDir()}
 	c.StateMachine = new(state.StateMachine)
@@ -112,8 +110,8 @@ func within(t *testing.T, d time.Duration, what string, f func()) {
 }
 
 // #2532: with SSH off (the default) or a host out of reach, the node list returns with the error;
-// it never sends on errorChan, which nobody receives in the monitor: the send blocked the
-// goroutine forever at the first host.
+// it never blocks (a result sent on the old shared channel, with no reader, blocked the
+// goroutine forever at the first host).
 func TestOnPremiseGetNodesReturnsWithoutErrorChan(t *testing.T) {
 	c := onPremiseTestCluster(t, 22, false, "db1", "db2")
 	var agents []Agent
@@ -124,11 +122,6 @@ func TestOnPremiseGetNodesReturnsWithoutErrorChan(t *testing.T) {
 	}
 	if len(agents) != 0 {
 		t.Fatalf("no host read, no agent: got %v", agents)
-	}
-	select {
-	case e := <-c.errorChan:
-		t.Fatalf("nothing may be sent on errorChan, got %v", e)
-	default:
 	}
 }
 

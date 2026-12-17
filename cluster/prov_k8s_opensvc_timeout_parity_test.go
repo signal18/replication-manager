@@ -113,7 +113,7 @@ func TestK8SParity_ProvisioningEndsLikeOpenSVC(t *testing.T) {
 	}
 	body := k8s[start:end]
 	pos := 0
-	for _, step := range []string{"servicesClient.Create(", "\tcluster.WaitDatabaseStart(s)\n", "cluster.errorChan <- nil"} {
+	for _, step := range []string{"servicesClient.Create(", "\tcluster.WaitDatabaseStart(s)\n", "return nil"} {
 		i := strings.Index(body[pos:], step)
 		if i < 0 {
 			t.Fatalf("%q missing or out of order", strings.TrimSpace(step))
@@ -126,7 +126,7 @@ func TestK8SParity_ProvisioningEndsLikeOpenSVC(t *testing.T) {
 	osvc := readSource(t, "prov_opensvc_db.go")
 	i := strings.Index(osvc, "func (cluster *Cluster) OpenSVCProvisionDatabaseService(")
 	tail := osvc[i : i+3000]
-	if !strings.Contains(tail, "\tcluster.WaitDatabaseStart(s)\n\n\tcluster.errorChan <- nil") {
+	if !strings.Contains(tail, "\tcluster.WaitDatabaseStart(s)\n\n\treturn nil") {
 		t.Error("OpenSVC's provisioning no longer ends with an unchecked WaitDatabaseStart: re-check Kubernetes")
 	}
 	prov := readSource(t, "prov.go")

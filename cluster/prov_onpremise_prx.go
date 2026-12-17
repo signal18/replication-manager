@@ -66,7 +66,6 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 		if err == nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")
 			//that's ok a sharding proxy can be decalre in multiple cluster , should not block provisionning
-			cluster.errorChan <- err
 			return nil
 		}
 		srv.ClusterGroup = cluster
@@ -81,7 +80,6 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 		}
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster Failed")
-			cluster.errorChan <- err
 			return err
 		}
 		srv.Close()
@@ -92,18 +90,15 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 		err := cluster.OnPremiseProvisionProxySQLService(prx)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap Proxysql Failed")
-			cluster.errorChan <- err
 			return err
 		}
 	}
 
 	if prx, ok := pri.(*HaproxyProxy); ok {
 		err := cluster.OnPremiseProvisionHaProxyService(prx)
-		cluster.errorChan <- err
 		return err
 	}
 
-	cluster.errorChan <- nil
 	return nil
 }
 
@@ -119,7 +114,6 @@ func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) erro
 		cluster.OnPremiseUnprovisionProxySQLService(prx)
 	}
 
-	cluster.errorChan <- nil
 	return nil
 }
 
@@ -137,8 +131,6 @@ func (cluster *Cluster) OnPremiseStartProxyService(pri DatabaseProxy) error {
 		err = cluster.OnPremiseStartProxySQLService(prx)
 	}
 
-	// a start returns its result: nothing reads errorChan for it, a send there blocked this
-	// goroutine for good and was read by the next provisioning of the cluster (#2628)
 	return err
 }
 

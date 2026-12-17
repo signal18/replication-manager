@@ -6,13 +6,11 @@ package cluster
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/proxmox"
 )
 
@@ -24,15 +22,16 @@ import (
 // secret, never logged: F10).
 type proxmoxOrchestrator struct {
 	*onPremiseOrchestrator
+	// contract runs the delivered orchestrator-proxmox (the VM creation, a commercial
+	// implementation) through the script contract's host actions
+	contract *scriptOrchestrator
 }
 
 var _ Orchestrator = (*proxmoxOrchestrator)(nil)
 
-// defaultHostRebootTimeout bounds a host action when prov-db-host-reboot-timeout is unset.
-const defaultHostRebootTimeout = 600 * time.Second
-
 func newProxmoxOrchestrator(cluster *Cluster, name string) *proxmoxOrchestrator {
-	o := &proxmoxOrchestrator{onPremiseOrchestrator: newOnPremiseOrchestrator(cluster, name)}
+	o := &proxmoxOrchestrator{onPremiseOrchestrator: newOnPremiseOrchestrator(cluster, name),
+		contract: newScriptOrchestrator(cluster, name, config.ConstOrchestratorProxmox)}
 	// the not-supported answers name this backend, not the embedded one
 	o.onPremiseOrchestrator.unsupportedOrchestrator.orch = o
 	return o
@@ -60,61 +59,6 @@ func (o *proxmoxOrchestrator) Check() error {
 	return err
 }
 
-// proxmoxVM is the VM under a database server.
-type proxmoxVM struct {
-	Node string
-	VMID string
-}
-
-// parseHostVMIDs reads prov-db-host-vmids: host=node/vmid pairs, comma separated. A host is
-// a database server's host, host:port, or name.
-func parseHostVMIDs(value string) (map[string]proxmoxVM, error) {
-	out := map[string]proxmoxVM{}
-	for _, pair := range strings.Split(value, ",") {
-		pair = strings.TrimSpace(pair)
-		if pair == "" {
-			continue
-		}
-		host, target, ok := strings.Cut(pair, "=")
-		node, vmid, ok2 := strings.Cut(strings.TrimSpace(target), "/")
-		host, node, vmid = strings.TrimSpace(host), strings.TrimSpace(node), strings.TrimSpace(vmid)
-		if !ok || !ok2 || host == "" || node == "" || vmid == "" {
-			return nil, fmt.Errorf("prov-db-host-vmids: %q is not host=node/vmid", pair)
-		}
-		out[host] = proxmoxVM{Node: node, VMID: vmid}
-	}
-	return out, nil
-}
-
-// hostVM is the VM of a server in prov-db-host-vmids, by host:port, host, then name.
-func (cluster *Cluster) hostVM(server *ServerMonitor) (proxmoxVM, bool, error) {
-	if server == nil {
-		return proxmoxVM{}, false, errors.New("no server")
-	}
-	vms, err := parseHostVMIDs(cluster.Conf.ProvDbHostVmids)
-	if err != nil {
-		return proxmoxVM{}, false, err
-	}
-	host := misc.Unbracket(server.Host)
-	for _, key := range []string{server.URL, host + ":" + server.Port, server.Host, host, server.Name} {
-		if key == "" {
-			continue
-		}
-		if vm, ok := vms[key]; ok {
-			return vm, true, nil
-		}
-	}
-	return proxmoxVM{}, false, nil
-}
-
-// hostRebootTimeout is prov-db-host-reboot-timeout, the bound of one host action.
-func (cluster *Cluster) hostRebootTimeout() time.Duration {
-	if cluster.Conf == nil || cluster.Conf.ProvDbHostRebootTimeout <= 0 {
-		return defaultHostRebootTimeout
-	}
-	return time.Duration(cluster.Conf.ProvDbHostRebootTimeout) * time.Second
-}
-
 // client is the API client of the cluster's settings; the token is read from the secrets.
 func (o *proxmoxOrchestrator) client() (*proxmox.Client, error) {
 	conf := o.cluster.Conf
@@ -126,7 +70,7 @@ func (o *proxmoxOrchestrator) client() (*proxmox.Client, error) {
 }
 
 // vm resolves the server's VM, or the error that names what is missing.
-func (o *proxmoxOrchestrator) vm(server *ServerMonitor) (proxmoxVM, error) {
+func (o *proxmoxOrchestrator) vm(server *ServerMonitor) (hostVMRef, error) {
 	vm, ok, err := o.cluster.hostVM(server)
 	if err != nil {
 		return vm, err
@@ -141,7 +85,7 @@ func (o *proxmoxOrchestrator) vm(server *ServerMonitor) (proxmoxVM, error) {
 // host step's shared deadline, else prov-db-host-reboot-timeout from now).
 // The line logged is the action and the pvesh command that reproduces it (F11), never the
 // token (F10).
-func (o *proxmoxOrchestrator) hostAction(server *ServerMonitor, action string, run func(context.Context, *proxmox.Client, proxmoxVM) (string, error)) error {
+func (o *proxmoxOrchestrator) hostAction(server *ServerMonitor, action string, run func(context.Context, *proxmox.Client, hostVMRef) (string, error)) error {
 	vm, err := o.vm(server)
 	if err != nil {
 		return err
@@ -169,13 +113,13 @@ func (o *proxmoxOrchestrator) hostAction(server *ServerMonitor, action string, r
 
 // StopHost shuts the VM down cleanly (the API's shutdown, never its hard stop).
 func (o *proxmoxOrchestrator) StopHost(server *ServerMonitor) error {
-	return o.hostAction(server, "shutdown", func(ctx context.Context, c *proxmox.Client, vm proxmoxVM) (string, error) {
+	return o.hostAction(server, "shutdown", func(ctx context.Context, c *proxmox.Client, vm hostVMRef) (string, error) {
 		return c.ShutdownVM(ctx, vm.Node, vm.VMID)
 	})
 }
 
 func (o *proxmoxOrchestrator) StartHost(server *ServerMonitor) error {
-	return o.hostAction(server, "start", func(ctx context.Context, c *proxmox.Client, vm proxmoxVM) (string, error) {
+	return o.hostAction(server, "start", func(ctx context.Context, c *proxmox.Client, vm hostVMRef) (string, error) {
 		return c.StartVM(ctx, vm.Node, vm.VMID)
 	})
 }
@@ -191,7 +135,7 @@ func (o *proxmoxOrchestrator) RebootHost(server *ServerMonitor) error {
 	} else if st.State == "stopped" {
 		return o.StartHost(server)
 	}
-	return o.hostAction(server, "reboot", func(ctx context.Context, c *proxmox.Client, vm proxmoxVM) (string, error) {
+	return o.hostAction(server, "reboot", func(ctx context.Context, c *proxmox.Client, vm hostVMRef) (string, error) {
 		return c.RebootVM(ctx, vm.Node, vm.VMID)
 	})
 }
@@ -222,29 +166,47 @@ func (o *proxmoxOrchestrator) HostStatus(server *ServerMonitor) (HostStatus, err
 }
 
 // ProvisionHost creates the VM of server from prov-db-host-template when the server has none
-// in prov-db-host-vmids (prov_proxmox_host.go); nil when there is nothing to create.
+// in prov-db-host-vmids. The creation is the delivered orchestrator-proxmox's (a commercial
+// implementation, through the script contract's provision-host: provisionHostThroughContract);
+// nil when the template is not set (the creation off, T14). With a template and no delivered
+// executable, the provisioning stops here and says why.
 func (o *proxmoxOrchestrator) ProvisionHost(server *ServerMonitor) error {
-	return o.cluster.provisionHostVM(o, server)
+	if strings.TrimSpace(o.cluster.Conf.ProvDbHostTemplate) == "" {
+		return nil
+	}
+	if _, err := o.contract.executable(); err != nil {
+		return fmt.Errorf("no VM created for %s from prov-db-host-template: %w", server.URL, err)
+	}
+	return o.cluster.provisionHostThroughContract(o.contract, server)
 }
 
-// UnprovisionHost destroys the VM of server when this backend created it (its tag); a VM the
-// operator named in prov-db-host-vmids is kept.
+// UnprovisionHost destroys the VM of server through the delivered orchestrator-proxmox
+// (unprovision-host), which destroys only a VM carrying the cluster's tag; without the
+// executable the VM and its entry are kept.
 func (o *proxmoxOrchestrator) UnprovisionHost(server *ServerMonitor) error {
-	return o.cluster.unprovisionHostVM(o, server)
+	vm, ok, err := o.cluster.hostVM(server)
+	if err != nil || !ok {
+		return err
+	}
+	if _, err := o.contract.executable(); err != nil {
+		o.cluster.logHostVM(config.LvlWarn, "the VM %s/%s of %s is kept: %s", vm.Node, vm.VMID, server.URL, err)
+		return nil
+	}
+	return o.cluster.unprovisionHostThroughContract(o.contract, server)
 }
 
 // parseHostTemplate reads prov-db-host-template: node/vmid, the template a server's VM is
 // cloned from.
-func parseHostTemplate(value string) (proxmoxVM, error) {
+func parseHostTemplate(value string) (hostVMRef, error) {
 	node, vmid, ok := strings.Cut(strings.TrimSpace(value), "/")
 	node, vmid = strings.TrimSpace(node), strings.TrimSpace(vmid)
 	if !ok || node == "" || vmid == "" || strings.Contains(vmid, "/") {
-		return proxmoxVM{}, fmt.Errorf("prov-db-host-template: %q is not node/vmid", value)
+		return hostVMRef{}, fmt.Errorf("prov-db-host-template: %q is not node/vmid", value)
 	}
 	for _, c := range vmid {
 		if c < '0' || c > '9' {
-			return proxmoxVM{}, fmt.Errorf("prov-db-host-template: the vmid of %q is not a number", value)
+			return hostVMRef{}, fmt.Errorf("prov-db-host-template: the vmid of %q is not a number", value)
 		}
 	}
-	return proxmoxVM{Node: node, VMID: vmid}, nil
+	return hostVMRef{Node: node, VMID: vmid}, nil
 }

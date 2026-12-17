@@ -2183,18 +2183,23 @@ func (server *ServerMonitor) FlushTables() (string, error) {
 
 func (server *ServerMonitor) Uprovision() {
 	cluster := server.ClusterGroup
-	// Serialise errorChan use against other provision/unprovision ops (#1769).
+	// one provisioning operation of the cluster at a time (#1769)
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
-	go cluster.OpenSVCUnprovisionDatabaseService(server)
-	if err := <-cluster.errorChan; err != nil {
+	if err := cluster.OpenSVCUnprovisionDatabaseService(server); err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision database service %s: %s", server.ServiceName, err)
 	}
 }
 
 func (server *ServerMonitor) Provision() {
 	cluster := server.ClusterGroup
-	cluster.OpenSVCProvisionDatabaseService(server)
+	// one provisioning operation of the cluster at a time (#1769); the result is returned now
+	// (design 2.2): sent on the old shared channel with no reader, it blocked this goroutine
+	cluster.provisioningMutex.Lock()
+	defer cluster.provisioningMutex.Unlock()
+	if err := cluster.OpenSVCProvisionDatabaseService(server); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision database service %s: %s", server.ServiceName, err)
+	}
 }
 
 func (server *ServerMonitor) KillThread(id string) (string, error) {

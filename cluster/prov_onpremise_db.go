@@ -203,16 +203,15 @@ func onPremiseSSHOutput(client *ssh.Client, cmd string) (string, error) {
 	return string(out), nil
 }
 
-// OnPremiseProvisionDatabaseService provisions an on-premise database server and reports the
-// result on errorChan exactly once (#2628): the adapter reads one result per operation. The
-// work is onPremiseProvisionDatabase, which sends nothing: the shard proxy provisioning calls
-// it directly.
-func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor) {
-	cluster.errorChan <- cluster.onPremiseProvisionDatabase(server)
+// OnPremiseProvisionDatabaseService provisions an on-premise database server and returns the
+// result (design 2.2). The work is onPremiseProvisionDatabase: the shard proxy provisioning
+// calls it directly.
+func (cluster *Cluster) OnPremiseProvisionDatabaseService(server *ServerMonitor) error {
+	return cluster.onPremiseProvisionDatabase(server)
 }
 
 // onPremiseProvisionDatabase runs the bootstrap of a database server over SSH; it returns its
-// error and sends nothing on errorChan. On a backend that drives the hosts the server's VM is
+// error. On a backend that drives the hosts the server's VM is
 // created first (provisionHostFirst, prov_proxmox_host.go).
 func (cluster *Cluster) onPremiseProvisionDatabase(server *ServerMonitor) error {
 	if err := cluster.provisionHostFirst(server); err != nil {
@@ -269,11 +268,11 @@ func (cluster *Cluster) redactGuestOutput(server *ServerMonitor, out string) str
 	return out
 }
 
-// OnPremiseUnprovisionDatabaseService reports one result on errorChan: an on-premise host keeps
+// OnPremiseUnprovisionDatabaseService returns its result: an on-premise host keeps
 // its database; on a backend that drives the hosts, the VM it created for the server is destroyed
 // (unprovisionHostAfter, prov_proxmox_host.go).
-func (cluster *Cluster) OnPremiseUnprovisionDatabaseService(server *ServerMonitor) {
-	cluster.errorChan <- cluster.unprovisionHostAfter(server)
+func (cluster *Cluster) OnPremiseUnprovisionDatabaseService(server *ServerMonitor) error {
+	return cluster.unprovisionHostAfter(server)
 }
 
 func (cluster *Cluster) OnPremiseStopDatabaseService(server *ServerMonitor) error {
@@ -373,10 +372,8 @@ func onPremiseFirstNumber(out string) int64 {
 // OnPremiseGetNodes lists the database hosts of the on-premise orchestrator with their capacity,
 // read over SSH (OnPremiseSSHRun: every connection and command bounded). It runs off the monitoring
 // tick (initOrchetratorNodes). A host that cannot be read is left out of the list and named in the
-// returned error, the others are listed. Nothing is sent on errorChan: that channel's receivers are
-// the provisioning operations, and a send from the monitor, with none waiting, blocked its goroutine
-// for good at the first host it could not read, on every on-premise instance with onpremise-ssh off
-// (#2532).
+// returned error, the others are listed (#2532: a result sent on the old shared channel, with no
+// reader, blocked the monitor's goroutine at the first host it could not read).
 func (cluster *Cluster) OnPremiseGetNodes() ([]Agent, error) {
 	servers := cluster.Servers
 	var cmds []string

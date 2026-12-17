@@ -18,8 +18,7 @@ import (
 
 // TODO: Make all of these part of ProxySQLProxy and not Cluster
 
-// LocalhostUnprovisionProxySQLService: its one caller reports the proxy's result on errorChan, once; this
-// sends nothing (#2628).
+// LocalhostUnprovisionProxySQLService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) LocalhostUnprovisionProxySQLService(prx *ProxySQLProxy) error {
 	cluster.LocalhostStopProxySQLService(prx)
 
@@ -40,8 +39,7 @@ func (cluster *Cluster) LocalhostUnprovisionProxySQLService(prx *ProxySQLProxy) 
 	return nil
 }
 
-// LocalhostProvisionProxySQLService: its one caller reports the proxy's result on errorChan, once; this
-// sends nothing (#2628).
+// LocalhostProvisionProxySQLService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) LocalhostProvisionProxySQLService(prx *ProxySQLProxy) error {
 
 	out := &bytes.Buffer{}

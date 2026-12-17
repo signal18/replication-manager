@@ -1,0 +1,702 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/signal18/replication-manager/cluster/pluginsig"
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/misc"
+	"github.com/signal18/replication-manager/utils/state"
+)
+
+// scriptOrchestrator is the backend of the script contract (ORCHESTRATOR_INTERFACE.md section
+// 4): every operation runs one executable,
+//
+//	<executable> <action> <kind> <host> <port> <cluster>
+//
+// with the REPLICATION_MANAGER_* environment (the secrets there only, never on the command
+// line: F10), the service's JSON on stdin, and the exit code deciding: 0 done, 3 not supported
+// (replication-manager takes its generic path: the on-premise one over SSH, the embedded
+// onPremiseOrchestrator), anything else, or a kill at the timeout, a failure.
+//
+// The executable is the client's own for type script (prov-orchestrator-script, F6), or one
+// delivered for a type whose implementation is commercial (openstack): its absence answers as
+// an exit 3 for every action, so the cluster keeps the on-premise path and has no host facet.
+type scriptOrchestrator struct {
+	*onPremiseOrchestrator
+	typ string
+}
+
+var _ Orchestrator = (*scriptOrchestrator)(nil)
+
+func newScriptOrchestrator(cluster *Cluster, name string, typ string) *scriptOrchestrator {
+	o := &scriptOrchestrator{onPremiseOrchestrator: newOnPremiseOrchestrator(cluster, name), typ: typ}
+	o.onPremiseOrchestrator.unsupportedOrchestrator.orch = o
+	return o
+}
+
+func (o *scriptOrchestrator) Name() string { return o.name }
+func (o *scriptOrchestrator) Type() string { return o.typ }
+
+// Traits are the on-premise ones (the generic path) plus the host facet: the executable may
+// drive the machines (the seven host actions); an exit 3 there leaves the host alone.
+func (o *scriptOrchestrator) Traits() OrchestratorTraits {
+	t := o.onPremiseOrchestrator.Traits()
+	t.HasHost = true
+	return t
+}
+
+// The host actions of the contract, answered on stdout by a JSON object (HostAnswer).
+const (
+	scriptActionProvisionHost    = "provision-host"
+	scriptActionUnprovisionHost  = "unprovision-host"
+	scriptActionHostStatus       = "host-status"
+	scriptActionHostStart        = "host-start"
+	scriptActionHostStop         = "host-stop"
+	scriptActionHostReboot       = "host-reboot"
+	scriptActionResizeDataVolume = "resize-data-volume"
+)
+
+// scriptExitNotSupported is the exit code of an action the executable leaves to repman.
+const scriptExitNotSupported = 3
+
+// scriptStdoutMax bounds what is kept of an executable's standard output (F4): an answer is a
+// JSON object or a few lines.
+const scriptStdoutMax = 1 << 20
+
+// HostAnswer is what an executable answers on stdout to a host action: the VM, its address,
+// its data volume and its state. The fields an action has nothing to say about stay empty.
+type HostAnswer struct {
+	VMID             string `json:"vmid"`
+	Node             string `json:"node"`    // the hypervisor node, the region: the first half of prov-db-host-vmids' node/vmid
+	Address          string `json:"address"` // the guest's address, once it has one
+	DataVolumeSerial string `json:"dataVolumeSerial"`
+	DataVolumeSizeGB int    `json:"dataVolumeSizeGB"`
+	State            string `json:"state"`  // running, stopped, paused, unknown
+	Uptime           int64  `json:"uptime"` // seconds
+}
+
+// scriptCall is one run of the executable.
+type scriptCall struct {
+	action string
+	kind   string // database, proxy, app, cluster
+	host   string
+	port   string
+	server *ServerMonitor // the service of a database action: its JSON on stdin, its logs
+	proxy  DatabaseProxy
+	env    []string // the action's own REPLICATION_MANAGER_* additions
+	long   bool     // provision, unprovision and the host creation get the whole timeout
+}
+
+// errScriptNotSupported is an exit 3: ErrOrchestratorNotSupported for the callers.
+func (o *scriptOrchestrator) errScriptNotSupported(action string) error {
+	return notSupported(action, o)
+}
+
+// executable is the program the contract runs: prov-orchestrator-script for type script, the
+// delivered orchestrator-<type> otherwise; an error saying why there is none (every action then
+// answers not supported).
+func (o *scriptOrchestrator) executable() (string, error) {
+	if o.typ == config.ConstOrchestratorScript {
+		if p := strings.TrimSpace(o.cluster.Conf.ProvOrchestratorScript); p != "" {
+			return p, nil
+		}
+		return "", errors.New("prov-orchestrator-script is empty")
+	}
+	return o.cluster.deliveredOrchestratorExecutable(o.typ)
+}
+
+// deliveredOrchestratorExecutableHook replaces the lookup in the tests.
+var deliveredOrchestratorExecutableHook func(cluster *Cluster, typ string) (string, error)
+
+// deliveredOrchestratorExecutable is the delivered executable of a commercial orchestrator type
+// (orchestrator-openstack, orchestrator-proxmox): found where the back office delivers the
+// plugins (<WorkingDir>/plugins, then beside this binary), its signature checked, and started
+// only with a licence of this instance (T34), as the commercial replication plugins.
+func (cluster *Cluster) deliveredOrchestratorExecutable(typ string) (string, error) {
+	if deliveredOrchestratorExecutableHook != nil {
+		return deliveredOrchestratorExecutableHook(cluster, typ)
+	}
+	name := pluginsig.OrchestratorBinaryPrefix + typ
+	bin := ""
+	for _, d := range cluster.replPluginDirs() {
+		p := filepath.Join(d, name)
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			bin = p
+			break
+		}
+	}
+	if bin == "" {
+		return "", fmt.Errorf("%s is a commercial orchestrator, not installed on this replication-manager: the back office delivers it with a Cloud18 licence of this instance", name)
+	}
+	if err := cluster.verifyPluginBinary(bin); err != nil {
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	if err := config.CommercialPluginsLicensed(time.Now()); err != nil {
+		return "", fmt.Errorf("commercial orchestrator %s not started: %w", name, err)
+	}
+	return bin, nil
+}
+
+// scriptTimeout is prov-orchestrator-script-timeout for provision, unprovision and the host
+// creation, a third of it for the other actions (section 4.1).
+func (cluster *Cluster) scriptTimeout(long bool) time.Duration {
+	t := cluster.Conf.ProvOrchestratorScriptTimeout
+	if t <= 0 {
+		t = 600
+	}
+	d := time.Duration(t) * time.Second
+	if !long {
+		d /= 3
+	}
+	return d
+}
+
+// scriptEnv is the environment of a run: GetExecEnv (the API URL and login, the cluster),
+// the contract's variables, the action's, the keys the orchestrator's type owns (its API
+// endpoint and credentials, decrypted: in the environment only, F10), then the
+// prov-orchestrator-script-env pairs.
+func (o *scriptOrchestrator) scriptEnv(c scriptCall) []string {
+	cluster := o.cluster
+	env := cluster.GetExecEnv()
+	env = append(env,
+		"REPLICATION_MANAGER_ORCHESTRATOR="+o.name,
+		"REPLICATION_MANAGER_ORCHESTRATOR_TYPE="+o.typ,
+		"REPLICATION_MANAGER_ACTION="+c.action,
+		"REPLICATION_MANAGER_KIND="+c.kind,
+		"REPLICATION_MANAGER_SERVER_HOST="+c.host,
+		"REPLICATION_MANAGER_SERVER_PORT="+c.port,
+	)
+	if s := c.server; s != nil {
+		env = append(env,
+			"REPLICATION_MANAGER_SERVER_NAME="+s.Name,
+			"REPLICATION_MANAGER_SERVER_ID="+s.Id,
+			"REPLICATION_MANAGER_DB_USER="+s.User,
+			"REPLICATION_MANAGER_DB_PASSWORD="+s.Pass,
+		)
+	}
+	if p := c.proxy; p != nil {
+		env = append(env,
+			"REPLICATION_MANAGER_SERVER_NAME="+p.GetName(),
+			"REPLICATION_MANAGER_SERVER_ID="+p.GetId(),
+			"REPLICATION_MANAGER_PROXY_USER="+p.GetUser(),
+			"REPLICATION_MANAGER_PROXY_PASSWORD="+p.GetPass(),
+		)
+	}
+	env = append(env, c.env...)
+	env = append(env, o.ownKeysEnv()...)
+	for _, pair := range strings.Split(cluster.Conf.ProvOrchestratorScriptEnv, ",") {
+		if pair = strings.TrimSpace(pair); strings.Contains(pair, "=") {
+			env = append(env, pair)
+		}
+	}
+	return env
+}
+
+// ownKeysEnv exports the settings only this type carries (the Proxmox or OpenStack API and
+// credentials) as REPLICATION_MANAGER_<KEY>: from the cluster's block, or from its flat keys.
+func (o *scriptOrchestrator) ownKeysEnv() []string {
+	conf := o.cluster.Conf
+	block := conf.OrchestratorBlock()
+	flat := conf.SynthesizedOrchestratorConfig()
+	var env []string
+	for _, k := range config.OrchestratorOwnKeys(o.typ) {
+		var v string
+		if block != nil {
+			v = conf.OrchestratorBlockValue(block, k)
+		} else {
+			v = conf.OrchestratorBlockValue(&flat, k)
+		}
+		env = append(env, "REPLICATION_MANAGER_"+strings.ToUpper(strings.ReplaceAll(k, "-", "_"))+"="+v)
+	}
+	return env
+}
+
+// scriptStdin is the service's JSON as the API serves it (the password fields are json:"-":
+// absent, F10); for the cluster kind its name and orchestrator.
+func (o *scriptOrchestrator) scriptStdin(c scriptCall) []byte {
+	var v interface{}
+	switch {
+	case c.server != nil:
+		v = c.server
+	case c.proxy != nil:
+		v = c.proxy
+	default:
+		v = map[string]string{"name": o.cluster.Name, "orchestrator": o.name, "orchestratorType": o.typ}
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return []byte("{}")
+	}
+	return b
+}
+
+// run runs one action: the command line logged first (F11: it carries no secret), stdout kept
+// (bounded) and logged at DEBUG, stderr logged at WARNING, both attributed to the server when
+// there is one. An exit 3 is ErrOrchestratorNotSupported; another failure carries the action,
+// the host and the last stderr line.
+func (o *scriptOrchestrator) run(c scriptCall) ([]byte, error) {
+	cluster := o.cluster
+	exe, xerr := o.executable()
+	if xerr != nil {
+		return nil, fmt.Errorf("%w: %s", o.errScriptNotSupported(c.action), xerr)
+	}
+	args := []string{c.action, c.kind, c.host, c.port, cluster.Name}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+		"Orchestrator %s: %s %s", o.name, exe, strings.Join(quoteArgs(args), " "))
+	ctx, cancel := context.WithTimeout(context.Background(), cluster.scriptTimeout(c.long))
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, args...)
+	snapshotCmdOwnGroup(cmd) // the executable and its children (an ansible run) end at the deadline
+	cmd.WaitDelay = 10 * time.Second
+	cmd.Env = o.scriptEnv(c)
+	cmd.Stdin = bytes.NewReader(o.scriptStdin(c))
+	stdout, stderr := &scriptOutput{max: scriptStdoutMax}, &scriptOutput{max: scriptStdoutMax}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	err := cmd.Run()
+	// the executable's output may echo a secret of its environment: masked in every line kept
+	redact := scriptRedactor(cmd.Env)
+	lastErr := ""
+	misc.ReadLines(bytes.NewReader(stderr.Bytes()), 0, func(line string, _ bool) {
+		if line = strings.TrimSpace(redact(line)); line != "" {
+			lastErr = line
+			o.log(c, config.LvlWarn, line)
+		}
+	})
+	misc.ReadLines(bytes.NewReader(stdout.Bytes()), 0, func(line string, _ bool) {
+		if line = strings.TrimSpace(redact(line)); line != "" {
+			o.log(c, config.LvlDbg, line)
+		}
+	})
+	target := c.target(cluster)
+	if err == nil {
+		cluster.clearOrchestratorFailure(target, c.action)
+		return stdout.Bytes(), nil
+	}
+	exit := "not started"
+	if cmd.ProcessState != nil {
+		exit = "exit " + strconv.Itoa(cmd.ProcessState.ExitCode())
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		exit = "killed after " + cluster.scriptTimeout(c.long).String() + ", prov-orchestrator-script-timeout"
+	}
+	var exitErr *exec.ExitError
+	if ctx.Err() == nil && errors.As(err, &exitErr) && exitErr.ExitCode() == scriptExitNotSupported {
+		return stdout.Bytes(), o.errScriptNotSupported(c.action)
+	}
+	if lastErr == "" {
+		lastErr = err.Error()
+	}
+	cluster.setOrchestratorFailure(target, c.action, fmt.Sprintf(clusterError["ERR00149"], o.name, c.action, target, exit, lastErr), c.server != nil || c.proxy != nil)
+	return stdout.Bytes(), fmt.Errorf("orchestrator %s: %s of %s failed (%s): %s", o.name, c.action, target, exit, lastErr)
+}
+
+// target is what an action acts on, as the state names it: the server, the proxy, the cluster.
+func (c scriptCall) target(cluster *Cluster) string {
+	switch {
+	case c.server != nil:
+		return c.server.URL
+	case c.proxy != nil:
+		return c.proxy.GetURL()
+	}
+	return cluster.Name
+}
+
+// scriptRedactor masks, in a line of the executable's output, every secret its environment
+// carries (F10): the database and proxy passwords, the API password, and every setting of a
+// block tagged secret:"true" (config.IsOrchestratorBlockSecret, whatever its name ends with), the
+// one list the encryption and the API masking read too. A value under 4 characters is not
+// masked (it would mask every occurrence of a short word); the pairs of
+// prov-orchestrator-script-env are never a secret (design 4.1).
+func scriptRedactor(env []string) func(string) string {
+	var secrets []string
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || len(v) < 4 || !strings.HasPrefix(k, "REPLICATION_MANAGER_") {
+			continue
+		}
+		setting := strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(k, "REPLICATION_MANAGER_"), "_", "-"))
+		if strings.HasSuffix(k, "_PASSWORD") || strings.HasSuffix(k, "_TOKEN") || strings.HasSuffix(k, "_CREDENTIAL") ||
+			strings.HasSuffix(k, "_SECRET") || config.IsOrchestratorBlockSecret(setting) {
+			secrets = append(secrets, v)
+		}
+	}
+	return func(line string) string {
+		for _, s := range secrets {
+			line = strings.ReplaceAll(line, s, "*****")
+		}
+		return line
+	}
+}
+
+// setOrchestratorFailure records the failure of action on target: ERR00149 stays open, at the
+// server's level for a service, the cluster's otherwise, until the same action succeeds on it
+// (CheckOrchestratorFailures, per tick).
+func (cluster *Cluster) setOrchestratorFailure(target, action, text string, service bool) {
+	url := ""
+	if service {
+		url = target
+	}
+	cluster.orchestratorFailures.Store(target+"@"+action, state.State{ErrType: config.LvlErr, ErrKey: "ERR00149", ErrDesc: text, ErrFrom: "PROV", ServerUrl: url})
+	cluster.CheckOrchestratorFailures()
+}
+
+// clearOrchestratorFailure: action succeeded on target, its ERR00149 closes at the next tick.
+func (cluster *Cluster) clearOrchestratorFailure(target, action string) {
+	cluster.orchestratorFailures.Delete(target + "@" + action)
+}
+
+// CheckOrchestratorFailures opens ERR00149 for each orchestrator action that failed and has not
+// succeeded since. The entries are one per target and action: bounded by the cluster's services.
+func (cluster *Cluster) CheckOrchestratorFailures() {
+	if strings.Contains(cluster.Conf.MonitorIgnoreErrors, "ERR00149") {
+		return
+	}
+	cluster.orchestratorFailures.Range(func(k, v interface{}) bool {
+		cluster.StateMachine.AddState("ERR00149@"+k.(string), v.(state.State))
+		return true
+	})
+}
+
+// log writes one output line of a run, the server's when there is one.
+func (o *scriptOrchestrator) log(c scriptCall, level string, line string) {
+	prefix := "Orchestrator " + o.name + " " + c.action
+	if c.host != "" {
+		prefix += " " + c.host
+	}
+	o.cluster.LogModulePrintf(o.cluster.Conf.Verbose, config.ConstLogModOrchestrator, level, "%s: %s", prefix, line)
+}
+
+// quoteArgs quotes the empty arguments of the logged command line, so it reproduces the call.
+func quoteArgs(args []string) []string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		if a == "" || strings.ContainsAny(a, " \t'\"") {
+			out[i] = strconv.Quote(a)
+		} else {
+			out[i] = a
+		}
+	}
+	return out
+}
+
+func (o *scriptOrchestrator) dbCall(action string, server *ServerMonitor, env ...string) scriptCall {
+	return scriptCall{action: action, kind: "database", host: misc.Unbracket(server.Host), port: server.Port, server: server, env: env}
+}
+
+func (o *scriptOrchestrator) proxyCall(action string, prx DatabaseProxy) scriptCall {
+	return scriptCall{action: action, kind: "proxy", host: misc.Unbracket(prx.GetHost()), port: prx.GetPort(), proxy: prx}
+}
+
+// orGeneric runs the action and, on an exit 3, the generic path.
+func (o *scriptOrchestrator) orGeneric(c scriptCall, generic func() error) error {
+	_, err := o.run(c)
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return generic()
+	}
+	return err
+}
+
+// Check runs the check action; an exit 3 is the on-premise check (the hosts answer on SSH).
+func (o *scriptOrchestrator) Check() error {
+	return o.orGeneric(scriptCall{action: "check", kind: "cluster"}, o.onPremiseOrchestrator.Check)
+}
+
+// Nodes are the nodes action's JSON array; an exit 3 is the on-premise list.
+func (o *scriptOrchestrator) Nodes() ([]Agent, error) {
+	out, err := o.run(scriptCall{action: "nodes", kind: "cluster"})
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return o.onPremiseOrchestrator.Nodes()
+	}
+	if err != nil {
+		return nil, err
+	}
+	var agents []Agent
+	if err := json.Unmarshal(bytes.TrimSpace(out), &agents); err != nil {
+		return nil, fmt.Errorf("orchestrator %s: nodes answered no JSON array of nodes: %w", o.name, err)
+	}
+	return agents, nil
+}
+
+func (o *scriptOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
+	c := o.dbCall("provision", server)
+	c.long = true
+	return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.ProvisionDatabaseService(server) })
+}
+
+func (o *scriptOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
+	c := o.dbCall("unprovision", server)
+	c.long = true
+	return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.UnprovisionDatabaseService(server) })
+}
+
+func (o *scriptOrchestrator) StartDatabaseService(server *ServerMonitor) error {
+	return o.orGeneric(o.dbCall("start", server), func() error { return o.onPremiseOrchestrator.StartDatabaseService(server) })
+}
+
+func (o *scriptOrchestrator) StopDatabaseService(server *ServerMonitor) error {
+	return o.orGeneric(o.dbCall("stop", server), func() error { return o.onPremiseOrchestrator.StopDatabaseService(server) })
+}
+
+// RestartDatabaseService: an exit 3 answers not supported, the caller runs stop, wait, start.
+func (o *scriptOrchestrator) RestartDatabaseService(server *ServerMonitor, node string, rid string) error {
+	_, err := o.run(o.dbCall("restart", server, "REPLICATION_MANAGER_NODE="+node, "REPLICATION_MANAGER_RID="+rid))
+	return err
+}
+
+func (o *scriptOrchestrator) FreezeDatabaseService(server *ServerMonitor) error {
+	_, err := o.run(o.dbCall("freeze", server))
+	return err
+}
+
+func (o *scriptOrchestrator) UnfreezeDatabaseService(server *ServerMonitor) error {
+	_, err := o.run(o.dbCall("unfreeze", server))
+	return err
+}
+
+func (o *scriptOrchestrator) UpdateDatabaseServiceConfig(server *ServerMonitor, forcePull bool) error {
+	_, err := o.run(o.dbCall("update-service-config", server, "REPLICATION_MANAGER_FORCE_PULL="+strconv.FormatBool(forcePull)))
+	return err
+}
+
+func (o *scriptOrchestrator) RefreshDatabaseServiceDefinition(server *ServerMonitor, keepImage bool) error {
+	_, err := o.run(o.dbCall("refresh-service-definition", server, "REPLICATION_MANAGER_KEEP_IMAGE="+strconv.FormatBool(keepImage)))
+	return err
+}
+
+// UpgradeDatabaseService is the upgrade action (the client's host step, section 10.3); an exit
+// 3 is the on-premise upgrade script over SSH.
+func (o *scriptOrchestrator) UpgradeDatabaseService(server *ServerMonitor) error {
+	c := o.dbCall("upgrade", server)
+	c.long = true
+	return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.UpgradeDatabaseService(server) })
+}
+
+func (o *scriptOrchestrator) DatabaseServiceDefinition(server *ServerMonitor) ([]byte, error) {
+	return o.run(o.dbCall("service-definition", server))
+}
+
+func (o *scriptOrchestrator) DatabaseServiceImage(server *ServerMonitor) (string, error) {
+	out, err := o.run(o.dbCall("service-image", server))
+	return lastAnswerLine(out), err
+}
+
+func (o *scriptOrchestrator) DatabaseWorkingNode(server *ServerMonitor) (string, error) {
+	out, err := o.run(o.dbCall("working-node", server))
+	return lastAnswerLine(out), err
+}
+
+// lastAnswerLine is the last non-empty line of an answer.
+func lastAnswerLine(out []byte) string {
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+func (o *scriptOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
+	c := o.proxyCall("provision", prx)
+	c.long = true
+	return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.ProvisionProxyService(prx) })
+}
+
+func (o *scriptOrchestrator) UnprovisionProxyService(prx DatabaseProxy) error {
+	c := o.proxyCall("unprovision", prx)
+	c.long = true
+	return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.UnprovisionProxyService(prx) })
+}
+
+func (o *scriptOrchestrator) StartProxyService(prx DatabaseProxy) error {
+	return o.orGeneric(o.proxyCall("start", prx), func() error { return o.onPremiseOrchestrator.StartProxyService(prx) })
+}
+
+func (o *scriptOrchestrator) StopProxyService(prx DatabaseProxy) error {
+	return o.orGeneric(o.proxyCall("stop", prx), func() error { return o.onPremiseOrchestrator.StopProxyService(prx) })
+}
+
+// hostAction runs a host action of the contract and reads its answer.
+func (o *scriptOrchestrator) hostAction(action string, server *ServerMonitor, long bool, env ...string) (HostAnswer, error) {
+	c := o.dbCall(action, server, env...)
+	c.long = long
+	if vm, ok, err := o.cluster.hostVM(server); err == nil && ok {
+		c.env = append(c.env, "REPLICATION_MANAGER_HOST_NODE="+vm.Node, "REPLICATION_MANAGER_HOST_VMID="+vm.VMID)
+	}
+	out, err := o.run(c)
+	ans, perr := parseHostAnswer(out)
+	if err != nil {
+		return ans, err
+	}
+	if perr != nil {
+		return ans, fmt.Errorf("orchestrator %s: %s of %s: %w", o.name, action, server.URL, perr)
+	}
+	return ans, nil
+}
+
+// parseHostAnswer reads the JSON object of a host action; nothing on stdout is an empty answer.
+func parseHostAnswer(out []byte) (HostAnswer, error) {
+	var ans HostAnswer
+	out = bytes.TrimSpace(out)
+	if len(out) == 0 {
+		return ans, nil
+	}
+	// the answer is the last line: a progress output may come before it
+	if i := bytes.LastIndexByte(out, '\n'); i >= 0 {
+		out = out[i+1:]
+	}
+	if err := json.Unmarshal(out, &ans); err != nil {
+		return ans, fmt.Errorf("the answer is not a JSON object: %w", err)
+	}
+	return ans, nil
+}
+
+func (o *scriptOrchestrator) StopHost(server *ServerMonitor) error {
+	_, err := o.hostAction(scriptActionHostStop, server, false)
+	return err
+}
+
+func (o *scriptOrchestrator) StartHost(server *ServerMonitor) error {
+	_, err := o.hostAction(scriptActionHostStart, server, false)
+	return err
+}
+
+func (o *scriptOrchestrator) RebootHost(server *ServerMonitor) error {
+	_, err := o.hostAction(scriptActionHostReboot, server, false)
+	return err
+}
+
+func (o *scriptOrchestrator) HostStatus(server *ServerMonitor) (HostStatus, error) {
+	ans, err := o.hostAction(scriptActionHostStatus, server, false)
+	if err != nil {
+		return HostStatus{State: "unknown"}, err
+	}
+	state := ans.State
+	if state == "" {
+		state = "unknown"
+	}
+	return HostStatus{Node: ans.Node, VMID: ans.VMID, State: state, Uptime: time.Duration(ans.Uptime) * time.Second}, nil
+}
+
+// ProvisionHost asks the executable for the server's VM (provision-host) and waits for it to be
+// ready for the on-premise provisioning (provisionHostThroughContract, prov_host_guest.go); an
+// exit 3 is nothing to create.
+func (o *scriptOrchestrator) ProvisionHost(server *ServerMonitor) error {
+	if strings.TrimSpace(o.cluster.Conf.ProvDbHostTemplate) != "" {
+		// a VM asked (a template set) and no executable to create it: the provisioning stops and
+		// says why, never an SSH bootstrap against a host that does not exist (as on Proxmox)
+		if _, err := o.executable(); err != nil {
+			return fmt.Errorf("no VM created for %s from prov-db-host-template: %w", server.URL, err)
+		}
+	}
+	return o.cluster.provisionHostThroughContract(o, server)
+}
+
+// UnprovisionHost asks the executable to destroy the server's VM (unprovision-host), which it
+// does only for a VM it created (its tag); an exit 3 is nothing to destroy.
+func (o *scriptOrchestrator) UnprovisionHost(server *ServerMonitor) error {
+	return o.cluster.unprovisionHostThroughContract(o, server)
+}
+
+// scriptHostEnv is the guest the executable creates for server: its name, size, access, the
+// tag that marks it repman's, its DNS domain, the template or image to start from, and its data
+// volume (type, filesystem, mount point: a cloud whose guest formats it at the first boot).
+func (cluster *Cluster) scriptHostEnv(server *ServerMonitor, spec hostGuestSpec) []string {
+	datadir := cluster.databaseLayout(server).Datadir
+	if datadir == "" {
+		datadir = "/var/lib/mysql"
+	}
+	return []string{
+		"REPLICATION_MANAGER_HOST_NAME=" + spec.Name,
+		"REPLICATION_MANAGER_HOST_CORES=" + strconv.Itoa(spec.Cores),
+		"REPLICATION_MANAGER_HOST_MEMORY_MB=" + strconv.Itoa(spec.MemoryMB),
+		"REPLICATION_MANAGER_HOST_DISK_GB=" + strconv.Itoa(spec.DiskGB),
+		"REPLICATION_MANAGER_HOST_DATA_VOLUME_TYPE=" + cluster.Conf.ProvVolumeData,
+		"REPLICATION_MANAGER_HOST_USER=" + spec.User,
+		"REPLICATION_MANAGER_HOST_PUBLIC_KEY=" + spec.PublicKey,
+		"REPLICATION_MANAGER_HOST_TAG=" + cluster.hostVMTag(),
+		"REPLICATION_MANAGER_HOST_DOMAIN=" + cluster.hostNetworkDomain(),
+		"REPLICATION_MANAGER_HOST_TEMPLATE=" + strings.TrimSpace(cluster.Conf.ProvDbHostTemplate),
+		"REPLICATION_MANAGER_HOST_NETWORK=" + cluster.Conf.ProvNetCNICluster,
+		"REPLICATION_MANAGER_HOST_ADDRESS=" + misc.Unbracket(server.Host),
+		"REPLICATION_MANAGER_HOST_DATA_FS=" + cluster.Conf.ProvDiskFS,
+		"REPLICATION_MANAGER_HOST_DATA_DIR=" + datadir,
+		"REPLICATION_MANAGER_HOST_SSH_PORT=" + strconv.Itoa(cluster.Conf.OnPremiseSSHPort),
+	}
+}
+
+// scriptOutput keeps the first max bytes of an output and drops the rest (F4), never blocking
+// the executable on a full pipe.
+type scriptOutput struct {
+	bytes.Buffer
+	max int
+}
+
+func (w *scriptOutput) Write(p []byte) (int, error) {
+	if room := w.max - w.Len(); room > 0 {
+		if len(p) > room {
+			w.Buffer.Write(p[:room])
+		} else {
+			w.Buffer.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+// contractResizer resizes like the on-premise backend (the client change script, else a
+// restart: scriptResizer) and grows the data volume live through the executable's
+// resize-data-volume, then the filesystem in the guest over SSH. An exit 3, or a server without
+// a recorded VM, keeps the on-premise path.
+type contractResizer struct {
+	scriptResizer
+	o *scriptOrchestrator
+}
+
+func (r contractResizer) ResizeDisk(server *ServerMonitor, gb int) (bool, error) {
+	cluster := r.cluster
+	vm, ok, err := cluster.hostVM(server)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return r.scriptResizer.ResizeDisk(server, gb)
+	}
+	ans, err := r.o.hostAction(scriptActionResizeDataVolume, server, true, "REPLICATION_MANAGER_DISK_SIZE_GB="+strconv.Itoa(gb))
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return r.scriptResizer.ResizeDisk(server, gb)
+	}
+	if err != nil {
+		// the volume and its data unchanged: applyDiskResize keeps it as WARN0226
+		return false, err
+	}
+	switch {
+	case ans.DataVolumeSizeGB > gb:
+		// never a shrink: the declaration moved, the volume and its data did not (WARN0221)
+		cluster.logHostVM(config.LvlWarn, "the data volume of %s (VM %s/%s) stays at %d GB: a volume never shrinks (prov-db-disk-size %d GB)", server.URL, vm.Node, vm.VMID, ans.DataVolumeSizeGB, gb)
+		server.DiskQuotaAbove = &DiskQuotaAbove{DeclaredGB: gb, VolumeBytes: int64(ans.DataVolumeSizeGB) << 30, Since: time.Now()}
+		return false, nil
+	case ans.DataVolumeSizeGB < gb:
+		return false, fmt.Errorf("orchestrator %s: resize-data-volume of %s answered %d GB, %d GB asked", r.o.name, server.URL, ans.DataVolumeSizeGB, gb)
+	case ans.State == "unchanged":
+		server.DiskQuotaAbove = nil
+		return true, nil
+	}
+	if ans.DataVolumeSerial == "" {
+		return false, fmt.Errorf("orchestrator %s: resize-data-volume of %s answered no dataVolumeSerial: the filesystem cannot be grown", r.o.name, server.URL)
+	}
+	if err := cluster.growGuestDataFilesystem(server, ans.DataVolumeSerial, gb); err != nil {
+		return false, err
+	}
+	server.DiskQuotaAbove = nil
+	return true, nil
+}

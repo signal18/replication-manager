@@ -851,14 +851,13 @@ func (cluster *Cluster) k8sProvisionProxyServiceWithClient(client kubernetes.Int
 	return nil
 }
 
-func (cluster *Cluster) K8SProvisionProxyService(prx DatabaseProxy) {
+func (cluster *Cluster) K8SProvisionProxyService(prx DatabaseProxy) error {
 	clientset, err := cluster.K8SConnectAPI()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot init Kubernetes client API %s ", err)
-		cluster.errorChan <- err
-		return
+		return err
 	}
-	cluster.errorChan <- cluster.k8sProvisionProxyServiceWithClient(clientset, prx)
+	return cluster.k8sProvisionProxyServiceWithClient(clientset, prx)
 }
 
 // k8sUnprovisionProxyServiceWithClient deletes both the per-proxy Deployment
@@ -899,14 +898,13 @@ func (cluster *Cluster) k8sUnprovisionProxyServiceWithClient(client kubernetes.I
 	return firstErr
 }
 
-func (cluster *Cluster) K8SUnprovisionProxyService(prx DatabaseProxy) {
+func (cluster *Cluster) K8SUnprovisionProxyService(prx DatabaseProxy) error {
 	clientset, err := cluster.K8SConnectAPI()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot init Kubernetes client API %s ", err)
-		cluster.errorChan <- err
-		return
+		return err
 	}
-	cluster.errorChan <- cluster.k8sUnprovisionProxyServiceWithClient(clientset, prx)
+	return cluster.k8sUnprovisionProxyServiceWithClient(clientset, prx)
 }
 
 // k8sStopProxyServiceWithClient scales the per-proxy Deployment to 0

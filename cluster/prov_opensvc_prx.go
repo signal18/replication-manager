@@ -25,7 +25,7 @@ import (
 	ini "gopkg.in/ini.v1"
 )
 
-func (cluster *Cluster) OpenSVCUnprovisionProxyService(prx DatabaseProxy) {
+func (cluster *Cluster) OpenSVCUnprovisionProxyService(prx DatabaseProxy) error {
 	svc := cluster.OpenSVCConnect()
 	var opErr error
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
@@ -55,7 +55,7 @@ func (cluster *Cluster) OpenSVCUnprovisionProxyService(prx DatabaseProxy) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision proxy:  %s ", err)
 		opErr = err
 	}
-	cluster.errorChan <- opErr
+	return opErr
 }
 
 func (cluster *Cluster) OpenSVCStopProxyService(server DatabaseProxy) error {
@@ -202,17 +202,14 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 	svc := cluster.OpenSVCConnect()
 	agent, err := cluster.FoundProxyAgent(pri)
 	if err != nil {
-		cluster.errorChan <- err
 		return err
 	}
 
 	if !cluster.Conf.ProvOpensvcUseCollectorAPI && svc.IsV3() {
 		err = cluster.OpenSVCProvisionProxyV3(pri, svc, agent)
 		if err != nil {
-			cluster.errorChan <- err
 			return err
 		}
-		cluster.errorChan <- nil
 		return nil
 	}
 
@@ -228,7 +225,6 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 			idsrv, err = svc.CreateService(cluster.Name+"/svc/"+pri.GetName(), "MariaDB")
 			if err != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't create OpenSVC proxy service")
-				cluster.errorChan <- err
 				return err
 			}
 		}
@@ -237,7 +233,6 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 		err = svc.DeleteServiceTags(idsrv)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't delete service tags")
-			cluster.errorChan <- err
 			return err
 		}
 		taglist := strings.Split(svc.ProvProxTags, ",")
@@ -259,24 +254,20 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 		if !cluster.Conf.ProvOpensvcUseCollectorAPI {
 			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
 			if err != nil {
-				cluster.errorChan <- err
 				return err
 			}
 			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
 			if err != nil {
-				cluster.errorChan <- err
 				return err
 			}
 		} else {
 			if strings.Contains(svc.ProvProxAgents, agent.Node_name) {
 				res, err := cluster.GetMaxscaleTemplate(svc, strings.Join(srvlist, " "), agent, prx)
 				if err != nil {
-					cluster.errorChan <- err
 					return err
 				}
 				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
 				if err != nil {
-					cluster.errorChan <- err
 					return err
 				}
 
@@ -299,30 +290,25 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 			if err == nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")
 				//that's ok a sharding proxy can be decalre in multiple cluster , should not block provisionning
-				cluster.errorChan <- nil
 				return nil
 			}
 			srv.ClusterGroup = cluster
 			if !cluster.Conf.ProvOpensvcUseCollectorAPI {
 				res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
 				if err != nil {
-					cluster.errorChan <- err
 					return err
 				}
 				err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
 				if err != nil {
-					cluster.errorChan <- err
 					return err
 				}
 			} else {
 				res, err := cluster.GetShardproxyTemplate(svc, strings.Join(srvlist, " "), agent, prx)
 				if err != nil {
-					cluster.errorChan <- err
 					return err
 				}
 				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
 				if err != nil {
-					cluster.errorChan <- err
 					return err
 				}
 
@@ -341,24 +327,20 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 		if !cluster.Conf.ProvOpensvcUseCollectorAPI {
 			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
 			if err != nil {
-				cluster.errorChan <- err
 				return err
 			}
 			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
 			if err != nil {
-				cluster.errorChan <- err
 				return err
 			}
 		} else {
 			if strings.Contains(svc.ProvProxAgents, agent.Node_name) {
 				res, err := cluster.GetHaproxyTemplate(svc, strings.Join(srvlist, " "), agent, prx)
 				if err != nil {
-					cluster.errorChan <- err
 					return err
 				}
 				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
 				if err != nil {
-					cluster.errorChan <- err
 					return err
 				}
 
@@ -378,23 +360,19 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 		} else {
 			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
 			if err != nil {
-				cluster.errorChan <- err
 				return err
 			}
 			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
 			if err != nil {
-				cluster.errorChan <- err
 				return err
 			}
 			if strings.Contains(cluster.Conf.ProvSphinxAgents, agent.Node_name) {
 				res, err := cluster.GetSphinxTemplate(svc, strings.Join(srvlist, " "), agent, prx)
 				if err != nil {
-					cluster.errorChan <- err
 					return err
 				}
 				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
 				if err != nil {
-					cluster.errorChan <- err
 					return err
 				}
 
@@ -414,12 +392,10 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
 			if err != nil {
 				// reported like every other path: the provisioning waits for one result (#2628)
-				cluster.errorChan <- err
 				return err
 			}
 			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
 			if err != nil {
-				cluster.errorChan <- err
 				return err
 			}
 		} else {
@@ -427,12 +403,10 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 			if strings.Contains(svc.ProvAgents, agent.Node_name) {
 				res, err := cluster.GetProxysqlTemplate(svc, strings.Join(srvlist, ","), agent, prx)
 				if err != nil {
-					cluster.errorChan <- err
 					return err
 				}
 				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
 				if err != nil {
-					cluster.errorChan <- err
 					return err
 				}
 
@@ -447,7 +421,6 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 			}
 		}
 	}
-	cluster.errorChan <- nil
 	return nil
 }
 

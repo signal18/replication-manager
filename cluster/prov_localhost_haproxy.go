@@ -19,16 +19,14 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
-// LocalhostUnprovisionHaProxyService: its one caller reports the proxy's result on errorChan, once; this
-// sends nothing (#2628).
+// LocalhostUnprovisionHaProxyService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) LocalhostUnprovisionHaProxyService(prx *HaproxyProxy) error {
 	cluster.LocalhostStopHaProxyService(prx)
 	os.RemoveAll(prx.Datadir + "/var")
 	return nil
 }
 
-// LocalhostProvisionHaProxyService: its one caller reports the proxy's result on errorChan, once; this
-// sends nothing (#2628).
+// LocalhostProvisionHaProxyService: returns its result to its one caller (design 2.2).
 func (cluster *Cluster) LocalhostProvisionHaProxyService(prx *HaproxyProxy) error {
 
 	out := &bytes.Buffer{}

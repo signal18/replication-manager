@@ -56,11 +56,11 @@ func (o *localhostOrchestrator) Check() error {
 func (o *localhostOrchestrator) Nodes() ([]Agent, error) { return o.cluster.LocalhostGetNodes() }
 
 func (o *localhostOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.LocalhostProvisionDatabaseService(server) })
+	return o.cluster.LocalhostProvisionDatabaseService(server)
 }
 
 func (o *localhostOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.LocalhostUnprovisionDatabaseService(server) })
+	return o.cluster.LocalhostUnprovisionDatabaseService(server)
 }
 
 func (o *localhostOrchestrator) StartDatabaseService(server *ServerMonitor) error {
@@ -72,11 +72,11 @@ func (o *localhostOrchestrator) StopDatabaseService(server *ServerMonitor) error
 }
 
 func (o *localhostOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.LocalhostProvisionProxyService(prx) })
+	return o.cluster.LocalhostProvisionProxyService(prx)
 }
 
 func (o *localhostOrchestrator) UnprovisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.awaitProvisioning(func() { o.cluster.LocalhostUnprovisionProxyService(prx) })
+	return o.cluster.LocalhostUnprovisionProxyService(prx)
 }
 
 func (o *localhostOrchestrator) StartProxyService(prx DatabaseProxy) error {

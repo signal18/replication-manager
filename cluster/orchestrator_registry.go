@@ -13,100 +13,19 @@ import (
 	"github.com/signal18/replication-manager/config/credstore"
 )
 
-// orchestratorConfig is one orchestrator's configuration: its type and the keys the backend
-// reads, under the names the flat configuration gives them today. An orchestrator
-// synthesized from a cluster's flat keys (synthesizedOrchestratorConfig) and one declared
-// as a named block carry the same struct; the block form of the configuration
-// ([orchestrator.<name>], design section 3.1) arrives with a later step, so nothing reads
-// this struct from a file yet.
-type orchestratorConfig struct {
-	Name string
-	Type string `mapstructure:"type"`
+// orchestratorConfig is one orchestrator's configuration: config.OrchestratorConfig, the
+// struct of an [orchestrator.<name>] block, which a flat configuration synthesizes
+// (synthesizedOrchestratorConfig, design section 3.2).
+type orchestratorConfig = config.OrchestratorConfig
 
-	// OpenSVC
-	ProvHost                        string `mapstructure:"opensvc-host"`
-	ProvAdminUser                   string `mapstructure:"opensvc-admin-user"`
-	ProvUser                        string `mapstructure:"opensvc-user"`
-	ProvCodeApp                     string `mapstructure:"opensvc-codeapp"`
-	ProvOpensvcP12Certificate       string `mapstructure:"opensvc-p12-certificate"`
-	ProvOpensvcUseCollectorAPI      bool   `mapstructure:"opensvc-use-collector-api"`
-	ProvOpensvcCollectorAccount     string `mapstructure:"opensvc-collector-account"`
-	ProvOpensvcV3ProvisionDelay     int    `mapstructure:"opensvc-v3-provision-delay"`
-	ProvOpensvcImageForcePull       bool   `mapstructure:"opensvc-image-force-pull"`
-	ProvOpensvcUseOrchestratedStart bool   `mapstructure:"opensvc-use-orchestrated-start"`
-	ProvRegister                    bool   `mapstructure:"opensvc-register"`
-	ProvOrchestratorCluster         string `mapstructure:"prov-orchestrator-cluster"`
-
-	// Kubernetes
-	KubeConfig                string `mapstructure:"kube-config"`
-	ProvKubeImageForcePull    bool   `mapstructure:"prov-kube-image-force-pull"`
-	ProvKubeStorageClass      string `mapstructure:"prov-kube-storage-class"`
-	ProvKubeProxyStorageClass string `mapstructure:"prov-kube-proxy-storage-class"`
-	ProvNetCNICluster         string `mapstructure:"prov-net-cni-cluster"`
-
-	// on-premise
-	OnPremiseSSH                 bool   `mapstructure:"onpremise-ssh"`
-	OnPremiseSSHPort             int    `mapstructure:"onpremise-ssh-port"`
-	OnPremiseSSHPrivateKey       string `mapstructure:"onpremise-ssh-private-key"`
-	OnPremiseSSHCredential       string `mapstructure:"onpremise-ssh-credential"`
-	OnPremiseSSHStartDbScript    string `mapstructure:"onpremise-ssh-start-db-script"`
-	OnPremiseSSHStartProxyScript string `mapstructure:"onpremise-ssh-start-proxy-script"`
-	OnPremiseSSHStopProxyScript  string `mapstructure:"onpremise-ssh-stop-proxy-script"`
-	OnPremiseSSHDbJobScript      string `mapstructure:"onpremise-ssh-db-job-script"`
-	OnPremiseSSHUpgradeDbScript  string `mapstructure:"onpremise-ssh-upgrade-db-script"`
-
-	// SlapOS
-	SlapOSDBPartitions         string `mapstructure:"slapos-db-partitions"`
-	SlapOSProxySQLPartitions   string `mapstructure:"slapos-proxysql-partitions"`
-	SlapOSHaProxyPartitions    string `mapstructure:"slapos-haproxy-partitions"`
-	SlapOSMaxscalePartitions   string `mapstructure:"slapos-maxscale-partitions"`
-	SlapOSShardProxyPartitions string `mapstructure:"slapos-shardproxy-partitions"`
-	SlapOSSphinxPartitions     string `mapstructure:"slapos-sphinx-partitions"`
-}
-
-// synthesizedOrchestratorConfig is the orchestrator a cluster's flat keys describe: named
-// after its type, carrying the keys as they are. This is how every existing configuration
-// keeps working unchanged (design section 3.2).
+// synthesizedOrchestratorConfig is the orchestrator a cluster's configuration describes: named
+// after its type and carrying the flat keys as they are (3.2), or named after the block
+// prov-orchestrator names, whose keys config.ResolveOrchestrator copied onto the configuration.
 func synthesizedOrchestratorConfig(conf *config.Config) orchestratorConfig {
 	if conf == nil {
 		return orchestratorConfig{}
 	}
-	return orchestratorConfig{
-		Name:                            conf.ProvOrchestrator,
-		Type:                            conf.ProvOrchestrator,
-		ProvHost:                        conf.ProvHost,
-		ProvAdminUser:                   conf.ProvAdminUser,
-		ProvUser:                        conf.ProvUser,
-		ProvCodeApp:                     conf.ProvCodeApp,
-		ProvOpensvcP12Certificate:       conf.ProvOpensvcP12Certificate,
-		ProvOpensvcUseCollectorAPI:      conf.ProvOpensvcUseCollectorAPI,
-		ProvOpensvcCollectorAccount:     conf.ProvOpensvcCollectorAccount,
-		ProvOpensvcV3ProvisionDelay:     conf.ProvOpensvcV3ProvisionDelay,
-		ProvOpensvcImageForcePull:       conf.ProvOpensvcImageForcePull,
-		ProvOpensvcUseOrchestratedStart: conf.ProvOpensvcUseOrchestratedStart,
-		ProvRegister:                    conf.ProvRegister,
-		ProvOrchestratorCluster:         conf.ProvOrchestratorCluster,
-		KubeConfig:                      conf.KubeConfig,
-		ProvKubeImageForcePull:          conf.ProvKubeImageForcePull,
-		ProvKubeStorageClass:            conf.ProvKubeStorageClass,
-		ProvKubeProxyStorageClass:       conf.ProvKubeProxyStorageClass,
-		ProvNetCNICluster:               conf.ProvNetCNICluster,
-		OnPremiseSSH:                    conf.OnPremiseSSH,
-		OnPremiseSSHPort:                conf.OnPremiseSSHPort,
-		OnPremiseSSHPrivateKey:          conf.OnPremiseSSHPrivateKey,
-		OnPremiseSSHCredential:          conf.OnPremiseSSHCredential,
-		OnPremiseSSHStartDbScript:       conf.OnPremiseSSHStartDbScript,
-		OnPremiseSSHStartProxyScript:    conf.OnPremiseSSHStartProxyScript,
-		OnPremiseSSHStopProxyScript:     conf.OnPremiseSSHStopProxyScript,
-		OnPremiseSSHDbJobScript:         conf.OnPremiseSSHDbJobScript,
-		OnPremiseSSHUpgradeDbScript:     conf.OnPremiseSSHUpgradeDbScript,
-		SlapOSDBPartitions:              conf.SlapOSDBPartitions,
-		SlapOSProxySQLPartitions:        conf.SlapOSProxySQLPartitions,
-		SlapOSHaProxyPartitions:         conf.SlapOSHaProxyPartitions,
-		SlapOSMaxscalePartitions:        conf.SlapOSMaxscalePartitions,
-		SlapOSShardProxyPartitions:      conf.SlapOSShardProxyPartitions,
-		SlapOSSphinxPartitions:          conf.SlapOSSphinxPartitions,
-	}
+	return conf.SynthesizedOrchestratorConfig()
 }
 
 // newOrchestratorList builds the cluster's orchestrators, as newProxyList builds its proxies:
@@ -140,6 +59,8 @@ func (cluster *Cluster) newOrchestrator(oc orchestratorConfig) (Orchestrator, bo
 		return newSlapOSOrchestrator(cluster, oc.Name), true
 	case config.ConstOrchestratorProxmox:
 		return newProxmoxOrchestrator(cluster, oc.Name), true
+	case config.ConstOrchestratorScript, config.ConstOrchestratorOpenStack:
+		return newScriptOrchestrator(cluster, oc.Name, oc.Type), true
 	}
 	return nil, false
 }
@@ -150,8 +71,13 @@ func (cluster *Cluster) newOrchestrator(oc orchestratorConfig) (Orchestrator, bo
 // on-premise backend's service operations plus the host facet (design 10.4), so every
 // switch on the type treats a proxmox cluster exactly as an on-premise one; the registry
 // (Orchestrator()) still resolves the configured type, so the host facet is the proxmox one.
+//
+// The script and openstack backends run an executable (the client's, or a delivered one) that
+// answers exit 3 for an action it leaves to replication-manager: that generic path is the
+// on-premise one over SSH (ORCHESTRATOR_INTERFACE.md section 4), so they map the same way.
 func serviceOrchestratorType(provOrchestrator string) string {
-	if provOrchestrator == config.ConstOrchestratorProxmox {
+	switch provOrchestrator {
+	case config.ConstOrchestratorProxmox, config.ConstOrchestratorScript, config.ConstOrchestratorOpenStack:
 		return config.ConstOrchestratorOnPremise
 	}
 	return provOrchestrator
@@ -163,7 +89,7 @@ func serviceOrchestratorType(provOrchestrator string) string {
 func (cluster *Cluster) Orchestrator() Orchestrator {
 	name := ""
 	if cluster.Conf != nil {
-		name = cluster.Conf.ProvOrchestrator
+		name = cluster.Conf.ConfiguredOrchestrator()
 	}
 	cluster.orchestratorsMutex.RLock()
 	orch, ok := cluster.Orchestrators[name]
@@ -184,21 +110,31 @@ func (cluster *Cluster) Orchestrator() Orchestrator {
 	return orch
 }
 
+// SetOrchestratorBlocks gives the cluster the instance's current [orchestrator.<name>] blocks
+// (the orchestrators API changed one) and points it again at the orchestrator it names: a
+// changed block's keys and secrets reach the cluster's configuration.
+func (cluster *Cluster) SetOrchestratorBlocks(blocks map[string]*config.OrchestratorConfig) error {
+	cluster.Conf.SetOrchestratorBlocks(blocks)
+	return cluster.applyOrchestrator(cluster.Conf.ConfiguredOrchestrator())
+}
+
+// applyOrchestrator points the cluster at value, a block name or a type
+// (config.ResolveOrchestrator), refreshes its secret cache from its credential chain (a
+// block's secrets win there) and rebuilds its orchestrator registry.
+func (cluster *Cluster) applyOrchestrator(value string) error {
+	if err := cluster.Conf.ResolveOrchestrator(value); err != nil {
+		return err
+	}
+	if cluster.Conf.Secrets != nil {
+		cluster.CredentialChain().Refresh()
+	}
+	return cluster.newOrchestratorList()
+}
+
 // orchestrator is the orchestrator a server is placed on: the cluster's, until the
 // per-server override exists (design section 3.3).
 func (cluster *Cluster) orchestrator(server *ServerMonitor) Orchestrator {
 	return cluster.Orchestrator()
-}
-
-// awaitProvisioning runs one of the backends' provisioning methods, which report through
-// cluster.errorChan instead of returning, and returns what it reports. The caller holds
-// cluster.provisioningMutex, as every receiver of errorChan does (#1769): prov.go runs it in a
-// goroutine per operation (startServiceOp) and reads every result before it releases the
-// mutex. The change that makes the methods return their error deletes this helper (design
-// 2.2, 13.2).
-func (cluster *Cluster) awaitProvisioning(run func()) error {
-	go run()
-	return <-cluster.errorChan
 }
 
 // databaseLayout is the layout today's per-server getters compute; the adapters delegate to

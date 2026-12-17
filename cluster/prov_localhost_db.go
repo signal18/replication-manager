@@ -20,11 +20,10 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
-// LocalhostUnprovisionDatabaseService removes a localhost database server and reports the result
-// on errorChan exactly once (#2628); localhostUnprovisionDatabase does the work and sends nothing.
+// LocalhostUnprovisionDatabaseService removes a localhost database server and returns the result
+// (design 2.2); localhostUnprovisionDatabase does the work.
 func (cluster *Cluster) LocalhostUnprovisionDatabaseService(server *ServerMonitor) error {
 	err := cluster.localhostUnprovisionDatabase(server)
-	cluster.errorChan <- err
 	return err
 }
 
@@ -57,18 +56,16 @@ func (cluster *Cluster) LocalhostProvisionGetVersionFromMysqld(server *ServerMon
 	return strings.ToLower(out.String())
 }
 
-// LocalhostProvisionDatabaseService provisions a localhost database server and reports the
-// result on errorChan exactly once, on every path (the adapter reads one result per operation,
-// #1769, #2628). The work is localhostProvisionDatabase, which sends nothing: the shard proxy
-// provisioning calls it directly.
+// LocalhostProvisionDatabaseService provisions a localhost database server and returns the
+// result (design 2.2). The work is localhostProvisionDatabase: the shard proxy provisioning
+// calls it directly.
 func (cluster *Cluster) LocalhostProvisionDatabaseService(server *ServerMonitor) error {
 	err := cluster.localhostProvisionDatabase(server)
-	cluster.errorChan <- err
 	return err
 }
 
 // localhostProvisionDatabase is the localhost provisioning of a database server; it returns its
-// error and sends nothing on errorChan.
+// error.
 func (cluster *Cluster) localhostProvisionDatabase(server *ServerMonitor) error {
 
 	out := &bytes.Buffer{}

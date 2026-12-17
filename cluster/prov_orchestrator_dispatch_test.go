@@ -6,7 +6,6 @@ package cluster
 
 import (
 	"errors"
-	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -215,220 +214,40 @@ func TestStartServiceOp(t *testing.T) {
 	}
 }
 
-// noPendingSend fails when a goroutine still waits to send on errorChan: the send would be read
-// by the next provisioning operation of the cluster as its own result (#1769).
-func noPendingSend(t *testing.T, cl *Cluster, what string) {
-	t.Helper()
-	select {
-	case v := <-cl.errorChan:
-		t.Fatalf("%s: an extra send on errorChan (%v)", what, v)
-	case <-time.After(200 * time.Millisecond):
-	}
-}
-
-// The fan-out of prov.go through the adapters: each backend sends once on errorChan, each
-// adapter reads once, every result reaches the caller and nothing is left on the channel.
-func TestFanOutThroughAdaptersReadsEverySend(t *testing.T) {
-	cl := &Cluster{errorChan: make(chan error)}
-	boom := errors.New("boom")
-	results := make(chan error, 3)
-	for _, e := range []error{nil, boom, nil} {
-		startServiceOp(results, func() error { return cl.awaitProvisioning(func() { cl.errorChan <- e }) })
-	}
-	failed := 0
-	for i := 0; i < 3; i++ {
-		select {
-		case err := <-results:
-			if errors.Is(err, boom) {
-				failed++
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("a result never came")
-		}
-	}
-	if failed != 1 {
-		t.Fatalf("%d failures, want 1", failed)
-	}
-	noPendingSend(t, cl, "fan-out")
-}
-
-// #2628: the localhost and on-premise proxy removal report exactly one result, and a proxy
-// start reports none (nothing reads errorChan for a start: its send blocked the caller for good).
-func TestProxyServiceSendsOncePerOperation(t *testing.T) {
+// #2628, design 2.2 (decision 1): the localhost and on-premise proxy removal return their result
+// at once, and a proxy start returns without blocking.
+func TestProxyServiceReturnsItsResult(t *testing.T) {
 	logger := logrus.New()
 	logger.SetOutput(io.Discard)
-	cl := &Cluster{Name: "sends", Conf: &config.Config{}, Logrus: logger, errorChan: make(chan error)}
+	cl := &Cluster{Name: "sends", Conf: &config.Config{}, Logrus: logger}
 	prx := &fakeProxy{name: "p1", cluster: cl}
-
-	for name, unprov := range map[string]func(DatabaseProxy) error{"localhost": cl.LocalhostUnprovisionProxyService, "onpremise": cl.OnPremiseUnprovisionProxyService} {
-		if err := cl.awaitProvisioning(func() { unprov(prx) }); err != nil {
-			t.Fatalf("%s unprovision: %v", name, err)
-		}
-		noPendingSend(t, cl, name+" unprovision")
-	}
-	for name, start := range map[string]func(DatabaseProxy) error{"localhost": cl.LocalhostStartProxyService, "onpremise": cl.OnPremiseStartProxyService} {
+	for name, op := range map[string]func(DatabaseProxy) error{
+		"localhost unprovision": cl.LocalhostUnprovisionProxyService, "onpremise unprovision": cl.OnPremiseUnprovisionProxyService,
+		"localhost start": cl.LocalhostStartProxyService, "onpremise start": cl.OnPremiseStartProxyService,
+	} {
 		done := make(chan error, 1)
-		go func() { done <- start(prx) }()
+		go func() { done <- op(prx) }()
 		select {
-		case <-done:
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
 		case <-time.After(5 * time.Second):
-			t.Fatalf("%s start blocked: it sends on errorChan, which nobody reads for a start", name)
+			t.Fatalf("%s blocked", name)
 		}
 	}
 }
 
-// errorChanSendExceptions are the functions, by receiver type and name, that send on errorChan
-// without being one provisioning operation: config-building helpers that report mid-flight
-// (#1769, to remove with design 2.2). Each must still send, or its entry goes.
-var errorChanSendExceptions = map[string]string{
-	"Cluster.GetDatabaseServiceConfig":     "mid-flight send of a config helper (#1769)",
-	"ServerMonitor.OpenSVCGetDBEnvSection": "mid-flight send of a config helper (#1769)",
-}
-
-// isErrorChanSend: a statement "cluster.errorChan <- x" (any receiver).
-func isErrorChanSend(st ast.Stmt) bool {
-	send, ok := st.(*ast.SendStmt)
-	if !ok {
-		return false
-	}
-	sel, ok := send.Chan.(*ast.SelectorExpr)
-	return ok && sel.Sel.Name == "errorChan"
-}
-
-// funcKey is a function's receiver type and name ("Cluster.Foo"), or its name alone.
-func funcKey(fn *ast.FuncDecl) string {
-	if fn.Recv == nil || len(fn.Recv.List) == 0 {
-		return fn.Name.Name
-	}
-	t := fn.Recv.List[0].Type
-	if star, ok := t.(*ast.StarExpr); ok {
-		t = star.X
-	}
-	if id, ok := t.(*ast.Ident); ok {
-		return id.Name + "." + fn.Name.Name
-	}
-	return fn.Name.Name
-}
-
-// countErrorChanSends counts the sends of a function body, outside function literals.
-func countErrorChanSends(body *ast.BlockStmt) int {
-	sends := 0
-	ast.Inspect(body, func(n ast.Node) bool {
-		if st, ok := n.(ast.Stmt); ok && isErrorChanSend(st) {
-			sends++
-		}
-		_, lit := n.(*ast.FuncLit)
-		return !lit
-	})
-	return sends
-}
-
-// errorChanPathProblems checks every function of files that sends on errorChan, except
-// exceptions: each return follows a send, or a call to another such function (a delegation:
-// that one sends for it); each send goes on to a return or ends the function; the function ends
-// with a send or a return. Statement lists of blocks, case and select clauses are all checked.
-// seen gets the exceptions met with their sends.
-func errorChanPathProblems(fset *token.FileSet, files []*ast.File, exceptions map[string]string, seen map[string]int) []string {
-	// a delegation is a call to a function that sends as its contract: not an exception, and
-	// a name no other function of the package carries (a call is matched by name only)
-	senders := map[string]bool{}
-	declared := map[string]int{}
-	for _, f := range files {
-		for _, d := range f.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			declared[fn.Name.Name]++
-			if _, excepted := exceptions[funcKey(fn)]; !excepted && countErrorChanSends(fn.Body) > 0 {
-				senders[fn.Name.Name] = true
-			}
-		}
-	}
-	for name := range senders {
-		if declared[name] > 1 {
-			delete(senders, name)
-		}
-	}
-	delegates := func(st ast.Stmt) bool {
-		es, ok := st.(*ast.ExprStmt)
-		if !ok {
-			return false
-		}
-		call, ok := es.X.(*ast.CallExpr)
-		if !ok {
-			return false
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		return ok && senders[sel.Sel.Name]
-	}
-	var problems []string
-	for _, f := range files {
-		for _, d := range f.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			sends := countErrorChanSends(fn.Body)
-			if sends == 0 {
-				continue
-			}
-			if _, ok := exceptions[funcKey(fn)]; ok {
-				seen[funcKey(fn)] = sends
-				continue
-			}
-			name := fn.Name.Name
-			check := func(list []ast.Stmt, isBody bool) {
-				for i, st := range list {
-					if _, ret := st.(*ast.ReturnStmt); ret && (i == 0 || !(isErrorChanSend(list[i-1]) || delegates(list[i-1]))) {
-						problems = append(problems, fmt.Sprintf("%s: %s returns without a send on errorChan just before", fset.Position(st.Pos()), name))
-					}
-					// a send, or a delegation, goes on to a return, unless it ends the function: a
-					// send that the function goes on after is a second send on the same operation
-					if (isErrorChanSend(st) || delegates(st)) && !(isBody && i == len(list)-1) {
-						if i+1 >= len(list) {
-							problems = append(problems, fmt.Sprintf("%s: %s sends on errorChan and goes on", fset.Position(st.Pos()), name))
-						} else if _, ret := list[i+1].(*ast.ReturnStmt); !ret {
-							problems = append(problems, fmt.Sprintf("%s: %s sends on errorChan and goes on", fset.Position(st.Pos()), name))
-						}
-					}
-				}
-			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				switch x := n.(type) {
-				case *ast.FuncLit:
-					return false
-				case *ast.BlockStmt:
-					check(x.List, x == fn.Body)
-				case *ast.CaseClause:
-					check(x.Body, false)
-				case *ast.CommClause:
-					check(x.Body, false)
-				}
-				return true
-			})
-			if l := len(fn.Body.List); l > 0 {
-				last := fn.Body.List[l-1]
-				if _, ret := last.(*ast.ReturnStmt); !ret && !isErrorChanSend(last) {
-					problems = append(problems, fmt.Sprintf("%s: %s ends without a send on errorChan", fset.Position(last.Pos()), name))
-				}
-			}
-		}
-	}
-	return problems
-}
-
-// #2628: the provisioning waits for exactly one errorChan send per operation. A return without a
-// send leaves the adapter waiting forever with provisioningMutex held; a second send is read by
-// the next provisioning operation of the cluster as its own result (#1769). The rules are those
-// of errorChanPathProblems, on every non-test file of the cluster package.
-func TestErrorChanOneSendPerPath(t *testing.T) {
+// Design 2.2, decision 1 of section 8: the backends return their error; the only goroutine of a
+// provisioning operation is prov.go's startServiceOp, with a result channel of its own. No
+// non-test file of the package may declare a field named errorChan or send on a channel of that
+// name: the shared channel the backends reported on (#1769) must not come back.
+func TestNoBackendSendsOnErrorChan(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
-	var files []*ast.File
 	for _, e := range entries {
 		name := e.Name()
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -438,81 +257,52 @@ func TestErrorChanOneSendPerPath(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		files = append(files, f)
-	}
-	seen := map[string]int{}
-	for _, p := range errorChanPathProblems(fset, files, errorChanSendExceptions, seen) {
-		t.Error(p)
-	}
-	for key, why := range errorChanSendExceptions {
-		if seen[key] == 0 {
-			t.Errorf("exception %s (%s) no longer sends on errorChan: remove it", key, why)
-		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.SendStmt:
+				if sel, ok := x.Chan.(*ast.SelectorExpr); ok && sel.Sel.Name == "errorChan" {
+					t.Errorf("%s: a send on errorChan: return the error instead (design 2.2)", fset.Position(x.Pos()))
+				}
+			case *ast.Field:
+				for _, id := range x.Names {
+					if id.Name == "errorChan" {
+						t.Errorf("%s: a field errorChan: the backends return their error (design 2.2)", fset.Position(x.Pos()))
+					}
+				}
+			}
+			return true
+		})
 	}
 }
 
-// The lock finds what it is for: a case without a send before its return, a send that goes on,
-// an end without a send; a delegation to a function that sends is accepted.
-func TestErrorChanPathProblemsFinds(t *testing.T) {
+// The lock finds what it is for, on a fixture: a send on errorChan and a field of that name.
+func TestNoBackendSendsOnErrorChanFinds(t *testing.T) {
 	const src = `package cluster
-func (c *Cluster) sendsOnce(x int) {
-	switch x {
-	case 1:
-		c.errorChan <- nil
-		return
-	case 2:
-		return
-	}
-	c.errorChan <- nil
-}
-func (c *Cluster) goesOn() error {
-	c.errorChan <- nil
-	c.log()
-	return nil
-}
-func (c *Cluster) noEnd(x bool) {
-	if x {
-		c.errorChan <- nil
-		return
-	}
-	c.log()
-}
-func (c *Cluster) delegates(x bool) {
-	if x {
-		c.sendsOnce(1)
-		return
-	}
-	c.errorChan <- nil
-}
-func (c *Cluster) notADelegation(x bool) {
-	if x {
-		c.log()
-		return
-	}
-	c.errorChan <- nil
-}
-func (c *Cluster) delegatesThenSends(x bool) {
-	if x {
-		c.sendsOnce(1)
-		c.errorChan <- nil
-		return
-	}
-	c.errorChan <- nil
-}
+type c struct{ errorChan chan error }
+func (x *c) f() { x.errorChan <- nil }
 `
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "fixture.go", src, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Join(errorChanPathProblems(fset, []*ast.File{f}, nil, map[string]int{}), "\n")
-	for _, want := range []string{"fixture.go:8:3: sendsOnce returns without a send", "goesOn sends on errorChan and goes on", "noEnd ends without a send",
-		"notADelegation returns without a send", "delegatesThenSends sends on errorChan and goes on"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("missing %q in:\n%s", want, got)
+	sends, fields := 0, 0
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.SendStmt:
+			if sel, ok := x.Chan.(*ast.SelectorExpr); ok && sel.Sel.Name == "errorChan" {
+				sends++
+			}
+		case *ast.Field:
+			for _, id := range x.Names {
+				if id.Name == "errorChan" {
+					fields++
+				}
+			}
 		}
-	}
-	if strings.Contains(got, ": delegates ") {
-		t.Errorf("a delegation to a sender was reported:\n%s", got)
+		return true
+	})
+	if sends != 1 || fields != 1 {
+		t.Fatalf("%d sends, %d fields found, want 1 and 1", sends, fields)
 	}
 }

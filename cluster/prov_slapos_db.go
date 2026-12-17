@@ -1,15 +1,15 @@
 package cluster
 
-func (cluster *Cluster) SlapOSProvisionDatabaseService(s *ServerMonitor) {
+func (cluster *Cluster) SlapOSProvisionDatabaseService(s *ServerMonitor) error {
 	s.SetProvisionCookie()
 	// not needeed cause state cookie tracking generic method to all orchestrator
-	cluster.errorChan <- nil
+	return nil
 }
 
-func (cluster *Cluster) SlapOSUnprovisionDatabaseService(s *ServerMonitor) {
+func (cluster *Cluster) SlapOSUnprovisionDatabaseService(s *ServerMonitor) error {
 	s.SetUnprovisionCookie()
 	// not needeed cause state cookie tracking generic method to all orchestrator
-	cluster.errorChan <- nil
+	return nil
 
 }
 

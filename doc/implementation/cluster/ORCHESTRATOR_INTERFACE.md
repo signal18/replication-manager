@@ -371,6 +371,13 @@ A backend can then no longer send twice for one operation (the intra-op multi-se
 unchanged. This is the largest behaviour-preserving change of the migration (5, step 2);
 decided (section 8, decision 1): synchronous, in step 2.
 
+**As implemented (2026-12, after step 2):** `cluster.errorChan` is gone. The wrapper is
+`startServiceOp(results, op)` in `cluster/prov.go`, each operation with a result channel of its
+own (`dbResults`, `prxResults`, `result`), read under `provisioningMutex`; the adapters call the
+backend methods directly and return what they return. `TestNoBackendSendsOnErrorChan` locks it
+(no field and no send named `errorChan` in the package). Details:
+`ERRORCHAN_PROVISIONING.md`, Phase 2.
+
 ### 2.3 The sentinel
 
 ```go
@@ -406,7 +413,7 @@ backend logs today. New states, numbered after the last ones (WARN0324, ERR00121
 
 | State | Level | Severity | When | Clears |
 |---|---|---|---|---|
-| ERR00122 | server | ERROR | an orchestrator operation the monitor or the user asked for failed on this server (provision, start, refresh): the service cannot do its job until someone acts. Text: `Orchestrator %s: %s of %s failed: %s` | the next successful operation of the same kind on the server |
+| ERR00149 | server (cluster for a cluster action) | ERROR | an orchestrator operation the monitor or the user asked for failed on this server (provision, start, refresh): the service cannot do its job until someone acts. Text: `Orchestrator %s: %s of %s failed (%s): %s`, the exit code or the kill at the timeout, the last line of the error with every secret of the environment masked. ERR00122 was this state's first number: the licence plugin uses it, one code keeps one meaning | the next successful operation of the same kind on the server |
 | WARN0326 | cluster | WARNING | `Check()` of a configured orchestrator fails (unreachable, bad credentials, script missing or not executable): every provisioning action of the cluster will fail. Text: `Orchestrator %s (%s) unreachable: %s` | the next successful check |
 | WARN0327 | cluster | WARNING | a configuration names an orchestrator that does not exist, or a server names one of another type than the cluster's and the operation needs the cluster's (3.3). Text: `Server %s names orchestrator %s: %s` | the configuration is fixed |
 | WARN0342 | server | WARNING | the server is frozen for a rolling operation on a backend without a freeze of its own (the frozen flag, 2.5): the monitor rejoins, restarts and reprovisions nothing on it. Text: `Server %s frozen for a rolling operation: no rejoin, restart or reprovision until unfrozen` | `UnfreezeDatabaseService` |
@@ -451,7 +458,7 @@ terminal, 6 the configuration model (section 5).
 | `DatabaseServiceImage` | today | step 4: the pod spec's image (`k8sFindDatabasePod`) | step 2: `server.DBVersion` when up, `mysqld --version` over the session when down | step 2: the same locally | step 3: the partition's binary version | hook `service-image` |
 | `DatabaseWorkingNode` | today | step 2: the pod's node (`k8sFindDatabasePod`) | step 2: the host (`server.Host`) | step 2: the monitor host | step 3: the partition's host | hook `working-node` |
 | `AbortDatabaseService` | today (v3) | step 2: cancel the in-flight wait (`K8SWaitRolloutComplete`, `k8sWaitDeploymentGone` contexts) | step 2: close the session running the operation (the SSH command dies) | step 2: kill the in-flight local command | step 3 | hook `abort` |
-| `ClearDatabaseInstanceState` | today (v3) | step 2: delete the failing pod, the Deployment recreates it | step 2: the restart and wait cookies removed, ERR00122 cleared, the start script run again | step 2 | step 3 | hook `clear` |
+| `ClearDatabaseInstanceState` | today (v3) | step 2: delete the failing pod, the Deployment recreates it | step 2: the restart and wait cookies removed, ERR00149 cleared, the start script run again | step 2 | step 3 | hook `clear` |
 | `ProvisionProxyService` | today | today | today for HAProxy and ProxySQL (`OnPremiseProvisionHaProxyService`, `OnPremiseProvisionProxySQLService`, `OnPremiseProvisionBootsrapProxy`); step 3: MaxScale and the shard proxy, the packages from the distribution repositories, the configuration from `GetProxyConfig` | today for HAProxy and ProxySQL (`LocalhostProvisionHaProxyService`, `LocalhostProvisionProxySQLService`); step 3: MaxScale and the shard proxy as local processes | step 3: the two empty methods filled: the partition's proxy configured from `GetProxyConfig` and started through the host session, the error returned | hook |
 | `UnprovisionProxyService` | today | today | today HAProxy/ProxySQL; step 3 the others | today HAProxy/ProxySQL; step 3 the others | step 3 | hook |
 | `StartProxyService`, `StopProxyService` | today | today | today | today | today (cookie), step 3: the partition's service | hook |
@@ -513,7 +520,7 @@ set of codes for all backends, in the existing numbering, the existing ones reus
 | Condition | State | Level | Opened by the dispatch layer when | Cleared when |
 |---|---|---|---|---|
 | running | WARN0329 (INFO) | server, proxy, app, cluster | an operation starts: `Orchestrator %s: %s of %s running since %s` (the start time kept in the state) | the operation returns |
-| failed | ERR00122 (ERROR) | the target | the backend returned an error: `Orchestrator %s: %s of %s failed: %s`, the backend's error text | the next successful operation of the same kind on the target |
+| failed | ERR00149 (ERROR) | the target | the backend returned an error: `Orchestrator %s: %s of %s failed: %s`, the backend's error text | the next successful operation of the same kind on the target |
 | refused, not supported | WARN0331 (WARNING) | the target | a caller depended on an operation the backend answers `ErrOrchestratorNotSupported` to (2.3, pattern 3): `Orchestrator %s: %s not supported on %s, %s` (what the caller did instead) | the caller no longer needs it, or the configuration changes |
 | slow | WARN0330 (WARNING) | the target | an operation runs past its threshold (`prov-orchestrator-slow-threshold`, seconds, default 300, T16): `Orchestrator %s: %s of %s running for %s, threshold %s` | the operation returns |
 | unreachable | WARN0326 (WARNING) | cluster | `Check()` fails (2.4) | `Check()` succeeds |
@@ -523,7 +530,7 @@ set of codes for all backends, in the existing numbering, the existing ones reus
 | proxy drift | WARN0328 (WARNING) | proxy | the proxy's runtime differs from its configuration (12.2) | they agree |
 
 The dispatch layer wraps each call: it opens WARN0329 before, measures, opens WARN0330 past
-the threshold, maps the return to ERR00122 or WARN0331 or clears, and logs the one line that
+the threshold, maps the return to ERR00149 or WARN0331 or clears, and logs the one line that
 names the backend, the target, the operation and the duration (module `orchestrator`). The
 GUI's orchestrator view reads these states per target: what is running, since when, what
 failed and why, what the backend cannot do here, what drifted. An operator never has to open
@@ -545,6 +552,9 @@ that shrinks.
 ## 3. Configuration model (#333)
 
 ### 3.1 Named orchestrators
+
+**Implemented** (decision 2, section 14): the blocks, their API and GUI, the compatibility of
+3.2 and the load check of 3.4. The per-server override of 3.3 stays a later step.
 
 A named orchestrator is a TOML table whose keys are **the same keys the flat configuration
 uses today**, without renaming: the OpenSVC block carries `opensvc-host`,
@@ -758,7 +768,8 @@ prefixes is not in this design.
 `json` tags: `Pass` is `json:"-"` already, so the password is absent, F10). For `proxy`,
 the proxy's JSON (`Pass` is `json:"-"` too); for `app`, the app's; for `cluster`, the
 cluster's configuration JSON as `GET /api/clusters/{cluster}` serves it, with the secrets
-redacted as that endpoint redacts them. The script may ignore stdin.
+redacted as that endpoint redacts them (as implemented: the cluster's identity only, 14.2). The
+script may ignore stdin.
 
 **Standard output**: logged line by line at DEBUG in module `orchestrator`, attributed to
 the server (`server.copyLogs`) as the hooks do. Actions that answer something read stdout
@@ -769,7 +780,7 @@ of `ServiceLayout`; `check` nothing. **Standard error** is logged at WARNING lin
 
 **Exit codes**: `0` success; `3` not supported (`ErrOrchestratorNotSupported`: the caller
 takes its generic path or refuses, 2.3); any other non-zero, or a kill on timeout, is a
-failure: the error carries the action, the host and the last stderr line, state ERR00122
+failure: the error carries the action, the host and the last stderr line, state ERR00149
 opens on the server (2.4), and the operation reports the error to its caller exactly as a
 Kubernetes API error would.
 
@@ -959,7 +970,7 @@ allowed list equal to today's inventory. It references #333 (T9).
 | `cluster/orchestrator_onpremise.go` | `type onPremiseOrchestrator struct{ cluster *Cluster }`; `OnPremise*` methods, `UpgradeDatabaseService` from `OnPremiseUpgradeDatabaseService`, `TerminalCommand` from `OnPremiseGetSSHKey` and the SSH command of `server_tty.go` (moved as a helper, the handler still builds its own in this step); the rest `notSupported`. |
 | `cluster/orchestrator_localhost.go` | `type localhostOrchestrator struct{ cluster *Cluster }`; `Localhost*` methods; `StopDatabaseService` calls `LocalhostStopDatabaseService` (the adapter is correct; the switch keeps calling the on-premise stop until step 2, so no behaviour changes in this step: the discrepancy is a row of the matrix test marked `legacyDiffers`). |
 | `cluster/orchestrator_slapos.go` | `type slapOSOrchestrator struct{ ... }`; the `SlapOS*` database methods and the proxy start and stop; the proxy provision and unprovision are not declared: today's methods are empty and never report (2.5). |
-| `config/error.go` | ERR00122, WARN0326, WARN0327 texts (2.4). Not raised by anything in this step. |
+| `config/error.go` | ERR00149, WARN0326, WARN0327 texts (2.4). Not raised by anything in this step. |
 | `cluster/cluster.go` | the `Orchestrators` field and its mutex; the `newOrchestratorList()` call in `Init` beside `newProxyList()`. |
 | `server/server_tty.go` | its three `terminalTarget*` constants read `cluster.TerminalTarget*` (the one cross-package move). |
 | `cluster/orchestrator_matrix_test.go` | `TestOrchestratorMatrix`, `TestOrchestratorNullAnswersEveryMethod` (9.3). |
@@ -1164,7 +1175,7 @@ itself and no backend touches: the order and the switchover, the maintenance fla
 server (set before, cleared after, restored on every error path as today), the waits
 (`WaitDatabaseFailed`, `WaitDatabaseStart`, `WaitRejoin`, `WaitSyncToMaster`,
 `waitRollingReseed`, the binlog backup), the failover state of the cluster, the states of
-the servers (ERR00122 on a failed step, 2.4), the client hooks of `prov_scripts.go` around
+the servers (ERR00149 on a failed step, 2.4), the client hooks of `prov_scripts.go` around
 each backend call, the cookies, the logs. A backend sees one server at a time and the
 action asked of it; it never sees the cluster's order.
 
@@ -1177,7 +1188,7 @@ is then their playbook behind five actions:
 | Action the script receives | When, in 10.2 | What the client's playbook does | Exit 3 (not supported) means |
 |---|---|---|---|
 | `freeze` | before the stop | nothing to freeze on a plain host: exit 3 | repman goes on unfrozen, as on Kubernetes |
-| `stop` | after the maintenance flag and the binlog wait; `upgrade` mode: after repman's SQL prelude (`innodb_fast_shutdown = 0`, `SHUTDOWN WAIT FOR ALL SLAVES` on a master) | stop the database service on the host | not allowed here: a `stop` that cannot be done fails the server's step (ERR00122), the rolling stops at this server with its maintenance flag on |
+| `stop` | after the maintenance flag and the binlog wait; `upgrade` mode: after repman's SQL prelude (`innodb_fast_shutdown = 0`, `SHUTDOWN WAIT FOR ALL SLAVES` on a master) | stop the database service on the host | not allowed here: a `stop` that cannot be done fails the server's step (ERR00149), the rolling stops at this server with its maintenance flag on |
 | `upgrade` | `upgrade` mode only, once the monitor sees the server down | **the host step**: upgrade the kernel and the packages, reboot the VM (through Proxmox, Ansible, anything), wait for the host to be back, upgrade the database packages, start the database, run the upgrade tool. The server must be reachable on its port when the playbook returns: `WaitDatabaseStart` is repman's check | repman runs the container backends' two-phase pull: not what this client wants; their script answers 0 |
 | `refresh-service-definition` | `restart` mode only, once the server is down | exit 3: a host has no service definition to push | repman goes on |
 | `start` | after the upgrade step, or right after the stop in `restart` mode | start the database service if the upgrade step did not | repman's check is the same wait: a `start` that answers 0 on an already running server is right |
@@ -1289,7 +1300,7 @@ Without the host step (the setting off, or a backend without hosts) the sequence
 of 10.2. The host step is a feature with its own off-switch (T14: `prov-db-rolling-upgrade-host`,
 default `false`), and the host upgrade itself is the client's script (F6): repman reboots,
 it does not patch a kernel. A `RebootHost` that fails, or a host that does not come back
-within the timeout, is ERR00122 on the server, the rolling stops at it with its maintenance
+within the timeout, is ERR00149 on the server, the rolling stops at it with its maintenance
 flag on, as any failed step.
 
 **The backend.** `orchestrator_proxmox.go`, `type proxmoxOrchestrator`, embedding the
@@ -1429,92 +1440,28 @@ and where it differs from 10.4:
 
 ### 10.6 The Proxmox backend creates the VMs (#2624)
 
-The host facet of 10.4 drives a VM the operator made. For a cluster provisioned on Proxmox,
-the backend now creates the VM of a server that has none, at its provisioning, and destroys
-it at its unprovisioning. Decisions, with the maintainer's choices:
+For a cluster provisioned on Proxmox the backend creates the VM of a server that has none, at
+its provisioning, and destroys it at its unprovisioning. The creation through the Proxmox API
+(the clone of `prov-db-host-template`, the SDN VNet, the IPAM address, the deletion) is a
+commercial implementation: it is the delivered, signed `orchestrator-proxmox`, run through the
+script contract's host actions (section 14.3). What stays here, the same for every backend that
+creates VMs (`cluster/prov_host_guest.go`):
 
-- **The facet grows two methods,** `ProvisionHost` and `UnprovisionHost` on
-  `HostOrchestrator`: the other backends answer `ErrOrchestratorNotSupported` through
-  `unsupportedOrchestrator`, the matrix test has the two rows. The provisioning paths keep
-  their dispatch (no new dispatch line): `OnPremiseProvisionDatabaseService` first asks the
-  server's backend for its host (`provisionHostFirst`, only when `Traits().HasHost`), and
-  `OnPremiseUnprovisionDatabaseService`, which did nothing, now reports
-  `unprovisionHostAfter`. The switch of `prov.go` and the proxmox adapter (which embeds the
-  on-premise one) reach them unchanged.
-- **One new setting, `prov-db-host-template`** (`node/vmid`, empty: off, T14). The image is
-  not downloaded by repman: the template is the operator's step, once per Proxmox (the user
-  doc gives it from the Debian `genericcloud` image). Downloading would need an image URL and
-  object-store credentials, and Proxmox's download-url fetches only a URL without
-  credentials.
-- **The network is the Proxmox SDN, the equivalent of OpenSVC's CNI**, and reuses its
-  settings: `prov-net-cni` (the VM's card on the SDN VNet; required for the creation) and
-  `prov-net-cni-cluster` (the VNet). Proxmox VE 8 gives addresses by DHCP (dnsmasq) from the
-  zone's IPAM in Simple zones only; the address is allocated at the VM's start (the IPAM
-  entry by MAC, then the DHCP mapping) and released at its destruction, with the DNS records
-  the zone's PowerDNS plugin writes (`<VM name>.<dnszoneprefix>.<dnszone>`). repman reads the
-  address from `/cluster/sdn/ipams/<ipam>/status` (vmid and VNet), not from the guest agent.
-  A static address (from `db-servers-hosts`, `prov-db-net-mask`, `prov-db-net-gateway`) was
-  the first version and was refused: the provider's network owns the addresses.
-- **The servers are reached by name, as on OpenSVC.** A server's name is its identity in
-  repman (its URL, its working directory, its cookies), built when the topology loads: it
-  cannot wait for an API call. So the domain is a setting, the existing
-  `prov-orchestrator-cluster`, as on OpenSVC: `GetDomain()` gives
-  `.<cluster>.<prov-orchestrator-cluster>` (OpenSVC: `.<cluster>.svc.<prov-orchestrator-cluster>`)
-  when `prov-net-cni` and `prov-db-host-template` are both set and the backend has hosts, so an
-  existing Proxmox cluster keeps its servers' names. The VM is named `<server>.<cluster>`, and
-  each creation checks (F5) that the VNet's subnet publishes under `prov-orchestrator-cluster`
-  (its `dnszoneprefix` and its zone's `dnszone`), and that the server already carries that
-  name (the settings come before the servers).
-- **The creation** (`provisionHostVM`): the checks (the template is a template with a
-  cloud-init drive; the VNet's zone has an IPAM, DHCP, a DNS and a dnszone; the server's name
-  does not resolve, so a live host is never duplicated); the next free id and the full clone
-  under `hostVMCreateMutex` (two clones asked at once would get the same id); the entry in
-  `prov-db-host-vmids` written as soon as the clone is asked (`recordHostVM`, under
-  `hostVMsMutex`, saved through `ConfigManager.SaveConfig`, refused when the key is set under
-  `/etc`); the configuration (cores, memory, `net0` on the VNet with the clone's MAC,
-  `ipconfig0=ip=dhcp`, `ciuser`, `sshkeys` = the public half of the on-premise key, tags
-  `repman;repman-<cluster>`, `onboot`, `ciupgrade=1` when the template turned it off); the disk
-  grown to `prov-db-disk-size`; the start; the address from the IPAM; SSH; `cloud-init status`
-  until done (the on-premise provisioning installs packages and would collide with the first
-  boot's upgrade; `error` or `degraded` is a WARNING and the provisioning goes on); the name
-  resolving to the address. One deadline, `prov-db-host-reboot-timeout`, for all of it: no new
-  setting for the first boot, the doc says to raise it. Each step logs the `pvesh` command
-  that reproduces it (F11), never the token (F10).
-- **Nothing is deleted half-way** (as T27 says of links): a VM whose creation fails stays
-  recorded and tagged, the error says so, the unprovisioning removes it.
-- **The destruction** (`unprovisionHostVM`) reads the VM from Proxmox (F5) and destroys it only
-  if it carries `repman-<cluster>` and is not a template: shutdown (bounded at two minutes),
-  then the hard stop the host actions never use (the VM is being destroyed), then
-  `DELETE ...?purge=1&destroy-unreferenced-disks=1`, then the entry. A VM without the tag is
-  the operator's: kept with its entry. A VM already gone loses its entry.
-- **The on-premise provisioning, fixed on the way** (the lab ran it end to end on a fresh
-  Debian 12 guest for the first time). On the structure of section 13 (#2628: one send per
-  operation, `onPremiseProvisionDatabase` returns its error): the VM step first
-  (`provisionHostFirst`); the environment and the bootstrap in one shell on its input
-  (`OnPremiseSetEnv` exported it in a session the bootstrap never saw); the bootstrap run with
-  `bash` (its shebang; `sh` is dash on Debian); the trace of a failed bootstrap logged with the
-  passwords, the jobs key and the bearer tokens masked (F10). The Debian and RedHat repository
-  bootstraps create the `db-servers-credential` account for any host in one
-  `GRANT ... IDENTIFIED BY ... WITH GRANT OPTION` (they left root on the local socket only): the
-  common replication user step of section 13 (once, after `WaitDatabaseCanConn`, for every
-  backend, #2629) logs in with it. The unprovisioning sends once, the result of
-  `unprovisionHostAfter`.
-- **One VM at a time** is cloned, configured and started, and deleted (`hostVMCreateMutex`):
-  the next free id is the same for two clones at once, two starts at once on an SDN VNet timed
-  out in Proxmox on the lab, and two deletions at once had the lab's PowerDNS (SQLite) answer
-  500 to one record removal, which Proxmox only logs (the name kept resolving). The boot waits
-  and the shutdowns before a deletion run in parallel. A creation and a deletion share the lock:
-  an unprovisioning asked during a provisioning waits for its clone, configuration and start.
-  Each locked step gets its own `prov-db-host-reboot-timeout` from when it holds the lock.
-- **Privileges** of the token, on top of 10.4's: `VM.Allocate`, `VM.Clone`, `VM.Config.*`
-  (Disk, CPU, Memory, Network, Cloudinit, Options), `Datastore.AllocateSpace`,
-  `Datastore.Audit`, and `SDN.Use` + `SDN.Audit` on the zone of the VNet.
-- **Tests.** `utils/proxmox` (the form bodies, the 400 parameter errors, the SDN and IPAM
-  answers); `prov_proxmox_host_test.go` against a fake Proxmox with an SDN: the whole creation,
-  each refusal before any clone, a start without a free address keeping the record, the
-  destruction of a tagged VM only, the domain gate. The T13 run is on the lab Proxmox: a
-  two-server cluster created through the API, replication up, names resolving, then the
-  unprovisioning (results in the PR).
+- `ProvisionHost` and `UnprovisionHost` on `HostOrchestrator`, asked by the on-premise
+  provisioning (`provisionHostFirst`, `unprovisionHostAfter`) when `Traits().HasHost`.
+- `prov-db-host-template` switches the creation on (empty: off, T14). With a template and no
+  delivered executable the provisioning stops and says why; a recorded VM is kept.
+- The checks before (a VM recorded and present, F5; a name already resolving; an immutable
+  `prov-db-host-vmids`), the record `server=node/vmid` in `prov-db-host-vmids` as soon as the
+  executable names the VM (a creation that then fails stays recorded for the unprovisioning),
+  the tag `repman-<cluster>` the executable sets and checks before destroying, the domain
+  `.<cluster>.<prov-orchestrator-cluster>`, and the waits of the first boot (SSH, cloud-init,
+  the name).
+- The host actions shipped since 4.0.1 (status, start, stop, reboot, the rolling host step) stay
+  in `orchestrator_proxmox.go` over `utils/proxmox`, unchanged.
+
+The implementation notes of the creation (SDN, IPAM, clone, the lab findings) live with the
+executable's source in the plugin repository.
 
 ## 11. The secret facet on every backend: on-premise first
 
@@ -1536,7 +1483,7 @@ whatever the backend:
   the superseded value kept as `<KEY>_OLD` (as `openSVCStore` and `k8sStore` do);
 - a drift between that place and replication-manager's reference is a state (WARN0275),
   rewritten at every tick until it clears; a failed write, a failed removal, a failed read is
-  a state (ERR00122 on the server, WARN0326 on the orchestrator), never a log line alone
+  a state (ERR00149 on the server, WARN0326 on the orchestrator), never a log line alone
   (F7, T5);
 - an unprovision removes it.
 
@@ -1561,7 +1508,7 @@ does the init container for its login. The on-premise backend gives the host the
   `JOBS_API_KEY`, `REPLICATION_MANAGER_PASSWORD` (the login the config fetch uses, as the
   OpenSVC init container's), and the `<KEY>_OLD` files of a rotation. Setting
   `onpremise-credentials-dir` (T16, T19: the `onpremise-` family), default as above; a
-  host where it cannot be created (not root, read-only) is ERR00122 on the server at provision.
+  host where it cannot be created (not root, read-only) is ERR00149 on the server at provision.
 - **How it is written:** over the SSH session the on-premise provisioning already opens,
   `OnPremiseConnect(server)` (`prov_onpremise_db.go:36`, `go-sshclient`, key or password from
   `onpremise-ssh-credential`), the one `JobRunViaSSH` (`srv_job.go:1543`) runs the jobs script
@@ -1623,7 +1570,7 @@ does the init container for its login. The on-premise backend gives the host the
   (`<partition>/etc/replication-manager/credentials/`, from `slapos-db-partitions`) over its own
   channel: the SlapOS backend has no SSH session today (its methods are cookies and a SQL
   shutdown), so step 2 gives it the on-premise session when `onpremise-ssh` is on for the
-  cluster, and records ERR00122 on the server otherwise. SlapOS is not on any client's path; it
+  cluster, and records ERR00149 on the server otherwise. SlapOS is not on any client's path; it
   gets the facet because the rule has no exception, not because a client waits.
 
 ### 11.4 What step 2 ships for the secret facet
@@ -1806,7 +1753,7 @@ with a resource id, the Kubernetes pod replacement), `UpgradeDatabaseService`, `
     reads for a start: the start blocked for good. They return their result only.
 - **The common post-provision step** (13.5).
 
-### 13.4 Known, unchanged, for the `errorChan` change
+### 13.4 Known, unchanged, for the `errorChan` change (closed by decision 1, 2.2)
 
 - A result is not reliably the one of the server it is logged for: the backends' sends carry no
   identity, and several adapters wait on the shared channel at once. prov.go logs results in its own
@@ -1839,3 +1786,121 @@ database started, and inherits the step. It must not create the replication user
 | State | Level | Severity | When | Clears |
 |---|---|---|---|---|
 | WARN0390 | server | WARNING | the provisioning could not create the replication user on the server. Text: `Replication user %s not created on %s by its provisioning: %s -- ...` | a later provisioning creates it; the server is unprovisioned; the monitor sees the account with its replication grant (`CheckPrivileges`) |
+
+## 14. The configuration model and the script contract as implemented
+
+### 14.1 The blocks (section 3, decision 2)
+
+- `config.OrchestratorConfig` (`config/orchestrator_block.go`) is the struct of a block: each
+  setting is the field of `config.Config` of the same name with the same tags, `secret:"true"`
+  included (`TestOrchestratorConfigTwins`), so encryption, masking and the secret cache read the
+  tag (`secret_tags.go`); the `orchestrator` tag lists the types carrying a setting. The
+  OpenStack settings (`openstack-auth-url`, `openstack-application-credential` (secret),
+  `openstack-credential` (secret), `openstack-project`, `openstack-region`,
+  `openstack-api-insecure`, `openstack-security-groups` default `none`) exist in a block only.
+- A block carries every key of its type, a key it does not set at its default. In memory a
+  cluster on a block holds the type in `ProvOrchestrator` (every comparison is on the type) and
+  the name in `ProvOrchestratorName`; `ResolveOrchestrator` copies the block's keys onto the
+  cluster's config and its secrets into the secret cache (`RebuildSecrets` overlays them);
+  leaving the block gives the keys their own value back. The cluster's save writes the name and
+  never a key of the block; the cluster settings API refuses one (409).
+- Blocks of a configuration file are read-only. Blocks set through the API are written by the
+  global save into `default.toml` as top-level `[orchestrator.<name>]` tables, every secret
+  encrypted with the local key (F9). `DiscoverClusters` skips the table; a cluster named
+  `orchestrator` is refused.
+- API: `GET /api/orchestrators`, `GET/POST/DELETE /api/orchestrators/{name}` (Swagger, the ACL
+  rule `GrantGlobalSettings`, the local admin for a change, secrets masked); a block a cluster
+  uses or from a file is not removed. GUI: Global settings, Orchestrators.
+- ERR00148 (config, cluster, ERROR) while `prov-orchestrator` names neither a block nor a
+  type: the cluster loads without provisioning, the monitor never stops for it (F2).
+- The peer (arbitration standby, DR) gets the blocks set at runtime as every other global
+  setting, through the config event log (`doc/implementation/config/CONFIG_EVENT_LOG.md`), no
+  other channel: the global save (`SaveDynamic`) key-diffs the `[orchestrator.<name>]` tables of
+  `default.toml` against its previous save and appends each change to the instance's
+  `event-changed.<id>.log` as `orchestrator.<name>.<key>`, with an empty cluster (a block is the
+  instance's), the type first for a creation and last for a removal, a secret as its `hash_`
+  ciphertext only. The peer's replay applies the events of one save of one block together,
+  through the API's code (`putOrchestrator`, `deleteOrchestrator`, so a script block is checked
+  whole and a block of the peer's own files is never changed), under the per-key LWW and the
+  echo subtraction of the clusters' events, the provenance kept at the server level
+  (`event-log-state.json`, cluster `""`). A replay applies the block changes before the
+  clusters' events (a cluster's `prov-orchestrator` may name a new block) and the removals
+  after them (a cluster leaves a block before it goes). An older peer ignores the events (no
+  cluster of that name). The diff is taken against the content of the last save whose events
+  were appended: an append that fails is emitted again by the next save. A change the peer
+  refuses (a block of its own files, a block one of its clusters still uses) is consumed and
+  logged at WARNING, as a refused cluster event. Trust: a peer applies a block of type `script`
+  (an executable path) from the event log as it applies the clusters' hook scripts
+  (`onpremise-ssh-*-script`, `prov-db-*-script`) today: the peers share the config repository
+  and the encryption key, the channel is as trusted as the instance itself. Code:
+  `server/orchestrator_blocks_eventlog.go`.
+- Every comparison of a configured `prov-orchestrator` goes through the resolved type
+  (`Config.OrchestratorTypeOf`), never the raw string: the terminal sessions' default at load
+  (off unless OpenSVC) is decided once the blocks are read, so a cluster on a block of type
+  `opensvc` keeps them, and a value saved at runtime stays the operator's.
+
+### 14.2 The script contract (section 4) and its host actions
+
+- `cluster/orchestrator_script.go`: type `script` runs `prov-orchestrator-script`, a delivered
+  type (`openstack`; `orchestrator-proxmox` for the proxmox VM creation) its signed executable
+  found where the plugins are delivered, signature checked and started only with a licence of
+  the instance. Without it every action answers not supported.
+- A delivered executable is verified (signature, licence) and then run by its path, as the
+  replication plugins are: the plugin directory must be writable by replication-manager's user
+  only, or a binary could be replaced between the check and the run.
+- A delivered executable is the plugin family `orchestrator` (`pluginsig.FamilyOf`: the prefix
+  `orchestrator-`, wire 1 = this contract): the signer signs it and the delivery from the `-pull`
+  repository copies it like the other plugin families. Without the family both refused it
+  (`unknown plugin family`), and a publishing plugin build fails when one enterprise plugin is
+  not signed: the plugin source of the executables reaches the signer's main only after this
+  change is in the replication-manager that builds the plugins.
+- Exit 3 takes the generic path: the on-premise backend over SSH (database and proxy
+  lifecycle, check, nodes, upgrade). The rolling upgrade's upgrade step goes through the
+  backend, so a script cluster runs its `upgrade` action (10.3).
+- A failure opens ERR00149 (the number of 2.4's state: ERR00122 is the licence plugin's) at
+  the server's level for a service, the cluster's otherwise, with the action, the exit code or
+  the kill at the timeout and the last error line, every secret of the environment masked; the
+  next success of the same action on the same target closes it.
+- The settings only a type carries (`proxmox-api-*`, `openstack-*`) reach its executable as
+  `REPLICATION_MANAGER_<KEY>`, decrypted, in the environment only.
+- Standard input of the `cluster` kind: `{"name", "orchestrator", "orchestratorType"}`, the
+  cluster's identity only, not the cluster JSON of section 4.2. Why: the cluster-kind actions
+  (`nodes`, `storages`, `traits`, `check`, `rotate-passwords`) need the cluster's name and its
+  orchestrator, nothing else; the cluster JSON of `GET /api/clusters/{cluster}` is what the API
+  handler serves to one user under its ACL, large (every server and state) and redacted by
+  that handler, so handing its marshalled form to an executable outside that path is one more
+  place a secret could leak (F10) for no use. A script that needs more reads the API with the
+  `REPLICATION_MANAGER_URL`, `_USER`, `_PASSWORD` its environment already carries (4.2), under
+  the ACL of that account.
+
+### 14.3 The host actions (section 4, extended)
+
+| Action | Kind | Extra environment | Answer (one JSON object, the last line of stdout) | Exit 3 |
+|---|---|---|---|---|
+| `provision-host` | database | `REPLICATION_MANAGER_HOST_NAME`, `_CORES`, `_MEMORY_MB`, `_DISK_GB`, `_DATA_VOLUME_TYPE`, `_DATA_FS` (prov-db-disk-fs), `_DATA_DIR` (the data directory), `_SSH_PORT` (onpremise-ssh-port), `_USER`, `_PUBLIC_KEY`, `_TAG`, `_DOMAIN`, `_TEMPLATE`, `_NETWORK`, `_ADDRESS` | `vmid`, `node`, `address` (and on a failure after the creation, `vmid` with a non-zero exit: the VM is recorded for the unprovisioning) | nothing to create |
+| `unprovision-host` | database | `_HOST_NODE`, `_HOST_VMID`, `_HOST_TAG`, `_HOST_DOMAIN` (its DNS record) | `state`: `destroyed`, `absent` (the entry goes) or `kept` (a VM without the tag) | the VM and its entry kept |
+| `host-status` | database | `_HOST_NODE`, `_HOST_VMID` | `vmid`, `node`, `state` (`running`, `stopped`, `paused`, `absent`, `unknown`), `uptime` (s) | not supported (501) |
+| `host-start`, `host-stop`, `host-reboot` | database | `_HOST_NODE`, `_HOST_VMID` | nothing required | not supported (501) |
+| `resize-data-volume` | database | `_HOST_NODE`, `_HOST_VMID`, `REPLICATION_MANAGER_DISK_SIZE_GB` | `dataVolumeSerial`, `dataVolumeSizeGB`, `state` (`grown`, `unchanged`); a size above the one asked is a refused shrink (WARN0221) | the on-premise resize path |
+
+After a grown volume replication-manager grows the filesystem of the data directory over SSH
+(xfs_growfs, resize2fs), found by the volume's serial under `/dev/disk/by-id`.
+
+`_DATA_FS`, `_DATA_DIR` and `_SSH_PORT` were added when the OpenStack executable left the
+public tree: its guest formats and mounts the data volume at the first boot (cloud-init) and its
+security group opens the SSH and database ports, which the variables above did not carry; the
+domain on `unprovision-host` is where its DNS record goes. The answer comes as the last line of
+stdout; an executable answers the VM as soon as it exists (a line with `vmid`), so a failure or
+a kill at the timeout after still leaves it recorded for the unprovisioning.
+
+The two delivered executables (`orchestrator-proxmox`, `orchestrator-openstack`) are commercial:
+their source, tests and lab notes live in the plugin repository (`source/orchestrator-*`), built
+and signed by the plugin pipeline as the other enterprise plugins. `orchestrator-proxmox` answers
+`provision-host`, `unprovision-host`, `host-status` and the power actions (exit 3 for the rest:
+the cluster's own Proxmox backend keeps the host actions shipped since 4.0.1);
+`orchestrator-openstack` answers the seven host actions and `check` (a sign-in), exit 3 for the
+database and proxy services, which take the on-premise path over SSH. Its `host-status` uptime
+counts from the later of Nova's launch time and the boot it last asked (a `repman-boot` server
+metadata item): Nova keeps the launch time across a reboot, and the rolling host step compares the
+uptime before and after.
+

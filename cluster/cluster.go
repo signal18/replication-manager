@@ -106,6 +106,9 @@ type Cluster struct {
 	// read through Orchestrator() and orchestrator(server), never directly.
 	Orchestrators      map[string]Orchestrator `json:"-"`
 	orchestratorsMutex sync.RWMutex            `json:"-"`
+	// orchestratorFailures are the orchestrator actions that failed, by target@action, until the
+	// same action succeeds (ERR00149, orchestrator_script.go)
+	orchestratorFailures sync.Map `json:"-"`
 	// ReplicationPlugins are the cluster's replication plugins by name
 	// (newReplicationPluginList); read through ReplicationPlugin(name), never directly.
 	ReplicationPlugins      map[string]ReplicationPlugin `json:"-"`
@@ -404,7 +407,6 @@ type Cluster struct {
 	addtableCond                *nbc.NonBlockingChan `json:"-"`
 	statecloseChan              chan state.State     `json:"-"`
 	switchoverChan              chan bool            `json:"-"`
-	errorChan                   chan error           `json:"-"`
 	net                         *netStore            `json:"-"` // internal network readings per unit (cluster_net.go); on the cluster so a reload never wipes the counters
 	netOnce                     sync.Once            `json:"-"`
 	wait                        *waitStore           `json:"-"` // cgroup wait readings per server (srv_wait.go)
@@ -431,18 +433,11 @@ type Cluster struct {
 	binlogServerIDs            *binlogServerIDPool    `json:"-"` // replica server-id leases for every binlog consumer (cluster_binlog_serverid.go, #1886)
 	binlogServerIDsOnce        sync.Once              `json:"-"`
 	resources                  *ResourceManager       `json:"-"` // repman-side RESOURCE authority (see resource_manager.go); injected via SetResourceManager; DBU/APU are unit projections over it, survives ServerMonitor recreation
-	// provisioningMutex serialises every provision/unprovision operation that
-	// reports its result through the shared, unbuffered errorChan (the ~10
-	// receivers in prov.go + srv.go Uprovision). Without it, two overlapping
-	// operations cross-talk on that single channel: one receiver reads the
-	// other operation's result and the other blocks forever, deadlocking the
-	// orchestration and leaving a server stuck (e.g. in maintenance) with no
-	// log (issue #1769). This is the Phase-1 mitigation: it removes cross-op
-	// cross-talk while keeping the shared channel. The residual intra-op
-	// multi-send smell (config-building helpers such as OpenSVCGetDBEnvSection
-	// sending on errorChan mid-flight instead of returning the error) is left
-	// to the Phase-2 per-operation-channel refactor. See
-	// doc/implementation/cluster/ERRORCHAN_PROVISIONING.md.
+	// provisioningMutex serialises the provision and unprovision operations of the cluster
+	// (#1769): one at a time. The backends return their error (design 2.2, decision 1); the
+	// only goroutines of an operation are prov.go's (startServiceOp), each with its own result
+	// channel read before the mutex is released. The shared errorChan the backends reported on
+	// is gone. See doc/implementation/cluster/ERRORCHAN_PROVISIONING.md.
 	provisioningMutex                   sync.Mutex             `json:"-"`
 	dbIdentityLog                       dbIdentityLogState     `json:"-"`
 	xbCatalog                           xtrabackupCatalogCache `json:"-"` // what this cluster read of the image catalog for the xtrabackup injection
@@ -894,7 +889,6 @@ func (cluster *Cluster) InitFromConf() {
 	cluster.switchoverChan = make(chan bool)
 	// should use buffered channels or it will block
 	cluster.statecloseChan = make(chan state.State, 100)
-	cluster.errorChan = make(chan error)
 	cluster.snapshotMetadata = newSnapshotMetadataManager(cluster)
 	cluster.configureSnapshotMetadataExtractorConcurrency(cluster.Conf.BackupResticMetadataExtractorConcurrency)
 	cluster.failoverCond = nbc.New()
@@ -1185,6 +1179,11 @@ func (cluster *Cluster) InitFromConf() {
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not set proxy list %s", err)
 	}
+	// prov-orchestrator names a block or a type, whatever path built this config (load, reload,
+	// a cluster added at runtime from the instance's defaults)
+	if rerr := cluster.Conf.ResolveOrchestrator(cluster.Conf.ConfiguredOrchestrator()); rerr != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s: no provisioning action until it names an orchestrator", rerr)
+	}
 	err = cluster.newOrchestratorList()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not set orchestrator list %s", err)
@@ -1246,7 +1245,10 @@ func (cluster *Cluster) initOrchetratorNodes() {
 	case config.ConstOrchestratorOnPremise:
 		cluster.Agents, cluster.errorInitNodes = cluster.OnPremiseGetNodes()
 	default:
-		log.Fatalln("prov-orchestrator not supported", cluster.Conf.ProvOrchestrator)
+		// an unknown orchestrator (a block removed, a typo) loads without provisioning: never
+		// a stop of the monitor (F2, ORCHESTRATOR_INTERFACE.md 3.4)
+		cluster.errorInitNodes = fmt.Errorf("prov-orchestrator %s not supported", cluster.Conf.ConfiguredOrchestrator())
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", cluster.errorInitNodes)
 	}
 
 	// Per-agent capacity (cpuCores/memBytes) is published through
@@ -1671,6 +1673,8 @@ func (cluster *Cluster) tickBody() {
 				if heartbeats%60 != 0 {
 					cluster.ConfigStateMachine.PreserveState("WARN0369") // the engines bundle, checked with the plugins (%60)
 				}
+				cluster.CheckOrchestratorResolved() // ERR00148 while prov-orchestrator names nothing known
+				cluster.CheckOrchestratorFailures() // ERR00149 while an orchestrator action failed and has not succeeded since
 				cluster.checkTagRefusals()          // WARN0382 while a tag refusal stands
 				cluster.checkVolumeResizeRefusals() // WARN0384 while a volume grow refusal stands
 				if heartbeats%3600 != 0 {
@@ -2638,7 +2642,17 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 	var buf bytes.Buffer
 	buf.WriteString(header)
 
+	// a cluster on an [orchestrator.<name>] block: prov-orchestrator is saved as the block's
+	// name (in memory it holds the type), and the keys the block sets are never saved here
+	if cluster.Conf.ProvOrchestratorName != "" {
+		s.Set("prov-orchestrator", cluster.Conf.ProvOrchestratorName)
+	}
+
 	for _, key := range keys {
+		if cluster.Conf.OrchestratorBlockOwns(key) {
+			s.Delete(key)
+			continue
+		}
 		_, ok := cluster.Conf.GetImmuableFlag(key)
 		if ok && isDynamicResourceKey(key) {
 			// a resource set in /etc is saved too: the start keeps the /etc value while it is

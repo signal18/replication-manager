@@ -6216,6 +6216,18 @@ definitions:
         type: boolean
       provOrchestratorEnable:
         type: string
+      provOrchestratorName:
+        description: |-
+          ProvOrchestratorName is the [orchestrator.<name>] block prov-orchestrator names, empty for
+          the flat form; ProvOrchestrator then holds the block's type (orchestrator_block.go)
+        type: string
+      provOrchestratorScript:
+        description: the script contract (ORCHESTRATOR_INTERFACE.md section 4.1)
+        type: string
+      provOrchestratorScriptEnv:
+        type: string
+      provOrchestratorScriptTimeout:
+        type: integer
       provPhpTags:
         type: string
       provPlanIncreaseScript:
@@ -7873,6 +7885,65 @@ definitions:
     properties:
       message:
         type: string
+    type: object
+  server.OrchestratorBlockView:
+    properties:
+      clusters:
+        items:
+          type: string
+        type: array
+      immutable:
+        type: boolean
+      keys:
+        additionalProperties:
+          type: string
+        type: object
+      name:
+        type: string
+      secretsSet:
+        items:
+          type: string
+        type: array
+      type:
+        type: string
+    type: object
+  server.OrchestratorKeyInfo:
+    properties:
+      default:
+        type: string
+      key:
+        type: string
+      secret:
+        type: boolean
+      type:
+        description: secret, bool, int or string
+        type: string
+    type: object
+  server.OrchestratorListResult:
+    properties:
+      orchestrators:
+        items:
+          $ref: '#/definitions/server.OrchestratorBlockView'
+        type: array
+      types:
+        additionalProperties:
+          items:
+            $ref: '#/definitions/server.OrchestratorKeyInfo'
+          type: array
+        type: object
+    type: object
+  server.OrchestratorSpec:
+    properties:
+      keys:
+        additionalProperties:
+          type: string
+        type: object
+      type:
+        type: string
+      unset:
+        items:
+          type: string
+        type: array
     type: object
   server.PoolOption:
     properties:
@@ -28587,6 +28658,158 @@ paths:
       summary: Count the News cards a user saw
       tags:
       - Monitor
+  /api/orchestrators:
+    get:
+      description: 'The [orchestrator.<name>] blocks of the instance (ORCHESTRATOR_INTERFACE.md
+        section 3): each one''s type, its keys (secrets never returned, their names
+        listed in secretsSet), whether a configuration file sets it (immutable) and
+        the clusters using it; and, per type, the keys a block may set.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/server.OrchestratorListResult'
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+      summary: List the named orchestrators
+      tags:
+      - GlobalSetting
+  /api/orchestrators/{orchestratorName}:
+    delete:
+      description: Removes the [orchestrator.<name>] block. Refused for a block of
+        a configuration file and for a block a cluster uses. Only the local admin
+        account removes it.
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Orchestrator name
+        in: path
+        name: orchestratorName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: name
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "403":
+          description: No valid ACL, or not the local admin account
+          schema:
+            type: string
+        "404":
+          description: No such orchestrator
+          schema:
+            type: string
+        "409":
+          description: Set in a configuration file, or used by a cluster
+          schema:
+            type: string
+      summary: Remove a named orchestrator
+      tags:
+      - GlobalSetting
+    get:
+      description: 'One [orchestrator.<name>] block: its type, its keys (secrets never
+        returned, their names listed in secretsSet), whether a configuration file
+        sets it and the clusters using it.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Orchestrator name
+        in: path
+        name: orchestratorName
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/server.OrchestratorBlockView'
+        "403":
+          description: No valid ACL
+          schema:
+            type: string
+        "404":
+          description: No such orchestrator
+          schema:
+            type: string
+      summary: Show a named orchestrator
+      tags:
+      - GlobalSetting
+    post:
+      consumes:
+      - application/json
+      description: 'Creates the [orchestrator.<name>] block, or changes it: type,
+        keys to set (the keys of the flat configuration of that type, under the same
+        names; an empty secret keeps the one held), keys to clear. The name is lowercase
+        letters, digits, - and _, never a type. A block of a configuration file is
+        refused. The clusters using it take the change at once; the block is saved
+        in the instance''s default.toml, its secrets encrypted with the local key.
+        Only the local admin account changes it.'
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Orchestrator name
+        in: path
+        name: orchestratorName
+        required: true
+        type: string
+      - description: type, keys, unset
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/server.OrchestratorSpec'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/server.OrchestratorBlockView'
+        "400":
+          description: Invalid orchestrator
+          schema:
+            type: string
+        "403":
+          description: No valid ACL, or not the local admin account
+          schema:
+            type: string
+        "409":
+          description: Set in a configuration file
+          schema:
+            type: string
+      summary: Create or change a named orchestrator
+      tags:
+      - GlobalSetting
   /api/peers:
     get:
       description: This endpoint retrieves the status of all peer nodes.

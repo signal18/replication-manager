@@ -711,6 +711,18 @@ type Config struct {
 	ProvOrchestrator                         string `mapstructure:"prov-orchestrator" toml:"prov-orchestrator" json:"provOrchestrator"`
 	ProvOrchestratorEnable                   string `mapstructure:"prov-orchestrator-enable" toml:"prov-orchestrator-enable" json:"provOrchestratorEnable"`
 	ProvOrchestratorCluster                  string `mapstructure:"prov-orchestrator-cluster" toml:"prov-orchestrator-cluster" json:"provOrchestratorCluster"`
+	// ProvOrchestratorName is the [orchestrator.<name>] block prov-orchestrator names, empty for
+	// the flat form; ProvOrchestrator then holds the block's type (orchestrator_block.go)
+	ProvOrchestratorName string `mapstructure:"-" toml:"-" json:"provOrchestratorName"`
+	// Orchestrators are the named blocks (server level, OrchestratorBlocks / SetOrchestratorBlocks)
+	Orchestrators map[string]*OrchestratorConfig `mapstructure:"-" toml:"-" json:"-"`
+	// orchestratorKeys and orchestratorSecrets are the keys, and the secrets, the block in use sets
+	orchestratorKeys    []string
+	orchestratorSecrets map[string]string
+	// the script contract (ORCHESTRATOR_INTERFACE.md section 4.1)
+	ProvOrchestratorScript        string `mapstructure:"prov-orchestrator-script" toml:"prov-orchestrator-script" json:"provOrchestratorScript"`
+	ProvOrchestratorScriptTimeout int    `mapstructure:"prov-orchestrator-script-timeout" toml:"prov-orchestrator-script-timeout" json:"provOrchestratorScriptTimeout"`
+	ProvOrchestratorScriptEnv     string `mapstructure:"prov-orchestrator-script-env" toml:"prov-orchestrator-script-env" json:"provOrchestratorScriptEnv"`
 	ProvDbUpgradeMajorReprov                 bool   `mapstructure:"prov-db-upgrade-major-reprov" toml:"prov-db-upgrade-major-reprov" json:"provDbUpgradeMajorReprov"`
 	ProvOrchestratorDeploymentUpgradeOnStart bool   `mapstructure:"prov-orchestrator-deployment-upgrade-on-start" toml:"prov-orchestrator-deployment-upgrade-on-start" json:"provOrchestratorDeploymentUpgradeOnStart"`
 	ProvDBApplyDynamicConfig                 bool   `mapstructure:"prov-db-apply-dynamic-config" toml:"prov-db-apply-dynamic-config" json:"provDBApplyDynamicConfig"`
@@ -1833,6 +1845,11 @@ const (
 	// ConstOrchestratorProxmox is the Proxmox VE backend: the on-premise service operations
 	// (SSH into the guest) plus the host facet (the VM, through the Proxmox API).
 	ConstOrchestratorProxmox string = "proxmox"
+	// ConstOrchestratorScript is the client's executable behind the script contract (section 4
+	// of ORCHESTRATOR_INTERFACE.md); ConstOrchestratorOpenStack a delivered executable behind
+	// the same contract, declared in an [orchestrator.<name>] block only.
+	ConstOrchestratorScript    string = "script"
+	ConstOrchestratorOpenStack string = "openstack"
 
 	// DB container memory-cap alignment modes (prov-db-resource-align). The cgroup --memory
 	// cap is deliberately set ABOVE the MySQL config memory (prov-db-memory) so mariadbd's
@@ -2454,6 +2471,12 @@ func (conf *Config) RebuildSecrets(source func(key string) (interface{}, bool)) 
 		secret.Value = conf.DecryptSecretValue(k, secret.Value)
 		//log.Printf("Decrypting secret variable %s=%s", k, secret.Value)
 		secrets[k] = secret
+	}
+	// the secrets of the orchestrator block the config uses win over its own (orchestrator_block.go)
+	for k, raw := range conf.orchestratorSecrets {
+		if _, ok := secrets[k]; ok {
+			secrets[k] = orchestratorSecret(conf, k, raw)
+		}
 	}
 	// a reload of this Config replaces its store under the lock (#2039). A copy (a
 	// cluster's Config is a copy of the server's, made after its decrypt) shares the
@@ -3367,7 +3390,7 @@ func GetBackupLogicalType() map[string]bool {
 
 func (conf *Config) GetOrchestratorsProv() []ConfigVariableType {
 
-	return []ConfigVariableType{
+	list := []ConfigVariableType{
 		ConfigVariableType{
 			Id:        1,
 			Name:      ConstOrchestratorOpenSVC,
@@ -3404,7 +3427,25 @@ func (conf *Config) GetOrchestratorsProv() []ConfigVariableType {
 			Available: strings.Contains(conf.ProvOrchestratorEnable, ConstOrchestratorProxmox),
 			Label:     "",
 		},
+		ConfigVariableType{
+			Id:        7,
+			Name:      ConstOrchestratorScript,
+			Available: strings.Contains(conf.ProvOrchestratorEnable, ConstOrchestratorScript),
+			Label:     "",
+		},
 	}
+	// the [orchestrator.<name>] blocks, beside the types (ORCHESTRATOR_INTERFACE.md 3.2): the
+	// admin declared them, so they are offered; Label is the block's type
+	blocks := conf.OrchestratorBlocks()
+	names := make([]string, 0, len(blocks))
+	for name := range blocks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for i, name := range names {
+		list = append(list, ConfigVariableType{Id: 100 + i, Name: name, Available: true, Label: blocks[name].Type})
+	}
+	return list
 }
 
 func GetMonitorType() map[string]string {
