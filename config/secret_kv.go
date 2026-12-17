@@ -1245,6 +1245,56 @@ func APIUserListPassword(list, user string) (string, bool) {
 	return "", false
 }
 
+// APIUserListNames are the account names of list (user:password,...), in its order. No password.
+func APIUserListNames(list string) []string {
+	var names []string
+	for _, e := range strings.Split(list, ",") {
+		if u, _, _ := strings.Cut(strings.TrimSpace(e), ":"); u != "" {
+			names = append(names, u)
+		}
+	}
+	return names
+}
+
+// MergeAPIUserList builds the instance's list (api-credentials) the global settings write from
+// the list the admin edited, where no password is ever shown: `name` keeps the password stored
+// for name (an account of stored), `name:` is an account without a password (it signs in through
+// Cloud18 only), `name:password` sets it. An account left out is removed. admin is always kept
+// in the list: removing it would lock the instance's own administration out. Never logged (F10).
+func MergeAPIUserList(stored, edited string) (string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, e := range strings.Split(edited, ",") {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		name, pass, hasPass := strings.Cut(e, ":")
+		name = strings.TrimSpace(name)
+		if name == "" || strings.ContainsAny(name, " \t") {
+			return "", fmt.Errorf("invalid account name %q", name)
+		}
+		if seen[name] {
+			return "", fmt.Errorf("account %s is listed twice", name)
+		}
+		seen[name] = true
+		if !hasPass {
+			p, ok := APIUserListPassword(stored, name)
+			if !ok {
+				return "", fmt.Errorf("account %s is new: write %s: for an account without a password (Cloud18 sign-in), or %s:<password>", name, name, name)
+			}
+			pass = p
+		} else if strings.ContainsAny(pass, ", \t\n") {
+			return "", fmt.Errorf("the password of %s holds a comma or a blank", name)
+		}
+		out = append(out, name+":"+pass)
+	}
+	if !seen["admin"] {
+		return "", errors.New("admin must stay in the instance's accounts")
+	}
+	return strings.Join(out, ","), nil
+}
+
 // DecryptedAPIUserList is the instance's list (api-credentials) with every password in clear.
 // Never logged (F10).
 func (conf *Config) DecryptedAPIUserList() string {
