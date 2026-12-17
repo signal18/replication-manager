@@ -172,3 +172,21 @@ func TestDeliveredVMCreationNeedsExecutable(t *testing.T) {
 		t.Fatalf("no template: %v", err)
 	}
 }
+
+// A server named by its address (mode B, no DNS zone) gets a VM named after the address as a
+// label; a name that is no label and no address is refused.
+func TestHostGuestSpecAddressNamedServer(t *testing.T) {
+	cl, server := hostContractCluster(t, config.ConstOrchestratorScript)
+	cl.Name = "c1"
+	cl.Conf.OnPremiseSSHPrivateKey = writeTestSSHKey(t)
+	cl.Conf.Secrets.Set("onpremise-ssh-credential", config.Secret{Value: "root:"})
+	server.Name, server.Host = "10.0.1.21", "10.0.1.21"
+	spec, err := cl.hostGuestSpecFor(server)
+	if err != nil || spec.Name != "10-0-1-21.c1" {
+		t.Fatalf("address-named server: %q %v", spec.Name, err)
+	}
+	server.Name, server.Host = "db_1", "db_1"
+	if _, err := cl.hostGuestSpecFor(server); err == nil {
+		t.Fatal("a name that is no DNS label is accepted")
+	}
+}

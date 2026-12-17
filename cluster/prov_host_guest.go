@@ -354,10 +354,16 @@ type hostGuestSpec struct {
 func (cluster *Cluster) hostGuestSpecFor(server *ServerMonitor) (hostGuestSpec, error) {
 	conf := cluster.Conf
 	var spec hostGuestSpec
-	if !dnsLabel.MatchString(server.Name) || !dnsLabel.MatchString(cluster.Name) {
+	name := server.Name
+	if net.ParseIP(misc.Unbracket(server.Host)) != nil {
+		// a server named by its address (no DNS zone: the address is the name, never published):
+		// the VM gets the address as a label, 10-0-1-21
+		name = hostLabel(name, 63)
+	}
+	if !dnsLabel.MatchString(name) || !dnsLabel.MatchString(cluster.Name) {
 		return spec, fmt.Errorf("a created VM is named <server>.<cluster> in DNS: %q and %q must be DNS labels (db-servers-hosts holds short names such as db1)", server.Name, cluster.Name)
 	}
-	spec.Name = server.Name + "." + cluster.Name
+	spec.Name = name + "." + cluster.Name
 	var err error
 	spec.Cores, err = strconv.Atoi(strings.TrimSpace(conf.ProvCores))
 	if err != nil || spec.Cores < 1 {
