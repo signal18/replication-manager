@@ -48,7 +48,6 @@ function ClusterDBTabContent({ tab, dbId, clusterName, digestMode, toggleDigestM
                 backupLogicalType={clusterData?.config?.backupLogicalType}
                 backupPhysicalType={clusterData?.config?.backupPhysicalType}
                 backupRestic={clusterData?.config?.backupRestic}
-                orchestrator={clusterData?.config?.provOrchestrator}
                 row={selectedDBServer}
                 user={user}
                 showCompareWithOption={false}

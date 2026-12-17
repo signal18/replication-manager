@@ -54,26 +54,28 @@ type OrchestratorInfo interface {
 
 // OrchestratorTraits are facts about a backend, not per-cluster settings: the settings that
 // refine a trait (prov-net-cni, haproxy-mode, prov-*-start-fetch-config) stay where they
-// are and are tested beside it. They replace the "== OpenSVC || == Kubernetes" checks.
+// are and are tested beside it. They replace the "== OpenSVC || == Kubernetes" checks. The cluster
+// API (GET /api/clusters/{cluster}, orchestratorTraits) hands them to the GUI, which shows an action
+// from the trait that gates it on the server, never from a list of types.
 type OrchestratorTraits struct {
-	IsContainer         bool // the services are containers: configurator/distribution.go isContainerOrchestrator, the provisioned TLS CA path, the xtrabackup image, the run-as UID
-	HasDNS              bool // the services have a DNS name: prx_has.go, app_has.go HasDNS
-	HasSharedSecret     bool // a secret object the services read: store_orchestrator.go
-	HasPlacement        bool // the agents mean something: prov-db-agents, placementNode, CheckClusterServiceAgents
-	HasPlanDisk         bool // the provisioned disk is the plan's: srv_binlog_budget.go planDiskBytes
-	HasImage            bool // the service runs an image: prov_image.go ResolveDatabaseImage, the two-phase pull upgrade
-	RunsJobsInContainer bool // the jobs run in a container beside the database: cluster_chk.go WARN0170 gate, cluster_sec_job_login.go
-	StartFetchesConfig  bool // a start re-fetches the configuration: prov.go startReappliesProxyConfig
-	ProvisionsNewHosts  bool // a child or self-service cluster can be provisioned on new servers: server_child_cluster.go, server_selfservice.go
-	HasTerminal         bool // a shell into the service container: server_tty.go, api.go
-	HasAtomicRestart    bool // a restart that is not a stop then a start: api_database.go restartSupportedForOrchestrator
-	HasHost             bool // the backend drives the machine under a database server (a hypervisor): the HostOrchestrator facet, the host step of the rolling upgrade
-	HostIsLocal         bool // the database runs on the monitor's own host: a command for the database host runs locally (srv_volume_snapshot.go)
-	HostBySSH           bool // the database host is reached over SSH (onpremise-ssh): a command for the database host runs there (srv_volume_snapshot.go)
-	UpgradesByScript    bool // an upgrade is the backend's own script (UpgradeDatabaseService), no image passes: the action workflow's upgrade (cluster_action.go rollingPolicyFor, cluster_action_members.go)
-	DefinitionReplaces  bool // a change pushed to a live service definition makes the backend's controller replace the running instance (a Kubernetes Deployment): an upgrade's image is pushed after the stop, and the push of its pull pass is the upgrade itself
-	AppResourceSensor   bool // the backend gives an app's service the resource sensor sidecar (prov_opensvc_app.go, with monitoring-system-resources): resource_sensor_state.go appHasResourceSensor
-	MakesDiskFS         bool // the backend makes the database's filesystem from prov-db-disk-fs (zfs datasets, the split path layout under .system): cluster_split_path.go SplitPathAtCreation
+	IsContainer         bool `json:"isContainer"`         // the services are containers: configurator/distribution.go isContainerOrchestrator, the provisioned TLS CA path, the xtrabackup image, the run-as UID
+	HasDNS              bool `json:"hasDns"`              // the services have a DNS name: prx_has.go, app_has.go HasDNS
+	HasSharedSecret     bool `json:"hasSharedSecret"`     // a secret object the services read: store_orchestrator.go
+	HasPlacement        bool `json:"hasPlacement"`        // the agents mean something: prov-db-agents, placementNode, CheckClusterServiceAgents
+	HasPlanDisk         bool `json:"hasPlanDisk"`         // the provisioned disk is the plan's: srv_binlog_budget.go planDiskBytes
+	HasImage            bool `json:"hasImage"`            // the service runs an image: prov_image.go ResolveDatabaseImage, the two-phase pull upgrade
+	RunsJobsInContainer bool `json:"runsJobsInContainer"` // the jobs run in a container beside the database: cluster_chk.go WARN0170 gate, cluster_sec_job_login.go
+	StartFetchesConfig  bool `json:"startFetchesConfig"`  // a start re-fetches the configuration: prov.go startReappliesProxyConfig
+	ProvisionsNewHosts  bool `json:"provisionsNewHosts"`  // a child or self-service cluster can be provisioned on new servers: server_child_cluster.go, server_selfservice.go
+	HasTerminal         bool `json:"hasTerminal"`         // a shell into the service container: server_tty.go, api.go
+	HasAtomicRestart    bool `json:"hasAtomicRestart"`    // a restart that is not a stop then a start: api_database.go restartSupportedForOrchestrator
+	HasHost             bool `json:"hasHost"`             // the backend drives the machine under a database server (a hypervisor): the HostOrchestrator facet, the host step of the rolling upgrade
+	HostIsLocal         bool `json:"hostIsLocal"`         // the database runs on the monitor's own host: a command for the database host runs locally (srv_volume_snapshot.go)
+	HostBySSH           bool `json:"hostBySsh"`           // the database host is reached over SSH (onpremise-ssh): a command for the database host runs there (srv_volume_snapshot.go)
+	UpgradesByScript    bool `json:"upgradesByScript"`    // an upgrade is the backend's own script (UpgradeDatabaseService), no image passes: the action workflow's upgrade (cluster_action.go rollingPolicyFor, cluster_action_members.go)
+	DefinitionReplaces  bool `json:"definitionReplaces"`  // a change pushed to a live service definition makes the backend's controller replace the running instance (a Kubernetes Deployment): an upgrade's image is pushed after the stop, and the push of its pull pass is the upgrade itself
+	AppResourceSensor   bool `json:"appResourceSensor"`   // the backend gives an app's service the resource sensor sidecar (prov_opensvc_app.go, with monitoring-system-resources): resource_sensor_state.go appHasResourceSensor
+	MakesDiskFS         bool `json:"makesDiskFs"`         // the backend makes the database's filesystem from prov-db-disk-fs (zfs datasets, the split path layout under .system): cluster_split_path.go SplitPathAtCreation
 }
 
 // ServiceLayout is where a service keeps its data, configuration, binaries and socket, and

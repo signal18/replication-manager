@@ -18,10 +18,9 @@ function ProxyGrid({
   showTableView,
   user,
   isDesktop,
-  isMenuOptionsVisible,
   showTerminal,
   topoStaging,
-  orchestrator
+  cluster
 }) {
   return (
     <SimpleGrid columns={{ base: 1, sm: 1, md: 2, lg: 3 }} spacing={2} spacingY={6} spacingX={6} marginTop='4px'>
@@ -63,10 +62,9 @@ function ProxyGrid({
                   clusterName={clusterName}
                   isDesktop={isDesktop}
                   user={user}
-                  isMenuOptionsVisible={isMenuOptionsVisible}
                   showTerminal={showTerminal}
                   topoStaging={topoStaging}
-                  orchestrator={orchestrator}
+                  cluster={cluster}
                 />
               </Flex>
 

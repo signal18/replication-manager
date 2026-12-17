@@ -571,6 +571,13 @@ func (conf *Config) OrchestratorBlockOwns(key string) bool {
 	return false
 }
 
+// OrchestratorBlockKeys are the keys the block this config uses sets (OrchestratorBlockOwns), a
+// copy; none for the flat form. The cluster API lists them (orchestratorBlockSettings) so the GUI
+// shows each as the block's, changed there.
+func (conf *Config) OrchestratorBlockKeys() []string {
+	return append([]string{}, conf.orchestratorKeys...)
+}
+
 // SynthesizedOrchestratorConfig is the orchestrator this config describes: named after its
 // block, or its type for the flat form (design 3.2), each key of the type read from the
 // config's field of the same name.

@@ -22,6 +22,7 @@ import SearchBox from '../../components/SearchBox'
 import AccordionComponent from '../../components/AccordionComponent'
 import { isCloud18PlanEligible } from '../../utils/cloud18'
 import NewsPanel from './NewsPanel'
+import { orchestratorLabel } from '../../utility/orchestrator'
 
 const columnHelper = createColumnHelper()
 
@@ -148,7 +149,7 @@ function ClusterList({ onClick, emptyLink }) {
         header: 'Topology',
         id: 'topology'
       }),
-      columnHelper.accessor((row) => row.config?.provOrchestrator, {
+      columnHelper.accessor((row) => orchestratorLabel(row), {
         cell: (info) => info.getValue(),
         header: 'Orchestrator',
         id: 'orchestrator'
@@ -279,7 +280,7 @@ function ClusterList({ onClick, emptyLink }) {
                   ]
                 : []),
               { key: 'Topology', value: clusterItem.topology },
-              { key: 'Orchestrator', value: clusterItem.config?.provOrchestrator },
+              { key: 'Orchestrator', value: orchestratorLabel(clusterItem) },
               { key: 'Databases', value: clusterItem.dbServers?.length },
               { key: 'Proxies', value: clusterItem.proxyServers?.length },
               {
