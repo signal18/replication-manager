@@ -54,23 +54,19 @@ func (regtest *RegTest) TestResticReseedRestore(cl *clusterpkg.Cluster, conf str
 	}
 
 	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Trigger logical backup to restic")
+	prev := master.LastBackupMeta.Logical
 	if err := master.JobBackupLogical(context.Background()); err != nil {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "JobBackupLogical failed: %s", err)
 		return false
 	}
+	run := master.LastBackupMeta.Logical
+	if run == nil || run == prev {
+		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "No new logical backup was started")
+		return false
+	}
 
 	// Wait for restic snapshot ID to be available.
-	snapshotID := ""
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
-		if master.LastBackupMeta.Logical != nil {
-			snapshotID = master.LastBackupMeta.Logical.ResticSnapshotID
-			if snapshotID != "" {
-				break
-			}
-		}
-		time.Sleep(2 * time.Second)
-	}
+	snapshotID := waitResticSnapshot(cl, master, run, 2*time.Minute)
 	if snapshotID == "" {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Restic snapshot ID not available after backup")
 		return false
@@ -78,7 +74,7 @@ func (regtest *RegTest) TestResticReseedRestore(cl *clusterpkg.Cluster, conf str
 
 	// Ensure snapshot metadata is ready.
 	metaReady := false
-	deadline = time.Now().Add(2 * time.Minute)
+	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
 		if err := cl.RequireSnapshotMetadataReady(snapshotID); err == nil {
 			metaReady = true
@@ -94,7 +90,7 @@ func (regtest *RegTest) TestResticReseedRestore(cl *clusterpkg.Cluster, conf str
 	// Corrupt replica data.
 	slave := cl.GetSlaves()[0]
 	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Corrupting replica data on %s", slave.URL)
-	if err := slave.ExecQueryNoBinLog("DELETE FROM test.sbtest LIMIT 10", 10*time.Second); err != nil {
+	if err := corruptReplicaBenchTable(cl, slave); err != nil {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Failed to corrupt replica data: %s", err)
 		return false
 	}
