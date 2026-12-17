@@ -77,7 +77,7 @@ States, read from the record at each tick, the names only (F10):
 |---|---|---|
 | `ERR00151` | cluster, config (`ConfigStateMachine`), ERROR | a file of the cluster left a secret out |
 | `GERR006` | instance, ERROR | a file of the instance left a secret out |
-| `GERR007` | instance, ERROR | the key file is there and cannot be read (`Config.KeyUnreadable`) |
+| `GERR007` | instance, ERROR | the key file is there and gives no key to encrypt with (`Config.KeyUnreadable`): it cannot be read, or it was read with an error (an empty file, a directory) |
 
 The start logs `GERR007`'s text as an error instead of the information line "No existing password
 encryption key" when the key file is there. A missing key file stays `ERR00090`.
@@ -86,6 +86,14 @@ The checks (`Config.CanEncrypt` for the refusal, `Config.KeyUnreadable` for `GER
 file into a local and never set `SecretKey`: the key is loaded where it always was, by
 `GetEncryptedString` at the next encryption, so a file made readable is used from the next save on
 and the API and the tick add no writer of the key the saves read. `crypto.ReadKey` closes the file.
+
+An empty key file or a directory at `monitoring-key-path` is read with an error and gave a key of
+zeros, a known key. The bytes read stay loaded so the values they encrypted are still read
+(`keyReadErr`), but they never encrypt a new value: `GetEncryptedString` returns it as it is and the
+savers leave it out, as without a key, and `GERR007` stays open until a restart with a whole key.
+The values encrypted with the zeros are not read by a new key: set them again after that restart.
+A permission refused, on the contrary, loads nothing: once the file is readable the next save loads
+the key and `GERR007` closes, no restart needed.
 
 Tests: `config/secret_save_test.go`, `config/credstore/nokey_test.go`,
 `cluster/cluster_secret_withheld_test.go`, `server/secret_withheld_test.go`.

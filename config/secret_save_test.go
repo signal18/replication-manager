@@ -211,3 +211,52 @@ func TestEncryptSecretInTree(t *testing.T) {
 		t.Error("an absent key reported withheld")
 	}
 }
+
+// A key file read with an error (an empty file, a directory) gives a key of zeros, a known key: it
+// still reads the values it encrypted and never encrypts a new one; KeyUnreadable says why and
+// CanEncrypt is false. A key set directly that is not zeros encrypts.
+func TestKeyReadWithErrorNeverEncrypts(t *testing.T) {
+	// what such an instance wrote before, with the key of zeros
+	p := crypto.Password{Key: make([]byte, 16), PlainText: "MARKEROLD"}
+	p.Encrypt()
+	old := "hash_" + p.CipherText
+	empty := filepath.Join(t.TempDir(), "empty.key")
+	if err := os.WriteFile(empty, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{"empty file": empty, "directory": t.TempDir()} {
+		conf := newNoKeyConf(t)
+		conf.MonitoringKeyPath = path
+		if k, err := conf.LoadEncrytionKey(); k == nil || err == nil {
+			t.Fatalf("%s: the key read as before (bytes kept, error returned): %v %v", name, k, err)
+		}
+		if conf.CanEncrypt() {
+			t.Errorf("%s: CanEncrypt true", name)
+		}
+		err := conf.KeyUnreadable()
+		if err == nil || strings.Contains(err.Error(), path) {
+			t.Errorf("%s: KeyUnreadable %v", name, err)
+		}
+		if got := conf.GetEncryptedString("MARKERNEW"); got != "MARKERNEW" {
+			t.Errorf("%s: a new value encrypted with the bytes read: %q", name, got)
+		}
+		if got, ok := conf.GetStableEncryptedValue("mail-smtp-password", "MARKERNEW"); ok || got != "" {
+			t.Errorf("%s: a new value saved: (%q, %v)", name, got, ok)
+		}
+		if got := conf.DecryptSecretValue("mail-smtp-password", old); got != "MARKEROLD" {
+			t.Errorf("%s: a value encrypted with the zeros no longer reads: %q", name, got)
+		}
+		conf.DynamicFlagMap["mail-smtp-password"] = old
+		conf.DecryptSecretsFromConfig()
+		if got, ok := conf.GetStableEncryptedValue("mail-smtp-password", "MARKEROLD"); !ok || got != old {
+			t.Errorf("%s: the value it encrypted is not kept as it is: (%q, %v)", name, got, ok)
+		}
+	}
+	if err := (&Config{}).KeyUnreadable(); err != nil {
+		t.Fatalf("no key path at all: %v", err)
+	}
+	set := &Config{SecretKey: []byte("0123456789abcdef")}
+	if !set.CanEncrypt() || set.KeyUnreadable() != nil || set.GetEncryptedString("x") == "x" {
+		t.Fatal("a key set directly does not encrypt")
+	}
+}
