@@ -72,10 +72,15 @@ States, read from the record at each tick, the names only (F10):
 |---|---|---|
 | `ERR00151` | cluster, config (`ConfigStateMachine`), ERROR | a file of the cluster left a secret out |
 | `GERR006` | instance, ERROR | a file of the instance left a secret out |
-| `GERR007` | instance, ERROR | the key file is there and no key is loaded from it (`Config.KeyUnreadable`, which loads it again: a file made readable is used from then on) |
+| `GERR007` | instance, ERROR | the key file is there and cannot be read (`Config.KeyUnreadable`) |
 
 The start logs `GERR007`'s text as an error instead of the information line "No existing password
 encryption key" when the key file is there. A missing key file stays `ERR00090`.
+
+The checks (`Config.CanEncrypt` for the refusal, `Config.KeyUnreadable` for `GERR007`) read the key
+file into a local and never set `SecretKey`: the key is loaded where it always was, by
+`GetEncryptedString` at the next encryption, so a file made readable is used from the next save on
+and the API and the tick add no writer of the key the saves read. `crypto.ReadKey` closes the file.
 
 Tests: `config/secret_save_test.go`, `config/credstore/nokey_test.go`,
 `cluster/cluster_secret_withheld_test.go`, `server/secret_withheld_test.go`.
