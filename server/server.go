@@ -2394,13 +2394,12 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 		conf.GenerateKey(repman.Logrus)
 	}
 	k, _ := conf.LoadEncrytionKey()
-	if k == nil {
-		if err := conf.KeyUnreadable(); err != nil {
-			// the file is there and cannot be read: no secret is saved, GERR007 says it at each tick
-			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, config.GlobalError["GERR007"], conf.MonitoringKeyPath, err)
-		} else {
-			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "No existing password encryption key in global section")
-		}
+	if err := conf.KeyUnreadable(); err != nil {
+		// the file is there and gives no key to encrypt with: no secret is saved, GERR007 says it
+		// at each tick
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, config.GlobalError["GERR007"], conf.MonitoringKeyPath, err)
+	} else if k == nil {
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "No existing password encryption key in global section")
 	}
 	// the server's credential stores: read from [default] and [saved-default] only
 	conf.LoadServerSecretKvs()

@@ -515,7 +515,7 @@ var GlobalError = map[string]string{
 	"GERR004":  "Server arbitration not eligible: %s",
 	"GERR005":  "ReplicationManager has %d cluster(s) with open blockers: %s",
 	"GERR006":  "Instance secrets not saved, no encryption key to encrypt them (monitoring-key-path): %s -- left out of the saved configuration and the config repository, never written in clear; once the key can be read the next save writes them, a restart before loses those set at runtime",
-	"GERR007":  "Encryption key %s cannot be read: %s -- encryption is unavailable and secrets will not be saved; make the file readable by replication-manager, the next save then writes them encrypted",
+	"GERR007":  "Encryption key %s cannot be read: %s -- encryption is unavailable and secrets will not be saved; fix the key file (monitoring-key-path), the next save then writes them encrypted",
 	"GWARN012": "ReplicationManager cannot reach Meet support service: %s",
 	"GWARN013": "Periodic %s task still running from the previous cycle: the cycle is longer than its period (see the cycle timing log; a hung pull/push hits its own timeout)",
 	"GWARN014": "Instance not registered on Cloud18 (%s) — some community features may be disabled",
