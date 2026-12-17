@@ -832,7 +832,8 @@ refusal is a state: ERR00149 for each host action that needed the executable (`r
 executable and both wires named) on its server or proxy; the provisioning that asked for a VM stops
 with the reason, the unprovisioning keeps the VM and its entry. Any other action takes
 replication-manager's own path, as the delivered executables' exit 3 to it gives, and opens nothing:
-nothing failed. A refusal is the executable's, not the action's: the next call that finds the
+nothing failed (that holds because they implement the host actions only, `hostActions`: a delivered
+executable that implements a service action needs a refusal to fail that action instead). A refusal is the executable's, not the action's: the next call that finds the
 executable accepted, or gone, closes every refusal of the orchestrator, whatever action then runs
 (an exit 3 never closes a failure, so a refusal kept until "the same action succeeds" could outlive
 its cause). A client's own script (`prov-orchestrator-script`)
