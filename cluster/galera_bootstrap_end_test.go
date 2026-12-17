@@ -208,7 +208,7 @@ func TestInitDatabaseServiceGaleraEndsBootstrap(t *testing.T) {
 }
 
 // readGaleraMembership reads the wsrep status on a connection of its own (dbhelper.GetStatus).
-func TestReadGaleraNode(t *testing.T) {
+func TestReadGaleraMembership(t *testing.T) {
 	db, mock := newMockDB(t)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT version()")).WillReturnRows(sqlmock.NewRows([]string{"version()"}).AddRow("11.8.5-MariaDB-log"))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT @@version_comment")).WillReturnRows(sqlmock.NewRows([]string{"@@version_comment"}).AddRow("mariadb.org binary distribution"))

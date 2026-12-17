@@ -120,7 +120,9 @@ replication re-reads its PRIMARY every tick).
   node), `TestGaleraBootstrapPinnedDuringProvision` (a master set during the provision does
   not move the bootstrap node), `TestGaleraBootstrapAfterSwitchoverThenTotalLoss` (the new
   master is saved as lastmaster and bootstraps).
-- Regtests (#2186): `testGaleraBootstrap`, `testGaleraSwitchover`, `testGaleraMasterLoss`.
+- Regtests (#2186): `testGaleraBootstrap`, `testGaleraSwitchover`, `testGaleraMasterLoss`;
+  #2350: `testGaleraFullRestartNotLastFirst`; #2636 (last section): `testGaleraProvisionEndsBootstrap`,
+  `testGaleraBootstrapNodeRestartOutside`, `testGaleraFullRestartOneBootstrap`.
 
 ## After the bootstrap: losing the virtual master, and the rejoin (#2350)
 
@@ -156,7 +158,9 @@ node it routes the writes to, so moving it is a switchover, never a promotion.
   start of a Galera node, `openSVCSyncGaleraBootstrapCommandV3` brings it in line with that start
   (`galeraCommandPatch`): set on the bootstrap node of a cluster entirely down
   (`isGaleraBootstrapNode`), removed from any other start. Any other command is the operator's and
-  is left alone. OpenSVC v2 (the per-pod `container#20<pod>` section) is not covered yet.
+  is left alone. OpenSVC v2 (the per-pod `container#20<pod>` section) is not covered yet. Since
+  #2636 the provisioning also removes it once the cluster runs, without waiting for a start (last
+  section).
 - **The start is in two steps: the network, then the database.** OpenSVC v3 adds a name to its
   internal DNS only once it sees the node's IP resource up, and during a start the status is not
   refreshed before the database container runs. A joiner then gets no state transfer: the donor
@@ -182,3 +186,96 @@ node it routes the writes to, so moving it is a switchover, never a promotion.
   `FailoverNow` and no ERR00002, and the lost node must rejoin Synced. `galeraGate` fails a
   cluster declared Galera but not discovered Galera. It used to log "Skipping" and return PASS.
 
+
+## The bootstrap option once the cluster runs (#2636)
+
+Seen on a live 3-node cluster provisioned through the normal path (MariaDB 12.3.4, OpenSVC v3):
+once the cluster was Synced and Primary, the node the provision bootstrapped still had
+`container#db.command = --wsrep_new_cluster` in its service (its process `mariadbd
+--wsrep_new_cluster`), `wsrep_cluster_address=gcomm://` on disk and `safe_to_bootstrap: 0` in
+`grastate.dat`. The start path above removes the option only before a start replication-manager
+performs. A start by anyone else kept it: the orchestrator restarting the service, `om <service>
+restart`, a node reboot, and replication-manager's own restart with a resource id
+(`OpenSVCRestartDatabaseService`, a full v3 service restart without the patch). That start
+bootstraps again: Galera refuses it (the node left a running cluster: `safe_to_bootstrap: 0`) and
+the node stays down, or, where the bootstrap is allowed, the node forms a second cluster.
+
+The provisioning now ends the bootstrap itself (`endGaleraBootstrap`, `cluster/galera_bootstrap.go`),
+in the common path, for every orchestrator:
+
+- **Where.** `ProvisionServices`, after the steps every backend needs (`afterDatabasesProvisioned`),
+  for the node the full provision pinned (`galeraPinnedBootstrapNode`; none pinned: the cluster was
+  up when the provision started, no node got the option). `InitDatabaseService` (one server: a node
+  added, a reprovision), for that server once it is provisioned.
+- **The condition** (`galeraUp`): the node is Synced in a Primary component, and another node of
+  the cluster is Synced in that same component (the same cluster state UUID, a real one). Each node
+  is read on a connection of its own (`readGaleraMembership`: `dbhelper.GetStatus` on
+  `newProvisionStepDB`): during a provisioning the monitor does not read the servers (failover
+  state), and what the node answers is what counts (F5).
+  - Not less: a node alone in its component (its joiners not up or failed, a one-node cluster) is
+    the whole cluster. Its next start, whoever runs it, must bootstrap again, and Galera lets it (it
+    leaves last: `safe_to_bootstrap: 1`). A joiner still in its state transfer is no survivor
+    either: the bootstrap node is its donor.
+  - Not more (every provisioned node Synced): one joiner that failed would keep the option on the
+    bootstrap node while two Synced nodes run, and the restart outside replication-manager this is
+    about would bootstrap again.
+  - A node of another cluster (a split, ERR00083), not Synced, or not answering is not counted.
+- **The wait.** Within the budget of the steps that follow a provisioning (`provisionStepWait`:
+  `monitoring-wait-retry` ticks of `monitoring-ticker`, 120 s by default), checked every tick
+  (`retryProvisionStep`, the replication user's loop, renamed for both). In a full provision every
+  database already answers (`WaitDatabaseCanConn`), so the first check usually holds.
+- **The action.** The pin is released (`unpinGaleraBootstrap`: every render follows the live rule
+  again, the full member list), then each Synced node of that component goes through its
+  orchestrator: `RemoveDatabaseBootstrapOption` (T7). On OpenSVC v3 it is the patch a joining start
+  applies (`galeraCommandPatch` with bootstrap false), through the read-patch-write the start path
+  uses (`openSVCPatchGaleraDBContainerV3`, now shared). Only a node whose service has the option is
+  written: the node this provisioning bootstrapped, or one an earlier bootstrap left with it (a
+  cluster provisioned alone, then given nodes). An operator's own command is left alone. The removal
+  is logged at INFO in the orchestrator module: `Galera: <node> joins the cluster at its next start:
+  --wsrep_new_cluster removed from its container#db`.
+- **Nothing restarts.** The running database keeps its arguments, the option and the empty member
+  list included: WARN0084 and WARN0179 report that difference until its next start. The option only
+  matters for a start, and the next start of any kind is a join.
+- **The member list on disk** is rendered again by that start. The init container (`container#02`,
+  `detach = false`) runs at every start of the service (an `om` start, restart or boot, the
+  orchestrator's own start), fetches the configuration from replication-manager
+  (`need-config-fetch`, then the archive), and `GetGComm` gives every node of a cluster that is up
+  the full member list. `testGaleraBootstrapNodeRestartOutside` checks it on a real restart. Two
+  starts do not render it again, not covered: a start of `container#db` alone (`om <service> start
+  --rid container#db`, a `docker restart`), which the generated service never does by itself (no
+  `restart` keyword on `container#db`); and a start while replication-manager does not answer (the
+  init container keeps the files of the previous start). A bootstrap node never restarted since its
+  provision then starts with `gcomm://`, and Galera refuses it (`safe_to_bootstrap: 0`).
+- **Not up within the budget:** the option stays, the right one for a node alone; a WARNING in the
+  orchestrator module says why; no state. What keeps the cluster from running (a joiner down, a
+  failed state transfer, a split) is the monitoring of each node to report, a state for the option
+  would only repeat it, and the next start by replication-manager still sets or removes the option
+  for that start.
+- **Other orchestrators.** OpenSVC v2 and the collector API keep the option in the per-pod section
+  (`run_command`), not covered, as at a start: `ErrOrchestratorNotSupported`, logged at debug.
+  Kubernetes writes no bootstrap option in its definitions: the empty member list of the rendered
+  configuration is the bootstrap, fetched again by the init container at each start of the pod (not
+  when the kubelet restarts the database container inside the same pod). On-premise, localhost,
+  SlapOS and the script backend hold no service definition with the option.
+- **Not covered: a full restart by replication-manager.** With the whole cluster down, the start
+  path sets the option on the node it bootstraps (above), and it stays until that node's next start
+  by replication-manager: the same gap, outside the provisioning. `testGaleraFullRestartOneBootstrap`
+  logs what the bootstrapped node's service holds after its restart.
+- No switch (T14): the step removes only the option replication-manager itself wrote, once the
+  cluster runs, and changes nothing that runs. No replication link is stopped, repointed or reset
+  (T27): Galera has no channel here; the step changes one key of a service definition.
+
+Tests: `cluster/galera_bootstrap_end_test.go` (`TestGaleraUp`: the condition, node alone, joiners in
+their state transfer, a split, a zero UUID, a node not answering; `TestEndGaleraBootstrapRemovesOptionOnceUp`,
+`TestEndGaleraBootstrapKeepsOptionWhileNotUp`, `TestEndGaleraBootstrapOnlyGalera`,
+`TestInitDatabaseServiceGaleraEndsBootstrap`: through the interface, after the provision;
+`TestReadGaleraMembership`; `TestOpenSVCRemoveGaleraBootstrapCommandV3` against a fake om3 agent: the
+option goes, every other key stays, no write without the option, an operator's command kept;
+`TestOpenSVCRemoveDatabaseBootstrapOptionAdapter`: v3 removes, the collector API answers the
+sentinel), and the matrix row (`TestOrchestratorMatrix`). Regtests, in this order in the list:
+`testGaleraProvisionEndsBootstrap` (a provision from scratch; once Synced, no service holds the
+option and nothing restarted), `testGaleraBootstrapNodeRestartOutside` (the bootstrapped node
+restarted by the orchestrator alone joins: same cluster UUID, cluster size back, no second Primary
+component, the member list in its `wsrep_cluster_address`), `testGaleraFullRestartOneBootstrap`
+(the whole cluster stopped and started through replication-manager bootstraps exactly one node, the
+last one stopped, #2191).

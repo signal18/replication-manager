@@ -180,6 +180,19 @@ is a FAIL. Targets: OpenSVC and Kubernetes, the orchestrators that run a jobs co
 on the database. Outside a regtest, the same failure is the state WARN0324 (a server whose
 jobs have not reached replication-manager for 10 minutes, `CheckJobsSilent`).
 
+## The Galera bootstrap option tests (#2636)
+
+Three tests of the ALL list, in this order, each on a Galera cluster (topology `multi-master-wsrep`, MariaDB,
+3 nodes): `testGaleraProvisionEndsBootstrap` unprovisions and provisions the cluster (Bootstrap) and checks
+that no OpenSVC service holds `--wsrep_new_cluster` once the cluster is Synced, nothing restarted;
+`testGaleraBootstrapNodeRestartOutside` restarts the node that provision bootstrapped through the orchestrator
+alone (an instance restart, as `om <service> instance restart` does) and checks it joins the running cluster;
+`testGaleraFullRestartOneBootstrap` stops and starts the whole cluster through replication-manager and checks
+one node bootstraps (#2191). The first two read OpenSVC v3 service definitions and use its restart: target
+orchestrator `opensvc`, and a SKIP on OpenSVC v2. The third is functional: any orchestrator. The second finds the
+bootstrapped node by its runtime `wsrep_cluster_address` (`gcomm://`): run alone on a cluster whose bootstrap
+node restarted since its provision, it is a SKIP with that reason. Design: `doc/implementation/cluster/GALERA_BOOTSTRAP.md`.
+
 ## Tests
 
 `regtest/regtest_targets_test.go`: `TestSkipReason` covers each condition, matched and missed, the unknown
