@@ -317,7 +317,11 @@ func (c scriptCall) target(cluster *Cluster) string {
 }
 
 // scriptRedactor masks, in a line of the executable's output, every secret its environment
-// carries (the database and proxy passwords, the API password, the type's credentials: F10).
+// carries (F10): the database and proxy passwords, the API password, and every setting of a
+// block tagged secret:"true" (config.IsOrchestratorBlockSecret, whatever its name ends with), the
+// one list the encryption and the API masking read too. A value under 4 characters is not
+// masked (it would mask every occurrence of a short word); the pairs of
+// prov-orchestrator-script-env are never a secret (design 4.1).
 func scriptRedactor(env []string) func(string) string {
 	var secrets []string
 	for _, kv := range env {
@@ -325,7 +329,9 @@ func scriptRedactor(env []string) func(string) string {
 		if !ok || len(v) < 4 || !strings.HasPrefix(k, "REPLICATION_MANAGER_") {
 			continue
 		}
-		if strings.HasSuffix(k, "_PASSWORD") || strings.HasSuffix(k, "_TOKEN") || strings.HasSuffix(k, "_CREDENTIAL") {
+		setting := strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(k, "REPLICATION_MANAGER_"), "_", "-"))
+		if strings.HasSuffix(k, "_PASSWORD") || strings.HasSuffix(k, "_TOKEN") || strings.HasSuffix(k, "_CREDENTIAL") ||
+			strings.HasSuffix(k, "_SECRET") || config.IsOrchestratorBlockSecret(setting) {
 			secrets = append(secrets, v)
 		}
 	}

@@ -137,6 +137,12 @@ func (repman *ReplicationManager) orchestratorList() OrchestratorListResult {
 	return res
 }
 
+// orchestratorBlockName is a block's name as stored: trimmed, lower case (the blocks of a
+// configuration file are read so, ReadOrchestratorBlocks). Every handler looks a block up by it.
+func orchestratorBlockName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
 // putOrchestrator creates or changes the block name from spec. A block of a configuration
 // file is refused. The new set replaces the old one (copy on write) on the instance and on
 // every cluster.
@@ -144,7 +150,7 @@ func (repman *ReplicationManager) putOrchestrator(name string, spec Orchestrator
 	repman.orchestratorBlocksMu.Lock()
 	defer repman.orchestratorBlocksMu.Unlock()
 	current := repman.Conf.OrchestratorBlocks()
-	name = strings.ToLower(strings.TrimSpace(name))
+	name = orchestratorBlockName(name)
 	old, exists := current[name]
 	if exists && old.Immutable {
 		return nil, fmt.Errorf("orchestrator %s: %w", name, errOrchestratorImmutable)
@@ -203,6 +209,7 @@ func (repman *ReplicationManager) putOrchestrator(name string, spec Orchestrator
 // deleteOrchestrator removes the block name: refused for a block of a configuration file and
 // for a block a cluster uses.
 func (repman *ReplicationManager) deleteOrchestrator(name string) error {
+	name = orchestratorBlockName(name)
 	repman.orchestratorBlocksMu.Lock()
 	defer repman.orchestratorBlocksMu.Unlock()
 	current := repman.Conf.OrchestratorBlocks()
@@ -278,7 +285,7 @@ func (repman *ReplicationManager) handlerMuxOrchestratorGet(w http.ResponseWrite
 	if _, ok := repman.orchestratorACL(w, r); !ok {
 		return
 	}
-	b, ok := repman.Conf.OrchestratorBlocks()[mux.Vars(r)["orchestratorName"]]
+	b, ok := repman.Conf.OrchestratorBlocks()[orchestratorBlockName(mux.Vars(r)["orchestratorName"])]
 	if !ok {
 		http.Error(w, errOrchestratorNotFound.Error(), http.StatusNotFound)
 		return
@@ -305,7 +312,7 @@ func (repman *ReplicationManager) handlerMuxOrchestratorPut(w http.ResponseWrite
 	if !ok {
 		return
 	}
-	name := mux.Vars(r)["orchestratorName"]
+	name := orchestratorBlockName(mux.Vars(r)["orchestratorName"])
 	if !repman.isGlobalSettingsAdmin(w, r, "orchestrator."+name) {
 		return
 	}
@@ -344,7 +351,7 @@ func (repman *ReplicationManager) handlerMuxOrchestratorDelete(w http.ResponseWr
 	if !ok {
 		return
 	}
-	name := mux.Vars(r)["orchestratorName"]
+	name := orchestratorBlockName(mux.Vars(r)["orchestratorName"])
 	if !repman.isGlobalSettingsAdmin(w, r, "orchestrator."+name) {
 		return
 	}

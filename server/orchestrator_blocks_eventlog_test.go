@@ -166,3 +166,49 @@ func TestOrchestratorBlockEventsReachPeer(t *testing.T) {
 		t.Fatalf("the removal's type unset is not last: %+v", lab)
 	}
 }
+
+// A block is found whatever the case and the spaces of the name asked: the API stores it trimmed
+// and lower case, and removes it so.
+func TestOrchestratorBlockNameNormalised(t *testing.T) {
+	r := newBlockPeer(t, 1)
+	if _, err := r.putOrchestrator(" MyLab ", OrchestratorSpec{Type: config.ConstOrchestratorOnPremise}); err != nil {
+		t.Fatal(err)
+	}
+	if r.Conf.OrchestratorBlocks()[orchestratorBlockName("MYLAB")] == nil {
+		t.Fatal("not found by another case")
+	}
+	if err := r.deleteOrchestrator("MyLab"); err != nil {
+		t.Fatalf("delete by another case: %v", err)
+	}
+	if len(r.Conf.OrchestratorBlocks()) != 0 {
+		t.Fatal("not removed")
+	}
+}
+
+// An event log that cannot be written loses no block change: the next save emits it again.
+func TestOrchestratorBlockEventsRetried(t *testing.T) {
+	a := newBlockPeer(t, 1)
+	if _, err := a.SaveDynamic(); err != nil { // the baseline
+		t.Fatal(err)
+	}
+	logPath := cluster.EventLogPath(a.Conf.WorkingDir, 1)
+	if err := os.Mkdir(logPath, 0o755); err != nil { // the append fails: a directory in its place
+		t.Fatal(err)
+	}
+	if _, err := a.putOrchestrator("lab", OrchestratorSpec{Type: config.ConstOrchestratorOnPremise}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SaveDynamic(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SaveDynamic(); err != nil {
+		t.Fatal(err)
+	}
+	evs := readBlockEvents(t, a)
+	if len(evs) == 0 || evs[0].Key != "orchestrator.lab.type" {
+		t.Fatalf("the change was not emitted again: %+v", evs)
+	}
+}

@@ -5,6 +5,7 @@
 package server
 
 import (
+	"bytes"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +34,10 @@ const orchestratorEventCluster = ""
 type orchestratorEventProvenance struct {
 	mu   sync.Mutex
 	prov map[string]cluster.EventProvenanceEntry
+	// base is the global file as of the last save whose block events were appended (nil before
+	// the first: the file on disk then): an append that fails leaves it, and the next save
+	// emits the same change again instead of losing it
+	base []byte
 }
 
 func (p *orchestratorEventProvenance) get(key string) (cluster.EventProvenanceEntry, bool) {
@@ -172,6 +177,15 @@ func (repman *ReplicationManager) orchestratorBlockEvents(oldData, newData []byt
 // emitOrchestratorBlockEvents appends the blocks' changes between two saves of the global file
 // to this instance's event log. Called by the global save only (T25).
 func (repman *ReplicationManager) emitOrchestratorBlockEvents(oldData, newData []byte) {
+	p := &repman.orchestratorEvents
+	p.mu.Lock()
+	if p.base != nil {
+		oldData = p.base
+	}
+	p.mu.Unlock()
+	if bytes.Equal(oldData, newData) {
+		return
+	}
 	self := repman.Conf.ArbitrationSasUniqueId
 	now := time.Now()
 	events, err := repman.orchestratorBlockEvents(oldData, newData, self, now)
@@ -179,11 +193,23 @@ func (repman *ReplicationManager) emitOrchestratorBlockEvents(oldData, newData [
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlWarn, "Event log: cannot diff the orchestrator blocks: %s", err)
 		return
 	}
-	if len(events) == 0 {
-		return
+	if len(events) > 0 {
+		if err := cluster.AppendConfigChangeEvents(repman.Conf.WorkingDir, self, events); err != nil {
+			// the base stays where it was (the file before this save): the next save emits this
+			// change again
+			p.mu.Lock()
+			if p.base == nil {
+				p.base = append([]byte(nil), oldData...)
+			}
+			p.mu.Unlock()
+			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Event log: %s (retried at the next save)", err)
+			return
+		}
 	}
-	if err := cluster.AppendConfigChangeEvents(repman.Conf.WorkingDir, self, events); err != nil {
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Event log: %s", err)
+	p.mu.Lock()
+	p.base = append([]byte(nil), newData...)
+	p.mu.Unlock()
+	if len(events) == 0 {
 		return
 	}
 	for _, ev := range events {

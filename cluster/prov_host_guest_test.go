@@ -190,3 +190,25 @@ func TestHostGuestSpecAddressNamedServer(t *testing.T) {
 		t.Fatal("a name that is no DNS label is accepted")
 	}
 }
+
+// The executable's output is masked for every secret of its environment, by the block's
+// secret tags as much as by the name's suffix; the other values are left as they are.
+func TestScriptRedactorSecrets(t *testing.T) {
+	redact := scriptRedactor([]string{
+		"REPLICATION_MANAGER_DB_PASSWORD=dbpass-1",
+		"REPLICATION_MANAGER_PROXMOX_API_TOKEN=root@pam!x=tok-2",
+		"REPLICATION_MANAGER_OPENSTACK_APPLICATION_CREDENTIAL=id:appsecret-3",
+		"REPLICATION_MANAGER_OPENSVC_P12_SECRET=p12secret-4",
+		"REPLICATION_MANAGER_HOST_NAME=db1.c1",
+		"OTHER_PASSWORD=not-ours-5",
+	})
+	line := redact("dbpass-1 root@pam!x=tok-2 id:appsecret-3 p12secret-4 db1.c1 not-ours-5")
+	for _, s := range []string{"dbpass-1", "tok-2", "appsecret-3", "p12secret-4"} {
+		if strings.Contains(line, s) {
+			t.Errorf("%s not masked: %q", s, line)
+		}
+	}
+	if !strings.Contains(line, "db1.c1") || !strings.Contains(line, "not-ours-5") {
+		t.Errorf("a value that is no secret masked: %q", line)
+	}
+}

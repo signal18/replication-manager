@@ -5252,8 +5252,9 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 		return false, err
 	}
 	file.WriteString(blocks)
-	if previousErr == nil && !bytes.Equal(previous, file.Bytes()) {
-		// a first save is a baseline, not a change (as the clusters' saves)
+	if previousErr == nil {
+		// a first save is a baseline, not a change (as the clusters' saves); the diff is against
+		// the content of the last save whose events were appended, so a failed append is retried
 		repman.emitOrchestratorBlockEvents(previous, file.Bytes())
 	}
 	if err := misc.WriteFileDurable(filePath, file.Bytes(), 0o640, ".default.toml-*.tmp"); err != nil {

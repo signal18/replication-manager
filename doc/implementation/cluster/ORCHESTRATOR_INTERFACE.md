@@ -1826,7 +1826,14 @@ database started, and inherits the step. It must not create the replication user
   (`event-log-state.json`, cluster `""`). A replay applies the block changes before the
   clusters' events (a cluster's `prov-orchestrator` may name a new block) and the removals
   after them (a cluster leaves a block before it goes). An older peer ignores the events (no
-  cluster of that name). Code: `server/orchestrator_blocks_eventlog.go`.
+  cluster of that name). The diff is taken against the content of the last save whose events
+  were appended: an append that fails is emitted again by the next save. A change the peer
+  refuses (a block of its own files, a block one of its clusters still uses) is consumed and
+  logged at WARNING, as a refused cluster event. Trust: a peer applies a block of type `script`
+  (an executable path) from the event log as it applies the clusters' hook scripts
+  (`onpremise-ssh-*-script`, `prov-db-*-script`) today: the peers share the config repository
+  and the encryption key, the channel is as trusted as the instance itself. Code:
+  `server/orchestrator_blocks_eventlog.go`.
 - Every comparison of a configured `prov-orchestrator` goes through the resolved type
   (`Config.OrchestratorTypeOf`), never the raw string: the terminal sessions' default at load
   (off unless OpenSVC) is decided once the blocks are read, so a cluster on a block of type
@@ -1838,6 +1845,9 @@ database started, and inherits the step. It must not create the replication user
   type (`openstack`; `orchestrator-proxmox` for the proxmox VM creation) its signed executable
   found where the plugins are delivered, signature checked and started only with a licence of
   the instance. Without it every action answers not supported.
+- A delivered executable is verified (signature, licence) and then run by its path, as the
+  replication plugins are: the plugin directory must be writable by replication-manager's user
+  only, or a binary could be replaced between the check and the run.
 - A delivered executable is the plugin family `orchestrator` (`pluginsig.FamilyOf`: the prefix
   `orchestrator-`, wire 1 = this contract): the signer signs it and the delivery from the `-pull`
   repository copies it like the other plugin families. Without the family both refused it
