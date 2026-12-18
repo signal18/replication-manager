@@ -592,6 +592,56 @@ whether the user pays is decided by the rule of the cluster creation, not again 
 The program attaches the offered flow and its notes to an answer about the user's own context,
 whatever the model wrote.
 
+### The catalogue and the requests to do something
+
+Two live failures on a dev instance (2026-12-18) decided this part: "tu as quoi comme applications au
+catalogue" got "I don't know" from the model, and "tu m'aider a creer une nouvelle appllication" was
+gated on three words (two French words the domain list did not know, and a typo). Both are live data
+and requests, not documentation: the program answers them from facts (`server/assistant_catalogue.go`),
+asked with or without a selected cluster.
+
+- **The app catalogue** ("tu as quoi comme applications au catalogue", "which templates can I
+  deploy?"; a how-to about templates and a question with the words of a state are not catalogue
+  questions): the templates the GUI's New server window lists (`appTemplateCatalogue`, taken out of
+  the list handler `GET /api/clusters/{clusterName}/templates/apps`, which calls it too: one list),
+  of the cluster asked about, else of the first cluster the user sees whose catalogue they may read
+  (that GET's ACL). Each template is read with the GUI's reader in a read-only form
+  (`Cluster.ReadTemplateContent`: `GetTemplateContent` without rewriting a local copy in its
+  canonical form; a question never writes), for its own fields, which decide its kind and its short
+  description: an application on the cluster's database (`app-db-auto-create`), a data service
+  (`app-stateful`, or a monitor: `app-monitor-mode`), else a web server, runtime or tool; its image
+  (`prov-app-docker-img`), port (`app-port`) and monitor. 100 templates at most; a template that does
+  not read is named. With the answer, **Create an app in <cluster>** when the user may add one there.
+- **A request to create an app, add a server or create a cluster** (`assistantActionOf`: a creation
+  verb, English or French, then its object within three words, "new" then its object at once; an
+  object misspelt by one edit still counts, never two: replication is two edits from application;
+  a dashed name such as `cluster-create` is never the verb): answered with the GUI's own window for
+  it, an ACTION flow opened after a confirmation, with the user's rights, the creation then checked by
+  the window's own API call:
+  - `create-app`: the New server window of the cluster `Action.Target`, its type set to app, offered
+    in each cluster asked about (else each the user sees, 3 at most) where the user may add one (the
+    right of `POST /api/clusters/{name}/actions/addserver`: `cluster-create-monitor` or
+    `app-deployment`), with the catalogue; without the right, the answer says which grant;
+  - `add-server`: the same window, its type left to the user;
+  - `create-cluster`: the New cluster window, by the rule of the cluster creation (above), also for a
+    user who has clusters and asks.
+- **A request to act on a cluster from its page** (a backup, a restore, a switchover, a failover, a
+  rejoin, a restart, a provisioning; English and French): answered from the documentation by the
+  model, never gated, with **Open <cluster>** (`open-cluster`: the cluster's dashboard) for the
+  cluster asked about or the only one the user sees. Nothing is executed from the chat: the user acts
+  on the cluster's page, with its own confirmations.
+
+In the plugin, the "I don't know" gate never fires on a request to do something
+(`Query.AboutAction`: a verb of an action and an object it acts on, a setting's dashed name aside),
+and it reads French and typos before it decides: the domain list knows aider, nouvelle/nouveau,
+application, appli, catalogue, disponible; a term neither the list nor the index knows is read as the
+list's French word one or two edits away (`glossNear`), else as the documentation's word
+(`Index.Correct`: the words of the chunks, 16,938 on the current index, read once in about 225 ms
+when the plugin opens the index; one edit up to 7 letters, two from 8, none under 5; the most used
+word among the nearest), and then serves the search as that word would. The edit distance is one
+implementation for the core and the plugin: `utils/textdist` (optimal string alignment, in runes).
+A question out of the domain is still gated.
+
 ## API (T6)
 
 Swagger annotations on every handler (tag `Assistant`), an ACL rule for each in
@@ -640,6 +690,13 @@ tools.
   `POST /api/assistant/actions/ask`; the Action section shows "Create a cluster" when offered
   (a confirmation, then the instance's New cluster window, `state.common.newClusterRequest`) and the
   program's notes.
+- **The windows of a request** (`flow` actions, each after a confirmation naming the window and the
+  cluster): "Create an app in <cluster>" and "Add a server to <cluster>" open the cluster's dashboard
+  and its New server window (the window of the New Monitor menu), its type set to app for an app
+  (`NewServerModal`'s `initialType`, as if chosen in its list); "Open <cluster>" opens the cluster's
+  dashboard. The popup sets `state.common.clusterRequest` (`{ id, cluster, dialog, type }`): the
+  cluster page opens the cluster (`Pages/Home`), its dashboard opens the window once it shows that
+  cluster and clears the request (`ClusterDetail`).
 - **The header** is the GUI's dark-blue header in the theme's tokens (`--primary-color`, text and
   icons in `--white-color`, as the selected tabs; `components/Vigie/styles.module.scss`), readable in
   light and dark mode; the popup's body and notice use the theme's tokens too. The header drags the
@@ -686,7 +743,9 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   open); the GUI's places (`guimap`, on the checkout's dashboard: every key a setting, the places of
   each kind, the coverage); the user's context written (`TestUserText`), the questions about the
   user (`TestAboutUser`, never gated, a cluster's name never unknown), the notes and flows attached
-  to them only (`TestUserContextAsk`).
+  to them only (`TestUserContextAsk`); the typo tolerance (`TestCorrect`, `TestGlossNear`,
+  `TestCountWords`) and the live request "tu m'aider a creer une nouvelle appllication" read and
+  never gated, a question out of the domain still gated (`TestAnalyzeFrenchTypoAction`).
 - **Unit tests of the core**: the queue bound and the 429, the cancel of a waiting and of a running
   question, a stuck plugin killed after the cancel's grace, a real process killed above its memory
   cap (`VmRSS`), a plugin that answers and exits at once, a plugin flooding its stderr, late frames
@@ -706,7 +765,11 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   free, the registered owner in a Cloud18 session only (not a session of another OAuth provider), never
   through a token or a local account of that name; `TestAssistantResolveFalsePositives`:
   the question's words that start cluster names; `TestAssistantUserHandlers`: no session, no plugin,
-  the cancel of an unknown request; `TestAssistantVisibleClustersToken`: the cluster list's clusters
+  the cancel of an unknown request; `TestAssistantActionOf`: the requests to create (the live one,
+  French, a typo) and the questions that only use the words; `TestAssistantIsCatalogue`;
+  `TestAssistantCatalogue`: grouped by kind, read-only; `TestAssistantDialogAction`;
+  `TestAssistantMayAddServer`: the right of the New server window's call; `TestDistance`,
+  `TestTolerance` (utils/textdist); `TestAssistantVisibleClustersToken`: the cluster list's clusters
   for a session and for a narrowed API token; `TestCloud18Credit` and `TestCloud18Account`: the claims read,
   malformed ones absent; `TestAssistantSessionAccount`: the plan, credit and date of a sign-in through
   its session to Vigie; `TestAssistantSessionAccountRefreshed`: the realm's current token read
