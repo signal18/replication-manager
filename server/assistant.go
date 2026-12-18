@@ -180,18 +180,25 @@ func assistantStates(cl *cluster.Cluster) []assistantwire.State {
 }
 
 // assistantAllStates are all the open states of a cluster, errors first, each in code order, each
-// message verbatim.
+// message verbatim, each once (two domains' machines may hold the same state).
 func assistantAllStates(cl *cluster.Cluster) []assistantwire.State {
 	var out []assistantwire.State
+	seen := map[string]bool{}
+	add := func(s assistantwire.State) {
+		if key := s.Severity + "|" + s.Code + "|" + s.Message; !seen[key] {
+			seen[key] = true
+			out = append(out, s)
+		}
+	}
 	for _, sm := range []*state.StateMachine{cl.GetStateMachine(), cl.WorkloadStateMachine, cl.SecurityStateMachine, cl.SchemaStateMachine} {
 		if sm == nil {
 			continue
 		}
 		for _, s := range sm.GetOpenErrors() {
-			out = append(out, assistantwire.State{Code: s.ErrNumber, Severity: "ERROR", From: s.ErrFrom, Message: s.ErrDesc})
+			add(assistantwire.State{Code: s.ErrNumber, Severity: "ERROR", From: s.ErrFrom, Message: s.ErrDesc})
 		}
 		for _, s := range sm.GetOpenWarnings() {
-			out = append(out, assistantwire.State{Code: s.ErrNumber, Severity: "WARNING", From: s.ErrFrom, Message: s.ErrDesc})
+			add(assistantwire.State{Code: s.ErrNumber, Severity: "WARNING", From: s.ErrFrom, Message: s.ErrDesc})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {

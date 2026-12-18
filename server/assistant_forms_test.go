@@ -216,9 +216,11 @@ func TestAssistantFormNotAnAnswer(t *testing.T) {
 // TestAssistantMatchChoice: as written, its last part, a unique start, a typo; several: which.
 func TestAssistantMatchChoice(t *testing.T) {
 	list := []assistantChoice{{Name: "postgres/postgres", Value: "postgres/postgres"}, {Name: "postgres/postgres-peer", Value: "postgres/postgres-peer"},
-		{Name: "MariaDB", Value: "mariadb"}, {Name: "dummy", Value: "dummy"}, {Name: "shared/dummy", Value: "shared/dummy"}}
+		{Name: "MariaDB", Value: "mariadb"}, {Name: "dummy", Value: "dummy"}, {Name: "shared/dummy", Value: "shared/dummy"},
+		{Name: "wordpress/wordpress", Value: "wordpress/wordpress"}}
 	for answer, want := range map[string]string{"postgres": "postgres/postgres", "postgres-peer": "postgres/postgres-peer",
-		"maria": "mariadb", "MariaDB": "mariadb", "mariadv": "mariadb", "dummy": "dummy", "shared/dummy": "shared/dummy"} {
+		"maria": "mariadb", "MariaDB": "mariadb", "mariadv": "mariadb", "dummy": "dummy", "shared/dummy": "shared/dummy",
+		"wordpes": "wordpress/wordpress", "wrodpress": "wordpress/wordpress"} {
 		if got, several := assistantMatchChoice(answer, list); got.Value != want || several != nil {
 			t.Errorf("%q: got %q %v, want %q", answer, got.Value, several, want)
 		}

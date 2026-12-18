@@ -328,9 +328,9 @@ func assistantClusterChoices(names []string) []assistantChoice {
 
 // assistantMatchChoice reads an answer as one of a list, in this order: its value or its name as
 // written (case ignored); the last part of one value ("wordpress" for wordpress/wordpress); the
-// start of one value, name or last part only ("word"); one value, name or last part one edit away,
-// two from eight letters ("wordpess"). A step that several choices match: none, and those choices
-// (the next steps are not tried).
+// start of one value, name or last part only ("word"); one value, name or last part one edit away
+// from four letters, two from six ("wordpes": a closed list, one match only). A step that several
+// choices match: none, and those choices (the next steps are not tried).
 func assistantMatchChoice(answer string, choices []assistantChoice) (assistantChoice, []assistantChoice) {
 	v := strings.ToLower(strings.TrimSpace(answer))
 	if v == "" {
@@ -345,7 +345,13 @@ func assistantMatchChoice(answer string, choices []assistantChoice) (assistantCh
 				strings.HasPrefix(strings.ToLower(last(c.Value)), v))
 		},
 		func(c assistantChoice) bool {
-			tol := textdist.Tolerance(v)
+			tol := 0
+			switch {
+			case len(v) >= 6:
+				tol = 2
+			case len(v) >= 4:
+				tol = 1
+			}
 			return tol > 0 && (textdist.Within(v, strings.ToLower(c.Value), tol) || textdist.Within(v, strings.ToLower(c.Name), tol) ||
 				textdist.Within(v, strings.ToLower(last(c.Value)), tol))
 		},

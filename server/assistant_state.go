@@ -179,7 +179,7 @@ func assistantClusterStateAnswer(cl *cluster.Cluster) assistantwire.Answer {
 			if on != "" {
 				on = " on " + on
 			}
-			fmt.Fprintf(&b, "\n- %s %s%s: %s", st.Severity, code, on, st.Message)
+			fmt.Fprintf(&b, "\n- %s %s%s: %s", st.Severity, code, on, assistantStateMessage(st.Message))
 		}
 	}
 	if c := cl.LatestCrash(); c != nil {
@@ -194,6 +194,17 @@ func assistantClusterStateAnswer(cl *cluster.Cluster) assistantwire.Answer {
 		b.WriteString(".")
 	}
 	return assistantwire.Answer{Text: b.String(), Actions: []assistantwire.Action{assistantDialogAction(assistantwire.FlowOpenCluster, cl.Name)}}
+}
+
+// assistantStateMessage is a state's message as the answer quotes it: verbatim, its first line only
+// when it holds a table (WARN0084: the variables that differ), the rest on the cluster's page.
+func assistantStateMessage(m string) string {
+	first, rest, multi := strings.Cut(strings.TrimRight(m, "\n "), "\n")
+	first = assistantCut(strings.TrimSpace(first))
+	if !multi {
+		return first
+	}
+	return fmt.Sprintf("%s (%d more lines on the cluster's page)", first, strings.Count(rest, "\n")+1)
 }
 
 // assistantOr is s, else what to say when it is empty.
@@ -214,7 +225,7 @@ func assistantLinkText(rep cluster.Replication) string {
 	if name := rep.Name(); name != "" {
 		what += " " + name
 	}
-	from := rep.SourceServer().URL()
+	from := strings.TrimSuffix(rep.SourceServer().URL(), ":") // an end without a port: a peer's cluster
 	if src := rep.SourceCluster(); src != nil && from != "" {
 		from = src.Name + " " + from
 	} else if src != nil {

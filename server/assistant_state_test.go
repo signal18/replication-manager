@@ -113,26 +113,40 @@ func TestAssistantClusterStateAnswer(t *testing.T) {
 		source: parent, from: cluster.Endpoint{Host: "db9", Port: "3306"},
 		row: dbhelper.SlaveStatus{SlaveIORunning: yes("Yes"), SlaveSQLRunning: yes("No"), LastSQLErrno: yes("1062"),
 			LastSQLError: yes("Duplicate entry '7' for key 'PRIMARY'")}}
-	cl.Servers = append(cl.Servers, &cluster.ServerMonitor{URL: "db1:3306", State: "Master"},
+	// a feed from a cluster of another instance: its end has no port
+	peer := fakeLink{manifest: cdc.manifest, name: "feed", from: cluster.Endpoint{Host: "peer/dev3-tpcc"},
+		row: dbhelper.SlaveStatus{SlaveIORunning: yes("Yes"), SlaveSQLRunning: yes("Yes"), SecondsBehindMaster: sql.NullInt64{Int64: 0, Valid: true}}}
+	cl.Servers = append(cl.Servers, &cluster.ServerMonitor{URL: "db1:3306", State: "Master", Replications: cluster.ReplicationList{peer}},
 		&cluster.ServerMonitor{URL: "db2:3306", State: "Slave", Replications: cluster.ReplicationList{native, cdc}})
 	sm := new(state.StateMachine)
 	sm.Init()
 	sm.AddState("WARN0084", state.State{ErrType: "WARNING", ErrDesc: "Variable diff: a message kept as it is", ErrFrom: "TOPO"})
 	sm.AddState("ERR00042", state.State{ErrType: "ERROR", ErrDesc: "Skip slave in election db2:3306 SQL Thread is stopped", ErrFrom: "TOPO"})
+	sm.AddState("WARN0314", state.State{ErrType: "WARNING", ErrDesc: "log-plugin is disabled", ErrFrom: "TOPO"})
+	sm.AddState("WARN0084@db2", state.State{ErrType: "WARNING", ErrDesc: "Variables differ between leader and replicas:\nVariable | Server\n---\nA | db1\n", ErrFrom: "TOPO"})
 	cl.StateMachine = sm
+	// the same state held by two domains' machines: said once
+	wl := new(state.StateMachine)
+	wl.Init()
+	wl.AddState("WARN0314", state.State{ErrType: "WARNING", ErrDesc: "log-plugin is disabled", ErrFrom: "TOPO"})
+	cl.WorkloadStateMachine = wl
 	cl.FailoverHistory = append(cl.FailoverHistory, &cluster.Crash{URL: "db2:3306", ElectedMasterURL: "db1:3306", Switchover: true,
 		UnixTimestamp: time.Date(2026, 12, 10, 14, 2, 0, 0, time.UTC).Unix()})
 	a := assistantClusterStateAnswer(cl)
 	for _, want := range []string{
 		"c1: ",
-		"\n- db1:3306: Master",
+		"\n- db1:3306: Master; MariaDB CDC feed from peer/dev3-tpcc: running, 0 s behind",
 		"\n- db2:3306: Slave; replication from db1:3306: running, 2 s behind; MariaDB CDC orders from dev3 db9:3306: IO thread Yes, SQL thread No, SQL error 1062 \"Duplicate entry '7' for key 'PRIMARY'\"",
-		"\nOpen states (1 error, 1 warning):\n- ERROR ERR00042: Skip slave in election db2:3306 SQL Thread is stopped\n- WARNING WARN0084: Variable diff: a message kept as it is",
+		"\nOpen states (1 error, 3 warnings):\n- ERROR ERR00042: Skip slave in election db2:3306 SQL Thread is stopped\n- WARNING WARN0084: Variable diff: a message kept as it is",
+		"\n- WARNING WARN0084 on db2: Variables differ between leader and replicas: (3 more lines on the cluster's page)",
 		"\nLast switchover: 2026-12-10 14:02 UTC, from db2:3306 to db1:3306.",
 	} {
 		if !strings.Contains(a.Text, want) {
 			t.Errorf("missing %q in\n%s", want, a.Text)
 		}
+	}
+	if n := strings.Count(a.Text, "WARN0314"); n != 1 {
+		t.Errorf("a state held by two machines is said once, got %d", n)
 	}
 	if len(a.Actions) != 1 || a.Actions[0].Name != assistantwire.FlowOpenCluster || a.Actions[0].Auto {
 		t.Errorf("the cluster's page, suggested: %+v", a.Actions)
