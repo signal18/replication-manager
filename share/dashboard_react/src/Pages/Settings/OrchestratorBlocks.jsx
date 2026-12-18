@@ -215,9 +215,13 @@ function OrchestratorBlocks() {
   return (
     <Stack spacing='2' width='100%'>
       {list.orchestrators.length === 0 && <Text as='span' color={mutedColor}>no named orchestrator: each cluster uses its own flat settings</Text>}
+      <Text as='span' fontSize='sm' color={mutedColor}>
+        Default of new clusters: <b>{defaultOrchestrator || '—'}</b>
+        {defaultLock ? ' (set in the configuration file)' : ''}
+      </Text>
       {list.orchestrators.map((b) => (
         <Flex key={b.name} align='center' gap='3' wrap='wrap'>
-          <Tooltip label={defaultLock ? 'the default is set in a configuration file: change it there' : 'the orchestrator of the clusters created without a choice'} hasArrow>
+          <Tooltip label={defaultLock ? 'the default is set in the configuration file: change it there' : 'the orchestrator of the clusters created without a choice'} hasArrow>
             <span>
               <Radio isChecked={defaultOrchestrator === b.name} isDisabled={!!defaultLock}
                 onChange={() => markDefault(b.name)}>default</Radio>

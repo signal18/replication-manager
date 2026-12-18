@@ -51,7 +51,9 @@ func (repman *ReplicationManager) AddCluster(clusterName string, clusterHead str
 	// is written into its dynamic map, and with the default's map shared every cluster added
 	// through the API took it too, saved in its own TOML and loaded at the next start (dev3
 	// 2026-12-10: a MySQL 8.4 cluster came back as the Galera cluster added before it)
-	repman.ImmuableFlagMaps[clusterName] = maps.Clone(repman.ImmuableFlagMaps["default"])
+	// the instance-default keys ([Default] prov-orchestrator) are the new cluster's starting
+	// value, not a pin: its own choice is saved and kept (#2657)
+	repman.ImmuableFlagMaps[clusterName] = config.ClusterImmutableFromDefault(repman.ImmuableFlagMaps["default"])
 	repman.DynamicFlagMaps[clusterName] = maps.Clone(repman.DynamicFlagMaps["default"])
 
 	repman.Unlock()

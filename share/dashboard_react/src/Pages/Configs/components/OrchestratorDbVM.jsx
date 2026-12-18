@@ -1,4 +1,6 @@
-import { Flex, Text, VStack } from '@chakra-ui/react'
+import { Flex, Link, Text, VStack } from '@chakra-ui/react'
+import { useHref } from 'react-router-dom'
+import { setupTabPath } from '../../ClustersGlobalSettings'
 import React, { useState, useEffect } from 'react'
 
 import Dropdown from '../../../components/Dropdown'
@@ -31,6 +33,8 @@ const scopedRows = (rows, scope) =>
 
 function OrchestratorDbVM({ selectedCluster, user, scope }) {
   const dispatch = useDispatch()
+  // Setup → Orchestrators, its own route (#2657): a full load, out of the cluster's view
+  const orchestratorsHref = useHref(setupTabPath('Orchestrators'))
   const {
     globalClusters: { monitor }
   } = useSelector((state) => state)
@@ -597,7 +601,7 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
   ].filter(Boolean)
 
   // #2657: the infrastructure is the orchestrator block's, the cluster attaches one. On a block,
-  // the settings it provides are a read-only summary (changed in Global settings, Orchestrators,
+  // the settings it provides are a read-only summary (changed in Setup → Orchestrators,
   // by the instance administrator); the cluster keeps its own rows (its VMs, its rolling-upgrade
   // switch, its SSH identity, its services). Without a block (the flat form) every row stays.
   const blockName = orchestratorName(selectedCluster)
@@ -621,7 +625,9 @@ function OrchestratorDbVM({ selectedCluster, user, scope }) {
     key: `Set by orchestrator ${orchestratorLabel(selectedCluster)}`,
     value: (
       <VStack align='start' spacing='0'>
-        <Text fontSize='sm' color='gray.500'>Changed in Global settings (Setup), Orchestrators, by the instance administrator</Text>
+        <Text fontSize='sm' color='gray.500'>
+          Changed in <Link href={orchestratorsHref} color='blue.500' textDecoration='underline'>Setup → Orchestrators</Link>, by the instance administrator
+        </Text>
         {blockKeys.map((k) => (
           <Text key={k} fontSize='sm'>
             <Text as='span' fontFamily='mono'>{k}</Text>: {shown(selectedCluster?.config?.[settingJsonKey(k)])}

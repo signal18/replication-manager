@@ -6,7 +6,7 @@
 // - orchestratorTraits: the backend's traits (cluster.OrchestratorTraits), the facts that gate its
 //   actions on the server (hasHost: the host actions, hostBySsh: the services over SSH);
 // - orchestratorBlockSettings: the cluster settings the block sets, which the cluster settings API
-//   refuses (409): they are changed in the block (Global settings, Orchestrators).
+//   refuses (409): they are changed in the block (Setup → Orchestrators).
 // Every page reads the orchestrator through these functions, never config.provOrchestrator nor a
 // list of types of its own (ORCHESTRATOR_INTERFACE.md 14.1).
 

@@ -820,7 +820,7 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 		}
 	case "prov-orchestrator":
 		// the default orchestrator of the clusters created without a choice (#2657): a block or an
-		// enabled type, marked by the admin in Global settings, Orchestrators. Never fanned out to
+		// enabled type, marked by the admin in Setup → Orchestrators. Never fanned out to
 		// the clusters (setServerSetting): a cluster keeps the orchestrator it has
 		if err := repman.validOrchestratorChoice(value); err != nil {
 			return err

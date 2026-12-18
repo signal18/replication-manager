@@ -162,3 +162,68 @@ func TestDefaultOrchestratorMarkedAtFlagDefault(t *testing.T) {
 		t.Fatalf("the mark is lost at the restart: not in default.toml\n%s", raw)
 	}
 }
+
+// #2657: the [Default] prov-orchestrator of a configuration file is the default of new clusters,
+// never a pin of each cluster's own choice. At load, a cluster's saved prov-orchestrator wins over
+// it (it used to be replaced by the immutable [Default] value, so a block chosen through the API
+// or the GUI was lost at every restart); a cluster's own section of the configuration file still
+// pins it; a cluster with no value of its own takes the default.
+func TestClusterOrchestratorSurvivesDefaultAtLoad(t *testing.T) {
+	repman := newServerLevelTestManager(t, "admin:first")
+	repman.Conf.ConfRewrite = true
+	if repman.ImmuableFlagMaps == nil {
+		repman.ImmuableFlagMaps = map[string]map[string]interface{}{}
+	}
+	if repman.DynamicFlagMaps == nil {
+		repman.DynamicFlagMaps = map[string]map[string]interface{}{}
+	}
+	if repman.VersionConfs == nil {
+		repman.VersionConfs = map[string]*config.ConfVersion{}
+	}
+	v := viper.New()
+	v.SetConfigType("toml")
+	if err := v.ReadConfig(strings.NewReader(`
+[Default]
+prov-orchestrator = "opensvc"
+
+[pinned]
+title = "pinned"
+prov-orchestrator = "onpremise"
+
+[saved-gtos]
+prov-orchestrator = "gt-os"
+
+[saved-pinned]
+prov-orchestrator = "gt-os"
+
+[saved-plain]
+title = "plain"
+`)); err != nil {
+		t.Fatal(err)
+	}
+	defaultImmutable := map[string]interface{}{"prov-orchestrator": "opensvc"}
+	base := *repman.Conf
+	base.ProvOrchestrator = "opensvc"
+	base.ConfRewrite = true
+
+	got := repman.GetClusterConfig(v, defaultImmutable, map[string]interface{}{}, "gtos", base)
+	if got.ProvOrchestrator != "gt-os" {
+		t.Fatalf("the cluster's saved orchestrator replaced by the [Default] value: %q", got.ProvOrchestrator)
+	}
+	if _, pinned := repman.ImmuableFlagMaps["gtos"]["prov-orchestrator"]; pinned {
+		t.Fatal("the [Default] prov-orchestrator pins a cluster: it is the default of new clusters only")
+	}
+	if got := repman.GetClusterConfig(v, defaultImmutable, map[string]interface{}{}, "pinned", base); got.ProvOrchestrator != "onpremise" {
+		t.Fatalf("a cluster's own section of the configuration file pins it: got %q", got.ProvOrchestrator)
+	}
+	if got := repman.GetClusterConfig(v, defaultImmutable, map[string]interface{}{}, "plain", base); got.ProvOrchestrator != "opensvc" {
+		t.Fatalf("a cluster with no value of its own takes the default: got %q", got.ProvOrchestrator)
+	}
+	// the instance default itself stays immutable: marking a default through the API is refused
+	if !config.IsInstanceDefaultKey("prov-orchestrator") || config.IsInstanceDefaultKey("prov-orchestrator-cluster") {
+		t.Fatal("prov-orchestrator only")
+	}
+	if m := config.ClusterImmutableFromDefault(map[string]interface{}{"prov-orchestrator": "x", "failover-mode": "manual"}); len(m) != 1 || m["failover-mode"] != "manual" {
+		t.Fatalf("only the instance-default keys are left out: %v", m)
+	}
+}

@@ -2505,8 +2505,9 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 	clustImmuableMap := make(map[string]interface{})
 	clustDynamicMap := make(map[string]interface{})
 
-	//to copy default immuable flag in the immuable flag cluster map
-	for k, v := range config.CopyImmuableFlags(ImmuableMap) {
+	//to copy default immuable flag in the immuable flag cluster map; an instance-default key
+	// ([Default] prov-orchestrator) is not a pin of the cluster's own saved value (#2657)
+	for k, v := range config.ClusterImmutableFromDefault(config.CopyImmuableFlags(ImmuableMap)) {
 		clustImmuableMap[k] = v
 	}
 

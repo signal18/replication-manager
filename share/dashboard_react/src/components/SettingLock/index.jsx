@@ -27,7 +27,7 @@ export function useClusterSettingLock(setting) {
 }
 
 // a cluster setting set by the cluster's orchestrator block ([orchestrator.<name>]): the cluster
-// settings API refuses it (409), it is changed in the block (Global settings, Orchestrators)
+// settings API refuses it (409), it is changed in the block (Setup → Orchestrators)
 export function useOrchestratorBlockLock(setting) {
   const cluster = useSelector((state) => state?.cluster?.clusterData)
   if (!orchestratorBlockOwns(cluster, setting)) return null
@@ -108,7 +108,7 @@ export function SettingLabel({ setting, clusterSetting, children }) {
       {blockLock && (
         <PlanLockButton
           title={`Set by orchestrator ${blockLock.name}`}
-          text={`This setting is set by the orchestrator block \`${blockLock.name}\` the cluster uses. The cluster settings API refuses to change it here: change it in Global settings, Orchestrators.\n\nConfig: \`${blockLock.setting}\``}
+          text={`This setting is set by the orchestrator block \`${blockLock.name}\` the cluster uses. The cluster settings API refuses to change it here: change it in Setup → Orchestrators.\n\nConfig: \`${blockLock.setting}\``}
         />
       )}
       {globalLock && (

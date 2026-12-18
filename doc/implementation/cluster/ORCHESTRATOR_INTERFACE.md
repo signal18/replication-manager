@@ -1904,7 +1904,7 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   `orchestrator` is refused.
 - API: `GET /api/orchestrators`, `GET/POST/DELETE /api/orchestrators/{name}` (Swagger, the ACL
   rule `GrantGlobalSettings`, the local admin for a change, secrets masked); a block a cluster
-  uses or from a file is not removed. GUI: Global settings, Orchestrators.
+  uses or from a file is not removed. GUI: Setup → Orchestrators.
 - ERR00148 (config, cluster, ERROR) while `prov-orchestrator` names neither a block nor a
   type: the cluster loads without provisioning, the monitor never stops for it (F2).
 - The peer (arbitration standby, DR) gets the blocks set at runtime as every other global
@@ -1966,8 +1966,14 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   - Which orchestrator a cluster deploys on (`/settings/actions/set/prov-orchestrator/`) is allowed to the cluster settings grant (the generic rule) and to the provisioning settings grant (`GrantProvSettings`, a specific rule; the trailing slash keeps `prov-orchestrator-cluster` and `-script` out).
   - The choice lists names and types only: the monitor's `serviceOrchestrators`.
   - A change is refused (409, `ErrOrchestratorChangeWithServices`) while a database, proxy or app of the cluster carries a provision cookie, when the type changes or the backend drives the hosts. Attaching a block of the same type on a backend without hosts (onpremise) stays allowed.
+- **A cluster's orchestrator is its own (#2657).** A `prov-orchestrator` set in the `[Default]` section of a configuration file is the instance's default, immutable for the instance (T16: the default can't be marked through the API), never a pin of each cluster.
+  - At load, `GetClusterConfig` copies the instance's immutable map into the cluster's without that key (`config.ClusterImmutableFromDefault`, `IsInstanceDefaultKey`), so the cluster's saved value wins.
+  - `AddCluster` does the same for a new cluster.
+  - The cluster save always writes `prov-orchestrator`, also at the setting's default, so the orchestrator a cluster was created with or chose is kept, and a later change of the default never moves it.
+  - The cluster's own section of a configuration file, the command line and the environment still pin it.
+  - Before this, the `[Default]` value replaced the cluster's saved value at every restart, and the save never wrote it, so a block chosen through the API or the GUI was lost at restart. This is related to #2635 (a cluster added through the API lost at restart) but is a different bug: there the save and load directories disagree.
 - **The default orchestrator (#2657)** is the instance's `prov-orchestrator`, the key of the default section new clusters inherit. No new key.
-  - The admin marks it in Global settings, Orchestrators. That writes the key through the global settings API: local admin only, validated against the blocks and the enabled types, and never fanned out to the clusters, so a change of default never moves a cluster.
+  - The admin marks it in Setup → Orchestrators. That writes the key through the global settings API: local admin only, validated against the blocks and the enabled types, and never fanned out to the clusters, so a change of default never moves a cluster.
   - While the admin never set it (no `/etc`, no runtime value, the flag default) and a single block exists, that block is the default.
   - A cluster created without a choice deploys on it (`newClusterOrchestrator`): the add-cluster API without `orchestrator`, the Cloud18 self-service path, a child cluster without one. The new cluster dialog preselects it (`monitor.defaultOrchestrator`).
   - The marked default block cannot be removed.

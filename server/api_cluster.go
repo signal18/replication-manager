@@ -4721,7 +4721,7 @@ func immutableClusterSetting(mycluster *cluster.Cluster, name string) error {
 
 // errOrchestratorBlockSetting refuses (409) a cluster setting its orchestrator block sets: the
 // infrastructure is the block's, the cluster only attaches it (#2657).
-var errOrchestratorBlockSetting = errors.New("the orchestrator block sets it: change it in Global settings, Orchestrators (the instance administrator)")
+var errOrchestratorBlockSetting = errors.New("the orchestrator block sets it: change it in Setup → Orchestrators (the instance administrator)")
 
 // setSettingErrorCode is the HTTP status of a refused cluster setting.
 func setSettingErrorCode(err error) int {

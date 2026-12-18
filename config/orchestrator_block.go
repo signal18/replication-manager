@@ -770,3 +770,25 @@ func orchestratorSecret(conf *Config, key, raw string) Secret {
 	s.Value = conf.DecryptSecretValue(key, raw)
 	return s
 }
+
+// IsInstanceDefaultKey: key, set in the [Default] section of a configuration file, is the
+// instance's default for its clusters, never a pin of each cluster's own value (#2657): a
+// cluster's prov-orchestrator is the cluster's choice (its creation, its Configs page), saved
+// with the cluster and kept over the [Default] value at load. The [Default] value stays
+// immutable for the instance (T16: the default of new clusters); a cluster's own section in a
+// configuration file, the command line or the environment of the cluster still pin it.
+func IsInstanceDefaultKey(key string) bool {
+	return key == "prov-orchestrator"
+}
+
+// ClusterImmutableFromDefault is a copy of the instance's immutable map for a cluster: the
+// instance-default keys (IsInstanceDefaultKey) are left out, so the cluster's own value wins.
+func ClusterImmutableFromDefault(m map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(m))
+	for k, v := range m {
+		if !IsInstanceDefaultKey(k) {
+			out[k] = v
+		}
+	}
+	return out
+}
