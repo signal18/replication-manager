@@ -10,8 +10,12 @@
 // (ready once, then progress and answer); the plugin's own log lines go to its stderr. The API
 // key of an external provider is in the init frame only: never on the command line nor in the
 // environment, which ps and /proc/<pid>/environ show. A plugin answers ManifestFlag with its
-// Manifest: the data files it reads (the retrieval index and the model variants, each with the
-// sha256 compiled into the signed binary) and the memory each variant needs.
+// Manifest: its build, the memory it needs beyond its model file and the index format it reads.
+//
+// replication-manager sends facts (the cluster's live state, its open states, the actions and the
+// GUI pages the user may use); the plugin alone writes the prompt from them, in the format of the
+// model it runs (one prompt builder, in the plugin): a retrained model changes the plugin and its
+// data, never replication-manager.
 //
 // Standard library and pluginsig only: the plugin is a module of the private signer repository
 // that imports it.
@@ -160,15 +164,97 @@ type State struct {
 	Message  string `json:"message"`
 }
 
-// Action is an existing API action the asking user may run on this cluster now: an answer may
-// propose one of them, exactly, and the GUI renders it as a button that calls Path with the
-// user's own session. The plugin never runs anything.
+// The kinds of an action an answer offers (Action.Kind).
+const (
+	// ActionCall: an existing API call the asking user may make on this cluster now; the GUI
+	// renders it as a button that calls Path with the user's own session, after a confirmation.
+	ActionCall = "call"
+	// ActionOpen: a GUI location, where a setting the answer's context cites is shown; the GUI
+	// opens it (its tabs, its section) and highlights the setting. Nothing changes.
+	ActionOpen = "open"
+)
+
+// The GUI pages a setting is shown on (Location.Page): a cluster's Setup, Maintenance or Configs
+// tab, or the instance's Setup tab (the global settings).
+const (
+	PageSetup       = "setup"
+	PageMaintenance = "maintenance"
+	PageConfigs     = "configs"
+	PageGlobalSetup = "global-setup"
+)
+
+// Pages are the values of Location.Page.
+var Pages = []string{PageSetup, PageMaintenance, PageConfigs, PageGlobalSetup}
+
+// Action is what an answer may offer: an API call the asking user may make (ActionCall, offered
+// by replication-manager, which the model may propose, exactly) or a setting's GUI location
+// (ActionOpen, offered by the plugin from the locations its index holds, on a page the user may
+// open). The plugin never runs anything.
 type Action struct {
-	Name   string `json:"name"`   // stable id, e.g. "server-reseed-logical"
-	Label  string `json:"label"`  // what the button says
-	Target string `json:"target"` // the server or the cluster it acts on
-	Method string `json:"method"` // POST
-	Path   string `json:"path"`   // /api/clusters/{cluster}/...
+	Kind   string `json:"kind"`             // ActionCall or ActionOpen
+	Name   string `json:"name"`             // stable id, e.g. "server-start-slave", "open-setting"
+	Label  string `json:"label"`            // what the button says
+	Target string `json:"target"`           // the server or the cluster it acts on; the setting it opens
+	Method string `json:"method,omitempty"` // ActionCall: POST
+	Path   string `json:"path,omitempty"`   // ActionCall: /api/clusters/{cluster}/...
+	// Open: ActionOpen's location.
+	Open *Location `json:"open,omitempty"`
+}
+
+// Location is where the GUI shows a setting, as the dashboard's source declares it: generated from
+// that source when the index is built (never written by hand) and shipped with the index.
+type Location struct {
+	Setting string `json:"setting"`
+	Page    string `json:"page"` // one of Pages
+	// Tabs are the tab labels to select, outermost first: the page's own tab (Setup, Maintenance,
+	// Configs), then the tabs inside it (High Availability, Failover).
+	Tabs []string `json:"tabs,omitempty"`
+	// Section: the Setup section's key (isRepFailOverOpen), opened as the settings links of the
+	// GUI open one; or the panel a Maintenance tab shows on demand (showBackupSettings).
+	Section string `json:"section,omitempty"`
+	// Frame: the titled frame, accordion or group inside the section that holds the setting.
+	Frame string `json:"frame,omitempty"`
+	// Label: the setting's row label.
+	Label string `json:"label,omitempty"`
+}
+
+// Live is the live state of the cluster a question is about, as facts read and redacted by
+// replication-manager (no secret, never a log line): the plugin writes them in its model's format.
+type Live struct {
+	Topology string `json:"topology"`
+	// Settings: the cluster settings the question names, when the user may read them, as the API
+	// serves them (masked), the secrets left out.
+	Settings []Setting `json:"settings,omitempty"`
+	// Servers: in the cluster's order, each with its replication channels that are not healthy.
+	Servers []Server `json:"servers,omitempty"`
+}
+
+// Setting is a setting and its value.
+type Setting struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// Server is a database server of the cluster.
+type Server struct {
+	URL         string        `json:"url"`
+	State       string        `json:"state"`
+	Version     string        `json:"version,omitempty"`
+	Replication []Replication `json:"replication,omitempty"`
+}
+
+// Replication is a replication channel of a server that is not healthy (a thread stopped, an
+// error, a delay), named as SHOW SLAVE STATUS names its fields.
+type Replication struct {
+	ConnectionName      string `json:"connectionName,omitempty"`
+	SlaveIORunning      string `json:"slaveIORunning"`
+	SlaveSQLRunning     string `json:"slaveSQLRunning"`
+	SecondsBehindMaster *int64 `json:"secondsBehindMaster,omitempty"`
+	LastIOErrno         string `json:"lastIOErrno,omitempty"`
+	LastIOError         string `json:"lastIOError,omitempty"`
+	LastSQLErrno        string `json:"lastSQLErrno,omitempty"`
+	LastSQLError        string `json:"lastSQLError,omitempty"`
+	GtidIOPos           string `json:"gtidIOPos,omitempty"`
 }
 
 // Ask is one question.
@@ -176,12 +262,16 @@ type Ask struct {
 	ID       string `json:"id"`
 	Question string `json:"question"`
 	Cluster  string `json:"cluster"`
-	// Live is the redacted live state of the cluster as the model reads it (the lines of the
-	// training format: "Cluster ..., topology ...", "Server ...: ...", "Open state ..."), capped.
-	Live string `json:"live,omitempty"`
+	// Live: the cluster's live state, redacted and bounded.
+	Live *Live `json:"live,omitempty"`
 	// States are the cluster's open states, in the order the core read them.
-	States  []State  `json:"states,omitempty"`
+	States []State `json:"states,omitempty"`
+	// Actions: the API calls the asking user may make (ActionCall), each checked as the call
+	// itself would be.
 	Actions []Action `json:"actions,omitempty"`
+	// Pages: the GUI pages (Pages) the asking user may open on this cluster: a setting's location
+	// is offered there only.
+	Pages []string `json:"pages,omitempty"`
 }
 
 // Cancel stops the ask of that id: the plugin answers it with Error "cancelled".
@@ -242,9 +332,10 @@ type Answer struct {
 	// ProviderError: the external provider failed (the core keeps the fallback state open until a
 	// provider answer succeeds); empty when it answered or was not asked.
 	ProviderError string `json:"providerError,omitempty"`
-	// Action: the one action of the ask's list the answer proposes, kept only when it names one
-	// of them exactly.
-	Action *Action `json:"action,omitempty"`
+	// Actions the answer offers: the API call of the ask's list the model proposes, kept only when
+	// it names one of them exactly, and the GUI locations of the settings its context cites, on
+	// the pages of the ask. replication-manager keeps only those (assistantplugin.KeepOffered).
+	Actions []Action `json:"actions,omitempty"`
 	// Error: the ask failed (cancelled, engine error, provider error without a local model).
 	Error string `json:"error,omitempty"`
 	Stats Stats  `json:"stats"`

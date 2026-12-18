@@ -87,6 +87,9 @@ function Home() {
   const terminalURL = useHref('/terminal/')
 
   const loggedUser = useSelector((state) => state.auth.user)
+  // a setting to show (Vigie's "Open"): its cluster opened here, its Setup section as the settings
+  // links open one; the tab bars then select its tabs (TabItems), the popup highlights its row
+  const settingFocus = useSelector((state) => state.common.settingFocus)
   const refreshInterval = useSelector((state) => state.cluster.refreshInterval)
   const clusterData = useSelector((state) => state.cluster.clusterData)
   const monitor = useSelector((state) => state.globalClusters.monitor)
@@ -373,6 +376,22 @@ function Home() {
     }
   }
 
+  useEffect(() => {
+    if (!settingFocus) return
+    if (settingFocus.page === 'global-setup') {
+      if (isClusterOpenRef.current) handleTabChange(0) // the instance's Setup holds the global settings
+      return
+    }
+    if (!settingFocus.cluster) return
+    if (!isClusterOpenRef.current || selectedClusterNameRef.current !== settingFocus.cluster) {
+      setDashboardTab({ name: settingFocus.cluster })
+    }
+    if (settingFocus.page === 'setup' && settingFocus.section) {
+      openSettingsSection([settingFocus.section])
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingFocus?.id])
+
   const openSchedulerSettings = openMaintenanceScheduler
   const openTopologySettings = () => openSettingsSection(['isGeneralOpen'])
   const openProxiesSettings = () => openSettingsSection(['isProxiesOpen'])
@@ -417,6 +436,7 @@ function Home() {
         <TabItems
           tabIndex={selectedTab}
           onChange={handleTabChange}
+          focusScope={isClusterOpenRef.current ? `cluster:${selectedClusterNameRef.current}` : 'instance'}
           // On a Standby ("S") node, blink the Settings tab red — changes there won't persist.
           blinkLabels={monitor?.status === 'S' ? ['Setup'] : []}
           options={

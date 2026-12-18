@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -27,8 +28,11 @@ func TestFrameRoundTrip(t *testing.T) {
 	var buf bytes.Buffer
 	in := []Frame{
 		{Type: FrameInit, Init: &Init{Wire: WireVersion, Writer: WriterLocal, Variant: "q4_k_m", APIKey: "k", Threads: 2, MaxTokens: 200}},
-		{Type: FrameAsk, Ask: &Ask{ID: "a1", Question: "What does WARN0084 mean?", Cluster: "c", States: []State{{Code: "WARN0084", Severity: "WARNING", Message: "m"}}}},
-		{Type: FrameAnswer, Answer: &Answer{ID: "a1", Text: "t", Sources: []Source{{Kind: "state", Ref: "WARN0084"}}}},
+		{Type: FrameAsk, Ask: &Ask{ID: "a1", Question: "What does WARN0084 mean?", Cluster: "c", States: []State{{Code: "WARN0084", Severity: "WARNING", Message: "m"}},
+			Live:  &Live{Topology: "master-slave", Servers: []Server{{URL: "db1:3306", State: "Slave", Replication: []Replication{{SlaveIORunning: "No", SlaveSQLRunning: "Yes"}}}}},
+			Pages: []string{PageSetup}}},
+		{Type: FrameAnswer, Answer: &Answer{ID: "a1", Text: "t", Sources: []Source{{Kind: "state", Ref: "WARN0084"}},
+			Actions: []Action{{Kind: ActionOpen, Name: "open-setting", Target: "failover-limit", Open: &Location{Setting: "failover-limit", Page: PageSetup, Tabs: []string{"Setup"}}}}}},
 	}
 	for _, f := range in {
 		if err := WriteFrame(&buf, f); err != nil {
@@ -41,8 +45,8 @@ func TestFrameRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("frame %d: %v", i, err)
 		}
-		if got.Type != want.Type {
-			t.Fatalf("frame %d: type %s, want %s", i, got.Type, want.Type)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("frame %d: %+v, want %+v", i, got, want)
 		}
 	}
 	if got, _ := ReadFrame(r); got.Type != "" {

@@ -522,6 +522,7 @@ func (r *Runtime) serve(q *Request) {
 		r.providerErr = ""
 	}
 	r.mu.Unlock()
+	a.Actions = KeepOffered(a.Actions, ask)
 	finish(&a, nil)
 }
 

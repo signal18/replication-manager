@@ -135,10 +135,13 @@ manifest bumps `AssistantWireVersion`; each side refuses the other's version and
 |---|---|---|
 | `init` | core → plugin | wire, data directory, writer (`local` or a provider), the model file chosen ("" when none), endpoint, model, API key (in this frame only: never argv or environment, which `ps` and `/proc/<pid>/environ` show), thread cap, token cap, provider timeout, payload cap |
 | `ready` | plugin → core | wire, engine and model loaded, index chunks, resident size, load time; `error` (cannot answer, exits), `localError` (no local model, the provider answers alone) |
-| `ask` | core → plugin | request id, question, cluster, the redacted live state, the open states (code, severity, from, message), the actions the user may run |
+| `ask` | core → plugin | request id, question, cluster, the redacted live state as facts (`Live`: topology, the settings the question names, the servers and their unhealthy replication channels), the open states (code, severity, from, message), the calls the user may make, the GUI pages the user may open |
 | `progress` | plugin → core | request id, phase (retrieval, prefill, decode), tokens so far |
-| `answer` | plugin → core | request id, text, `gated` and the unknown terms, the states quoted verbatim, `sources`, writer, fallback, provider error, proposed action, error, stats |
+| `answer` | plugin → core | request id, text, `gated` and the unknown terms, the states quoted verbatim, `sources`, writer, fallback, provider error, actions (a call proposed, the settings to open with their location), error, stats |
 | `cancel` | core → plugin | request id |
+
+The core sends facts, the plugin writes the prompt (§ Actions, the structured context): no text of
+the training format is written by replication-manager.
 
 `--manifest` prints the `Manifest`: wire, name, tier, build (`avx2`, `avx`, `arm64`), engine, the
 resident memory the plugin needs beyond the model file (`ModelOverheadBytes`, 220 MB), the index
@@ -150,8 +153,10 @@ the data directory (`wire.IndexFile`, and the one `wire.ModelExtension` file).
 ### The index
 
 `cmd/assistant-index -repo <checkout> -docs <docs.signal18.io clone>` builds one SQLite file
-(`assistant-index.db`, 13.5 MB and 9,226 chunks on 2026-12-18, about 1.6 s) from public sources
-only (T15); it is a file of Vigie's data repository (§ Vigie's data), refreshed with it:
+(`assistant-index.db`, format 2, 9,226 chunks and the places of 501 settings on 2026-12-18, about
+5 s) from public sources only (T15); it is a file of Vigie's data repository (§ Vigie's data),
+refreshed with it. Besides the chunks below, its `gui` table holds where the GUI shows each setting
+(§ Actions, generated from the checkout's dashboard):
 
 | Source | Chunks |
 |---|---|
@@ -374,21 +379,79 @@ The bounds are constants (§ Bounds); none is a setting.
 | Idle stop | 10 minutes without a question |
 | Outputs | 300 tokens; a frame 1 MB; an answer kept 15 minutes, 4 per user, 64 in all; the plugin's stderr 4 KB per line, 120 lines a minute |
 | External payload | 32 KB sent, 2 MB of answer read |
-| Live context | 12 servers, 20 open states, 8 settings, 4 KB |
+| Live context | 12 servers, 4 unhealthy channels each, their error messages 512 bytes, 20 open states, 8 settings; written by the plugin in 4 KB at most |
 
 Nothing is written to the config repository (T17, T25). Questions, contexts and answers are never
 logged at INFO (they describe a client's topology); the plugin's own lines are logged at debug
 level and carry none of them.
 
-## Proposed actions
+## Actions
 
-With each `ask` the core sends the actions of the cluster's open states that this user may run,
-each checked as its own REST call would be (an API token's narrowed grants included): today, starting
-the replication of a replica whose threads stopped (`server-start-slave`). The plugin keeps a proposal
-only if the model names one of them exactly, on a line `Action: <name> <target>` (the name alone
-when one action only has it); anything else is dropped. The GUI renders it as a button that asks for
-a confirmation and calls the existing endpoint with the user's session. The model was not trained to
-propose actions: none is proposed until a fine-tune teaches it.
+An answer carries actions (`wire.Answer.Actions`, at most 4), each of a kind:
+
+- **A call** (`call`): an existing API action of the cluster's open states that this user may run,
+  offered by the core with each `ask`, each checked as its own REST call would be (an API token's
+  narrowed grants included): today, starting the replication of a replica whose threads stopped
+  (`server-start-slave`). The plugin keeps a proposal only if the model names one of them exactly, on
+  a line `Action: <name> <target>`; the model running today was not trained to propose one, so none is
+  proposed until a fine-tune teaches it. The popup renders it as a button that asks for a
+  confirmation, calls the endpoint with the user's session (whose rights the API checks again) and
+  shows the result (done, or refused with the reason).
+- **A setting to open** (`open`), decided 2026-12-18: when the context (INFO) cites a setting the user
+  can see, the program adds "open setting `<key>`" with where the GUI shows it, whatever the model
+  wrote (the model only copies it, never writes a location). The popup shows an **Open** button: the
+  cluster's page opens (or the instance's for a global setting), its tabs, its Setup section or its
+  Maintenance panel, the row is scrolled to and highlighted; the popup stays open. Without the right
+  to change the setting the page opens read-only, as it always does; without the right to read it,
+  no action is offered (the pages the user may open travel with the ask, `wire.Ask.Pages`: a
+  cluster's Setup and Configs to whoever reads its settings, its Maintenance to whoever also lists
+  its backups, the instance's Setup to the admin account, the GUI's own rules).
+
+The core keeps only what it offered (`assistantplugin.KeepOffered`): a call that is exactly one of
+the ask's (its own copy kept), a location on a page of the ask, for the setting it names, its texts
+short and plain; the plugin's checks are not trusted for what the GUI renders as a button.
+
+### Where the GUI shows each setting (generated, shipped with the index)
+
+`guimap` (plugin repository, run by `cmd/assistant-index`) reads the dashboard's source of the
+checkout the index is built from, never a table kept by hand. esbuild turns each JSX file into plain
+JavaScript, a small tokenizer reads it, and a walk follows each setting row (an object of a
+`TableType2` array with its label and its setting: `clusterSetting`, `globalSetting`, or the setting
+its control dispatches, rows made from a list of tuples included) to the table that renders it, then
+up through what holds it (`TabItems` and chakra tabs, `SectionFrame`, `AccordionComponent`, the
+conditions on the component's props, a filter of the rows by label, a hook that returns them) and
+the components that mount it, to one of four pages: the cluster's Setup (its `sectionBlocks` key, such
+as `isRepFailOverOpen`, and its `SETUP_GROUPS` sub-tab), Maintenance (its tab and the panel its gear
+opens, such as `showArchiveSettings`), Configs, or the instance's Setup (the global settings). A row
+whose place it cannot decide is left out (no Open for it); a row shown in two places keeps the first
+page, then the shortest way. The table is the index's `gui` table (format 2).
+
+Coverage on 2026-12-18 (`develop` with this change): **501 of the 1,249 settings** of
+`config.Config` are placed (most of the others have no row in the GUI), from **527 of the 559
+setting rows** the dashboard has (94 %); 25 settings of rows are not placed (the marketplace's
+pricing and gateway, filtered by labels at run time, the resource manager's ratios, three app
+container settings, one preserved-config setting), 21 are shown in two places, 4 names the
+dashboard changes are not settings (API names of their own: `backup-binlog-type`,
+`backup-binlog-script`, `proxysql-bootstrap-servers`, `reset-graphite-filterlist`). The test of the
+build checks that every key listed is a setting of `config.Config`, that the places of each kind are
+the ones the GUI shows (`failover-limit`, a Monitoring inner tab, a proxy type tab, the retention of
+the archives, a Configs accordion, a global card) and that at least 80 % of the rows are placed.
+
+### What the structured context needs (decided 2026-12-18, with the retrained model)
+
+The model is to read a context in three sections and answer in the same shape: **ACTION** (the MCP
+tools and API actions this user may run, filtered by rights), **STATE** (the live states relevant to
+the question, verbatim), **INFO** (the documentation: user doc, API and settings first,
+implementation last), with Qwen3-0.6B (non-thinking) as base. The prompt is written in one place, the
+plugin's `rag/prompt.go`: replication-manager sends facts (`wire.Live`: the topology, the named
+settings, the servers and their unhealthy channels; the open states; the calls; the pages) and the
+plugin writes them in its model's format (`LiveText` writes today's lines), so a retrained model
+changes the plugin and its data, never replication-manager. Missing for ACTION: a catalogue of the
+calls beyond `server-start-slave` (the core offers the actions of the open states only), the MCP
+tools as actions (none is offered: an MCP tool is for an MCP client, a GUI button calls the API),
+and the parse of the answer's ACTION section (the line `Action:` today). The chat template applied to
+Qwen3 must open the answer with the empty thinking block of its non-thinking mode: llama.cpp's
+`llama_chat_apply_template` reads Qwen3's template as ChatML and does not add it (`engine/llama.go`).
 
 ## API (T6)
 
@@ -420,9 +483,17 @@ tools.
 - In the popup, as the panel showed it before (`components/Vigie/VigieParts.jsx`): a question box
   (Ctrl+Enter asks), the queue position and the phase while it runs (waiting, starting, choosing the
   context, reading the context, writing with the tokens so far), a Cancel button, then the answer:
-  the states quoted verbatim, the text (always as text, never HTML), a proposed action as a button
-  with a confirmation, the Sources as state badges and links (new tab, no referrer), who wrote it,
-  the time, and the fallback line when the local model answered for a failing provider.
+  the states quoted verbatim, the text (always as text, never HTML), the **Action** section (a call
+  as a button with a confirmation and its result; a setting the context cites with an **Open**
+  button and where it is, § Actions), the Sources as state badges and links (new tab, no referrer),
+  who wrote it, the time, and the fallback line when the local model answered for a failing
+  provider.
+- **Open** dispatches the setting to show (`state.common.settingFocus`): the cluster page opens the
+  cluster (or the instance's view for a global setting) and the Setup section as the settings links
+  open one (`openSettingsSection`); each tab bar selects the tab of the path it has (`TabItems`, at its
+  level only: `focusScope`); the Maintenance page shows the panel, the proxies their type's tab; the
+  popup then finds the row (`TableType2`'s `data-setting`, else its `data-setting-label`), scrolls to
+  it and highlights it for a few seconds, or says the setting is not shown there on this instance.
 - **The external notice** above the conversation whenever the writer is an external provider: the
   question and the redacted state of the cluster are sent to `<provider>` (`<endpoint>`), never a
   password or a key.
@@ -457,7 +528,11 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   of the checkout it builds in its work directory): the ten prototype questions and four French ones (§ Prototype results): the state
   chunks first for a code asked, the open states of the fixtures, `failover-limit` pinned, the
   retention and MCP pages for their questions, question 4 and its French version gated; the prompt
-  byte for byte in the training format; the Sources; the French lists; the action check.
+  byte for byte in the training format; the Sources; the French lists; the action check; the live
+  state's lines written from the facts (`TestLiveText`, bounded); the settings to open
+  (`TestOpenActions`: a setting entry, a setting a document names, none on a page the user may not
+  open); the GUI's places (`guimap`, on the checkout's dashboard: every key a setting, the places of
+  each kind, the coverage).
 - **Unit tests of the core**: the queue bound and the 429, the cancel of a waiting and of a running
   question, a stuck plugin killed after the cancel's grace, a real process killed above its memory
   cap (`VmRSS`), a plugin that answers and exits at once, a plugin flooding its stderr, late frames
@@ -468,6 +543,8 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   without its `.git`, nothing again while the link stays, a moved link cloned again and swapped, a
   link not at the data repository's tip refused with the data in place kept, no submodule: nothing),
   the redaction of the live context (a secret setting named in the question never reaches it), the
+  actions kept (`TestActionsKeptOffered`, `TestKeepOffered`: the offered call kept as the core wrote
+  it, a forged call and a location on a page the user may not open dropped, the bound), the
   status of an instance without the plugin, the ACL rules.
 - **Unit tests of the plugin**: the providers against mock servers (Anthropic's thinking blocks and
   refusal, an error body echoing the key redacted, the OpenAI-compatible payload cap), the fallback to
@@ -480,7 +557,8 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   an external provider through a mock endpoint (answer, 503 and the local fallback with GINF008, the
   key in no log); the kernel's OOM killer taking the plugin first under a lowered limit (a limit
   below the monitor's own needs then takes the monitor too, with or without Vigie: the test's limit,
-  300 MB, did); the GUI.
+  300 MB, did); the GUI: the popup, and **Open** for `failover-limit` and the retention of the
+  backups (§ Actions), asked in English and in French.
 - **What the 0.5B model answered there** (the final plugin; the retrieval found the pages in every
   case): useful answers for the states asked (WARN0084, ERR00119, WARN0179), `failover-limit`, the
   MCP server setting and the backup retention; "I don't know" for the replica in error 1236 (no such

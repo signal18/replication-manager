@@ -70,8 +70,15 @@ func fakePlugin() {
 				}
 			}
 			wire.WriteFrame(os.Stdout, wire.Frame{Type: wire.FrameProgress, Progress: &wire.Progress{ID: f.Ask.ID, Phase: wire.PhaseDecode, Tokens: 3}})
+			var actions []wire.Action
+			if f.Ask.Question == "actions" {
+				// the offered call, a forged one, a location on a page of the ask and one on another
+				actions = append(actions, f.Ask.Actions...)
+				actions = append(actions, wire.Action{Kind: wire.ActionCall, Name: "server-start-slave", Target: "db1:3306", Method: "POST", Path: "/api/clusters/c1/actions/failover"},
+					fakeOpen(wire.PageSetup), fakeOpen(wire.PageGlobalSetup))
+			}
 			wire.WriteFrame(os.Stdout, wire.Frame{Type: wire.FrameAnswer, Answer: &wire.Answer{ID: f.Ask.ID, Text: "echo: " + f.Ask.Question,
-				Writer: wire.WriterLocal, Sources: []wire.Source{{Kind: "state", Ref: "WARN0084"}}}})
+				Writer: wire.WriterLocal, Sources: []wire.Source{{Kind: "state", Ref: "WARN0084"}}, Actions: actions}})
 			if f.Ask.Question == "last words" {
 				os.Exit(0)
 			}
@@ -106,7 +113,15 @@ func (h *fakeHost) RefusePlugin(path string, err error) {
 func (h *fakeHost) Licensed() error { return h.licence }
 func (h *fakeHost) DataDir() string { return h.data }
 func (h *fakeHost) Prepare(q *Request) (wire.Ask, error) {
-	return wire.Ask{Live: "Cluster " + q.Cluster + ", topology master-slave.\n"}, nil
+	return wire.Ask{Live: &wire.Live{Topology: "master-slave"}, Pages: []string{wire.PageSetup},
+		Actions: []wire.Action{{Kind: wire.ActionCall, Name: "server-start-slave", Label: "Start the replication of db1:3306", Target: "db1:3306",
+			Method: "POST", Path: "/api/clusters/" + q.Cluster + "/servers/1/actions/start-slave"}}}, nil
+}
+
+// fakeOpen is the location of failover-limit on a page.
+func fakeOpen(page string) wire.Action {
+	return wire.Action{Kind: wire.ActionOpen, Name: "open-setting", Label: "Open Failover Limit", Target: "failover-limit",
+		Open: &wire.Location{Setting: "failover-limit", Page: page, Tabs: []string{"Setup", "High Availability", "Failover"}, Section: "isRepFailOverOpen", Label: "Failover Limit"}}
 }
 func (h *fakeHost) Logf(level int, format string, args ...any) {
 	h.mu.Lock()
@@ -186,6 +201,55 @@ func TestAskRoundTrip(t *testing.T) {
 	st := rt.Status()
 	if !st.Installed || !st.Running || !st.Available || st.Variant != "model-q4_k_m" || st.Model != "model-q4_k_m.gguf" {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// TestActionsKeptOffered: of the actions a plugin's answer offers, the runtime keeps the API call the
+// ask offered (its own copy) and the location on a page of the ask; a forged call (another path)
+// and a location on a page the user may not open are dropped.
+func TestActionsKeptOffered(t *testing.T) {
+	h := setup(t, 0, 1<<20)
+	rt := New(h)
+	defer rt.Close()
+	q, err := rt.Ask("alice", "c1", "actions", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := wait(t, rt, "alice", q.ID, 20*time.Second)
+	if done.Answer == nil || len(done.Answer.Actions) != 2 {
+		t.Fatalf("%+v", done.Answer)
+	}
+	call, open := done.Answer.Actions[0], done.Answer.Actions[1]
+	if call.Kind != wire.ActionCall || call.Path != "/api/clusters/c1/servers/1/actions/start-slave" || call.Label != "Start the replication of db1:3306" {
+		t.Fatalf("the offered call: %+v", call)
+	}
+	if open.Kind != wire.ActionOpen || open.Open == nil || open.Open.Page != wire.PageSetup {
+		t.Fatalf("the location on the ask's page: %+v", open)
+	}
+}
+
+// TestKeepOffered: the checks one by one.
+func TestKeepOffered(t *testing.T) {
+	ask := wire.Ask{Pages: []string{wire.PageSetup}, Actions: []wire.Action{{Kind: wire.ActionCall, Name: "n", Target: "t", Method: "POST", Path: "/p", Label: "core's"}}}
+	bad := fakeOpen(wire.PageSetup)
+	bad.Target = "another-setting"
+	long := fakeOpen(wire.PageSetup)
+	long.Open.Label = strings.Repeat("x", 300)
+	many := []wire.Action{
+		{Kind: wire.ActionCall, Name: "n", Target: "t", Method: "POST", Path: "/p", Label: "the plugin's"},
+		{Kind: wire.ActionCall, Name: "n", Target: "t", Method: "POST", Path: "/other"},
+		{Kind: "exec", Name: "n", Target: "t"},
+		bad, long, fakeOpen(wire.PageMaintenance),
+		fakeOpen(wire.PageSetup), fakeOpen(wire.PageSetup), fakeOpen(wire.PageSetup), fakeOpen(wire.PageSetup),
+	}
+	got := KeepOffered(many, ask)
+	if len(got) != MaxActions || got[0].Label != "core's" {
+		t.Fatalf("%d kept: %+v", len(got), got)
+	}
+	for _, a := range got[1:] {
+		if a.Kind != wire.ActionOpen || a.Target != "failover-limit" || len(a.Open.Label) > maxLocationText {
+			t.Fatalf("%+v", a)
+		}
 	}
 }
 

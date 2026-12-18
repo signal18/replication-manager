@@ -13,7 +13,6 @@ package server
 // on every cluster, as for every family.
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -39,11 +38,13 @@ const (
 	assistantFallbackKey     = "GINF008@assistant"
 )
 
-// The bounds of a question's live context (F4): the servers and states listed, and its size.
+// The bounds of a question's live context (F4): the servers, their channels and the states listed,
+// and the length of an error message (the plugin also cuts the text it writes from them).
 const (
-	assistantMaxServers   = 12
-	assistantMaxStates    = 20
-	assistantMaxLiveBytes = 4 << 10
+	assistantMaxServers  = 12
+	assistantMaxChannels = 4
+	assistantMaxStates   = 20
+	assistantMaxError    = 512
 )
 
 // assistantState holds the runtime, created at its first use.
@@ -143,6 +144,7 @@ func (h assistantHost) Logf(level int, format string, args ...any) {
 type assistantAsk struct {
 	settings bool                   // the user reads the cluster's settings (the REST settings rule)
 	actions  []assistantwire.Action // the actions of the open states the user may run
+	pages    []string               // the GUI pages the user may open (assistantwire.Pages)
 }
 
 // Prepare builds the ask: the redacted live state of the cluster (the format the model was trained
@@ -154,7 +156,7 @@ func (h assistantHost) Prepare(q *assistantplugin.Request) (assistantwire.Ask, e
 	}
 	a, _ := q.Host.(assistantAsk)
 	live, states := assistantLive(cl, q.Question, a.settings)
-	return assistantwire.Ask{Live: live, States: states, Actions: a.actions}, nil
+	return assistantwire.Ask{Live: live, States: states, Actions: a.actions, Pages: a.pages}, nil
 }
 
 // assistantStates are the open states of a cluster, every domain the MCP alerts tool reads (HA,
@@ -184,31 +186,26 @@ func assistantStates(cl *cluster.Cluster) []assistantwire.State {
 	return out
 }
 
-// assistantLive renders the live state of the cluster as the lines the model was fine-tuned on:
-//
-//	Cluster <name>, topology <topology>.
-//	Config <key> = <value>            (the settings the question names, when the user reads them)
-//	Server <host:port>: state=<state>, version=<version>[, replication={...}]
-//	Open state <code> (<severity>, from <from>): <message>
-//
-// A server's replication is listed when it is not healthy (a thread stopped, an error, a lag), with
-// the fields of SHOW SLAVE STATUS only. Credentials never are: no field of a server holds one here,
-// and a setting the question names is left out when it is a secret (config.IsSecretSetting).
-func assistantLive(cl *cluster.Cluster, question string, settings bool) (string, []assistantwire.State) {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Cluster %s, topology %s.\n", cl.Name, cl.GetTopology())
+// assistantLive reads the live state of the cluster a question is about, as facts the plugin writes
+// in its model's format: the topology, the settings the question names (when the user reads them),
+// the servers and, for each, its replication channels that are not healthy (a thread stopped, an
+// error, a delay), with the fields of SHOW SLAVE STATUS only, and the open states. Credentials
+// never: no field of a server holds one here, and a setting the question names is left out when it
+// is a secret (config.IsSecretSetting).
+func assistantLive(cl *cluster.Cluster, question string, settings bool) (*assistantwire.Live, []assistantwire.State) {
+	live := &assistantwire.Live{Topology: cl.GetTopology()}
 	if settings {
 		for _, kv := range assistantNamedSettings(cl, question) {
-			fmt.Fprintf(&b, "Config %s = %s\n", kv[0], kv[1])
+			live.Settings = append(live.Settings, assistantwire.Setting{Name: kv[0], Value: kv[1]})
 		}
 	}
 	for i, s := range cl.GetServers() {
 		if s == nil || i >= assistantMaxServers {
 			continue
 		}
-		fields := []string{"state=" + s.State}
+		srv := assistantwire.Server{URL: s.URL, State: s.State}
 		if s.DBVersion != nil {
-			fields = append(fields, "version="+s.DBVersion.ToString())
+			srv.Version = s.DBVersion.ToString()
 		}
 		for _, ss := range s.GetAllSlavesStatus() {
 			errno := ss.LastIOErrno.String
@@ -217,47 +214,34 @@ func assistantLive(cl *cluster.Cluster, question string, settings bool) (string,
 			}
 			healthy := ss.SlaveIORunning.String == "Yes" && ss.SlaveSQLRunning.String == "Yes" && (errno == "" || errno == "0") &&
 				(!ss.SecondsBehindMaster.Valid || ss.SecondsBehindMaster.Int64 == 0)
-			if healthy {
+			if healthy || len(srv.Replication) >= assistantMaxChannels {
 				continue
 			}
-			r := map[string]any{"Slave_IO_Running": ss.SlaveIORunning.String, "Slave_SQL_Running": ss.SlaveSQLRunning.String}
-			if ss.ConnectionName.String != "" {
-				r["Connection_name"] = ss.ConnectionName.String
-			}
+			r := assistantwire.Replication{ConnectionName: ss.ConnectionName.String, SlaveIORunning: ss.SlaveIORunning.String,
+				SlaveSQLRunning: ss.SlaveSQLRunning.String, GtidIOPos: ss.GtidIOPos.String}
 			if ss.SecondsBehindMaster.Valid {
-				r["Seconds_Behind_Master"] = ss.SecondsBehindMaster.Int64
+				d := ss.SecondsBehindMaster.Int64
+				r.SecondsBehindMaster = &d
 			}
 			if ss.LastIOErrno.String != "" && ss.LastIOErrno.String != "0" {
-				r["Last_IO_Errno"], r["Last_IO_Error"] = ss.LastIOErrno.String, ss.LastIOError.String
+				r.LastIOErrno, r.LastIOError = ss.LastIOErrno.String, assistantCut(ss.LastIOError.String)
 			}
 			if ss.LastSQLErrno.String != "" && ss.LastSQLErrno.String != "0" {
-				r["Last_SQL_Errno"], r["Last_SQL_Error"] = ss.LastSQLErrno.String, ss.LastSQLError.String
+				r.LastSQLErrno, r.LastSQLError = ss.LastSQLErrno.String, assistantCut(ss.LastSQLError.String)
 			}
-			if ss.GtidIOPos.String != "" {
-				r["Gtid_IO_Pos"] = ss.GtidIOPos.String
-			}
-			j, _ := json.Marshal(r)
-			fields = append(fields, "replication="+string(j))
+			srv.Replication = append(srv.Replication, r)
 		}
-		fmt.Fprintf(&b, "Server %s: %s\n", s.URL, strings.Join(fields, ", "))
+		live.Servers = append(live.Servers, srv)
 	}
-	states := assistantStates(cl)
-	for _, s := range states {
-		code := s.Code
-		if i := strings.IndexByte(code, '@'); i > 0 {
-			code = code[:i]
-		}
-		fmt.Fprintf(&b, "Open state %s (%s, from %s): %s\n", code, s.Severity, s.From, s.Message)
+	return live, assistantStates(cl)
+}
+
+// assistantCut bounds an error message of the live context.
+func assistantCut(s string) string {
+	if len(s) <= assistantMaxError {
+		return s
 	}
-	live := b.String()
-	if len(live) > assistantMaxLiveBytes {
-		cut := strings.LastIndexByte(live[:assistantMaxLiveBytes], '\n')
-		if cut < 0 {
-			cut = assistantMaxLiveBytes
-		}
-		live = live[:cut+1]
-	}
-	return live, states
+	return strings.ToValidUTF8(s[:assistantMaxError], "") + " ..."
 }
 
 // assistantNamedSettings are the settings of the cluster whose names the question writes
@@ -312,8 +296,8 @@ func (repman *ReplicationManager) assistantActions(cl *cluster.Cluster, user str
 			if !cl.IsURLPassACL(user, path, false) {
 				continue
 			}
-			out = append(out, assistantwire.Action{Name: "server-start-slave", Label: "Start the replication of " + s.URL,
-				Target: s.URL, Method: "POST", Path: path})
+			out = append(out, assistantwire.Action{Kind: assistantwire.ActionCall, Name: "server-start-slave",
+				Label: "Start the replication of " + s.URL, Target: s.URL, Method: "POST", Path: path})
 			break
 		}
 	}

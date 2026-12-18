@@ -30291,6 +30291,9 @@
                 "capBytes": {
                     "type": "integer"
                 },
+                "dataDir": {
+                    "type": "string"
+                },
                 "enabled": {
                     "type": "boolean"
                 },
@@ -30356,28 +30359,12 @@
                     "description": "Process: running, its resident memory, its start.",
                     "type": "boolean"
                 },
-                "skipped": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
                 "started": {
                     "type": "string"
                 },
                 "variant": {
-                    "description": "Variant chosen, and why the faster ones were not.",
+                    "description": "Variant: the local model run (its name), Model its file in DataDir, NeedBytes the memory it\nneeds; DataDir: where Vigie's data is (the submodule of the -pull repository, cloned apart).",
                     "type": "string"
-                },
-                "verifiedBytes": {
-                    "type": "integer"
-                },
-                "verifying": {
-                    "description": "Verifying: the data file being checked, bytes done and total (the first start).",
-                    "type": "string"
-                },
-                "verifyingBytes": {
-                    "type": "integer"
                 },
                 "writer": {
                     "description": "Writer: local or the external provider; Endpoint and Model its (no key, ever).",
@@ -32222,24 +32209,19 @@
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bau": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bku": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "dbu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "gwu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "overPct": {
                     "type": "integer"
@@ -32750,8 +32732,7 @@
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -39977,8 +39958,7 @@
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "extension": {
                     "type": "string"
@@ -40013,8 +39993,7 @@
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "fileIds": {
                     "type": "array",
@@ -42553,24 +42532,36 @@
         "wire.Action": {
             "type": "object",
             "properties": {
+                "kind": {
+                    "description": "ActionCall or ActionOpen",
+                    "type": "string"
+                },
                 "label": {
                     "description": "what the button says",
                     "type": "string"
                 },
                 "method": {
-                    "description": "POST",
+                    "description": "ActionCall: POST",
                     "type": "string"
                 },
                 "name": {
-                    "description": "stable id, e.g. \"server-reseed-logical\"",
+                    "description": "stable id, e.g. \"server-start-slave\", \"open-setting\"",
                     "type": "string"
                 },
+                "open": {
+                    "description": "Open: ActionOpen's location.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/wire.Location"
+                        }
+                    ]
+                },
                 "path": {
-                    "description": "/api/clusters/{cluster}/...",
+                    "description": "ActionCall: /api/clusters/{cluster}/...",
                     "type": "string"
                 },
                 "target": {
-                    "description": "the server or the cluster it acts on",
+                    "description": "the server or the cluster it acts on; the setting it opens",
                     "type": "string"
                 }
             }
@@ -42578,13 +42569,12 @@
         "wire.Answer": {
             "type": "object",
             "properties": {
-                "action": {
-                    "description": "Action: the one action of the ask's list the answer proposes, kept only when it names one\nof them exactly.",
-                    "allOf": [
-                        {
-                            "$ref": "#/definitions/wire.Action"
-                        }
-                    ]
+                "actions": {
+                    "description": "Actions the answer offers: the API call of the ask's list the model proposes, kept only when\nit names one of them exactly, and the GUI locations of the settings its context cites, on\nthe pages of the ask. replication-manager keeps only those (assistantplugin.KeepOffered).",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/wire.Action"
+                    }
                 },
                 "error": {
                     "description": "Error: the ask failed (cancelled, engine error, provider error without a local model).",
@@ -42736,6 +42726,37 @@
                 "waiting": {
                     "description": "Waiting: what the init waits for before its first row (\"waiting for the source query, N s\":\na query the source sorts or joins whole before it sends a row), \"\" when rows flow; the\nindex's badge and card show it instead of 0 rows (dev3, 09/12: two inits looked stuck)",
                     "type": "string"
+                }
+            }
+        },
+        "wire.Location": {
+            "type": "object",
+            "properties": {
+                "frame": {
+                    "description": "Frame: the titled frame, accordion or group inside the section that holds the setting.",
+                    "type": "string"
+                },
+                "label": {
+                    "description": "Label: the setting's row label.",
+                    "type": "string"
+                },
+                "page": {
+                    "description": "one of Pages",
+                    "type": "string"
+                },
+                "section": {
+                    "description": "Section: the Setup section's key (isRepFailOverOpen), opened as the settings links of the\nGUI open one; or the panel a Maintenance tab shows on demand (showBackupSettings).",
+                    "type": "string"
+                },
+                "setting": {
+                    "type": "string"
+                },
+                "tabs": {
+                    "description": "Tabs are the tab labels to select, outermost first: the page's own tab (Setup, Maintenance,\nConfigs), then the tabs inside it (High Availability, Failover).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 }
             }
         },

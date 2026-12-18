@@ -111,6 +111,7 @@ func (repman *ReplicationManager) handlerMuxAssistantAsk(w http.ResponseWriter, 
 			host.actions = append(host.actions, a)
 		}
 	}
+	host.pages = assistantPages(host.settings, can(http.MethodGet, "/api/clusters/"+cl.Name+"/backups"), user)
 	q, err := rt.Ask(user, cl.Name, body.Question, host)
 	switch {
 	case errors.Is(err, assistantplugin.ErrQueueFull):
@@ -214,4 +215,23 @@ func assistantWriterLabel(w string) string {
 		return assistantwire.WriterLocal
 	}
 	return w
+}
+
+// assistantPages are the GUI pages on which an answer may offer to open a setting, as the GUI shows
+// them to this user: a cluster's Setup and Configs tabs to whoever reads its settings, its
+// Maintenance tab when the user also lists its backups (the tab's grant), and the instance's Setup
+// tab, the global settings, to the admin account only (the GUI's own rule, Pages/Home). Without the
+// right to change a setting, the page opens read-only, as it always does.
+func assistantPages(settings, backups bool, user string) []string {
+	var pages []string
+	if settings {
+		pages = append(pages, assistantwire.PageSetup, assistantwire.PageConfigs)
+		if backups {
+			pages = append(pages, assistantwire.PageMaintenance)
+		}
+	}
+	if user == "admin" {
+		pages = append(pages, assistantwire.PageGlobalSetup)
+	}
+	return pages
 }

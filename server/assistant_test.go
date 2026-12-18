@@ -5,16 +5,19 @@
 package server
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/signal18/replication-manager/cluster/assistantplugin"
+	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 	"github.com/signal18/replication-manager/config"
 )
 
-// TestAssistantLiveRedacted: the live context of a question names the cluster and the settings the
+// TestAssistantLiveRedacted: the live context of a question holds the topology and the settings the
 // question writes, never a secret: a secret setting named in the question is left out entirely
 // (not masked: a mask tells a length), whatever its name or value.
 func TestAssistantLiveRedacted(t *testing.T) {
@@ -24,21 +27,34 @@ func TestAssistantLiveRedacted(t *testing.T) {
 	cl.Conf.RplUser = "repl:S3cr3tReplPass"
 	cl.Conf.AssistantLLMAPIKey = "sk-should-never-leave"
 	live, _ := assistantLive(cl, "What does failover-limit do, and what are replication-credential and assistant-llm-api-key?", true)
-	if !strings.HasPrefix(live, "Cluster test-cluster, topology ") {
-		t.Fatalf("the cluster line: %q", live)
+	if live == nil || live.Topology != cl.GetTopology() {
+		t.Fatalf("the topology: %+v", live)
 	}
-	if !strings.Contains(live, "Config failover-limit = 3\n") {
-		t.Fatalf("a setting the question names, when the user reads the settings: %q", live)
+	if len(live.Settings) != 1 || live.Settings[0] != (assistantwire.Setting{Name: "failover-limit", Value: "3"}) {
+		t.Fatalf("a setting the question names, when the user reads the settings: %+v", live.Settings)
 	}
+	b, _ := json.Marshal(live)
 	for _, secret := range []string{"S3cr3tReplPass", "sk-should-never-leave", "replication-credential", "assistant-llm-api-key", config.SecretMask} {
-		if strings.Contains(live, secret) {
-			t.Fatalf("%q reached the context: %q", secret, live)
+		if strings.Contains(string(b), secret) {
+			t.Fatalf("%q reached the context: %s", secret, b)
 		}
 	}
 	// the user who cannot read the settings gets none of them
 	live, _ = assistantLive(cl, "What does failover-limit do?", false)
-	if strings.Contains(live, "failover-limit") {
-		t.Fatalf("no setting without the settings right: %q", live)
+	if len(live.Settings) != 0 {
+		t.Fatalf("no setting without the settings right: %+v", live.Settings)
+	}
+}
+
+// TestAssistantCut: an error message of the live context is bounded, valid UTF-8.
+func TestAssistantCut(t *testing.T) {
+	long := strings.Repeat("é", assistantMaxError)
+	c := assistantCut(long)
+	if len(c) > assistantMaxError+4 || !utf8.ValidString(c) || !strings.HasSuffix(c, " ...") {
+		t.Fatalf("%d bytes, valid %v", len(c), utf8.ValidString(c))
+	}
+	if assistantCut("short") != "short" {
+		t.Fatal("a short message is kept")
 	}
 }
 

@@ -1,11 +1,13 @@
 import React from 'react'
-import { Box, Button, Flex, HStack, Link, Text, VStack } from '@chakra-ui/react'
-import { HiExternalLink } from 'react-icons/hi'
+import { Box, Button, Code, Flex, HStack, Link, Text, VStack } from '@chakra-ui/react'
+import { HiExternalLink, HiOutlineArrowRight } from 'react-icons/hi'
 import TagPill from '../TagPill'
 
 // The parts of a Vigie answer (server/api_assistant.go, ASSISTANT_PLUGIN.md), shown by the popup
 // (VigiePopup): the phase of a question, the states the program quotes verbatim, the answer as text
-// (never HTML), the Sources as links, who wrote it and how long it took.
+// (never HTML), its actions (an API call the user may make, after a confirmation; a setting the
+// context cites, opened where the GUI shows it), the Sources as links, who wrote it and how long it
+// took.
 
 export const phaseText = (q) => {
   switch (q?.phase) {
@@ -73,7 +75,57 @@ export function StateNotes({ states, clusterLabel }) {
   )
 }
 
-export function Answer({ q, onAction }) {
+// where the GUI shows a setting: its tabs, then the frame that holds it
+export const locationText = (l) => {
+  if (!l) return ''
+  const tabs = l.page === 'global-setup' ? ['Global settings', ...(l.tabs || []).slice(1)] : l.tabs || []
+  return [...tabs, ...(l.frame && !tabs.includes(l.frame) ? [l.frame] : [])].join(' › ')
+}
+
+// the actions of an answer: a call runs after a confirmation, as the user (the API checks the
+// user's rights again), its result shown; a setting opens where the GUI shows it
+export function ActionList({ actions, unknown, results, onCall, onOpen }) {
+  if (!Array.isArray(actions) || actions.length === 0) return null
+  return (
+    <Box mt='8px'>
+      <Text fontSize='xs' fontWeight='600' textTransform='uppercase' letterSpacing='0.04em' opacity={0.7}>
+        {unknown ? 'Settings the documentation names' : 'Action'}
+      </Text>
+      <VStack align='stretch' spacing='6px' mt='4px'>
+        {actions.map((act, i) =>
+          act.kind === 'open' ? (
+            <Flex key={`${act.target}-${i}`} align='center' gap='8px'>
+              <Button size='xs' colorScheme='blue' variant='outline' rightIcon={<HiOutlineArrowRight />} onClick={() => onOpen(act)}>
+                Open
+              </Button>
+              <Box minW='0'>
+                <Text fontSize='sm' lineHeight='1.3'>
+                  {act.label} <Code fontSize='xs'>{act.target}</Code>
+                </Text>
+                <Text fontSize='xs' opacity={0.75} noOfLines={2}>
+                  {locationText(act.open)}
+                </Text>
+              </Box>
+            </Flex>
+          ) : (
+            <Flex key={`${act.path}-${i}`} align='center' gap='8px' wrap='wrap'>
+              <Button size='xs' colorScheme='blue' onClick={() => onCall(act)}>
+                {act.label}
+              </Button>
+              {results?.[act.path] && (
+                <Text fontSize='xs' color={results[act.path].ok ? 'green.600' : 'red.500'}>
+                  {results[act.path].text}
+                </Text>
+              )}
+            </Flex>
+          )
+        )}
+      </VStack>
+    </Box>
+  )
+}
+
+export function Answer({ q, onAction, onOpen, results }) {
   const a = q.answer
   if (q.error && !a?.text) {
     return (
@@ -89,11 +141,7 @@ export function Answer({ q, onAction }) {
       <Text fontSize='sm' whiteSpace='pre-wrap' fontStyle={a.gated ? 'italic' : 'normal'}>
         {a.text}
       </Text>
-      {a.action && (
-        <Button size='sm' mt='8px' colorScheme='blue' onClick={() => onAction(a.action)}>
-          {a.action.label}
-        </Button>
-      )}
+      <ActionList actions={a.actions} unknown={/^I don't know/.test(a.text || '')} results={results} onCall={onAction} onOpen={(act) => onOpen(q, act)} />
       <SourceList sources={a.sources} />
       <Text fontSize='xs' opacity={0.7} mt='6px'>
         {a.gated

@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Button, Flex, HStack, IconButton, Spinner, Text, Textarea, Tooltip, VStack } from '@chakra-ui/react'
-import { useSelector } from 'react-redux'
-import { useLocation } from 'react-router-dom'
+import { useDispatch, useSelector } from 'react-redux'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { HiOutlineChatAlt2, HiMinus, HiX } from 'react-icons/hi'
 import TagPill from '../TagPill'
 import ConfirmModal from '../Modals/ConfirmModal'
 import { localApi } from '../../services/apiHelper'
-import { Answer, phaseText } from './VigieParts'
+import { clearSettingFocus, focusSetting } from '../../redux/commonSlice'
+import { Answer, locationText, phaseText } from './VigieParts'
 
 // Vigie, the assistant (server/api_assistant.go, ASSISTANT_PLUGIN.md): a button at the bottom right
 // of every page, shown when the instance has Vigie's plugin and the switch is on, opens a chat
@@ -14,7 +15,9 @@ import { Answer, phaseText } from './VigieParts'
 // the session. A question is about the cluster selected (its name in the header); with none, the
 // popup asks to pick one (the API answers about a cluster). When Vigie cannot answer, the popup says
 // why, in the words of the state the instance holds (GWARN034). An action an answer proposes is a
-// button calling the existing endpoint with the user's own session, after a confirmation.
+// button calling the existing endpoint with the user's own session, after a confirmation; a setting
+// its context cites has an "Open" that shows it where the GUI does (its cluster, its page, its tabs
+// and section, then the row scrolled to and highlighted), the popup staying open.
 
 const POLL_MS = 1000
 const STATUS_MS = 30000
@@ -22,6 +25,17 @@ const MAX_CONVERSATION = 12
 const STORE = 'vigie-conversation'
 const STORE_UI = 'vigie-popup'
 const PUBLIC_PATHS = ['/login', '/signup', '/reveal', '/dashboard', '/slideshow']
+// how long the row of a setting is looked for once its page is asked for, and highlighted
+const FIND_MS = 8000
+const FLASH_MS = 2600
+
+// the row of a setting on the page: its anchor (TableType2), else its label
+const findSetting = (focus) => {
+  const rows = [...document.querySelectorAll('[data-setting]')]
+  const el = rows.find((e) => e.getAttribute('data-setting') === focus.setting)
+  if (el) return el
+  return focus.label ? [...document.querySelectorAll('[data-setting-label]')].find((e) => e.getAttribute('data-setting-label') === focus.label) : null
+}
 
 // sessionStorage can be missing or refuse (a private window, blocked site data): the popup works
 // without it, the conversation then lasting as long as the page.
@@ -42,6 +56,9 @@ const save = (key, value) => {
 }
 
 function VigiePopup() {
+  const dispatch = useDispatch()
+  const navigate = useNavigate()
+  const settingFocus = useSelector((state) => state.common.settingFocus)
   const sessionStatus = useSelector((state) => state.auth.sessionStatus)
   const baseURL = useSelector((state) => state?.auth?.baseURL)
   const clusterData = useSelector((state) => state.cluster.clusterData)
@@ -56,7 +73,12 @@ function VigiePopup() {
   const [question, setQuestion] = useState('')
   const [error, setError] = useState('')
   const [action, setAction] = useState(null)
+  const [results, setResults] = useState({}) // the result of each call run, by its path
+  const [note, setNote] = useState('')
   const polls = useRef({})
+  // the view now, read by the search of a setting's row: it waits for the page asked for
+  const viewRef = useRef({})
+  viewRef.current = { cluster: isClusterView ? clusterData?.name : '', clusterView: !!isClusterView }
   const endRef = useRef(null)
 
   const active = sessionStatus === 'authenticated' && !baseURL && !PUBLIC_PATHS.some((p) => pathname.startsWith(p))
@@ -137,9 +159,71 @@ function VigiePopup() {
 
   const runAction = () => {
     if (!action) return
-    localApi.post(action.path.replace(/^\/api\//, '')).catch(() => {})
+    const path = action.path
+    setResults((r) => ({ ...r, [path]: { ok: true, text: 'running…' } }))
+    localApi
+      .post(path.replace(/^\/api\//, ''))
+      .then(({ data, status: code }) =>
+        setResults((r) => ({
+          ...r,
+          [path]: code >= 200 && code < 300 ? { ok: true, text: 'done' } : { ok: false, text: `refused (${code})${typeof data === 'string' && data ? `: ${data}` : ''}` }
+        }))
+      )
+      .catch((e) => setResults((r) => ({ ...r, [path]: { ok: false, text: String(e?.message || e) } })))
     setAction(null)
   }
+
+  // "Open": the setting's page, from the cluster page (Pages/Home holds the tabs); the tab bars and
+  // the pages select its tabs, section and panel; the row is then highlighted here
+  const openSetting = (q, act) => {
+    const l = act.open
+    if (!l) return
+    const isGlobal = l.page === 'global-setup'
+    const onHome = pathname === '/' || /^\/clusters\/[^/]+\/?$/.test(pathname)
+    if (!onHome) navigate(isGlobal ? '/' : `/clusters/${encodeURIComponent(q.cluster)}`)
+    setNote('')
+    dispatch(
+      focusSetting({
+        id: `${Date.now()}`,
+        scope: isGlobal ? 'instance' : `cluster:${q.cluster}`,
+        cluster: isGlobal ? '' : q.cluster,
+        page: l.page,
+        tabs: l.tabs || [],
+        section: l.section || '',
+        setting: l.setting,
+        label: l.label || ''
+      })
+    )
+  }
+
+  useEffect(() => {
+    if (!settingFocus) return
+    const started = Date.now()
+    const t = setInterval(() => {
+      const v = viewRef.current
+      const there = settingFocus.cluster ? v.cluster === settingFocus.cluster : !v.clusterView
+      const el = there ? findSetting(settingFocus) : null
+      if (!el && Date.now() - started < FIND_MS) return
+      clearInterval(t)
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        const cells = [el, el.nextElementSibling, el.nextElementSibling?.nextElementSibling].filter(
+          (c) => c && (c === el || !c.hasAttribute('data-setting-label'))
+        )
+        cells.forEach((c) =>
+          c.animate?.([{ backgroundColor: 'rgba(250, 204, 21, 0.6)' }, { backgroundColor: 'rgba(250, 204, 21, 0.6)', offset: 0.6 }, { backgroundColor: 'transparent' }], {
+            duration: FLASH_MS,
+            easing: 'ease-out'
+          })
+        )
+      } else {
+        setNote(`${settingFocus.setting} is not shown on ${locationText(settingFocus)} on this instance.`)
+      }
+      dispatch(clearSettingFocus(settingFocus.id))
+    }, 200)
+    return () => clearInterval(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingFocus?.id])
 
   // shown on an instance that has Vigie's plugin, with the switch on: nothing otherwise
   if (!active || !status || !status.installed || !status.enabled) return null
@@ -251,7 +335,7 @@ function VigiePopup() {
                       </Button>
                     </HStack>
                   ) : (
-                    <Answer q={q} onAction={setAction} />
+                    <Answer q={q} onAction={setAction} onOpen={openSetting} results={results} />
                   )}
                 </Box>
               ))}
@@ -283,6 +367,11 @@ function VigiePopup() {
             {error && (
               <Text fontSize='sm' color='red.500' mt='6px'>
                 {error}
+              </Text>
+            )}
+            {note && (
+              <Text fontSize='xs' color='orange.600' mt='6px'>
+                {note}
               </Text>
             )}
             <Text fontSize='xs' opacity={0.6} mt='6px'>
