@@ -1982,7 +1982,12 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   - Nothing a cluster runs with changes; only its attachment (`prov-orchestrator`) does.
   - It is logged step by step (F11: names and keys, never a value) and idempotent: a type whose entry exists is never migrated again.
   - It needs `conf-rewrite`, because the entries are saved by the global save.
-  - The extra instance's name taken by a block of the configuration file: the cluster is left as it is, said in the log.
+  - **Never a change of what a cluster runs with (review of #2658):**
+    - The extra instance names are unique: a numeric suffix is added when two cluster names give the same name, or when another block holds it.
+    - An extra instance a stopped migration already created (same type, exactly the cluster's values) is reused.
+    - A type's entry is **held**, not created, while a cluster of the type with values of its own can't get its instance: no valid free name, or its creation or attachment failed. A flat cluster resolves to its type's entry by name and would otherwise run with its values. The next start tries again, and the log says why at ERROR.
+  - **Cost:** each block creation re-resolves and saves every cluster. The migration does about one save per cluster and per block it creates, once, before the clusters run.
+  - **With `conf-rewrite` off,** the migration is skipped and the clusters stay flat. An admin who later creates a type's entry by hand moves every flat cluster of that type onto it at once: that is the model.
 - **A cluster's orchestrator is its own (#2657).** A `prov-orchestrator` set in the `[Default]` section of a configuration file is the instance's default, immutable for the instance (T16: the default can't be marked through the API), never a pin of each cluster.
   - At load, `GetClusterConfig` copies the instance's immutable map into the cluster's without that key (`config.ClusterImmutableFromDefault`, `IsInstanceDefaultKey`), so the cluster's saved value wins.
   - `AddCluster` does the same for a new cluster.
