@@ -479,3 +479,124 @@ func TestDbhelperServerIDContext(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// 5. the state a refusal for the replica's own transactions leaves (#2398). WARN0111 asks whether
+// some backup can seed a replica of the primary: it reads what the primary retains and does not
+// read the replica. The refusal of a request for one replica on the own-server_id rule is a verdict
+// WARN0111 does not reach, so a cluster evaluation that finds the backup servable must not close
+// it: the same request would be refused again. WARN0392 keeps the last refusal, which is not
+// the current validity of the backup: it is closed by a request of the same kind that passes, a
+// change of primary or a refusal that changed nothing and that the retention alone explained.
+func TestHasValidBackup_OwnEventsRefusalSurvivesClusterVerdict(t *testing.T) {
+	// refused sets up the issue's replica db2 with its own backup B, refused for its own transactions
+	// or, when db2's server_id cannot be read, as unknown.
+	refused := func(t *testing.T, readable bool) (*Cluster, *ServerMonitor, *ServerMonitor) {
+		cluster, db1, db2 := newReseedCoverageCluster(t)
+		ids := map[string]uint32{db1.URL: runtimeDB1}
+		if readable {
+			ids[db2.URL] = runtimeDB2
+		}
+		withServerIDs(t, ids)
+		addLogicalBackup(t, db2, 40, time.Now(), "0-18168517-25")
+		withProbe(t, runtimePrimary())
+		if err := db2.SetWaitLogicalBackupCookie(); err != nil {
+			t.Fatal(err)
+		}
+		// 1. the request is refused for db2
+		_, err := db2.JobReseedLogicalBackupPrepare(nil, "default")
+		var none *errNoReseedBackup
+		if !errors.As(err, &none) || !none.TargetSpecific {
+			t.Fatalf("expected the refusal, marked as the replica's own: %v", err)
+		}
+		if r, _ := db2.reseedRefusal.Load().(reseedRefusal); r.desc == "" || r.physical || r.atJob {
+			t.Fatalf("the refusal must be recorded as one that changed nothing: %+v", r)
+		}
+		return cluster, db1, db2
+	}
+	// open is WARN0392 as the next tick publishes it.
+	open := func(cluster *Cluster, db2 *ServerMonitor) bool {
+		cluster.StateMachine.ClearState()
+		db2.checkReseedRefusal()
+		cluster.StateMachine.ClearState()
+		return cluster.StateMachine.IsInStateList("WARN0392")
+	}
+	for _, c := range []struct {
+		name     string
+		readable bool
+		reason   string
+	}{
+		{"the replica authored transactions after B", true, "authored by the replica itself"},
+		{"the replica's server_id cannot be read", false, "server_id could not be read"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cluster, db1, db2 := refused(t, c.readable)
+			if !open(cluster, db2) {
+				t.Fatal("WARN0392 must be open after the refusal")
+			}
+			// 2. the cluster-level verdict passes for the same backup: B is held by the primary
+			d, _, _ := sqlmock.New()
+			db1.Conn = sqlx.NewDb(d, "mysql")
+			if ok, unknown, why := cluster.logicalBackupServesMaster(); !ok || unknown {
+				t.Fatalf("WARN0111 must find B servable: ok %v unknown %v %s", ok, unknown, why)
+			}
+			// 3. two evaluations, with ticks between them
+			for i := 0; i < 2; i++ {
+				cluster.HasValidBackup()
+				if cluster.StateMachine.IsInState("WARN0111") {
+					t.Fatal("WARN0111 must be closed: a backup the primary can serve exists")
+				}
+				// 4. the explanation is still there
+				if !open(cluster, db2) {
+					t.Fatalf("evaluation %d closed WARN0392 although the request would be refused again", i+1)
+				}
+			}
+			if r, _ := db2.reseedRefusal.Load().(reseedRefusal); !strings.Contains(r.desc, c.reason) {
+				t.Fatalf("the state must keep saying why: %s", r.desc)
+			}
+			// the clears that are intended still apply to it
+			db2.clearReseedRefusal(true)
+			if !open(cluster, db2) {
+				t.Fatal("a request of the physical kind passing does not close a logical refusal")
+			}
+			db2.clearReseedRefusal(false)
+			if open(cluster, db2) {
+				t.Fatal("a request of the same kind that passes the check closes it")
+			}
+		})
+	}
+	// what the retention alone explained is closed by a backup the primary can serve, as before
+	t.Run("a refusal the retention explains is closed by a servable backup", func(t *testing.T) {
+		cluster, db1, db2 := newReseedCoverageCluster(t)
+		addLogicalBackup(t, db1, 5, time.Now(), "0-10141662-1") // purged past
+		withProbe(t, issue2398Primary())
+		_, err := db2.JobReseedLogicalBackupPrepare(nil, "default")
+		var none *errNoReseedBackup
+		if !errors.As(err, &none) || none.TargetSpecific {
+			t.Fatalf("expected the refusal, not marked as the replica's own: %v", err)
+		}
+		if !open(cluster, db2) {
+			t.Fatal("WARN0392 must be open after the refusal")
+		}
+		addLogicalBackup(t, db2, 6, time.Now(), "0-15733912-6") // a backup the primary can serve
+		d, _, _ := sqlmock.New()
+		db1.Conn = sqlx.NewDb(d, "mysql")
+		cluster.HasValidBackup()
+		if open(cluster, db2) {
+			t.Fatal("a backup that can seed a replica of the primary closes a refusal the retention explained")
+		}
+	})
+	t.Run("a change of primary closes it", func(t *testing.T) {
+		cluster, db1, db2 := refused(t, true)
+		d, _, _ := sqlmock.New()
+		db1.Conn = sqlx.NewDb(d, "mysql")
+		cluster.HasValidBackup()
+		if !open(cluster, db2) {
+			t.Fatal("WARN0392 must be open")
+		}
+		cluster.master = db2
+		db2.State, db1.State = stateMaster, stateSlave
+		if open(cluster, db2) {
+			t.Fatal("a refusal for another primary is stale")
+		}
+	})
+}

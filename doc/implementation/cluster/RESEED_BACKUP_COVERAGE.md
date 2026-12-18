@@ -21,8 +21,9 @@ not discovered (a backup found in the folder is reseeded on request only), `back
 present or, for the last backup of a server removed by `backup-archive-remove-original`, fetchable from the archive.
 This is the set the default reseed could restore before; the explicit-ID reseed restores any record and is unchanged.
 
-None qualifies: the request returns `errNoReseedBackup` and WARN0392 stays open on the server, saying why for each
-candidate and that nothing was stopped, restored or changed.
+None qualifies: the request returns `errNoReseedBackup` and WARN0392 is raised on the server, saying why for each
+candidate and that nothing was stopped, restored or changed. It is the last refusal, not the current validity of the
+backups: see "The state a refusal leaves" below for what closes it.
 
 The chosen backup travels in the job payload (`backup_path`, `selected_backup_id`, `selected_backup_source`).
 `ProcessReseedLogical` restores that backup or refuses: it re-checks, at its start and before anything is stopped,
@@ -59,8 +60,10 @@ database, a connection that is not usable), the verdict is unknown and the reque
 not judged on that point. Whether reseeding a stopped target by the physical method is a supported use was not
 examined, and no fallback (a last known `server_id`, for example) was implemented: the monitor's `ServerID` is a
 placeholder until the first refresh, so a fallback needs its own design decision. The callers that reach this
-check are the API, the rejoin (`autorejoin-physical-backup`) and the waiting-reseed trigger (WARN0112); how often
-the last two retry a refused request was not examined.
+check are the API, the rejoin (`autorejoin-physical-backup`) and the waiting-reseed trigger (WARN0112). Source-read:
+the rejoin does not retry, it records a refusal as a successful one-shot rejoin (see Compatibility); the waiting-reseed
+trigger runs on the resolved edge of WARN0111 or WARN0112 for the servers that hold a wait cookie, which a refused
+request leaves as it was.
 
 ### WARN0111
 
@@ -161,7 +164,8 @@ replicated GTID raises (`sql/rpl_gtid.cc`, `update_with_next_gtid` and `update`)
 binary log across servers and "after the backup in the log" is taken to mean "above its sequence". The rule compares
 sequence numbers, never positions in the log.
 
-Source-derived counterexample (not reproduced at runtime): the server enforces that order only when
+Source-derived counterexample, reproduced once on an engineered fixture and not observed in a natural failover: the
+server enforces that order only when
 `gtid_strict_mode` is ON. It is OFF by default (`sql/sys_vars.cc`, `Sys_gtid_strict_mode`, `DEFAULT(FALSE)`), and
 `rpl_binlog_state::update` accepts a GTID whose sequence is lower than the domain's last one when the flag is off
 (`sql/rpl_gtid.cc`; the caller in `sql/log.cc` passes `opt_gtid_strict_mode`). With it OFF the primary's binary log can
@@ -170,9 +174,16 @@ hold, in this order, `0-1-100` and then `0-2-50` authored by the target (server_
 50 with 100 and answers covered, although the target's transaction follows the backup's position in the log and the
 target would discard it. The same state answers not covered for a backup at `0-1-40`, which is right. Such a history
 cannot be told from the state. The rule can also refuse a backup that would have been fine. `gtid_strict_mode` ON
-(strictly increasing sequence per domain in every binary log) removes the counterexample. The unit and runtime tests
-below used servers with it OFF and did not exercise an out-of-order history, so the named test passing does not cover
-this case. The rule does not read `gtid_strict_mode`; making a non-strict server "unknown" would refuse most reseeds of
+(strictly increasing sequence per domain in every binary log) removes the counterexample. The unit tests and the
+named regtests below used servers with it OFF and did not exercise an out-of-order history, so they passing does not
+cover this case. A separate test-only probe (not in this commit) ran once, on a disposable MariaDB 11.8.10 cluster, on
+one build: the base `08447cc` plus a patch whose tree equals `c910b776` plus the probe and its registration (compared
+by tree; not a build of `c910b776` itself), with no baseline run of the probe. It did not include the WARN0392
+correction described below. It wrote marker rows on the primary with a session `server_id` set to the target's and a
+lower `gtid_seq_no`, which simulates events attributed to the target and is not a transaction it authored. Its ordered
+control was refused; the out-of-order request was accepted, the restore completed and those markers were absent on the
+target. A natural former-primary failover with an out-of-order history was not observed.
+The rule does not read `gtid_strict_mode`; making a non-strict server "unknown" would refuse most reseeds of
 a former primary on a default installation, and was not done: it is a design decision.
 
 Validation status of the rule, by path:
@@ -181,9 +192,14 @@ Validation status of the rule, by path:
   disposable MariaDB 11.8.10 cluster, patched and unpatched (see Tests). Runtime-validated for the scenario of that
   test only: gtid_strict_mode OFF, one domain, no out-of-order history.
 - Physical reseed: the same predicate through `checkPhysicalReseedBackup` and
-  `recheckSelectedPhysicalReseedBackup`; unit-tested only, never run against a cluster. That a restored physical
-  backup is subject to the same discard follows from the IO thread's behaviour, which does not depend on the backup
-  type; it was not observed.
+  `recheckSelectedPhysicalReseedBackup`. Run at runtime once per build, by a named test that is not in this commit
+  (baseline: the PR base `08447cc` plus the test code; patched: `c910b776` plus the same test code, before the
+  WARN0392 correction described below), for the request-time retention refusal only: the
+  primary's logs purged past the only physical backup; the baseline accepted the request, the job completed a partial
+  restore and the replica stopped with error 1236; the patched build refused before any change. The own-server_id
+  rule on the physical path and the job-time re-check were not run at runtime (unit tests only). That a restored
+  physical backup is subject to the same discard follows from the IO thread's behaviour, which does not depend on the
+  backup type; it was not observed.
 - MySQL and Percona: the rule is not applied (`reseedTargetFor` returns an empty target for a replica that is not a
   MariaDB GTID replica). The MySQL 8.4 source holds the same kind of condition in the replica IO thread
   (`sql/rpl_replica.cc`, `queue_event`: an event whose server_id is the replica's own is not written to the relay log
@@ -195,9 +211,11 @@ Validation status of the rule, by path:
 Not applied: to WARN0111 (below), to MySQL and Percona replicas (above), and to positional (non-GTID) backups
 (for those, the existing positional rule accepts only a backup taken from the primary itself). WARN0111 is a cluster-level warning (is there a backup that can
 seed a replica of the primary) and does not read any replica; a backup that is unsafe for one replica does not open
-it, and the request for that replica is refused on its own (WARN0392, with the reason). The physical path shares the
+it, and the request for that replica is refused on its own (WARN0392, with the reason), which a WARN0111 evaluation
+does not close. The physical path shares the
 check (`checkPhysicalReseedBackup`, `recheckSelectedPhysicalReseedBackup`): a physical backup's position is the tool's
-"GTID of the last change" log line, applied by the restore as the replica's GTID state; unit-tested only.
+"GTID of the last change" log line, applied by the restore as the replica's GTID state; the request-time retention
+refusal ran at runtime once (see above), the rest is unit-tested.
 
 Compatibility: more refusals, for a former primary reseeded from its own older backup, which silently lost data
 before. A fresh backup taken on the current primary resolves it. The request and the job both read the target's
@@ -222,10 +240,25 @@ before. A fresh backup taken on the current primary resolves it. The request and
   the cluster's primary is no longer the one it evaluated, before it changes anything. The job takes the primary once,
   at its start, for the re-check and for the refusal it records. A purge or failover during a long restore is not
   covered.
-- **The state a job's refusal leaves.** WARN0392 of a refusal that changed nothing is closed when a backup that can
-  seed a replica exists. A refusal by the job is not: its replica's replication was stopped by the request
-  (WARN0252) and a valid backup elsewhere does not start it. It is closed when that link runs again, when a request of
-  the same kind passes the check, or when the primary changes. No retry is added.
+- **The state a refusal leaves.** WARN0392 is the last refusal on the server: it says what the last request was told,
+  not whether that request would be refused now. It is closed when a request of the same kind passes the check and
+  takes the replica's reseed state (the point where the refusal is cleared, before any restore starts: nothing is
+  claimed about the restore or the replication that follows), when the primary changes, and, for a logical refusal
+  that changed nothing and that the primary's retention alone explained, when a backup that can seed a replica of the
+  primary exists (WARN0111 closed; the next request looks again). A logical refusal on the replica's own transactions
+  (the own-server_id rule, which includes an identity that could not be read) is not closed by that last condition:
+  WARN0111 does not evaluate the rule, so finding a backup servable says nothing about that replica, and the same
+  request would be refused again. A refusal by the job is not closed by it either: its replica's replication was
+  stopped by the request (WARN0252) and a valid backup elsewhere does not start it; it is closed when that link runs
+  again. No retry is added. Limits, source-read: a refusal that is kept is not evaluated again, so it can be stale: a
+  backup taken since, or a change of the replica, does not close it, and neither does an explicit-ID reseed. A request
+  of the same kind closes it only when it reaches that point: a request that is refused again does not close it (it
+  records its own refusal, or leaves the previous one), nor one that fails before that point (a backup tool version
+  refusal, a server already reseeding). The refusals of the request's file verification and of an archive fetch, which
+  WARN0111 does not evaluate either, are still closed by a servable verdict, as is a refusal explained by an
+  unreadable primary while WARN0111 keeps its previous verdict (`logicalBackupUnknownRetained`). The refusal is stored
+  and cleared without a lock around the load and the store (`atomic.Value`), so a refusal recorded in the same instant
+  as a clear can be lost.
 - **The monitor's tick.** WARN0111 is evaluated in a goroutine the tick waits on, and a statement to a primary that
   accepted the connection and does not answer waits for the connection's read timeout (`db-servers-read-timeout`,
   3600 s by default). The reads of one evaluation share one deadline (`reseedCoverageBudget`, 5 s) through context-aware
@@ -259,8 +292,11 @@ long restore; nothing re-checks before the channel is positioned after the load.
   backup, or a backup of another tool, is now refused.
 - Physical backups with no recorded position (taken before positions were recorded, or when the tool's position
   was not received) are no longer sent by the default physical reseed; an explicit path reseed is unchanged.
-- The rejoin methods that call the default reseed (`autorejoin-logical-backup`, `autorejoin-physical-backup`) get
-  the same refusal; the rejoin backup selector (WARN0190/WARN0191) is not changed.
+- The default reseed is reached by the rejoin only through `ReseedMasterSST` (`autoseed`, no crash record, a node
+  proven fresh, `autorejoin-logical-backup` or `autorejoin-physical-backup`). Source-read, in code this change does
+  not touch: a refusal there is logged, the call returns no error and the rejoin is recorded as successful and
+  one-shot, so it is not retried until re-armed; the physical call's result is not read. The rejoin backup selector
+  (WARN0190/WARN0191) and the old-master flashback restore are not changed.
 - A former primary reseeded from a backup older than the transactions it authored itself, which the primary's binary
   logs still hold, is now refused with the reason (MariaDB GTID replicas); it used to be restored and lost them. A
   backup taken on the primary after those transactions lifts it. The issue's own example is such a case for the
@@ -279,11 +315,17 @@ Work in progress, listed so a review does not have to find them:
   was not made switchable here.
 - T6 and T8: the user documentation on docs.signal18.io is not written, and the GUI surface of the refusal
   (WARN0392 and the reason it carries) was not verified.
-- T13: the named regtests ran once per build on a disposable MariaDB cluster. The results belong in the PR when it
-  is opened; the labels of the regtest were edited after those runs (see Tests: the assertions are unchanged, the
-  runs were not repeated).
-- Not examined: the physical path at runtime, MySQL and Percona, other MariaDB versions, `gtid_strict_mode` OFF with
-  an out-of-order history (all above).
+- T13: the named regtests `testReseedCoverageAfterFailover` and `testReseedCoverageRefusal` ran once per build on a
+  disposable MariaDB 11.8.10 cluster (baseline: the PR base `08447cc` plus the regtest files; patched: `08447cc` plus
+  a patch whose product code and unit tests are identical to `c910b776`, while its documentation text and its regtest
+  file differ in labels, messages and a helper signature). The runs were not repeated on `c910b776` after those
+  edits (see Tests: the assertions are unchanged). The runs of test-only code that is not in this commit (a replica's
+  backup selected, on `c910b776` itself against the base; the physical request-time refusal; the out-of-order probe)
+  are reported in the PR description. None of the runtime runs included the WARN0392 correction of this change: it
+  is covered by the unit test only.
+- Not run at runtime: the own-server_id rule and the job-time re-check on the physical path, a physical backup taken
+  on a replica, MySQL and Percona, other MariaDB versions, and a natural failover with `gtid_strict_mode` OFF and an
+  out-of-order history (the engineered probe above is not one).
 
 ## Tests
 
@@ -296,6 +338,16 @@ Work in progress, listed so a review does not have to find them:
   target's transactions accepted, an unsafe candidate rejected on its own verdict and skipped when a safe one is older,
   a different target, unknown identity / state / domain, several domains, WARN0111 not judged per replica, the job's
   own read of the identity and of the primary, the physical path, the `dbhelper` statement). Mutation-checked.
+  `TestHasValidBackup_OwnEventsRefusalSurvivesClusterVerdict`: a request for db2 is refused on its own transactions
+  (second case: on an identity that could not be read); the test checks that the cluster-level verdict (the one
+  WARN0111 uses) finds the same backup servable, runs two `HasValidBackup` evaluations with ticks between them, and
+  checks that WARN0392 is still open and still gives the reason. It calls `clearReseedRefusal` directly, and sets the
+  new primary by hand, to check that the intended clears still close it: it does not run a successful reseed
+  request. A refusal that the retention explained is still closed by a servable backup. Unit test only. It was run
+  against the unmodified PR product code (`c910b776`) with the test adapted: its two references to the
+  `TargetSpecific` fields, which that code does not have, removed. The three cases that depend on the correction
+  failed, the retention-only case passed; with the correction all pass. The lifetime of WARN0392 was not observed at
+  runtime on either build.
 - Named regtest `testReseedCoverageAfterFailover` (disposable MariaDB cluster only; not in ALL): failover db2 to
   db1 with an old backup in db1's folder and a newer one from db2, purge past the old one. Phase 1: the reseed of db2
   is refused (B is retained, but db2 wrote after it); phase 2: db1 takes a backup, the reseed restores it, and all rows

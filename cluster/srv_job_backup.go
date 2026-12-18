@@ -1368,7 +1368,11 @@ func (server *ServerMonitor) JobReseedLogicalBackupPrepare(ctx context.Context, 
 	if !isPITR && cluster.Conf.BackupLoadScript == "" && !cluster.IsActiveStagingServer(server) {
 		sel, none := cluster.selectLogicalReseedBackup(server, master, backtype)
 		if none != nil {
-			server.setReseedRefusal(false, master, none.Error(), reseedRefusedBeforeEffect)
+			if none.TargetSpecific {
+				server.setTargetReseedRefusal(master, none.Error(), reseedRefusedBeforeEffect)
+			} else {
+				server.setReseedRefusal(false, master, none.Error(), reseedRefusedBeforeEffect)
+			}
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before any change: %s", server.URL, none.Error())
 			return nil, none
 		}

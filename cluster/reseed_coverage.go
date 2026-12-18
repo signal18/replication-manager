@@ -58,6 +58,10 @@ func (v coverageVerdict) String() string {
 type reseedCoverage struct {
 	Verdict coverageVerdict
 	Reason  string
+	// TargetSpecific: the verdict is not covered or unknown because of the own-server_id rule, which
+	// judges the replica a request names. The cluster-level WARN0111 does not evaluate that rule, so
+	// what it finds servable does not make the request for that replica pass.
+	TargetSpecific bool
 }
 
 func covered() reseedCoverage { return reseedCoverage{Verdict: coverageCovered} }
@@ -299,7 +303,9 @@ func evaluateReseedCoverageFor(p reseedMasterProbe, primary string, hasMySQLGTID
 	if err != nil {
 		return unknownCoverage("the primary's GTID binary log state could not be read: %v", err)
 	}
-	return mariadbOwnEventsCoverage(gtid, st, target)
+	own := mariadbOwnEventsCoverage(gtid, st, target)
+	own.TargetSpecific = own.Verdict != coverageCovered
+	return own
 }
 
 // reseedPosition is where a backup says its data is, and on which server that position was read.
@@ -672,6 +678,9 @@ func sortReseedCandidates(c []*reseedCandidate) {
 type errNoReseedBackup struct {
 	Unknown bool
 	Detail  string
+	// TargetSpecific: a backup the primary retains was refused for this replica's own transactions
+	// (or its identity could not be read): the refusal is not explained by the retention alone.
+	TargetSpecific bool
 }
 
 func (e *errNoReseedBackup) Error() string {
@@ -684,7 +693,7 @@ func (e *errNoReseedBackup) Error() string {
 // pickReseedCandidate takes the first candidate, newest first, the primary can serve.
 func pickReseedCandidate(cands []*reseedCandidate, eval func(*reseedCandidate) reseedCoverage) (*reseedCandidate, *errNoReseedBackup) {
 	var why []string
-	unknown := false
+	unknown, targetSpecific := false, false
 	for _, c := range cands {
 		if c.Rejected == "" {
 			c.Coverage = eval(c)
@@ -694,13 +703,14 @@ func pickReseedCandidate(cands []*reseedCandidate, eval func(*reseedCandidate) r
 			case coverageUnknown:
 				unknown = true
 			}
+			targetSpecific = targetSpecific || c.Coverage.TargetSpecific
 		}
 		why = append(why, c.describe())
 	}
 	if len(why) == 0 {
 		return nil, &errNoReseedBackup{Detail: "the cluster has no logical backup record"}
 	}
-	return nil, &errNoReseedBackup{Unknown: unknown, Detail: strings.Join(why, "; ")}
+	return nil, &errNoReseedBackup{Unknown: unknown, Detail: strings.Join(why, "; "), TargetSpecific: targetSpecific}
 }
 
 // selectLogicalReseedBackup is the default logical reseed's choice for target, read only: the
@@ -721,33 +731,55 @@ type reseedRefusal struct {
 	physical bool   // a physical reseed; the others are logical
 	primary  string // the primary it was refused for: another one makes it stale
 	atJob    bool   // refused by the job, after the request stopped the replica's replication: the link stays stopped
+	// targetSpecific: refused on the own-server_id rule, which WARN0111 does not evaluate: a backup the
+	// cluster can serve does not close it (clearUnactedRefusals), the same request would be refused again
+	targetSpecific bool
 }
 
 // setReseedRefusal records why the reseed of server was refused for primary, the server the
-// refusal was decided against: WARN0392 stays open, tick after tick, until
+// refusal was decided against. WARN0392 is the last refusal: it says what the last request was told,
+// not whether that backup would be refused now. It stays open, tick after tick, until
 //   - a request of the same kind passes the check (clearReseedRefusal), or
 //   - the primary changes (the refusal was for that one), or
-//   - a refusal that changed nothing (effect reseedRefusedBeforeEffect) is resolved by a logical
-//     backup that can seed a replica of the primary (clearUnactedRefusals), or
+//   - a refusal that changed nothing (effect reseedRefusedBeforeEffect), that the primary's retention
+//     alone explained, is resolved by a logical backup that can seed a replica of the primary
+//     (clearUnactedRefusals): a refusal on the replica's own transactions (setTargetReseedRefusal) is
+//     not, WARN0111 does not evaluate that rule, or
 //   - a refusal by the job, which left the replica's replication stopped (WARN0252), is resolved
 //     when that link runs again: a valid backup elsewhere does not start it, and the failure stays
 //     the explanation of why it is down.
 //
+// A refusal that is kept can be stale: a backup taken since, or a change of the replica, is not
+// looked at until the next request of the same kind (or a change of primary), and an explicit-ID
+// reseed does not close it.
+//
 // effect says what the refusal left as it was found.
 func (server *ServerMonitor) setReseedRefusal(physical bool, primary *ServerMonitor, reason, effect string) {
+	server.storeReseedRefusal(physical, false, primary, reason, effect)
+}
+
+// setTargetReseedRefusal is setReseedRefusal for a logical refusal on the replica's own transactions.
+func (server *ServerMonitor) setTargetReseedRefusal(primary *ServerMonitor, reason, effect string) {
+	server.storeReseedRefusal(false, true, primary, reason, effect)
+}
+
+func (server *ServerMonitor) storeReseedRefusal(physical, targetSpecific bool, primary *ServerMonitor, reason, effect string) {
 	cluster := server.ClusterGroup
-	r := reseedRefusal{desc: fmt.Sprintf(cluster.GetErrorList()["WARN0392"], server.URL, reason, effect), physical: physical, atJob: effect != reseedRefusedBeforeEffect}
+	r := reseedRefusal{desc: fmt.Sprintf(cluster.GetErrorList()["WARN0392"], server.URL, reason, effect), physical: physical, atJob: effect != reseedRefusedBeforeEffect, targetSpecific: targetSpecific}
 	if primary != nil {
 		r.primary = primary.URL
 	}
 	server.reseedRefusal.Store(r)
 }
 
-// clearUnactedRefusals drops the logical refusals that changed nothing: a backup that can seed a
-// replica of the primary exists now, and the next reseed will find it. A refusal by the job stays:
-// its replica's replication was stopped by the request and is not started by a backup being valid.
+// clearUnactedRefusals drops the logical refusals that changed nothing and that the primary's
+// retention explained: a backup that can seed a replica of the primary exists now, and the next
+// reseed will find it. A refusal by the job stays: its replica's replication was stopped by the
+// request and is not started by a backup being valid. A refusal on the replica's own transactions
+// stays too: the cluster-level verdict does not evaluate that rule, so it passing says nothing about
+// this replica.
 func (server *ServerMonitor) clearUnactedRefusals() {
-	if r, ok := server.reseedRefusal.Load().(reseedRefusal); ok && !r.physical && !r.atJob {
+	if r, ok := server.reseedRefusal.Load().(reseedRefusal); ok && !r.physical && !r.atJob && !r.targetSpecific {
 		server.reseedRefusal.Store(reseedRefusal{})
 	}
 }
