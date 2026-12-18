@@ -778,7 +778,9 @@ actions of Vigie's own.
     - Each tool's reach is its `toolACLPaths` rule, as on the MCP server.
     - This is a security-relevant choice, for the maintainer to confirm;
   - a destructive tool needs its target's name typed. One that names no target is refused: it runs
-    from its page, never from a card;
+    from its page, never from a card. The typed name is the card's safeguard against a wrong
+    click, taken from the first argument that names a target (app, proxy, server, index, link,
+    then the cluster); the tool's ACL is the gate;
   - through the tool's ACL, always checked;
   - with its own handler;
   - logged in the cluster's log as every acting tool call (F11).

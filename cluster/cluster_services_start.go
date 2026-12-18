@@ -120,20 +120,27 @@ func (cluster *Cluster) servicesStartPlan(may func(path string) bool) []ServiceR
 // outcomes are kept as they come (LastServicesRun) and each is logged with who asked (F11).
 // ErrServicesBusy: a start is already running on this cluster.
 func (cluster *Cluster) StartServices(by string, may func(path string) bool) (ServicesRun, error) {
-	cluster.servicesMu.Lock()
-	if cluster.servicesRun != nil && !cluster.servicesRun.Done() {
-		running := cluster.copyServicesRunLocked()
-		cluster.servicesMu.Unlock()
-		return running, ErrServicesBusy
+	run, plan, err := cluster.setUpServicesStart(by, may)
+	if err != nil {
+		return plan, err
 	}
-	run := &ServicesRun{Action: "start", By: by, Started: time.Now(), Services: cluster.servicesStartPlan(may)}
-	cluster.servicesRun = run
-	plan := cluster.copyServicesRunLocked()
-	cluster.servicesMu.Unlock()
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
 		"Start of the cluster's services asked by %s: %s", by, servicesRunSummary(plan.Services))
 	go cluster.runServicesStart(run)
 	return plan, nil
+}
+
+// setUpServicesStart plans a start under servicesMu, released by defer: a panic of the plan (an
+// ACL callback) never leaves the lock taken.
+func (cluster *Cluster) setUpServicesStart(by string, may func(path string) bool) (*ServicesRun, ServicesRun, error) {
+	cluster.servicesMu.Lock()
+	defer cluster.servicesMu.Unlock()
+	if cluster.servicesRun != nil && !cluster.servicesRun.Done() {
+		return nil, cluster.copyServicesRunLocked(), ErrServicesBusy
+	}
+	run := &ServicesRun{Action: "start", By: by, Started: time.Now(), Services: cluster.servicesStartPlan(may)}
+	cluster.servicesRun = run
+	return run, cluster.copyServicesRunLocked(), nil
 }
 
 // runServicesStart runs the pending starts of run, one after the other.

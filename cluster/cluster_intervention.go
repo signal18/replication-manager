@@ -24,6 +24,9 @@ type InterventionEntry struct {
 	// ServicesHold: the hold a stop of the cluster's services put on its failover while this
 	// intervention runs (cluster_services_stop.go); cluster-start lifts it.
 	ServicesHold *ServicesHold `json:"servicesHold,omitempty"`
+	// EndPostponed: its scheduled end came while it carried a stop's hold, said once (the end waits
+	// for the hold's lift)
+	EndPostponed bool `json:"endPostponed,omitempty"`
 }
 
 var interventionMu sync.Mutex
@@ -145,6 +148,17 @@ func (cluster *Cluster) CheckInterventionSchedule() {
 	if cluster.IsIntervention && cluster.InterventionCurrent != nil {
 		// an intervention carrying the hold of a stop of the services ends with that hold: its
 		// scheduled end waits for the start that lifts it (cluster_services_stop.go)
+		interventionMu.Lock()
+		var waitsFor string
+		if cur := cluster.InterventionCurrent; cur != nil && !cur.AutoEndAt.IsZero() && time.Now().After(cur.AutoEndAt) && cur.ServicesHold != nil && !cur.EndPostponed {
+			cur.EndPostponed = true // said once
+			waitsFor = cur.ServicesHold.By
+		}
+		interventionMu.Unlock()
+		if waitsFor != "" {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
+				"Intervention's scheduled end waits: it carries the failover hold of the services stopped by %s, lifted by a start of the services", waitsFor)
+		}
 		if !cluster.InterventionCurrent.AutoEndAt.IsZero() && time.Now().After(cluster.InterventionCurrent.AutoEndAt) &&
 			cluster.InterventionCurrent.ServicesHold == nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,

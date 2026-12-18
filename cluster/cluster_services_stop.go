@@ -101,33 +101,37 @@ func (cluster *Cluster) servicesStopPlan(may func(path string) bool) ([]ServiceR
 // switchover running, a running service the caller may not stop; ErrServicesBusy: a start or a
 // stop is running.
 func (cluster *Cluster) StopServices(by string, may func(path string) bool) (ServicesRun, error) {
-	cluster.servicesMu.Lock()
-	if cluster.servicesRun != nil && !cluster.servicesRun.Done() {
-		running := cluster.copyServicesRunLocked()
-		cluster.servicesMu.Unlock()
-		return running, ErrServicesBusy
+	run, copied, err := cluster.setUpServicesStop(by, may)
+	if err != nil {
+		return copied, err
 	}
-	if cluster.StateMachine != nil && cluster.IsInFailover() {
-		cluster.servicesMu.Unlock()
-		return ServicesRun{}, fmt.Errorf("%w: a failover or a switchover is running", ErrServicesStopRefused)
-	}
-	plan, refused := cluster.servicesStopPlan(may)
-	if len(refused) > 0 {
-		cluster.servicesMu.Unlock()
-		return ServicesRun{}, fmt.Errorf("%w: you may not stop %s", ErrServicesStopRefused, strings.Join(refused, ", "))
-	}
-	if err := cluster.holdServices(by); err != nil {
-		cluster.servicesMu.Unlock()
-		return ServicesRun{}, fmt.Errorf("%w: the failover could not be held: %v", ErrServicesStopRefused, err)
-	}
-	run := &ServicesRun{Action: "stop", By: by, Started: time.Now(), Services: plan}
-	cluster.servicesRun = run
-	copied := cluster.copyServicesRunLocked()
-	cluster.servicesMu.Unlock()
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
 		"Stop of the cluster's services asked by %s, its failover held: %s", by, servicesRunSummary(copied.Services))
 	go cluster.runServicesStop(run)
 	return copied, nil
+}
+
+// setUpServicesStop checks, plans and holds a stop under servicesMu, released by defer: a panic of
+// the setup (recovered by the HTTP server) never leaves the lock taken.
+func (cluster *Cluster) setUpServicesStop(by string, may func(path string) bool) (*ServicesRun, ServicesRun, error) {
+	cluster.servicesMu.Lock()
+	defer cluster.servicesMu.Unlock()
+	if cluster.servicesRun != nil && !cluster.servicesRun.Done() {
+		return nil, cluster.copyServicesRunLocked(), ErrServicesBusy
+	}
+	if cluster.StateMachine != nil && cluster.IsInFailover() {
+		return nil, ServicesRun{}, fmt.Errorf("%w: a failover or a switchover is running", ErrServicesStopRefused)
+	}
+	plan, refused := cluster.servicesStopPlan(may)
+	if len(refused) > 0 {
+		return nil, ServicesRun{}, fmt.Errorf("%w: you may not stop %s", ErrServicesStopRefused, strings.Join(refused, ", "))
+	}
+	if err := cluster.holdServices(by); err != nil {
+		return nil, ServicesRun{}, fmt.Errorf("%w: the failover could not be held: %v", ErrServicesStopRefused, err)
+	}
+	run := &ServicesRun{Action: "stop", By: by, Started: time.Now(), Services: plan}
+	cluster.servicesRun = run
+	return run, cluster.copyServicesRunLocked(), nil
 }
 
 // runServicesStop runs the stops of run, one after the other, until one fails. A panic of a stop is
@@ -285,7 +289,7 @@ func (cluster *Cluster) askServicesHoldLift(by string) {
 // stopped master can read Master while its replicas are down (DatabaseDown), and lifting on that
 // view let the failover elect a replica the moment the master read Failed (dev4-tpcc, 2026-12-18).
 func (cluster *Cluster) servicesSeenUp() bool {
-	if master := cluster.GetMaster(); master != nil && !databaseAnswers(master) {
+	if master := cluster.GetMaster(); master != nil && cluster.ownsServer(master) && !databaseAnswers(master) {
 		return false
 	}
 	own := 0
@@ -309,7 +313,11 @@ func (cluster *Cluster) servicesSeenUp() bool {
 // drops the hold. All of it under servicesHoldMu, the hold read again there: a new stop that
 // withdrew the lift in between keeps it.
 func (cluster *Cluster) checkServicesHold() {
-	cluster.servicesHoldMu.Lock()
+	// the monitor never waits on a stop or a start setting the hold: it checks at the next tick
+	// (a stop being held closes the gate itself)
+	if !cluster.servicesHoldMu.TryLock() {
+		return
+	}
 	defer cluster.servicesHoldMu.Unlock()
 	hold := cluster.ServicesHeld()
 	if hold == nil {

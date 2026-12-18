@@ -124,13 +124,20 @@ else: the monitor's own shutdown of a cluster's monitoring, which stops no servi
   to its last write: the hold (`holdServices`), the start's request for the lift, and the tick's
   check with its release (`checkServicesHold`). The release takes the hold only while its lift is
   still asked.
+  - The monitor never waits for that lock. When a stop or a start holds it, the tick's check is
+    left to the next tick (`TryLock`); a stop being held closes the gate itself.
+  - The setup of a start or a stop releases `servicesMu` by `defer`, so a panic never leaves it
+    taken.
   - Without it, a lift decided on a view that a new stop changed in between would give
     failover-mode back while that stop stops the services.
   - Lock order: `servicesMu`, then `servicesHoldMu`, then the package's `interventionMu`, never the
     reverse. The monitor takes the last two only.
 - **An operator's intervention reused by a stop** keeps its scheduled end on hold while it carries
-  the stop's hold. It ends at the first tick after the lift, so the hold and the intervention end
-  together.
+  the stop's hold. An INFO line says so once (`EndPostponed`). It ends at the first tick after the
+  lift, so the hold and the intervention end together.
+- **The hold waits for every database server of the cluster.** One that never answers again (a
+  decommissioned server, a sign-in that keeps failing) keeps it, with the intervention's
+  notifications muted. End the intervention to drop the hold, then set failover-mode yourself.
 - **Lifting the hold takes two steps.**
   1. A start in which every database server's start went through (started, or already running)
      asks for the lift (`ServicesHold.LiftAskedBy`).

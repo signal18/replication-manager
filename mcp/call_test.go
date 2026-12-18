@@ -77,9 +77,16 @@ func TestToolURL(t *testing.T) {
 // TestSecretArgument: an argument named for a secret is masked whatever its case or spelling.
 func TestSecretArgument(t *testing.T) {
 	for k, want := range map[string]bool{"password": true, "Password": true, "db_passwd": true, "api_key": true, "apiKey": true,
-		"credential": true, "private_key": true, "TOKEN": true, "cluster_name": false, "setting_name": false, "server_name": false} {
+		"credential": true, "private_key": true, "TOKEN": true, "passphrase": true, "pwd": true, "Authorization": true, "ssh_key": true,
+		"cluster_name": false, "setting_name": false, "server_name": false, "setting_value": false} {
 		if got := secretArgument(k); got != want {
 			t.Errorf("%s: %v, want %v", k, got, want)
 		}
+	}
+	if got := logValue("mysql://repl:s3cret@db1:3306/x\nINFO fake line"); got != `mysql://****:****@db1:3306/x\nINFO fake line` {
+		t.Errorf("a URL's credentials masked, on one line: %q", got)
+	}
+	if got := logValue(strings.Repeat("a", 300)); len(got) > 230 || !strings.HasSuffix(got, "...(300 bytes)") {
+		t.Errorf("a long value cut: %q", got)
 	}
 }

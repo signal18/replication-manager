@@ -396,3 +396,30 @@ func TestStopServicesSkipsMaintenanceAndPanics(t *testing.T) {
 		t.Fatal("the hold stays")
 	}
 }
+
+// TestServicesHoldNeverWaitsTheMonitor: while a stop or a start holds the hold's lock, the tick's
+// check returns at once and leaves the hold as it is.
+func TestServicesHoldNeverWaitsTheMonitor(t *testing.T) {
+	cl, _ := servicesCluster(t, "")
+	if _, err := cl.StopServices("carl", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitRun(t, cl)
+	cl.askServicesHoldLift("dana")
+	cl.servicesHoldMu.Lock()
+	done := make(chan struct{})
+	go func() { cl.checkServicesHold(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the tick waited on the hold's lock")
+	}
+	cl.servicesHoldMu.Unlock()
+	if cl.ServicesHeld() == nil {
+		t.Fatal("skipped this tick: still held")
+	}
+	cl.checkServicesHold()
+	if cl.ServicesHeld() != nil {
+		t.Fatal("the next tick lifts it")
+	}
+}

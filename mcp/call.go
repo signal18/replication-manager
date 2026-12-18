@@ -7,6 +7,7 @@ package repmanmcp
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -124,8 +125,9 @@ func ResultText(res *mcp.CallToolResult) string {
 }
 
 // secretArgumentWords: an argument whose name holds one of them carries a secret (F10), whatever
-// its case or spelling (password, Password, passwd, api_key, apiKey, credential, private_key).
-var secretArgumentWords = []string{"password", "passwd", "secret", "token", "credential", "apikey", "api_key", "privatekey", "private_key"}
+// its case or spelling (password, passwd, passphrase, pwd, api_key, ssh_key, credential,
+// authorization, bearer): over-masking a log line is the safe side.
+var secretArgumentWords = []string{"pass", "pwd", "secret", "token", "credential", "auth", "bearer", "key"}
 
 // secretArgument: the tool argument named k carries a secret: masked in the call's log line.
 func secretArgument(k string) bool {
@@ -136,6 +138,20 @@ func secretArgument(k string) bool {
 		}
 	}
 	return false
+}
+
+// urlCredentials: the user and password of a URL or DSN (scheme://user:password@host).
+var urlCredentials = regexp.MustCompile(`://[^/@\s:]+:[^/@\s]+@`)
+
+// logValue is an argument's value as the call's log line writes it: credentials in a URL masked, on
+// one line (a newline would write a line of its own), at most 200 bytes.
+func logValue(v string) string {
+	v = urlCredentials.ReplaceAllString(v, "://****:****@")
+	v = strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(v)
+	if len(v) > 200 {
+		v = fmt.Sprintf("%s...(%d bytes)", v[:200], len(v))
+	}
+	return v
 }
 
 // logCall writes an acting tool's call in its cluster's log (F11: what, on which target, by whom,
@@ -156,7 +172,7 @@ func (s *MCPServer) logCall(ctx context.Context, name string, req mcp.CallToolRe
 		if k == "setting_value" && secretSettingName(req.GetString("setting_name", "")) || secretArgument(k) {
 			v = "****"
 		}
-		parts = append(parts, k+"="+v)
+		parts = append(parts, k+"="+logValue(v))
 	}
 	line := fmt.Sprintf("MCP %s by %s: %s", name, principalFrom(ctx).String(), strings.Join(parts, " "))
 	if cl := s.repman.GetClusterByName(req.GetString("cluster_name", "")); cl != nil && cl.Conf != nil {
