@@ -404,8 +404,12 @@ An answer carries actions (`wire.Answer.Actions`, at most 4), each of a kind:
   Maintenance panel, the row is scrolled to and highlighted; the popup stays open. Without the right
   to change the setting the page opens read-only, as it always does; without the right to read it,
   no action is offered (the pages the user may open travel with the ask, `wire.Ask.Pages`: a
-  cluster's Setup and Configs to whoever reads its settings, its Maintenance to whoever also lists
-  its backups, the instance's Setup to the admin account, the GUI's own rules).
+  cluster's Setup and Configs to whoever reads its settings as its page does, `GET
+  /api/clusters/{name}` with the secrets masked, its Maintenance to whoever also lists its backups,
+  the instance's Setup to the admin account, the GUI's own rules). The same right decides whether
+  the live context carries the settings the question names. (`GET /api/clusters/{name}/settings`,
+  checked until 2026-12-18, has no ACL rule: it failed for every user and logged a denial at each
+  question.)
 
 The core keeps only what it offered (`assistantplugin.KeepOffered`): a call that is exactly one of
 the ask's (its own copy kept), a location on a page of the ask, for the setting it names, its texts
