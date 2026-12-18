@@ -177,7 +177,25 @@ const (
 	// ActionFlow: a GUI flow replication-manager offers the asking user (FlowCreateCluster), opened
 	// after a confirmation; what the flow does is checked by its own API call, as the user.
 	ActionFlow = "flow"
+	// ActionReply: a choice the program offers while it asks a question (a template, an
+	// orchestrator, a setting among several): the GUI sends Target as the user's next message.
+	ActionReply = "reply"
+	// ActionSetting: a setting change the program prepared (Setting), applied by the GUI through the
+	// settings API, as the user, only when the user clicks Apply; Undo sets the previous value back.
+	ActionSetting = "setting"
 )
+
+// SettingChange is a setting change the program prepared for the user to apply: the setting, its
+// scope (a cluster's, or the instance's), its current and new values, its help line, and the
+// settings API calls (as the GUI makes them) that apply it and that set the previous value back.
+type SettingChange struct {
+	Key     string `json:"key"`
+	Scope   string `json:"scope"` // "cluster" or "instance"
+	Cluster string `json:"cluster,omitempty"`
+	Current string `json:"current"`
+	New     string `json:"new"`
+	Help    string `json:"help,omitempty"`
+}
 
 // The GUI flows replication-manager offers (ActionFlow, by Action.Name), each opened after a
 // confirmation; what it then does is checked by its own API call, as the user.
@@ -221,6 +239,11 @@ type Action struct {
 	Path   string `json:"path,omitempty"`   // ActionCall: /api/clusters/{cluster}/...
 	// Open: ActionOpen's location.
 	Open *Location `json:"open,omitempty"`
+	// Prefill: an ActionFlow's window opened with these values (field name: value), from the
+	// questions the program asked; the user still reviews and confirms in the window.
+	Prefill map[string]string `json:"prefill,omitempty"`
+	// Setting: an ActionSetting's change.
+	Setting *SettingChange `json:"setting,omitempty"`
 }
 
 // Location is where the GUI shows a setting, as the dashboard's source declares it: generated from

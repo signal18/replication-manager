@@ -235,6 +235,23 @@ var toolACLPaths = map[string]string{
 // grant the caller must hold somewhere ("" = any authenticated principal).
 const globalPrefix = "global:"
 
+// ClusterActionTools are the tools that change something on a cluster (not a get-, list- or
+// check- tool, not a repman-global one), each with the REST path it mirrors, relative to
+// /api/clusters/{cluster} (placeholders left as they are): the assistant offers those a user may
+// run on a cluster (the REST rule of that path, as AuthorizeMCP checks it) as the page or window to
+// open for them, and the model may only name one of them (doc/implementation/cluster/ASSISTANT_PLUGIN.md).
+func ClusterActionTools() map[string]string {
+	out := map[string]string{}
+	for name, path := range toolACLPaths {
+		if strings.HasPrefix(path, globalPrefix) || strings.HasPrefix(name, "get-") || strings.HasPrefix(name, "list-") ||
+			strings.HasPrefix(name, "check-") {
+			continue
+		}
+		out[name] = path
+	}
+	return out
+}
+
 // aclURL builds the REST URL a tool call mirrors, from its arguments.
 // templateArgs maps a template placeholder to the tool argument that fills it.
 var templateArgs = map[string]string{

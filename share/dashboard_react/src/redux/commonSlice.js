@@ -5,9 +5,11 @@ export const commonSlice = createSlice({
   // settingFocus: a setting to show (Vigie's "Open"): { id, scope ('cluster:<name>' or 'instance'),
   // cluster, page, tabs, section, setting, label }. The tab bars select the tabs it names (TabItems),
   // the cluster page opens the cluster and the section (Pages/Home), the popup highlights the row.
-  // newClusterRequest: Vigie's "Create a cluster" asks the instance's page for the New cluster window.
-  // clusterRequest: Vigie's "Open <cluster>", "Create an app in <cluster>" and "Add a server to
-  // <cluster>": { id, cluster, dialog ('', 'new-server'), type ('', 'app') }. The cluster page opens
+  // newClusterRequest: Vigie's "Create a cluster" asks the instance's page for the New cluster window:
+  // { id, prefill } (prefill: the values its chat asked, the window's own fields), null when none.
+  // clusterRequest: Vigie's "Open <cluster>", "Create an app in <cluster>", "Add a server to <cluster>"
+  // and the MCP tools' windows: { id, cluster, dialog ('', 'new-server', 'new-child', 'new-staging'),
+  // type ('', 'app'), prefill (the values its chat asked) }. The cluster page opens
   // the cluster's dashboard (Pages/Home), which opens the New server window when asked
   // (Pages/Dashboard/components/ClusterDetail), then clears it.
   initialState: { isMobile: false, isTablet: false, isDesktop: false, settingFocus: null, newClusterRequest: null, clusterRequest: null },

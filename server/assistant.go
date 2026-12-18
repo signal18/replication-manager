@@ -47,10 +47,13 @@ const (
 	assistantMaxError    = 512
 )
 
-// assistantState holds the runtime, created at its first use.
+// assistantState holds the runtime, created at its first use, and the forms the chat is filling
+// for the users (assistant_forms.go).
 type assistantState struct {
-	once sync.Once
-	rt   *assistantplugin.Runtime
+	once      sync.Once
+	rt        *assistantplugin.Runtime
+	formsOnce sync.Once
+	forms     *assistantFormStore
 }
 
 // assistant is the instance's Vigie runtime.

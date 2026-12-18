@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/codegangsta/negroni"
 	"github.com/gorilla/mux"
@@ -48,6 +50,10 @@ func (repman *ReplicationManager) apiAssistantStatusHandler(router *mux.Router) 
 	router.Handle("/api/assistant/actions/ask", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAssistantUserAsk)),
+	)).Methods(http.MethodPost)
+	router.Handle("/api/assistant/actions/new-conversation", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAssistantUserForget)),
 	)).Methods(http.MethodPost)
 	router.Handle("/api/assistant/requests/{requestId}", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
@@ -108,23 +114,14 @@ func (repman *ReplicationManager) handlerMuxAssistantAsk(w http.ResponseWriter, 
 		return
 	}
 	user := repman.GetUserFromRequest(r)
-	// the state of the user's clusters (all of them, not this one): the program's facts at once
-	if assistantIsClustersState(body.Question, false) {
+	// what the program answers itself, from facts: a form in progress, the state of the user's
+	// clusters, a setting to change, a request to create something, the catalogue
+	if a, ok := repman.assistantProgramAnswer(r, user, body.Question, cl, nil, false); ok {
 		if !repman.Conf.AssistantEnabled {
 			http.Error(w, assistantplugin.ErrDisabled.Error(), http.StatusConflict)
 			return
 		}
-		q, err := repman.assistantClustersStateRequest(r, user, cl.Name, body.Question, repman.assistantVisibleClusters(r))
-		assistantAsked(w, q, err)
-		return
-	}
-	// a request to create something, a question about the catalogue: the program's facts at once
-	if assistantProgramQuestion(body.Question) {
-		if !repman.Conf.AssistantEnabled {
-			http.Error(w, assistantplugin.ErrDisabled.Error(), http.StatusConflict)
-			return
-		}
-		q, err := repman.assistantProgramRequest(r, user, cl.Name, body.Question, cl, nil)
+		q, err := rt.Answered(user, cl.Name, body.Question, a)
 		assistantAsked(w, q, err)
 		return
 	}
@@ -133,8 +130,8 @@ func (repman *ReplicationManager) handlerMuxAssistantAsk(w http.ResponseWriter, 
 }
 
 // assistantProgramQuestion: the program answers the question itself, from facts: a request to
-// create a cluster, create an app or add a server (the GUI's window for it), a question about the
-// app catalogue.
+// create a cluster, create an app or add a server (the questions of the GUI's window for it), a
+// question about the app catalogue.
 func assistantProgramQuestion(question string) bool {
 	switch assistantActionOf(question) {
 	case assistantwire.FlowCreateApp, assistantwire.FlowAddServer, assistantwire.FlowCreateCluster:
@@ -143,17 +140,52 @@ func assistantProgramQuestion(question string) bool {
 	return assistantIsCatalogue(question)
 }
 
-// assistantProgramRequest answers a question assistantProgramQuestion accepts, about the cluster
-// asked about (target) or else the clusters the user sees.
-func (repman *ReplicationManager) assistantProgramRequest(r *http.Request, user, clusterName, question string, target *cluster.Cluster,
-	visible []*cluster.Cluster) (assistantplugin.Request, error) {
-	switch act := assistantActionOf(question); act {
-	case assistantwire.FlowCreateApp, assistantwire.FlowAddServer:
-		return repman.assistantDialogRequest(r, user, clusterName, question, act, target, visible)
-	case assistantwire.FlowCreateCluster:
-		return repman.assistantCreateClusterRequest(r, user, clusterName, question)
+// assistantProgramAnswer is the program's own answer to a message, from facts, when it has one: the
+// next question of a form in progress (the message answers the current one), the state of the
+// user's clusters, the card of a setting to change, the first question of a creation window, the
+// catalogue. cl is the cluster asked about (selected, or named), visible the clusters the user sees
+// (nil from a cluster's page); userLevel: asked without a selected cluster.
+func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, question string, cl *cluster.Cluster,
+	visible []*cluster.Cluster, userLevel bool) (assistantwire.Answer, bool) {
+	now := time.Now()
+	if f, ok := repman.assistantForms().get(user, now); ok {
+		return repman.assistantFormReply(r, user, f, question, now), true
 	}
-	return repman.assistantCatalogueRequest(r, user, clusterName, question, target, visible)
+	if (userLevel && cl == nil || !userLevel) && assistantIsClustersState(question, userLevel) {
+		if visible == nil {
+			visible = repman.assistantVisibleClusters(r)
+		}
+		return repman.assistantClustersStateAnswerFor(r, visible), true
+	}
+	if keyText, value, ok := assistantSettingRequestOf(question); ok {
+		target := cl
+		if target == nil && len(visible) == 1 {
+			target = visible[0]
+		}
+		return repman.assistantSettingAnswer(r, target, keyText, assistantStripCluster(value, target)), true
+	}
+	if !assistantProgramQuestion(question) {
+		return assistantwire.Answer{}, false
+	}
+	switch act := assistantActionOf(question); act {
+	case assistantwire.FlowCreateApp, assistantwire.FlowAddServer, assistantwire.FlowCreateCluster:
+		return repman.assistantFormStart(r, user, act, cl, visible, now), true
+	}
+	return repman.assistantCatalogueAnswer(r, cl, visible), true
+}
+
+// assistantStripCluster drops the cluster a request names at its end ("to 3 on dev4") from the
+// value, the cluster being the one asked about.
+func assistantStripCluster(value string, cl *cluster.Cluster) string {
+	if cl == nil {
+		return value
+	}
+	for _, w := range []string{" on ", " sur ", " pour ", " for ", " in ", " dans "} {
+		if strings.HasSuffix(strings.ToLower(value), strings.ToLower(w+cl.Name)) {
+			return strings.TrimSpace(value[:len(value)-len(w+cl.Name)])
+		}
+	}
+	return value
 }
 
 // assistantAsked answers an ask: the request queued (202), or why it was not.
@@ -197,6 +229,8 @@ func (repman *ReplicationManager) assistantClusterAsk(r *http.Request, cl *clust
 		}
 	}
 	host.pages = assistantPages(host.settings, repman.assistantCan(r, cl, http.MethodGet, "/api/clusters/"+cl.Name+"/backups"), user)
+	// the MCP tools this user may run on the cluster: the ACTION part (assistant_tools.go)
+	host.actions = append(host.actions, repman.assistantToolActions(r, cl)...)
 	return host
 }
 
@@ -237,21 +271,16 @@ func (repman *ReplicationManager) handlerMuxAssistantUserAsk(w http.ResponseWrit
 	}
 	visible := repman.assistantVisibleClusters(r)
 	target, candidates := assistantResolveCluster(body.Question, visible)
-	if len(candidates) > 0 {
+	if _, inForm := repman.assistantForms().get(user, time.Now()); len(candidates) > 0 && !inForm {
 		q, err := rt.Answered(user, "", body.Question, assistantWhichCluster(candidates))
 		assistantAsked(w, q, err)
 		return
 	}
-	// the live state of the user's clusters ("which of my clusters has errors?", "what's wrong?"):
-	// the program's facts at once, never the documentation nor the model
-	if target == nil && assistantIsClustersState(body.Question, true) {
-		q, err := repman.assistantClustersStateRequest(r, user, "", body.Question, visible)
-		assistantAsked(w, q, err)
-		return
-	}
-	// a request to create something, a question about the catalogue: the program's facts at once
-	if assistantProgramQuestion(body.Question) {
-		q, err := repman.assistantProgramRequest(r, user, "", body.Question, target, visible)
+	// what the program answers itself, from facts (the live state of the user's clusters, a form in
+	// progress, a setting to change, a request to create something, the catalogue): never the
+	// documentation nor the model
+	if a, ok := repman.assistantProgramAnswer(r, user, body.Question, target, visible, true); ok {
+		q, err := rt.Answered(user, "", body.Question, a)
 		assistantAsked(w, q, err)
 		return
 	}
@@ -283,6 +312,32 @@ func (repman *ReplicationManager) handlerMuxAssistantUserAsk(w http.ResponseWrit
 	}
 	q, err := rt.Ask(user, clusterName, body.Question, host)
 	assistantAsked(w, q, err)
+}
+
+// handlerMuxAssistantUserForget starts a new conversation for the user.
+// @Summary Start a new Vigie conversation: forget the user's questions, answers and form in progress
+// @Description The GUI's "New conversation" button. Cancels the user's running question, removes their queued ones, forgets every answer kept for them and any form the chat was filling for them. Only the asking user's own conversation; nothing else changes.
+// @Tags Assistant
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Success 200 {object} map[string]int "dropped: the requests forgotten"
+// @Failure 401 {string} string "Not signed in"
+// @Failure 404 {string} string "The assistant plugin is not installed"
+// @Router /api/assistant/actions/new-conversation [post]
+func (repman *ReplicationManager) handlerMuxAssistantUserForget(w http.ResponseWriter, r *http.Request) {
+	user := repman.GetUserFromRequest(r)
+	if user == "" {
+		http.Error(w, "Not signed in", http.StatusUnauthorized)
+		return
+	}
+	rt := repman.assistant()
+	if !rt.Installed() {
+		http.Error(w, assistantplugin.ErrNotInstalled.Error(), http.StatusNotFound)
+		return
+	}
+	n := rt.Forget(user)
+	repman.assistantForms().forget(user)
+	assistantJSON(w, http.StatusOK, map[string]int{"dropped": n})
 }
 
 // handlerMuxAssistantUserRequest returns a question of the user and its answer.

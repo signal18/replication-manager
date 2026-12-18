@@ -1,5 +1,5 @@
 import React from 'react'
-import { Box, Button, Code, Flex, HStack, Link, Text, VStack } from '@chakra-ui/react'
+import { Box, Button, Code, Flex, HStack, Link, Text, VStack, Wrap, WrapItem } from '@chakra-ui/react'
 import { HiExternalLink, HiOutlineArrowRight } from 'react-icons/hi'
 import TagPill from '../TagPill'
 
@@ -83,10 +83,76 @@ export const locationText = (l) => {
   return [...tabs, ...(l.frame && !tabs.includes(l.frame) ? [l.frame] : [])].join(' › ')
 }
 
+// SettingCard is a setting change the program prepared: the setting, its scope, its current and new
+// values, its help line. Nothing changes until Apply, made through the settings page's own API call
+// as the user; then its result, and Undo, which sets the previous value back the same way.
+export function SettingCard({ act, result, onApply, onUndo }) {
+  const c = act.setting || {}
+  return (
+    <Box borderWidth='1px' borderRadius='6px' p='8px'>
+      <Text fontSize='sm'>
+        <Code fontSize='xs'>{c.key}</Code> {c.scope === 'instance' ? 'on the instance' : `on ${c.cluster}`}
+      </Text>
+      <Text fontSize='sm'>
+        Now <Code fontSize='xs'>{c.current === '' ? '(empty)' : c.current}</Code>, new <Code fontSize='xs'>{c.new === '' ? '(empty)' : c.new}</Code>
+      </Text>
+      {c.help && (
+        <Text fontSize='xs' opacity={0.8}>
+          {c.help}
+        </Text>
+      )}
+      <Flex align='center' gap='8px' mt='6px' wrap='wrap'>
+        {!result && (
+          <Button size='xs' colorScheme='blue' onClick={() => onApply(act)}>
+            Apply
+          </Button>
+        )}
+        {result && (
+          <Text fontSize='xs' color={result.ok ? 'green.600' : 'red.500'}>
+            {result.text}
+          </Text>
+        )}
+        {result?.ok && result.done && !result.undone && (
+          <Button size='xs' variant='outline' onClick={() => onUndo(act)}>
+            Undo
+          </Button>
+        )}
+      </Flex>
+    </Box>
+  )
+}
+
 // the actions of an answer: a call runs after a confirmation, as the user (the API checks the
-// user's rights again), its result shown; a setting opens where the GUI shows it
-export function ActionList({ actions, unknown, results, onCall, onOpen, onFlow }) {
+// user's rights again), its result shown; a setting opens where the GUI shows it; a choice the program
+// offers while it asks a question sends it as the user's answer; a setting change is a card
+export function ActionList({ actions, unknown, results, onCall, onOpen, onFlow, onReply, settingResults, onApplySetting, onUndoSetting }) {
   if (!Array.isArray(actions) || actions.length === 0) return null
+  const choices = actions.filter((a) => a.kind === 'reply')
+  const cards = actions.filter((a) => a.kind === 'setting')
+  const others = actions.filter((a) => a.kind !== 'reply' && a.kind !== 'setting')
+  if (others.length === 0) {
+    return (
+      <Box mt='8px'>
+        <VStack align='stretch' spacing='6px'>
+          {cards.map((act) => (
+            <SettingCard key={act.name} act={act} result={settingResults?.[act.name]} onApply={onApplySetting} onUndo={onUndoSetting} />
+          ))}
+        </VStack>
+        {choices.length > 0 && (
+          <Wrap spacing='4px' mt='6px'>
+            {choices.map((act, i) => (
+              <WrapItem key={`${act.target}-${i}`}>
+                <Button size='xs' variant={act.target === 'cancel' ? 'ghost' : 'outline'} colorScheme='blue' onClick={() => onReply(act)}>
+                  {act.label}
+                </Button>
+              </WrapItem>
+            ))}
+          </Wrap>
+        )}
+      </Box>
+    )
+  }
+  actions = others
   return (
     <Box mt='8px'>
       <Text fontSize='xs' fontWeight='600' textTransform='uppercase' letterSpacing='0.04em' opacity={0.7}>
@@ -146,7 +212,7 @@ export function Notes({ notes }) {
   )
 }
 
-export function Answer({ q, onAction, onOpen, onFlow, results }) {
+export function Answer({ q, onAction, onOpen, onFlow, results, onReply, settingResults, onApplySetting, onUndoSetting }) {
   const a = q.answer
   if (q.error && !a?.text) {
     return (
@@ -163,7 +229,18 @@ export function Answer({ q, onAction, onOpen, onFlow, results }) {
         {a.text}
       </Text>
       <Notes notes={a.notes} />
-      <ActionList actions={a.actions} unknown={/^I don't know/.test(a.text || '')} results={results} onCall={onAction} onOpen={(act) => onOpen(q, act)} onFlow={onFlow} />
+      <ActionList
+        actions={a.actions}
+        unknown={/^I don't know/.test(a.text || '')}
+        results={results}
+        onCall={onAction}
+        onOpen={(act) => onOpen(q, act)}
+        onFlow={onFlow}
+        onReply={onReply}
+        settingResults={settingResults?.[q.id]}
+        onApplySetting={(act) => onApplySetting(q, act, false)}
+        onUndoSetting={(act) => onApplySetting(q, act, true)}
+      />
       <SourceList sources={a.sources} />
       <Text fontSize='xs' opacity={0.7} mt='6px'>
         {a.gated

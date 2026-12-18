@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/cluster/assistantplugin"
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
@@ -470,10 +469,10 @@ func plural(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
-// assistantClustersStateRequest answers a question about the live state of the user's clusters at
+// assistantClustersStateAnswerFor answers a question about the live state of the user's clusters at
 // once, from the program's facts: no model, no queue. The answer offers what the user's context
 // offers (Create a cluster for a user who sees none) with its notes.
-func (repman *ReplicationManager) assistantClustersStateRequest(r *http.Request, user, clusterName, question string, visible []*cluster.Cluster) (assistantplugin.Request, error) {
+func (repman *ReplicationManager) assistantClustersStateAnswerFor(r *http.Request, visible []*cluster.Cluster) assistantwire.Answer {
 	a := assistantwire.Answer{Text: assistantClustersStateAnswer(visible)}
 	if len(visible) == 0 {
 		u := repman.assistantUserContext(r, visible)
@@ -487,7 +486,7 @@ func (repman *ReplicationManager) assistantClustersStateRequest(r *http.Request,
 			a.Actions = append(a.Actions, assistantCreateAction)
 		}
 	}
-	return repman.assistant().Answered(user, clusterName, question, a)
+	return a
 }
 
 // assistantCreateAction is the Create a cluster flow.

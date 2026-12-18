@@ -57,7 +57,7 @@ import Billing from '../Billing'
 import NewClusterModal from '../../components/Modals/NewClusterModal'
 import { FaPlus } from 'react-icons/fa'
 import { setBaseURL } from '../../redux/authSlice'
-import { clearClusterRequest } from '../../redux/commonSlice'
+import { clearClusterRequest, requestNewCluster } from '../../redux/commonSlice'
 
 
 function Home() {
@@ -445,6 +445,7 @@ function Home() {
 
   const closeNewClusterModal = () => {
     setIsNewClusterModalOpen(false)
+    if (newClusterRequest) dispatch(requestNewCluster(null)) // a prefill is for the one opening it asked
     dispatch(pauseAutoReload({ isPaused: false }))
   }
 
@@ -550,7 +551,7 @@ function Home() {
             <>
               {/* the instance's name, asked to a sysops or extsysops while it is not complete */}
               {isNewClusterModalOpen && (
-                <NewClusterModal plans={monitor?.servicePlans} orchestrators={monitor?.serviceOrchestrators} defaultOrchestrator={monitor?.config.provOrchestrator} isOpen={isNewClusterModalOpen} closeModal={closeNewClusterModal} />
+                <NewClusterModal plans={monitor?.servicePlans} orchestrators={monitor?.serviceOrchestrators} defaultOrchestrator={monitor?.config.provOrchestrator} isOpen={isNewClusterModalOpen} closeModal={closeNewClusterModal} initialValues={newClusterRequest?.prefill || null} />
               )}
             </>
           )

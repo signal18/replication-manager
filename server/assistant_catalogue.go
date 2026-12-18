@@ -22,7 +22,6 @@ import (
 
 	"github.com/pelletier/go-toml"
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/cluster/assistantplugin"
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 	"github.com/signal18/replication-manager/utils/textdist"
 )
@@ -264,11 +263,10 @@ func (repman *ReplicationManager) assistantMayReadCatalogue(r *http.Request, cl 
 	return repman.assistantCan(r, cl, http.MethodGet, "/api/clusters/"+cl.Name+"/templates/apps")
 }
 
-// assistantCatalogueRequest answers a question about the app catalogue: the catalogue of the
+// assistantCatalogueAnswer answers a question about the app catalogue: the catalogue of the
 // cluster asked about (target), else of the first cluster the user sees whose catalogue they may
-// read, with Create an app when the user may add one there.
-func (repman *ReplicationManager) assistantCatalogueRequest(r *http.Request, user, clusterName, question string, target *cluster.Cluster,
-	visible []*cluster.Cluster) (assistantplugin.Request, error) {
+// read, with Create an app when the user may add one there (the window's questions follow).
+func (repman *ReplicationManager) assistantCatalogueAnswer(r *http.Request, target *cluster.Cluster, visible []*cluster.Cluster) assistantwire.Answer {
 	candidates := visible
 	if target != nil {
 		candidates = []*cluster.Cluster{target}
@@ -279,82 +277,13 @@ func (repman *ReplicationManager) assistantCatalogueRequest(r *http.Request, use
 		}
 		a := assistantwire.Answer{Text: repman.assistantCatalogue(cl)}
 		if repman.assistantMayAddServer(r, cl) {
-			a.Text += "\nAn app is created in a cluster's New server window, type app, from one of these templates."
-			a.Actions = append(a.Actions, assistantDialogAction(assistantwire.FlowCreateApp, cl.Name))
+			a.Text += "\nAn app is created in a cluster's New server window, type app, from one of these templates: ask me to create one."
+			a.Actions = append(a.Actions, assistantwire.Action{Kind: assistantwire.ActionReply, Name: "reply", Label: "Create an app in " + cl.Name,
+				Target: "create an app in " + cl.Name})
 		}
-		return repman.assistant().Answered(user, clusterName, question, a)
+		return a
 	}
-	a := repman.assistantNoClusterFor(r, "The app catalogue is offered in a cluster", candidates)
-	return repman.assistant().Answered(user, clusterName, question, a)
-}
-
-// assistantDialogRequest answers a request to create an app or add a server: the New server window
-// of each cluster (the one asked about, else those the user sees, assistantMaxDialogs at most)
-// where the user may add one, after a confirmation; for an app, with the catalogue of the first.
-func (repman *ReplicationManager) assistantDialogRequest(r *http.Request, user, clusterName, question, flow string, target *cluster.Cluster,
-	visible []*cluster.Cluster) (assistantplugin.Request, error) {
-	candidates := visible
-	if target != nil {
-		candidates = []*cluster.Cluster{target}
-	}
-	what, grant := "a server", "Adding a server"
-	if flow == assistantwire.FlowCreateApp {
-		what, grant = "an app", "Creating an app"
-	}
-	var allowed []*cluster.Cluster
-	for _, cl := range candidates {
-		if repman.assistantMayAddServer(r, cl) {
-			allowed = append(allowed, cl)
-		}
-	}
-	if len(candidates) == 0 {
-		a := repman.assistantNoClusterFor(r, "An app or a server is added to a cluster", nil)
-		return repman.assistant().Answered(user, clusterName, question, a)
-	}
-	if len(allowed) == 0 {
-		a := assistantwire.Answer{Text: fmt.Sprintf("You may not add %s to %s: %s needs the cluster-create-monitor or app-deployment grant on the cluster.",
-			what, assistantNames(candidates), grant)}
-		if flow == assistantwire.FlowCreateApp && repman.assistantMayReadCatalogue(r, candidates[0]) {
-			a.Text += "\n" + repman.assistantCatalogue(candidates[0])
-		}
-		return repman.assistant().Answered(user, clusterName, question, a)
-	}
-	var a assistantwire.Answer
-	window := "the New server window of " + allowed[0].Name
-	if len(allowed) > 1 {
-		window = "the New server window of the cluster you pick"
-	}
-	if flow == assistantwire.FlowCreateApp {
-		a.Text = "Create an app opens " + window + ", type app, where you choose a template of the catalogue."
-		if repman.assistantMayReadCatalogue(r, allowed[0]) {
-			a.Text += "\n" + repman.assistantCatalogue(allowed[0])
-		}
-	} else {
-		a.Text = "Add a server opens " + window + ": choose the monitor type (a database, a proxy, an app...), the host and the port."
-	}
-	for i, cl := range allowed {
-		if i >= assistantMaxDialogs {
-			break
-		}
-		a.Actions = append(a.Actions, assistantDialogAction(flow, cl.Name))
-	}
-	return repman.assistant().Answered(user, clusterName, question, a)
-}
-
-// assistantCreateClusterRequest answers a request to create a cluster: the New cluster window when
-// the user may create one (assistantCreateOffer, the rule of the cluster creation), else why not.
-func (repman *ReplicationManager) assistantCreateClusterRequest(r *http.Request, user, clusterName, question string) (assistantplugin.Request, error) {
-	offer, note := repman.assistantCreateOffer(r, repman.assistantSessionAccount(r))
-	a := assistantwire.Answer{Text: "Create a cluster opens the New cluster window."}
-	switch {
-	case offer:
-		a.Actions = append(a.Actions, assistantCreateAction)
-	case note != "":
-		a.Text = note
-	default:
-		a.Text = "Creating a cluster here needs the cluster-create grant, or a Cloud18 account that pays for it."
-	}
-	return repman.assistant().Answered(user, clusterName, question, a)
+	return repman.assistantNoClusterFor(r, "The app catalogue is offered in a cluster", candidates)
 }
 
 // assistantNoClusterFor is the answer to a request that needs a cluster when the user may use none:

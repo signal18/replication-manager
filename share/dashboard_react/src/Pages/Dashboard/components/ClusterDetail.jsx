@@ -58,6 +58,7 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [isNewServerModalOpen, setIsNewServerModalOpen] = useState(false)
   const [newServerType, setNewServerType] = useState('') // a type the opener set (Vigie: app)
+  const [newServerPrefill, setNewServerPrefill] = useState(null) // the values Vigie's chat asked
   const [isPeerAppImportModalOpen, setIsPeerAppImportModalOpen] = useState(false)
   const [isNewClusterModalOpen, setIsNewClusterModalOpen] = useState(false)
   const [childClusterKind, setChildClusterKind] = useState('')
@@ -74,8 +75,14 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
   // window, its type set when asked (app), as the New Monitor menu opens it; the request is done then
   useEffect(() => {
     if (!clusterRequest?.dialog || !selectedCluster?.name || clusterRequest.cluster !== selectedCluster.name) return
-    setNewServerType(clusterRequest.type || '')
-    setIsNewServerModalOpen(true)
+    if (clusterRequest.dialog === 'new-child' || clusterRequest.dialog === 'new-staging') {
+      // the New Child Cluster window (MCP tools cluster-create-child, cluster-create-staging)
+      setChildClusterKind(clusterRequest.dialog === 'new-child' ? 'child' : 'staging')
+    } else {
+      setNewServerType(clusterRequest.type || '')
+      setNewServerPrefill(clusterRequest.prefill || null)
+      setIsNewServerModalOpen(true)
+    }
     dispatch(clearClusterRequest(clusterRequest.id))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clusterRequest?.id, selectedCluster?.name])
@@ -628,9 +635,11 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
           clusterName={selectedCluster?.name}
           isOpen={isNewServerModalOpen}
           initialType={newServerType}
+          initialValues={newServerPrefill}
           closeModal={() => {
             setIsNewServerModalOpen(false)
             setNewServerType('')
+            setNewServerPrefill(null)
           }}
         />
       )}

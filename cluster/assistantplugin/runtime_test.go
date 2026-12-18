@@ -517,3 +517,27 @@ func TestNotInstalled(t *testing.T) {
 		t.Fatal("no state on an instance without the plugin")
 	}
 }
+
+// TestForget: a new conversation forgets every request of its user, and only theirs.
+func TestForget(t *testing.T) {
+	h := setup(t, 0, 1<<20)
+	rt := New(h)
+	defer rt.Close()
+	a1, _ := rt.Answered("alice", "", "q1", wire.Answer{Text: "a1"})
+	a2, _ := rt.Answered("alice", "", "q2", wire.Answer{Text: "a2"})
+	b1, _ := rt.Answered("bob", "", "q3", wire.Answer{Text: "b1"})
+	if n := rt.Forget("alice"); n != 2 {
+		t.Fatalf("alice's two requests forgotten, got %d", n)
+	}
+	for _, id := range []string{a1.ID, a2.ID} {
+		if _, err := rt.Get("alice", id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("%s is forgotten: %v", id, err)
+		}
+	}
+	if _, err := rt.Get("bob", b1.ID); err != nil {
+		t.Fatalf("bob's request stays: %v", err)
+	}
+	if n := rt.Forget("alice"); n != 0 {
+		t.Fatalf("nothing left: %d", n)
+	}
+}
