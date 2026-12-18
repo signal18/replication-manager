@@ -37,8 +37,8 @@ func TestRetiredTunnelKeysLoadAndRaiseState(t *testing.T) {
 	if got.TunnelHost != "bastion:22" || got.TunnelKeyPath != "/root/.ssh/id_rsa" || got.TunnelCredential == "" {
 		t.Fatalf("the retired keys are not read: host %q key %q", got.TunnelHost, got.TunnelKeyPath)
 	}
-	if got.DbServersHosts != "db1:3306" {
-		t.Fatalf("the rest of the section did not load: %q", got.DbServersHosts)
+	if got.Hosts != "db1:3306" {
+		t.Fatalf("the rest of the section did not load: %q", got.Hosts)
 	}
 
 	repman.StateMachine = new(state.StateMachine)
