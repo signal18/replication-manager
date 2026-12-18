@@ -164,12 +164,20 @@ type ReplicationManager struct {
 	// pullPluginRefusedReason is why each of them was refused, shown as WARN0206 on every
 	// cluster (cluster.SetPluginRefusals) while the pull holds the refused binary.
 	pullPluginRefusedReason map[string]string `json:"-"`
+	// pullPluginUnknownFamilyLogged names the pulled plugins of a family this binary does not
+	// know whose skip was already logged once (pulledPluginFamilyUnknown). Only
+	// syncPluginsFromPull uses it, one pull at a time.
+	pullPluginUnknownFamilyLogged map[string]bool `json:"-"`
 	// pullPluginKept names the refused pulled plugin files whose installed copy verifies: the
 	// plugin runs from it, so the refusal is one instance-level GWARN033, not a WARN0206 on every
 	// cluster. Written by syncPluginsFromPull, read by the tick (ProducePluginKeyStates) under
 	// pullPluginStateMu.
 	pullPluginStateMu sync.Mutex                    `json:"-"`
 	pullPluginKept    map[string]pullPluginKeptFile `json:"-"`
+	// pullPluginUnknownFamily names the pulled plugins of a family this binary does not know: they
+	// start after an update of replication-manager (one instance-level GINF009). Written by
+	// syncPluginsFromPull, read by the tick under pullPluginStateMu.
+	pullPluginUnknownFamily []string `json:"-"`
 	// pluginKeyCheck is the last check of the plugin signing public key (GWARN032), the tick's
 	pluginKeyCheck pluginKeyCheck `json:"-"`
 	// installedCopyChecks caches the signature check of installed plugin copies (GWARN033),

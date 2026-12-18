@@ -548,4 +548,5 @@ var GlobalError = map[string]string{
 	"GINF005": "Support chat connected",
 	"GINF006": "News panel: the news.json delivered by the back office is refused, the panel of %s (%s) is shown: %s",
 	"GINF008": "Vigie: the external provider failed, the local model answers in its place until a provider answer succeeds: %s",
+	"GINF009": "Delivered plugins newer than this replication-manager, they start after an update of replication-manager: %s",
 }

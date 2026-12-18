@@ -143,6 +143,13 @@ pull: the plugin keeps running) is one instance-level GWARN033@<plugin> naming t
 a WARN0206 on every cluster; a refused file with no valid installed copy (the plugin is missing)
 stays WARN0206 on every cluster. Both last while the pull holds the refused file.
 
+A pulled plugin of a family this build does not know (`pluginsig.FamilyOf` returns
+`ErrUnknownFamily`: a family added after the build, such as the orchestrator or assistant plugins
+delivered to an older build) is not a refusal (#2667): skipped before any hash or signature check,
+never copied, never a WARN0206. One INFO log line the first time per plugin name in the process,
+and one instance-level INFO state, GINF009, naming them all: they start after an update of
+replication-manager. It lasts while the pull holds such a file.
+
 ## Adding an arch
 
 Publishing follows wherever the package build compiles. To publish plugins for a new arch, add it
