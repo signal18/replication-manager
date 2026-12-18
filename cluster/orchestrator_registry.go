@@ -421,3 +421,17 @@ func (cluster *Cluster) logOrchestratorKeysTaken(prevName string, prevKeys []str
 			"%s is no longer set by orchestrator %s: the cluster's own value applies again", k, name)
 	}
 }
+
+// MigrateToOrchestrator attaches the cluster to the block name at the upgrade to the orchestrator
+// entries (#2657) and saves it. The block was built from the cluster's own values (its type's
+// entry when they are the instance's, else its own extra instance), so nothing it runs with
+// changes: the guard against a change under provisioned services does not apply.
+func (cluster *Cluster) MigrateToOrchestrator(name string) error {
+	if err := cluster.applyOrchestrator(name); err != nil {
+		return err
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+		"Orchestrator migration: the cluster runs on orchestrator %s (%s)", name, cluster.Conf.ProvOrchestrator)
+	cluster.Save()
+	return nil
+}
