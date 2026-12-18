@@ -278,6 +278,45 @@ func (s *MCPServer) registerClusterReadTools() {
 // registerClusterWriteTools registers write/action cluster tools.
 func (s *MCPServer) registerClusterWriteTools() {
 	s.addTool(
+		mcp.NewTool("cluster-start",
+			mcp.WithDescription("Start every failed service of the cluster, one after the other: the database servers (the master first), then the proxies, then the apps, each through its own start (as database-start, proxy-start and app-start). A service you may not start (its own grant: db-start, proxy-start, app-start), one in maintenance or an app not provisioned is skipped and said. Runs in the background: returns the plan at once; get-cluster-start gives each service's outcome."),
+			mcp.WithString("cluster_name", mcp.Required(), mcp.Description("Name of the cluster")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			cl, errResult := clusterOrError(s.repman, req.GetString("cluster_name", ""))
+			if errResult != nil {
+				return errResult, nil
+			}
+			plan, err := cl.StartServices(principalFrom(ctx).String(), func(path string) bool {
+				ok, _ := s.authorize(ctx, cl.Name, "/api/clusters/"+cl.Name+path)
+				return ok
+			})
+			if errors.Is(err, cluster.ErrServicesStartRunning) {
+				return mcp.NewToolResultErrorf("%v: %s", err, toJSON(plan)), nil
+			}
+			return mcp.NewToolResultText(toJSON(plan)), nil
+		},
+	)
+
+	s.addTool(
+		mcp.NewTool("get-cluster-start",
+			mcp.WithDescription("The last start of the cluster's services (cluster-start): who asked, when, and each service's outcome (pending, starting, started, failed with its error, skipped with why, running)."),
+			mcp.WithString("cluster_name", mcp.Required(), mcp.Description("Name of the cluster")),
+		),
+		func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			cl, errResult := clusterOrError(s.repman, req.GetString("cluster_name", ""))
+			if errResult != nil {
+				return errResult, nil
+			}
+			last, ok := cl.LastServicesStart()
+			if !ok {
+				return mcp.NewToolResultText(`{"status":"no start of the services since the monitor started"}`), nil
+			}
+			return mcp.NewToolResultText(toJSON(last)), nil
+		},
+	)
+
+	s.addTool(
 		mcp.NewTool("cluster-failover",
 			mcp.WithDescription("Trigger an emergency failover: promotes the best available replica to master when the current master is unreachable or failed. This is destructive and may involve minimal data loss depending on replication mode. ALWAYS prefer cluster-switchover when the master is still accessible. Only use failover when the master is confirmed Failed or unreachable.."),
 			mcp.WithString("cluster_name", mcp.Required(), mcp.Description("Name of the cluster")),

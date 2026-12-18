@@ -52,6 +52,10 @@ func (repman *ReplicationManager) apiAssistantStatusHandler(router *mux.Router) 
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAssistantUserAsk)),
 	)).Methods(http.MethodPost)
+	router.Handle("/api/assistant/actions/run", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAssistantRun)),
+	)).Methods(http.MethodPost)
 	router.Handle("/api/assistant/actions/new-conversation", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAssistantUserForget)),
@@ -183,6 +187,14 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 		}
 		return visible
 	}
+	if m := assistantRunRequestRe.FindStringSubmatch(strings.TrimSpace(question)); m != nil {
+		// a card's Fill: the tool's missing arguments asked in the chat
+		for _, c := range seen() {
+			if c.Name == m[2] {
+				return said(repman.assistantToolFormStart(r, user, m[1], c, now))
+			}
+		}
+	}
 	if assistantIsCancel(question) {
 		// a Cancel clicked after its questions were dropped: said, never sent to the model
 		return assistantwire.Answer{Text: "Nothing to cancel: no question is waiting for your answer (the questions are dropped after 10 minutes without an answer, and by a new conversation)."}, true, ""
@@ -226,7 +238,7 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 			target = seen()[0]
 		}
 		if target != nil && repman.assistantCan(r, target, http.MethodGet, "/api/clusters/"+target.Name+"/topology/servers") {
-			return said(assistantClusterStateAnswer(target))
+			return said(repman.assistantClusterState(r, target))
 		}
 		if target == nil && userLevel {
 			return said(repman.assistantClustersStateAnswerFor(r, seen()))

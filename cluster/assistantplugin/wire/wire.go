@@ -183,7 +183,28 @@ const (
 	// ActionSetting: a setting change the program prepared (Setting), applied by the GUI through the
 	// settings API, as the user, only when the user clicks Apply; Undo sets the previous value back.
 	ActionSetting = "setting"
+	// ActionRun: an MCP tool the program prepared (Run), launched in process by the GUI as the user
+	// (POST /api/assistant/actions/run: the tool's own ACL, its own handler), only when the user
+	// clicks Run; a destructive tool also needs the target's name typed.
+	ActionRun = "run"
 )
+
+// RunAction is an MCP tool call the program prepared: the tool, its arguments (prefilled from the
+// question and the facts), what it does, whether it is destructive (its MCP destructiveHint: then
+// Confirm is the name to type), and the required arguments still missing (then the GUI's button
+// sends Fill, a message that starts their questions in the chat).
+type RunAction struct {
+	Tool        string            `json:"tool"`
+	Arguments   map[string]string `json:"arguments,omitempty"`
+	Effect      string            `json:"effect,omitempty"`
+	Destructive bool              `json:"destructive,omitempty"`
+	Confirm     string            `json:"confirm,omitempty"`
+	Missing     []string          `json:"missing,omitempty"`
+	Fill        string            `json:"fill,omitempty"`
+	// Follow: a read tool the card calls with the same arguments until it says the run is done
+	// (get-cluster-start after cluster-start: each service's outcome).
+	Follow string `json:"follow,omitempty"`
+}
 
 // SettingChange is a setting change the program prepared for the user to apply: the setting, its
 // scope (a cluster's, or the instance's), its current and new values, its help line, and the
@@ -195,6 +216,12 @@ type SettingChange struct {
 	Current string `json:"current"`
 	New     string `json:"new"`
 	Help    string `json:"help,omitempty"`
+	// Tool: the MCP tool that applies it (cluster-set-setting for a cluster's setting; none for an
+	// instance's, which keeps the global settings API), with ApplyValue and UndoValue the values the
+	// tool takes (on/off for a switch).
+	Tool       string `json:"tool,omitempty"`
+	ApplyValue string `json:"applyValue,omitempty"`
+	UndoValue  string `json:"undoValue,omitempty"`
 }
 
 // The GUI flows replication-manager offers (ActionFlow, by Action.Name), each opened after a
@@ -244,6 +271,8 @@ type Action struct {
 	Prefill map[string]string `json:"prefill,omitempty"`
 	// Setting: an ActionSetting's change.
 	Setting *SettingChange `json:"setting,omitempty"`
+	// Run: an ActionRun's tool call.
+	Run *RunAction `json:"run,omitempty"`
 	// Auto: the GUI opens an ActionFlow at once, without a confirmation: the program sets it only on
 	// a flow that changes nothing (a cluster's page the user asked to open, a window opened
 	// prefilled after its questions, where the user still confirms), in answer to the user's request.

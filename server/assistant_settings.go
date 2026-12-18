@@ -189,6 +189,19 @@ func assistantSettingValue(s assistantSetting, raw string) (string, string) {
 	return "", fmt.Sprintf("%s (%s) is changed in its page, not from the chat.", s.key, s.kind)
 }
 
+// assistantToolValue is a setting's value as cluster-set-setting takes it: on and off for a switch.
+func assistantToolValue(s assistantSetting, v string) string {
+	if s.kind == "bool" {
+		switch v {
+		case "true":
+			return "on"
+		case "false":
+			return "off"
+		}
+	}
+	return v
+}
+
 // assistantSettingAnswer answers a request to change a setting: the card, or why not, or the
 // settings to pick from. cl is the cluster asked about (nil: none); an instance setting needs none.
 func (repman *ReplicationManager) assistantSettingAnswer(r *http.Request, cl *cluster.Cluster, keyText, rawValue string) assistantwire.Answer {
@@ -260,6 +273,9 @@ func (repman *ReplicationManager) assistantSettingAnswer(r *http.Request, cl *cl
 			return assistantwire.Answer{Text: fmt.Sprintf("You may not change %s on %s: that needs the cluster-settings grant there.", s.key, cl.Name)}
 		}
 		change.Current, _ = cl.Conf.GetValueByKey(s.key)
+		// applied through the MCP tool cluster-set-setting (the settings API's own set, as the
+		// user): a switch takes on and off there, the state set, never toggled
+		change.Tool, change.ApplyValue, change.UndoValue = "cluster-set-setting", assistantToolValue(s, change.New), assistantToolValue(s, change.Current)
 	}
 	if change.Current == change.New {
 		return assistantwire.Answer{Text: fmt.Sprintf("%s is already %s%s.", s.key, change.New, where)}

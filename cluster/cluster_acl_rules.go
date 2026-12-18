@@ -405,6 +405,9 @@ var clusterACLRules = []ACLRule{
 
 	// Provisioning
 	{"/services/actions/provision", nil, []string{config.GrantProvCluster}},
+	// the start of the cluster's services: any of the services' own start grants; each service is
+	// started only with its own (cluster_services_start.go), the others are skipped
+	{"/services/actions/start", nil, []string{config.GrantDBStart, config.GrantProxyStart, config.GrantAppStart}},
 	{"/services/actions/unprovision", nil, []string{config.GrantProvClusterUnprovision}},
 	{"/api/clusters/actions/add", nil, []string{config.GrantProvCluster, config.GrantClusterCreate}},
 	{"/opensvc-gateway", nil, []string{config.GrantProvCluster}},

@@ -605,6 +605,11 @@ type Cluster struct {
 	appRefreshEpoch       uint64                                 `json:"-"`
 	publishedAppErrStates atomic.Pointer[map[string]state.State] `json:"-"`
 
+	// the last start of the cluster's services (cluster_services_start.go), its outcomes kept as
+	// they come; a leaf lock
+	servicesStartMu sync.Mutex
+	servicesStart   *ServicesStart
+
 	// The apps' checks at a glance (the GUI, APPERR007): the oldest check in flight, the
 	// latest end, the longest last duration, the number of apps.
 	AppRefreshLastStart      time.Time `json:"appRefreshLastStart" groups:"web"`

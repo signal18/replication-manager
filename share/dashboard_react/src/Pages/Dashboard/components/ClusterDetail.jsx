@@ -29,7 +29,8 @@ import {
   switchOverCluster,
   toggleTraffic,
   toggleTrafficStaging,
-  unProvisionCluster
+  unProvisionCluster,
+  startClusterServices
 } from '../../../redux/clusterSlice'
 import NewServerModal from '../../../components/Modals/NewServerModal'
 import PeerAppImportModal from '../../../components/Modals/PeerAppImportModal'
@@ -211,6 +212,17 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
             openConfirmModal()
             setConfirmTitle('Provision cluster?')
             setConfirmHandler(() => () => dispatch(provisionCluster({ clusterName: selectedCluster?.name })))
+          }
+        },
+        {
+          // every failed service (databases, then proxies, then apps), each with its own start;
+          // a service the user may not start is skipped, and said
+          name: 'Start Cluster Services',
+          isDisabled: !(g['db-start'] || g['proxy-start'] || g['app-start']),
+          onClick: () => {
+            openConfirmModal()
+            setConfirmTitle('Start the failed services of the cluster?')
+            setConfirmHandler(() => () => dispatch(startClusterServices({ clusterName: selectedCluster?.name })))
           }
         },
         {

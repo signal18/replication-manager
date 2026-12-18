@@ -396,14 +396,34 @@ func assistantConnErrors(f assistantFacts, units []assistantUnit) string {
 	return ""
 }
 
-// assistantDiagnosisActions are the actions the diagnosis suggests: the cluster's page, where the
-// services are started or thawed (an action with effects is only opened, never run from the chat).
-func assistantDiagnosisActions(f assistantFacts) []assistantwire.Action {
-	stopped, frozen := false, false
+// assistantStartable: a unit is down because its service is stopped on the orchestrator, and its
+// service exists there (a start, not a provision).
+func assistantStartable(f assistantFacts) bool {
 	for _, list := range [][]assistantUnit{f.databases, f.proxies, f.apps} {
 		for _, u := range list {
 			if u.down && u.stoppedByOrchestrator() && len(u.instances) > 0 {
-				stopped = true
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// assistantStartPageLabel is the suggestion to start the services from the cluster's page: what
+// the answer offers when the user may not launch cluster-start (assistantClusterState).
+func assistantStartPageLabel(clusterName string) string {
+	return "Start the services of " + clusterName + " from its page"
+}
+
+// assistantDiagnosisActions are the actions the diagnosis suggests: the cluster's page, where the
+// services are started, provisioned or thawed (assistantClusterState makes the start a card to
+// launch, cluster-start, when the user may).
+func assistantDiagnosisActions(f assistantFacts) []assistantwire.Action {
+	absent, frozen := false, false
+	for _, list := range [][]assistantUnit{f.databases, f.proxies, f.apps} {
+		for _, u := range list {
+			if u.down && u.observed && len(u.instances) == 0 {
+				absent = true
 			}
 			for _, i := range u.instances {
 				frozen = frozen || i.Frozen
@@ -411,9 +431,14 @@ func assistantDiagnosisActions(f assistantFacts) []assistantwire.Action {
 		}
 	}
 	var out []assistantwire.Action
-	if stopped {
+	if assistantStartable(f) {
 		act := assistantDialogAction(assistantwire.FlowOpenCluster, f.cluster)
-		act.Label = "Start the services of " + f.cluster + " from its page"
+		act.Label = assistantStartPageLabel(f.cluster)
+		out = append(out, act)
+	}
+	if absent {
+		act := assistantDialogAction(assistantwire.FlowOpenCluster, f.cluster)
+		act.Label = "Provision the services of " + f.cluster + " from its page (Provision Cluster)"
 		out = append(out, act)
 	}
 	if frozen {

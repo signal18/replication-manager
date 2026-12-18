@@ -177,6 +177,9 @@ type MCPServer struct {
 	// HTTP and HTTPS listeners, so TLS, the public URL and the bearer handling
 	// are the API's own. Built once, on first use.
 	apiHandler http.Handler
+	// tools are the tools as registered, each with its own handler before the ACL wrapper: what
+	// CallToolAs runs in process (Vigie), with the same ACL. Written at registration only.
+	tools map[string]registeredTool
 }
 
 // APIBasePath is where the MCP endpoints live on the API servers.
@@ -231,6 +234,7 @@ func NewMCPServer(repman RepmanProvider, conf *config.Config, logger *log.Logger
 		repman: repman,
 		conf:   conf,
 		logger: logger,
+		tools:  map[string]registeredTool{},
 	}
 
 	s.mcp = mcpserver.NewMCPServer("replication-manager", conf.Version, serverOptions()...)

@@ -952,6 +952,21 @@ export const provisionCluster = createGuardedAsyncThunk(
   }
 )
 
+export const startClusterServices = createGuardedAsyncThunk(
+  'cluster/startClusterServices',
+  async ({ clusterName }, thunkAPI) => {
+    try {
+      const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+      const { data, status } = await clusterService.startClusterServices(clusterName, baseURL)
+      showSuccessBanner('Start of the cluster services requested', status, thunkAPI)
+      return { data, status }
+    } catch (error) {
+      showErrorBanner('Start of the cluster services refused', error, thunkAPI)
+      return handleError(error, thunkAPI)
+    }
+  }
+)
+
 export const unProvisionCluster = createGuardedAsyncThunk(
   'cluster/unProvisionCluster',
   async ({ clusterName }, thunkAPI) => {

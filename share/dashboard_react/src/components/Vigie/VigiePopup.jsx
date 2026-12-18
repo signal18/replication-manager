@@ -9,6 +9,7 @@ import { localApi } from '../../services/apiHelper'
 import { clearSettingFocus, focusSetting, requestCluster, requestNewCluster } from '../../redux/commonSlice'
 import { Answer, locationText, phaseText } from './VigieParts'
 import { formInProgress } from './conversation'
+import { resultText, runBody, servicesLines } from './run'
 import { settingsService } from '../../services/settingsService'
 import { globalClustersService } from '../../services/globalClustersService'
 import styles from './styles.module.scss'
@@ -143,6 +144,8 @@ function VigiePopup() {
   const [error, setError] = useState('')
   const [action, setAction] = useState(null)
   const [settingResults, setSettingResults] = useState({}) // the setting cards applied: by request id, then key
+  const [runResults, setRunResults] = useState({}) // the run cards launched: by request id, then tool
+  const follows = useRef({}) // the timers of the run cards that follow their run (a cluster start)
   const [confirmNew, setConfirmNew] = useState(false) // a new conversation while a form is half filled
   const [results, setResults] = useState({}) // the result of each call run, by its path
   const [note, setNote] = useState('')
@@ -283,7 +286,13 @@ function VigiePopup() {
     setGeo({})
     saveGeometry({})
   }
-  useEffect(() => () => Object.values(polls.current).forEach(clearTimeout), [])
+  useEffect(
+    () => () => {
+      Object.values(polls.current).forEach(clearTimeout)
+      Object.values(follows.current).forEach(clearTimeout)
+    },
+    []
+  )
 
   const running = conversation.find((q) => q.phase !== 'done')
 
@@ -350,6 +359,25 @@ function VigiePopup() {
     const c = act.setting
     if (!c) return
     const value = undo ? c.current : c.new
+    if (c.tool) {
+      // a cluster's setting: the MCP tool (cluster-set-setting), as the user, the state of a switch set
+      const set = (r) => setSettingResults((all) => ({ ...all, [q.id]: { ...(all[q.id] || {}), [c.key]: r } }))
+      set({ ok: true, text: undo ? 'restoring…' : 'applying…', done: false, undone: undo })
+      localApi
+        .post('assistant/actions/run', {
+          tool: c.tool,
+          arguments: { cluster_name: c.cluster, setting_name: c.key, setting_value: undo ? c.undoValue : c.applyValue }
+        })
+        .then(({ status: code, data }) =>
+          set(
+            code === 200 && data?.ok
+              ? { ok: true, done: true, undone: undo, text: undo ? `Back to ${value === '' ? '(empty)' : value}` : `Applied: ${c.key} is ${value === '' ? '(empty)' : value}` }
+              : { ok: false, text: `Refused: ${resultText(data?.text) || (typeof data === 'string' ? data : `(${code})`)}` }
+          )
+        )
+        .catch((e) => set({ ok: false, text: `Refused: ${String(e?.response?.data || e?.message || e)}` }))
+      return
+    }
     const isSwitch = (value === 'true' || value === 'false') && (c.current === 'true' || c.current === 'false')
     const state = value === 'true' ? 'on' : 'off'
     const set = (r) => setSettingResults((all) => ({ ...all, [q.id]: { ...(all[q.id] || {}), [c.key]: r } }))
@@ -376,6 +404,40 @@ function VigiePopup() {
       })
   }
 
+  // a run card: its MCP tool launched as the user (POST /api/assistant/actions/run); a cluster start
+  // is then followed (its follow tool) until every service has its outcome, two minutes at most
+  const runTool = (q, act, typed) => {
+    const run = act.run
+    if (!run) return
+    const set = (r) => setRunResults((all) => ({ ...all, [q.id]: { ...(all[q.id] || {}), [act.name]: r } }))
+    set({ ok: true, text: 'running…' })
+    localApi
+      .post('assistant/actions/run', runBody(run, typed))
+      .then(({ status: code, data }) => {
+        if (code !== 200 || !data) {
+          set({ ok: false, text: `Refused: ${typeof data === 'string' && data ? data : `(${code})`}` })
+          return
+        }
+        const followed = run.follow ? servicesLines(data.text) : null
+        set({ ok: !!data.ok, text: data.ok ? (run.follow ? 'started' : resultText(data.text) || 'done') : `Refused: ${resultText(data.text)}`, lines: followed?.lines })
+        if (!data.ok || !run.follow) return
+        const key = `${q.id}:${act.name}`
+        const deadline = Date.now() + 120000
+        const follow = () => {
+          localApi
+            .post('assistant/actions/run', { tool: run.follow, arguments: { cluster_name: run.arguments?.cluster_name } })
+            .then(({ data: d }) => {
+              const s = servicesLines(d?.text)
+              set({ ok: true, text: s.done ? 'done' : 'starting…', lines: s.lines })
+              if (!s.done && Date.now() < deadline) follows.current[key] = setTimeout(follow, 3000)
+            })
+            .catch(() => {})
+        }
+        follows.current[key] = setTimeout(follow, 2000)
+      })
+      .catch((e) => set({ ok: false, text: `Refused: ${String(e?.response?.data || e?.message || e)}` }))
+  }
+
   // a new conversation: the history, the forms and cards in progress and the running question are
   // dropped here and on the server; the window keeps its place, its size and its cluster
   const newConversation = (confirmed) => {
@@ -387,9 +449,12 @@ function VigiePopup() {
     localApi.post('assistant/actions/new-conversation').catch(() => {})
     Object.values(polls.current).forEach(clearTimeout)
     polls.current = {}
+    Object.values(follows.current).forEach(clearTimeout)
+    follows.current = {}
     setConversation([])
     setResults({})
     setSettingResults({})
+    setRunResults({})
     setFlow(null)
     setAction(null)
     setNote('')
@@ -601,6 +666,9 @@ function VigiePopup() {
                       onReply={i === conversation.length - 1 ? (act) => ask(act.target) : null}
                       settingResults={settingResults}
                       onApplySetting={applySetting}
+                      runResults={runResults}
+                      onRun={runTool}
+                      onFill={(act) => act.run?.fill && ask(act.run.fill)}
                     />
                   )}
                 </Box>

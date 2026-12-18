@@ -6,6 +6,7 @@ package server
 
 import (
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"strings"
@@ -104,6 +105,25 @@ func assistantIsClusterState(question string) bool {
 func assistantClusterStateAnswer(cl *cluster.Cluster) assistantwire.Answer {
 	all := assistantAllStates(cl)
 	return assistantClusterStateText(cl, assistantReadFacts(cl, all), all)
+}
+
+// assistantClusterState is the state answer for this user: when the diagnosis says services are
+// stopped, the card that starts them (the MCP tool cluster-start, launched on the user's click) in
+// place of their page, when the user may launch it.
+func (repman *ReplicationManager) assistantClusterState(r *http.Request, cl *cluster.Cluster) assistantwire.Answer {
+	all := assistantAllStates(cl)
+	f := assistantReadFacts(cl, all)
+	a := assistantClusterStateText(cl, f, all)
+	if !assistantStartable(f) {
+		return a
+	}
+	card := repman.assistantRunAction(r, cl, "cluster-start", map[string]string{"cluster_name": cl.Name}, "Start the services of "+cl.Name)
+	for i := range a.Actions {
+		if card != nil && a.Actions[i].Label == assistantStartPageLabel(cl.Name) {
+			a.Actions[i] = *card
+		}
+	}
+	return a
 }
 
 // assistantClusterStateText writes the state answer from the facts read: the diagnosis first (the
