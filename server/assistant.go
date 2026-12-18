@@ -142,7 +142,7 @@ func (h assistantHost) Logf(level int, format string, args ...any) {
 // assistantAsk is what the API decided when the question was asked: the user's rights on the
 // cluster, read again by Prepare when the worker reaches the question.
 type assistantAsk struct {
-	settings bool                   // the user reads the cluster's settings (the REST settings rule)
+	settings bool                   // the user reads the cluster's settings (its page's read, GET /api/clusters/{name})
 	actions  []assistantwire.Action // the actions of the open states the user may run
 	pages    []string               // the GUI pages the user may open (assistantwire.Pages)
 }

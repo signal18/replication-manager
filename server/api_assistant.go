@@ -105,7 +105,9 @@ func (repman *ReplicationManager) handlerMuxAssistantAsk(w http.ResponseWriter, 
 		return ok
 	}
 	user := repman.GetUserFromRequest(r)
-	host := assistantAsk{settings: can(http.MethodGet, "/api/clusters/"+cl.Name+"/settings")}
+	// the cluster's settings as its page reads them (GET /api/clusters/{name}, secrets masked: what
+	// the Setup tab shows any user of the cluster, read-only without the settings grant)
+	host := assistantAsk{settings: can(http.MethodGet, "/api/clusters/"+cl.Name)}
 	for _, a := range repman.assistantActions(cl, user) {
 		if can(a.Method, a.Path) {
 			host.actions = append(host.actions, a)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -101,4 +102,23 @@ func TestAssistantAskRefusedWithoutACL(t *testing.T) {
 		t.Fatalf("nothing queued: %+v", st)
 	}
 	_ = assistantplugin.QueueSize
+}
+
+// TestAssistantPages: the GUI pages an answer may open, as the GUI shows them to the user.
+func TestAssistantPages(t *testing.T) {
+	cases := []struct {
+		settings, backups bool
+		user              string
+		want              []string
+	}{
+		{true, true, "alice", []string{assistantwire.PageSetup, assistantwire.PageConfigs, assistantwire.PageMaintenance}},
+		{true, false, "alice", []string{assistantwire.PageSetup, assistantwire.PageConfigs}},
+		{false, true, "alice", nil},
+		{true, true, "admin", []string{assistantwire.PageSetup, assistantwire.PageConfigs, assistantwire.PageMaintenance, assistantwire.PageGlobalSetup}},
+	}
+	for _, c := range cases {
+		if got := assistantPages(c.settings, c.backups, c.user); !slices.Equal(got, c.want) {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
 }
