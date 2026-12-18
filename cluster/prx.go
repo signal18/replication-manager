@@ -38,9 +38,6 @@ type Proxy struct {
 	Host            string               `json:"host"groups:"apps"`
 	HostIPV6        string               `json:"hostIPV6"`
 	Port            string               `json:"port" groups:"apps"`
-	TunnelPort      int                  `json:"tunnelPort"`
-	TunnelWritePort int                  `json:"tunnelWritePort"`
-	Tunnel          bool                 `json:"tunnel"`
 	User            string               `json:"-"`
 	Pass            string               `json:"-"`
 	WritePort       int                  `json:"writePort" groups:"apps"`

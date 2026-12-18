@@ -100,7 +100,22 @@ The hosts at the site also open connections **to** repman:
 `cluster.Conf.MonitorAddress` is read in 45 places in `cluster/`. Through a tunnel, the address
 the site must call is this instance's address **inside the tunnel**, not `monitoring-address`.
 
-### 2.3 The legacy SSH bastion (T2)
+### 2.3 The legacy SSH bastion (T2), retired
+
+**Retired on 2026-12-18 (decision below).** The forward, its DSN rewrite and the proxy tunnel
+fields (`Proxy.Tunnel`, `TunnelPort`, `TunnelWritePort`, never set by any code) are removed:
+`cluster/tunnel.go` is gone, `SetDSN` and the proxy connections always dial the server or proxy
+address, `Release` has no listener to close, and `db-servers-monitor-extra-port` applies whatever
+`monitoring-tunnel-host` says. The three keys stay in `config.Config` so that an old file still
+loads (T16), with no flag, no GUI field and no Swagger entry; the credential stays a masked secret
+(F10). While the default section or a cluster sets one of them, the instance shows **GWARN036**
+(instance level, config domain `ErrFrom: CONF`, WARNING), produced every tick by
+`ProduceRetiredSettingStates` (`server/server_state.go`) and naming where the keys are set. No SQL,
+arbitration, peer, proxy or provisioning path used the tunnel: only `SetDSN` read its port.
+`TestRetiredTunnelCodeGone` keeps the removed code and any `log.Fatal`/`os.Exit` out of the
+monitor and proxy connection files.
+
+What it was, for the record:
 
 `monitoring-tunnel-host`, `monitoring-tunnel-credential` and `monitoring-tunnel-key-path`
 (`config/config.go:89-91`) start one SSH port-forward per server (`cluster/tunnel.go`,

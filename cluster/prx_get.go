@@ -87,9 +87,6 @@ func (prx *Proxy) GetClusterConnection() (*sqlx.DB, error) {
 	cluster := prx.ClusterGroup
 	if cluster.isPostgresMaster() {
 		host, port := prx.Host, prx.WritePort
-		if prx.Tunnel {
-			host, port = "localhost", prx.TunnelWritePort
-		}
 		return cluster.postgresProxyConnection(host, port)
 	}
 
@@ -104,11 +101,7 @@ func (prx *Proxy) GetClusterConnection() (*sqlx.DB, error) {
 		}
 		dsn := creds + "@"
 		if prx.Host != "" {
-			if prx.Tunnel {
-				dsn += "tcp(localhost:" + strconv.Itoa(prx.TunnelWritePort) + ")/" + params
-			} else {
-				dsn += "tcp(" + prx.Host + ":" + strconv.Itoa(prx.WritePort) + ")/" + params
-			}
+			dsn += "tcp(" + prx.Host + ":" + strconv.Itoa(prx.WritePort) + ")/" + params
 		}
 		return dsn
 	}
