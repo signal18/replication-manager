@@ -495,20 +495,48 @@ model:
   down, état…) is never gated by the documentation.
 
 The facts travel in `wire.Ask.User`; the plugin writes them as lines of the live state (`UserText`,
-`rag/prompt.go`: "User …: N clusters", one line per cluster, "Credit: … credits") for a question
+`rag/prompt.go`: "User …: N clusters", one line per cluster, "Plan: …", "Credit: … DBU (as of …)") for a question
 about the user's own context (`Query.AboutUser`: their clusters, their credit or plan, creating a
 cluster, in English or French) or about a cluster; a question about the user's context is never
 gated, and the names of the user's clusters never make a question "not covered by the
 documentation". In the structured context to come, these lines are the STATE part.
 
-### The credit: a claim of the Cloud18 sign-in, never a call to the CRM
+**What leaves the instance with an external provider.** The user's context follows the rule of the
+cluster's live state: no secret is ever in it (no credential field exists in it; the states'
+messages are the ones the GUI shows, which never hold a secret, F10). When the writer is the external
+provider (`assistant-llm-provider`), the lines the plugin writes for a question about the user's
+context or about a cluster are part of what is sent to it: the names, topologies and server counts of
+the clusters the user sees, their open errors with their messages, the user's rights there, and the
+plan and credit of the session. A documentation question sends none of them, and a question the
+program answers (the state of the user's clusters, "which cluster?") sends nothing at all. The
+popup's notice says "the redacted state of your clusters" when no cluster is selected.
 
-replication-manager never calls the CRM (Stéphane's rule). The user's Cloud18 credit reaches it
-through the session the user signs in with: a claim of the realm's token (`cloud18_credit`,
-`config.Cloud18CreditClaim`: a decimal in credits, 1 credit = 1 EUR, as a string or a number),
-read by `VerifyCloud18Token` at each Cloud18 sign-in and session resume and kept in the session
-(`cloud18_credit` of the session's user info). The realm does not carry it yet (§ Open points 8):
-until it does, Vigie says nothing about credit.
+### The plan and the credit: claims of the Cloud18 sign-in, never a call to the CRM
+
+replication-manager never calls the CRM (Stéphane's rule). The user's Cloud18 plan and credit reach
+it through the session the user signs in with, as three claims of the realm's token (names decided
+on 2026-12-18; the CRM writes them to the realm and a mapper puts them in the token, § Open points 8):
+
+| Claim | Type | `config` constant | What |
+|---|---|---|---|
+| `cloud18_plan` | string | `Cloud18PlanClaim` | the person's Cloud18 plan |
+| `cloud18_credit` | number | `Cloud18CreditClaim` | the credit balance, in DBU (a decimal string is read too) |
+| `cloud18_credit_at` | string, RFC 3339 | `Cloud18CreditAtClaim` | when the CRM wrote that balance |
+
+`VerifyCloud18Token` reads them (`config.Cloud18User.Plan`, `Credit`, `CreditAt`; a plan longer than
+64 characters, a credit that is not a finite number or a date that is not RFC 3339 is read as
+absent) at every point a session is made from a realm token: a Sign in with Cloud18
+(`cloud18SSOSessionInfo`), a request carrying a realm token (`cloud18TokenSession`, one session per
+token), a password login made with a Cloud18 login (`ssoLogin.cloud18Account`) and the resume of a
+session after a restart (`cloud18ResumeSession`, which asks the realm for a new token). Each session
+carries them in its user info (`cloud18Account`: `cloud18_plan`, `cloud18_credit`,
+`cloud18_credit_at`, left out when absent), where Vigie reads them (`assistantSessionAccount`). A
+repman session is not refreshed while it lives: the balance is the one of its sign-in, which is why
+its date travels with it and a note about it says "sign in again".
+
+Until the realm carries them, nothing is said about credit or plan, and nothing paid is proposed;
+the creation stays free, and offered, for the instance's admin and the person who registered it
+(below).
 
 ### "Create a cluster": an ACTION entry, by the rule of the cluster creation
 
@@ -527,8 +555,9 @@ whether the user pays is decided by the rule of the cluster creation, not again 
 - **self-service** (an SSO identity without them: the creator sponsors the cluster on the default
   unit plan and pays it): offered only when the instance takes self-service clusters
   (`selfServiceStatusFor`, cached, no script run for a question) and the session carries a positive
-  credit; with a credit of zero or less, the program's note says so and where credit is added
-  (`https://www.signal18.io/members`); without the claim, nothing is offered or said;
+  credit; with a credit of zero or less, the program's note says so, with the balance and its date,
+  where credit is added (`https://www.signal18.io/members`) and that a new sign-in reads the new
+  balance; without the claim, nothing is offered or said;
 - **refused**: nothing is offered.
 
 The program attaches the offered flow and its notes to an answer about the user's own context,
@@ -645,7 +674,11 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   matching asks which, "my cluster"; `TestAssistantClustersStateQuestion` and
   `TestAssistantClustersStateAnswer`: the questions about the clusters' state in English and French,
   the facts answer quoting each error; `TestClusterCreatePathFree`: the admin and the registered owner
-  free, never through a token; `TestCloud18Credit`: the claim read; `TestAnswered`: the program's
+  free, never through a token or a local account of that name; `TestAssistantResolveFalsePositives`:
+  the question's words that start cluster names; `TestAssistantUserHandlers`: no session, no plugin,
+  the cancel of an unknown request; `TestCloud18Credit` and `TestCloud18Account`: the claims read,
+  malformed ones absent; `TestAssistantSessionAccount`: the plan, credit and date of a sign-in through
+  its session to Vigie; `TestAnswered`: the program's
   answer), the actions kept (`TestActionsKeptOffered`, `TestKeepOffered`: the offered call kept as the core wrote
   it, a forged call and a location on a page the user may not open dropped, the bound), the
   status of an instance without the plugin, the ACL rules.
@@ -768,21 +801,19 @@ paraphrasing a state. The Sources lines were right in every answer: the program 
    darwin/arm64 build is made on a Mac.
 7. **The ACL grant of `ask`**: `cluster-analyze` (the closest existing grant: an analysis, no change),
    as proposed.
-8. **The credit claim, to be added to the Cloud18 realm (CRM and Keycloak work, not in this
-   repository).** Today the realm's token carries the person's email, name and authentication level
-   only (what `VerifyCloud18Token` reads); no credit, plan or balance. What replication-manager reads
-   once it exists:
-   - **The user attribute** `cloud18_credit` on the person's account in the realm `cloud18`: the
-     credit balance in credits, as a decimal string (`"1000.00"`), written by the CRM through the
-     realm's admin API at each change of the balance (sign-up credit, purchase, settlement), with an
-     account of the realm limited to managing users. The realm's user profile declares the
-     attribute editable and viewable by admins only, so that a person never sets their own credit
-     from the account console.
-   - **The protocol mapper**: a "User Attribute" mapper (`oidc-usermodel-attribute-mapper`), user
-     attribute `cloud18_credit`, token claim name `cloud18_credit`, JSON type String, added to the ID
-     token, the access token and userinfo, in a client scope (`cloud18-credit`) given as a default
-     scope to `replication-manager-login` (and to the other clients whose tokens carry the audience
-     `replication-manager-api`).
-   - **replication-manager** reads the claim at each Cloud18 sign-in and session resume
-     (`config.Cloud18CreditClaim`, already in place): the balance is the one of the last token, a
-     few minutes old at most.
+8. **The plan and credit claims, to be added to the Cloud18 realm (CRM and Keycloak work, not in
+   this repository, another session's).** Today the realm's token carries the person's email, name
+   and authentication level only; no plan or credit (confirmed on 2026-12-18). The claim names are
+   decided: `cloud18_plan` (string), `cloud18_credit` (the DBU balance, a number) and
+   `cloud18_credit_at` (RFC 3339). What the realm needs for replication-manager to read them:
+   - **User attributes** of the same names on the person's account in the realm, written by the CRM
+     through the realm's admin API at each change (sign-up, purchase, settlement), with an account
+     of the realm limited to managing users; the realm's user profile declares them editable and
+     viewable by admins only, so that a person never sets their own credit.
+   - **Protocol mappers**: one "User Attribute" mapper (`oidc-usermodel-attribute-mapper`) per
+     claim, user attribute and token claim name equal, JSON type String for `cloud18_plan` and
+     `cloud18_credit_at` and a number type (double) for `cloud18_credit`, added to the ID token, the
+     access token and userinfo, in a client scope given as a default scope to the clients whose
+     tokens carry the audience `replication-manager-api` (the login client among them).
+   - **replication-manager** reads them already (§ The plan and the credit), at every sign-in, realm
+     token and resume.

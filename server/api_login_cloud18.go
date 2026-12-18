@@ -53,17 +53,17 @@ func (l ssoLogin) cloud18Claim(conf *config.Config) string {
 	return conf.GetEncryptedString(l.cloud18.Refresh)
 }
 
-// cloud18Credit is the credit balance the login's realm token carries (claim
-// config.Cloud18CreditClaim), nil without a realm token or without the claim.
-func (l ssoLogin) cloud18Credit(conf *config.Config) *float64 {
+// cloud18Account is the Cloud18 account the login's realm token carries (its plan and credit
+// claims), empty without a realm token or without the claims.
+func (l ssoLogin) cloud18Account(conf *config.Config) cloud18Account {
 	if l.cloud18 == nil || l.cloud18.Access == "" {
-		return nil
+		return cloud18Account{}
 	}
 	u, err := conf.VerifyCloud18Token(l.cloud18.Access)
 	if err != nil {
-		return nil
+		return cloud18Account{}
 	}
-	return u.Credit
+	return cloud18AccountOf(u)
 }
 
 // cloud18Refresh is the login's first refresh token, "" without a Cloud18 login: the key under which
@@ -211,16 +211,16 @@ func (repman *ReplicationManager) cloud18TokenSession(raw string) (string, confi
 		return "", u, err
 	}
 	info := struct {
-		Name          string
-		DisplayName   string `json:"display_name"`
-		Role          string
-		Password      string
-		Email         string   `json:"email"`
-		Profile       string   `json:"profile"`
-		MeetUserID    string   `json:"meet_user_id"`
-		Cloud18Token  string   `json:"cloud18_token"`
-		Cloud18Credit *float64 `json:"cloud18_credit,omitempty"`
-	}{u.Email, u.Name, "Member", "", u.Email, repman.Conf.OAuthProvider, "", repman.Conf.GetEncryptedString(raw), u.Credit}
+		Name         string
+		DisplayName  string `json:"display_name"`
+		Role         string
+		Password     string
+		Email        string `json:"email"`
+		Profile      string `json:"profile"`
+		MeetUserID   string `json:"meet_user_id"`
+		Cloud18Token string `json:"cloud18_token"`
+		cloud18Account
+	}{u.Email, u.Name, "Member", "", u.Email, repman.Conf.OAuthProvider, "", repman.Conf.GetEncryptedString(raw), cloud18AccountOf(u)}
 	jwt, err := repman.issueJWT(info, "")
 	if err != nil {
 		return "", u, err

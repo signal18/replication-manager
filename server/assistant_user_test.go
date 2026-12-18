@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
@@ -76,6 +77,8 @@ func sessionRequest(t *testing.T, repman *ReplicationManager, user, password str
 		info["email"], info["profile"], info["Password"] = user, repman.Conf.OAuthProvider, ""
 		if credit != nil {
 			info[config.Cloud18CreditClaim] = *credit
+			info[config.Cloud18PlanClaim] = "member"
+			info[config.Cloud18CreditAtClaim] = "2026-12-18T10:00:00Z"
 		}
 	}
 	tok, err := repman.issueJWT(info, "")
@@ -136,13 +139,14 @@ func TestAssistantUserContext(t *testing.T) {
 	}
 	credit := 25.0
 	if u := repman.assistantUserContext(sessionRequest(t, repman, "carol@example.com", "", true, &credit), nil); !u.create || u.credit == nil || *u.credit != 25 ||
-		len(u.notes) != 1 || !strings.Contains(u.notes[0], "Create a cluster") {
-		t.Fatalf("carol with credit: %+v", u)
+		u.plan != "member" || u.creditAt != "2026-12-18T10:00:00Z" || len(u.notes) != 1 || !strings.Contains(u.notes[0], "Create a cluster") {
+		t.Fatalf("carol with credit (the session's plan, credit and its date): %+v", u)
 	}
 	none := 0.0
 	u = repman.assistantUserContext(sessionRequest(t, repman, "carol@example.com", "", true, &none), nil)
-	if u.create || len(u.notes) != 2 || !strings.Contains(u.notes[1], assistantCreditPage) {
-		t.Fatalf("carol without credit: %+v", u)
+	if u.create || len(u.notes) != 2 || !strings.Contains(u.notes[1], assistantCreditPage) ||
+		!strings.Contains(u.notes[1], "balance: 0 DBU as of 2026-12-18T10:00:00Z") || !strings.Contains(u.notes[1], "sign in again") {
+		t.Fatalf("carol without credit (the balance, its date, a new sign-in reads a new one): %+v", u)
 	}
 	// the person who registered the instance creates for free, whatever the credit
 	repman.Conf.Cloud18GitUser = "owner@example.com"
@@ -209,7 +213,8 @@ func TestAssistantClustersStateQuestion(t *testing.T) {
 		t.Error("what's wrong: the clusters' state only without a cluster")
 	}
 	for _, q := range []string{"How do I set the backup retention?", "How do I create a cluster?", "How do I fix errors on my clusters?",
-		"What does failover-limit do?", "Comment changer la rétention des sauvegardes ?"} {
+		"What does failover-limit do?", "Comment changer la rétention des sauvegardes ?",
+		"Which of the servers in this cluster have errors?", "What do the cluster states mean?"} {
 		if assistantIsClustersState(q, true) {
 			t.Errorf("%q is not a question about the state of the clusters", q)
 		}
@@ -310,5 +315,33 @@ func TestAssistantUserHandlers(t *testing.T) {
 	repman.handlerMuxAssistantUserCancel(rec, r)
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "no such request") {
 		t.Fatalf("cancel of another's or no request: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestAssistantSessionAccount: the Cloud18 account of a sign-in (the realm token's plan, DBU credit
+// and its date) goes through the session the sign-in issues (cloud18SSOSessionInfo, as at a
+// Sign in with Cloud18 and at a resume) to what Vigie reads; absent claims stay absent.
+func TestAssistantSessionAccount(t *testing.T) {
+	repman, _ := newTokenTestManager(t)
+	repman.Conf.TokenTimeout = 1
+	repman.Conf.OAuthProvider = "https://gitlab.signal18.io"
+	repman.initKeys()
+	request := func(u config.Cloud18User) *http.Request {
+		tok, err := repman.issueJWT(repman.cloud18SSOSessionInfo(u, "", ""), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/api/assistant/actions/ask", nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		return r
+	}
+	credit := 12.5
+	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	plan, got, when := assistantSessionAccount(request(config.Cloud18User{Email: "carol@example.com", Plan: "pro", Credit: &credit, CreditAt: at}))
+	if plan != "pro" || got == nil || *got != 12.5 || when != "2026-12-18T10:00:00Z" {
+		t.Fatalf("the sign-in's account: %q %v %q", plan, got, when)
+	}
+	if plan, got, when := assistantSessionAccount(request(config.Cloud18User{Email: "carol@example.com"})); plan != "" || got != nil || when != "" {
+		t.Fatalf("no claims, nothing read: %q %v %q", plan, got, when)
 	}
 }

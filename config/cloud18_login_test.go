@@ -269,3 +269,19 @@ func TestCloud18Credit(t *testing.T) {
 }
 
 func ptrFloat(f float64) *float64 { return &f }
+
+// TestCloud18Account: the account claims of a realm token, each read as absent when malformed.
+func TestCloud18Account(t *testing.T) {
+	plan, credit, at := cloud18Account("pro", 42.5, "2026-12-18T10:00:00Z")
+	if plan != "pro" || credit == nil || *credit != 42.5 || !at.Equal(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)) {
+		t.Fatalf("%q %v %v", plan, credit, at)
+	}
+	plan, credit, at = cloud18Account(nil, nil, nil)
+	if plan != "" || credit != nil || !at.IsZero() {
+		t.Fatalf("absent: %q %v %v", plan, credit, at)
+	}
+	plan, _, at = cloud18Account(strings.Repeat("x", 65), nil, "yesterday")
+	if plan != "" || !at.IsZero() {
+		t.Fatalf("malformed: %q %v", plan, at)
+	}
+}

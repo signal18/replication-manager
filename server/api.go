@@ -1169,16 +1169,16 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 	if email != "" {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModSupport, config.LvlInfo, "Switch from gitlab user to email: %s", email)
 		ssoUserInfo = struct {
-			Name          string
-			DisplayName   string `json:"display_name"`
-			Role          string
-			Password      string
-			Email         string   `json:"email"`
-			Profile       string   `json:"profile"`
-			MeetUserID    string   `json:"meet_user_id"`
-			Cloud18       string   `json:"cloud18,omitempty"`
-			Cloud18Credit *float64 `json:"cloud18_credit,omitempty"`
-		}{user.Username, displayName, "Member", repman.Conf.GetEncryptedString(user.Password), email, repman.Conf.OAuthProvider, meetUserID, sso.cloud18Claim(repman.Conf), sso.cloud18Credit(repman.Conf)}
+			Name        string
+			DisplayName string `json:"display_name"`
+			Role        string
+			Password    string
+			Email       string `json:"email"`
+			Profile     string `json:"profile"`
+			MeetUserID  string `json:"meet_user_id"`
+			Cloud18     string `json:"cloud18,omitempty"`
+			cloud18Account
+		}{user.Username, displayName, "Member", repman.Conf.GetEncryptedString(user.Password), email, repman.Conf.OAuthProvider, meetUserID, sso.cloud18Claim(repman.Conf), sso.cloud18Account(repman.Conf)}
 	} else {
 		ssoUserInfo = struct {
 			Name        string

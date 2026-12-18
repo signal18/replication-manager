@@ -356,10 +356,27 @@ func (repman *ReplicationManager) cloud18SSOSessionInfo(u config.Cloud18User, lo
 		Chat         string `json:"chat"`
 		Cloud18      string `json:"cloud18,omitempty"`
 		Cloud18Token string `json:"cloud18_token"`
-		// the credit balance the realm token carried at this sign-in or resume (Vigie reads it)
-		Cloud18Credit *float64 `json:"cloud18_credit,omitempty"`
+		cloud18Account
 	}{u.Email, u.Name, "Member", "", u.Email, repman.Conf.OAuthProvider, "", chatNeedsPassword,
-		loginClaim, repman.Conf.GetEncryptedString(access), u.Credit}
+		loginClaim, repman.Conf.GetEncryptedString(access), cloud18AccountOf(u)}
+}
+
+// cloud18Account is the Cloud18 account a session carries from the realm token it was opened or
+// resumed with (the plan, the credit balance in DBU and its date): Vigie reads it. Absent claims
+// are left out.
+type cloud18Account struct {
+	Cloud18Plan     string   `json:"cloud18_plan,omitempty"`
+	Cloud18Credit   *float64 `json:"cloud18_credit,omitempty"`
+	Cloud18CreditAt string   `json:"cloud18_credit_at,omitempty"`
+}
+
+// cloud18AccountOf is the account of a verified realm token's person.
+func cloud18AccountOf(u config.Cloud18User) cloud18Account {
+	a := cloud18Account{Cloud18Plan: u.Plan, Cloud18Credit: u.Credit}
+	if !u.CreditAt.IsZero() {
+		a.Cloud18CreditAt = u.CreditAt.UTC().Format(time.RFC3339)
+	}
+	return a
 }
 
 // cloud18LogoutSession is the session of a logout's bearer, an expired one included: a tab left open

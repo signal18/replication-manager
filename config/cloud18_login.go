@@ -155,17 +155,41 @@ type Cloud18User struct {
 	Email   string
 	Name    string
 	Expires time.Time
-	// Credit: the person's Cloud18 credit balance, in credits (1 credit = 1 EUR), as the realm's
-	// token carries it (claim Cloud18CreditClaim); nil when the token has no such claim. The CRM
-	// keeps the balance; replication-manager never asks the CRM, it reads the claim at each
-	// sign-in and session resume.
-	Credit *float64
+	// The person's Cloud18 account as the realm's token carries it (the CRM keeps it and writes it
+	// to the realm, a mapper puts it in the token; replication-manager never asks the CRM, it reads
+	// the claims at each sign-in and session resume): the plan, the credit balance in DBU (nil when
+	// the token has no such claim) and when that balance was written (zero when unknown).
+	Plan     string
+	Credit   *float64
+	CreditAt time.Time
 }
 
-// Cloud18CreditClaim is the claim of a realm token that carries the person's credit balance: a
-// decimal in credits, as a string or a number ("1000.00"). It comes from a user attribute of the
-// same name the CRM writes, through a protocol mapper of the realm (ASSISTANT_PLUGIN.md).
-const Cloud18CreditClaim = "cloud18_credit"
+// The claims of a realm token that carry the person's Cloud18 account (ASSISTANT_PLUGIN.md).
+const (
+	// Cloud18PlanClaim: the person's Cloud18 plan, a string.
+	Cloud18PlanClaim = "cloud18_plan"
+	// Cloud18CreditClaim: the person's credit balance in DBU, a number (a decimal string is read too).
+	Cloud18CreditClaim = "cloud18_credit"
+	// Cloud18CreditAtClaim: when the balance was written, RFC 3339.
+	Cloud18CreditAtClaim = "cloud18_credit_at"
+)
+
+// cloud18Account reads the account claims of a realm token: a plan that is not a short string, a
+// credit that is not a number and a date that is not RFC 3339 are read as absent.
+func cloud18Account(plan, credit, at any) (string, *float64, time.Time) {
+	p, _ := plan.(string)
+	p = strings.TrimSpace(p)
+	if len(p) > 64 {
+		p = ""
+	}
+	var when time.Time
+	if s, ok := at.(string); ok {
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(s)); err == nil {
+			when = t
+		}
+	}
+	return p, cloud18Credit(credit), when
+}
 
 // cloud18Credit reads the credit claim: nil when absent or not a number.
 func cloud18Credit(v any) *float64 {
@@ -377,7 +401,9 @@ func (conf *Config) VerifyCloud18Token(raw string) (Cloud18User, error) {
 		EmailVerified bool   `json:"email_verified"`
 		Name          string `json:"name"`
 		ACR           string `json:"acr"`
+		Plan          any    `json:"cloud18_plan"`
 		Credit        any    `json:"cloud18_credit"`
+		CreditAt      any    `json:"cloud18_credit_at"`
 	}
 	if err := t.Claims(&c); err != nil {
 		return u, fmt.Errorf("%w: %s", ErrCloud18TokenRefused, err)
@@ -388,7 +414,8 @@ func (conf *Config) VerifyCloud18Token(raw string) (Cloud18User, error) {
 	if want := conf.Cloud18LoginACRValues(); len(want) > 0 && !slices.Contains(want, c.ACR) {
 		return u, fmt.Errorf("%w: authentication level %q, cloud18-login-acr asks %s", ErrCloud18TokenRefused, c.ACR, strings.Join(want, " or "))
 	}
-	return Cloud18User{Email: strings.ToLower(c.Email), Name: c.Name, Expires: t.Expiry, Credit: cloud18Credit(c.Credit)}, nil
+	plan, credit, at := cloud18Account(c.Plan, c.Credit, c.CreditAt)
+	return Cloud18User{Email: strings.ToLower(c.Email), Name: c.Name, Expires: t.Expiry, Plan: plan, Credit: credit, CreditAt: at}, nil
 }
 
 // cloud18LoginEntry is the realm token of one login (by its first refresh token), the newest

@@ -47,7 +47,9 @@ type assistantUserAsk struct {
 	name     string
 	clusters []assistantUserCluster
 	more     int
+	plan     string
 	credit   *float64
+	creditAt string
 	create   bool
 	notes    []string
 }
@@ -113,25 +115,30 @@ func (repman *ReplicationManager) assistantRights(r *http.Request, cl *cluster.C
 	return out
 }
 
-// assistantSessionCredit is the Cloud18 credit balance the request's session carries (the realm
-// token's claim config.Cloud18CreditClaim at sign-in or resume), nil when it does not.
-func assistantSessionCredit(r *http.Request) *float64 {
+// assistantSessionAccount is the Cloud18 account the request's session carries (the realm token's
+// claims at sign-in or resume: config.Cloud18PlanClaim, Cloud18CreditClaim in DBU,
+// Cloud18CreditAtClaim): the plan ("" when absent), the credit (nil when absent) and its date.
+func assistantSessionAccount(r *http.Request) (plan string, credit *float64, at string) {
 	info, ok := jwtUserInfo(r)
 	if !ok {
-		return nil
+		return "", nil, ""
 	}
+	plan, _ = info[config.Cloud18PlanClaim].(string)
 	if v, ok := info[config.Cloud18CreditClaim].(float64); ok {
-		return &v
+		credit = &v
 	}
-	return nil
+	at, _ = info[config.Cloud18CreditAtClaim].(string)
+	return plan, credit, at
 }
 
 // assistantCreateOffer decides, for a user who sees no cluster, whether Vigie offers the New
 // cluster window, with the rule of the cluster creation itself (clusterCreatePathOf, the rule of
 // POST /api/clusters/actions/add): offered for free to whoever creates for free; on the
 // self-service path, where the creator pays the default unit plan, only when the instance takes
-// self-service clusters and the session carries credit; nothing is said when it carries none.
-func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, credit *float64) (offer bool, note string) {
+// self-service clusters and the session carries a DBU credit; nothing is said when it carries none.
+// The session carries the balance of its sign-in (creditAt: when the CRM wrote it), so a note about
+// a balance says its date and that a new sign-in reads a new one.
+func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, credit *float64, creditAt string) (offer bool, note string) {
 	identity, _, path, _, _ := repman.clusterCreatePathOf(r)
 	switch path {
 	case clusterCreateFree:
@@ -146,8 +153,12 @@ func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, credit *
 		case *credit > 0:
 			return true, ""
 		default:
-			return false, fmt.Sprintf("You have no Cloud18 credit left (balance: %s credits), and a cluster here is paid: credit is added on %s.",
-				strconv.FormatFloat(*credit, 'f', -1, 64), assistantCreditPage)
+			asOf := ""
+			if creditAt != "" {
+				asOf = " as of " + creditAt
+			}
+			return false, fmt.Sprintf("You have no Cloud18 credit left (balance: %s DBU%s), and a cluster here is paid: credit is added on %s, then sign in again.",
+				strconv.FormatFloat(*credit, 'f', -1, 64), asOf, assistantCreditPage)
 		}
 	}
 	return false, ""
@@ -156,7 +167,8 @@ func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, credit *
 // assistantUserContext gathers the user's context at ask time: the clusters the user sees with the
 // rights there, the credit, the offer to create a cluster.
 func (repman *ReplicationManager) assistantUserContext(r *http.Request, visible []*cluster.Cluster) *assistantUserAsk {
-	u := &assistantUserAsk{name: repman.GetUserFromRequest(r), credit: assistantSessionCredit(r)}
+	u := &assistantUserAsk{name: repman.GetUserFromRequest(r)}
+	u.plan, u.credit, u.creditAt = assistantSessionAccount(r)
 	r2 := r.Clone(r.Context())
 	r2.URL.Path = "/api/clusters"
 	r2.URL.RawPath = ""
@@ -170,7 +182,7 @@ func (repman *ReplicationManager) assistantUserContext(r *http.Request, visible 
 	if len(visible) == 0 {
 		// the program says what the user sees, whatever the model writes, and what it offers
 		var note string
-		u.create, note = repman.assistantCreateOffer(r, u.credit)
+		u.create, note = repman.assistantCreateOffer(r, u.credit, u.creditAt)
 		if u.create {
 			u.notes = append(u.notes, assistantNoClusterNote+" yet: Create a cluster opens the New cluster window.")
 		} else {
@@ -191,7 +203,7 @@ func (repman *ReplicationManager) assistantUser(a *assistantUserAsk) *assistantw
 	if a == nil {
 		return nil
 	}
-	out := &assistantwire.User{Name: a.name, More: a.more, Credit: a.credit, Notes: a.notes}
+	out := &assistantwire.User{Name: a.name, More: a.more, Plan: a.plan, Credit: a.credit, CreditAt: a.creditAt, Notes: a.notes}
 	for _, c := range a.clusters {
 		cl := repman.getClusterByName(c.name)
 		if cl == nil {
@@ -327,8 +339,10 @@ const assistantStateWords = `(errors?|erreurs?|wrong|red|rouges?|down|failed|fai
 
 var (
 	// assistantClustersStateRe: a question about the state of the user's clusters ("Which of my
-	// clusters has errors?", "Lesquels de mes clusters sont en erreur ?", "état de mes clusters").
-	assistantClustersStateRe = regexp.MustCompile(`\bclusters\b.*\b` + assistantStateWords + `\b|\b` + assistantStateWords + `\b.*\bclusters\b|\b(which|lesquels|lequel|quels|quel)\b.*\bcluster\b.*\b` + assistantStateWords + `\b`)
+	// clusters has errors?", "Lesquels de mes clusters sont en erreur ?", "état de mes clusters",
+	// "Which cluster is red?"); "which of the servers in this cluster" is about one cluster.
+	assistantClustersStateRe = regexp.MustCompile(`\bclusters\b.*\b` + assistantStateWords + `\b|\b` + assistantStateWords + `\b.*\bclusters\b|` +
+		`\b(which|lesquels|lequel|quels|quel|quelles?)\s+((of|de)\s+(my|our|the|mes|nos|les)\s+)?clusters?\b.*\b` + assistantStateWords + `\b`)
 	// assistantWhatsWrongRe: what is wrong, said without a subject.
 	assistantWhatsWrongRe = regexp.MustCompile(`\bwhat'?s wrong\b|\bwhat is wrong\b|\bqu'?est[- ]ce qui ne va pas\b|\bqu'?est[- ]ce qui va pas\b`)
 	// assistantHowToRe: a how-to is a documentation question, whatever words it holds.

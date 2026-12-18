@@ -274,9 +274,12 @@ type User struct {
 	Clusters []ClusterSummary `json:"clusters,omitempty"`
 	// More: how many more clusters the user sees than Clusters lists (the bound).
 	More int `json:"more,omitempty"`
-	// Credit: the Cloud18 credit balance of the user's session, in credits (1 credit = 1 EUR); nil
-	// when the session does not carry it: nothing is said about credit then.
-	Credit *float64 `json:"credit,omitempty"`
+	// Plan, Credit and CreditAt: the Cloud18 account of the user's session (its plan, its credit
+	// balance in DBU and when it was written, RFC 3339); a nil Credit: the session does not carry
+	// it, nothing is said about credit then.
+	Plan     string   `json:"plan,omitempty"`
+	Credit   *float64 `json:"credit,omitempty"`
+	CreditAt string   `json:"creditAt,omitempty"`
 	// Notes are what the program says to this user whatever the model writes (no credit left for a
 	// paid cluster, and where to add some).
 	Notes []string `json:"notes,omitempty"`
