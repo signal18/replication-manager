@@ -125,6 +125,17 @@ func TestPlanOrchestratorMigration(t *testing.T) {
 			t.Fatalf("%s carries %q for %s", n, e.Values["opensvc-host"], e.Cluster)
 		}
 	}
+	// two clusters with equal values and a leftover instance: one resumes it, the other gets its own
+	left := inst.NewOrchestratorConfig("opensvc-prod-a", ConstOrchestratorOpenSVC)
+	if err := ApplyOrchestratorSettings(left, orchestratorTypeEntryValues(a, ConstOrchestratorOpenSVC)); err != nil {
+		t.Fatal(err)
+	}
+	a2 := migrationConf("a.example:1215", "", "")
+	a2.ProvOrchestrator = ConstOrchestratorOpenSVC
+	p6 := inst.PlanOrchestratorMigration(map[string]*Config{"Prod.A": a, "prod-a": a2}, map[string]*OrchestratorConfig{"opensvc-prod-a": left})
+	if p6.Attach["Prod.A"] == p6.Attach["prod-a"] {
+		t.Fatalf("two clusters resumed onto one instance: %v", p6.Lines())
+	}
 	// no valid name for a cluster with values of its own: the type entry is held (a flat cluster
 	// resolves to it by name and would run with its values), the equal clusters stay flat
 	long := migrationConf("long.example:1215", "", "")
