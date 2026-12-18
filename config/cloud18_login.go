@@ -13,11 +13,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -153,6 +155,37 @@ type Cloud18User struct {
 	Email   string
 	Name    string
 	Expires time.Time
+	// Credit: the person's Cloud18 credit balance, in credits (1 credit = 1 EUR), as the realm's
+	// token carries it (claim Cloud18CreditClaim); nil when the token has no such claim. The CRM
+	// keeps the balance; replication-manager never asks the CRM, it reads the claim at each
+	// sign-in and session resume.
+	Credit *float64
+}
+
+// Cloud18CreditClaim is the claim of a realm token that carries the person's credit balance: a
+// decimal in credits, as a string or a number ("1000.00"). It comes from a user attribute of the
+// same name the CRM writes, through a protocol mapper of the realm (ASSISTANT_PLUGIN.md).
+const Cloud18CreditClaim = "cloud18_credit"
+
+// cloud18Credit reads the credit claim: nil when absent or not a number.
+func cloud18Credit(v any) *float64 {
+	var f float64
+	switch x := v.(type) {
+	case float64:
+		f = x
+	case string:
+		p, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		if err != nil {
+			return nil
+		}
+		f = p
+	default:
+		return nil
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return nil
+	}
+	return &f
 }
 
 var cloud18Verifiers = struct {
@@ -344,6 +377,7 @@ func (conf *Config) VerifyCloud18Token(raw string) (Cloud18User, error) {
 		EmailVerified bool   `json:"email_verified"`
 		Name          string `json:"name"`
 		ACR           string `json:"acr"`
+		Credit        any    `json:"cloud18_credit"`
 	}
 	if err := t.Claims(&c); err != nil {
 		return u, fmt.Errorf("%w: %s", ErrCloud18TokenRefused, err)
@@ -354,7 +388,7 @@ func (conf *Config) VerifyCloud18Token(raw string) (Cloud18User, error) {
 	if want := conf.Cloud18LoginACRValues(); len(want) > 0 && !slices.Contains(want, c.ACR) {
 		return u, fmt.Errorf("%w: authentication level %q, cloud18-login-acr asks %s", ErrCloud18TokenRefused, c.ACR, strings.Join(want, " or "))
 	}
-	return Cloud18User{Email: strings.ToLower(c.Email), Name: c.Name, Expires: t.Expiry}, nil
+	return Cloud18User{Email: strings.ToLower(c.Email), Name: c.Name, Expires: t.Expiry, Credit: cloud18Credit(c.Credit)}, nil
 }
 
 // cloud18LoginEntry is the realm token of one login (by its first refresh token), the newest

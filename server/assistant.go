@@ -143,20 +143,26 @@ func (h assistantHost) Logf(level int, format string, args ...any) {
 // cluster, read again by Prepare when the worker reaches the question.
 type assistantAsk struct {
 	settings bool                   // the user reads the cluster's settings (its page's read, GET /api/clusters/{name})
-	actions  []assistantwire.Action // the actions of the open states the user may run
+	actions  []assistantwire.Action // the actions of the open states the user may run, the flows offered
 	pages    []string               // the GUI pages the user may open (assistantwire.Pages)
+	user     *assistantUserAsk      // a question asked without a selected cluster: the user's context
 }
 
-// Prepare builds the ask: the redacted live state of the cluster (the format the model was trained
-// on) and its open states. Never a log line (F7), never a secret (F10).
+// Prepare builds the ask: the redacted live state of the cluster and its open states, as facts, and
+// for a question of the user's context the clusters the user sees, summarized now. Never a log line
+// (F7), never a secret (F10).
 func (h assistantHost) Prepare(q *assistantplugin.Request) (assistantwire.Ask, error) {
+	a, _ := q.Host.(assistantAsk)
+	ask := assistantwire.Ask{Actions: a.actions, Pages: a.pages, User: h.repman.assistantUser(a.user)}
+	if q.Cluster == "" {
+		return ask, nil // the user's context only
+	}
 	cl := h.repman.getClusterByName(q.Cluster)
 	if cl == nil {
 		return assistantwire.Ask{}, fmt.Errorf("cluster %s not found", q.Cluster)
 	}
-	a, _ := q.Host.(assistantAsk)
-	live, states := assistantLive(cl, q.Question, a.settings)
-	return assistantwire.Ask{Live: live, States: states, Actions: a.actions, Pages: a.pages}, nil
+	ask.Live, ask.States = assistantLive(cl, q.Question, a.settings)
+	return ask, nil
 }
 
 // assistantStates are the open states of a cluster, every domain the MCP alerts tool reads (HA,

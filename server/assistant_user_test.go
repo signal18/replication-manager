@@ -1,0 +1,175 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package server
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/config"
+)
+
+func namedClusters(names ...string) []*cluster.Cluster {
+	var out []*cluster.Cluster
+	for _, n := range names {
+		out = append(out, &cluster.Cluster{Name: n})
+	}
+	return out
+}
+
+// TestAssistantResolveCluster: a question names one of the user's clusters (its name, or the
+// start of one name only), means one without naming it (my cluster), or is the user's.
+func TestAssistantResolveCluster(t *testing.T) {
+	visible := namedClusters("dev3", "dev4", "dev4-dwh", "prod")
+	cases := []struct {
+		q          string
+		target     string
+		candidates []string
+	}{
+		{"Why is dev3 red?", "dev3", nil},
+		{"why is dev4 red", "dev4", nil}, // the exact name, not the clusters it starts
+		{"Pourquoi dev4-dwh est en erreur ?", "dev4-dwh", nil},
+		{"Why is dev red?", "", []string{"dev3", "dev4", "dev4-dwh"}},
+		{"What about pro?", "prod", nil},
+		{"Compare dev3 and dev4", "", nil}, // several named: the user's context answers
+		{"How do I set failover-limit?", "", nil},
+		{"Is my cluster healthy?", "", []string{"dev3", "dev4", "dev4-dwh", "prod"}},
+		{"Comment va mon cluster ?", "", []string{"dev3", "dev4", "dev4-dwh", "prod"}},
+		{"How do I add a replica to the cluster?", "", nil}, // a how-to, not one cluster
+	}
+	for _, c := range cases {
+		target, candidates := assistantResolveCluster(c.q, visible)
+		got := ""
+		if target != nil {
+			got = target.Name
+		}
+		if got != c.target || !slices.Equal(candidates, c.candidates) {
+			t.Errorf("%q: %q %v, want %q %v", c.q, got, candidates, c.target, c.candidates)
+		}
+	}
+	if target, _ := assistantResolveCluster("Is my cluster healthy?", namedClusters("only")); target == nil || target.Name != "only" {
+		t.Errorf("the only cluster: %v", target)
+	}
+	if target, candidates := assistantResolveCluster("Is my cluster healthy?", nil); target != nil || candidates != nil {
+		t.Error("no cluster: the user's context")
+	}
+	if a := assistantWhichCluster([]string{"dev3", "dev4"}); !strings.Contains(a.Text, "dev3, dev4?") {
+		t.Errorf("%q", a.Text)
+	}
+}
+
+// sessionRequest is a request of a signed-in session: a local account (its password as the session
+// carries it) or a Cloud18 one (no password, a profile), with the credit claim when given.
+func sessionRequest(t *testing.T, repman *ReplicationManager, user, password string, sso bool, credit *float64) *http.Request {
+	t.Helper()
+	info := map[string]any{"Name": user, "Role": "Member", "Password": password}
+	if sso {
+		info["email"], info["profile"], info["Password"] = user, repman.Conf.OAuthProvider, ""
+		if credit != nil {
+			info[config.Cloud18CreditClaim] = *credit
+		}
+	}
+	tok, err := repman.issueJWT(info, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/assistant/actions/ask", nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
+	r.RemoteAddr = "10.0.0.9:1234"
+	return r
+}
+
+// TestAssistantUserContext: the clusters a user sees, as the cluster list shows them, with the
+// rights there; the credit of the session; the offer to create a cluster, by the rule of the cluster
+// creation (free for the admin and the registered owner, paid on the self-service path, then only
+// with credit, and said so without).
+func TestAssistantUserContext(t *testing.T) {
+	repman, cl := newTokenTestManager(t)
+	repman.Conf.TokenTimeout = 1
+	repman.Conf.OAuthProvider = "https://gitlab.signal18.io"
+	repman.initKeys()
+	other := &cluster.Cluster{Name: "c2", Conf: &config.Config{Secrets: config.NewSecrets(map[string]config.Secret{})}, APIUsers: map[string]cluster.APIUser{},
+		Grants: config.GetGrantType(), Roles: config.GetRoleType(), SecurityLogrus: cl.SecurityLogrus}
+	repman.Clusters[other.Name] = other
+
+	alice := sessionRequest(t, repman, "alice", "x", false, nil)
+	visible := repman.assistantVisibleClusters(alice)
+	if len(visible) != 1 || visible[0].Name != "c1" {
+		t.Fatalf("alice sees c1 only: %v", clusterNames(visible))
+	}
+	u := repman.assistantUserContext(alice, visible)
+	if len(u.clusters) != 1 || !slices.Contains(u.clusters[0].rights, "switchover") || u.create || u.credit != nil {
+		t.Fatalf("alice: %+v", u)
+	}
+	bob := sessionRequest(t, repman, "bob", "y", false, nil)
+	if u := repman.assistantUserContext(bob, repman.assistantVisibleClusters(bob)); len(u.clusters) != 1 || len(u.clusters[0].rights) != 0 {
+		t.Fatalf("bob reads c1 only: %+v", u.clusters)
+	}
+	if s := repman.assistantUser(u); s == nil || len(s.Clusters) != 1 || s.Clusters[0].Name != "c1" {
+		t.Fatalf("summaries: %+v", s)
+	}
+
+	// an SSO user without any cluster here, self-service off: nothing offered, nothing said
+	carol := sessionRequest(t, repman, "carol@example.com", "", true, nil)
+	if v := repman.assistantVisibleClusters(carol); len(v) != 0 {
+		t.Fatalf("carol sees nothing: %v", clusterNames(v))
+	}
+	if u := repman.assistantUserContext(carol, nil); u.create || len(u.notes) != 0 {
+		t.Fatalf("carol, self-service off: %+v", u)
+	}
+	// self-service on: the creation is paid; without a credit claim nothing is offered or said
+	repman.Conf.Cloud18 = true
+	repman.Conf.Cloud18SelfServiceClusters = true
+	repman.Conf.Cloud18SelfServiceMaxClustersPerUser = 2
+	repman.Conf.ProvOrchestrator = config.ConstOrchestratorOpenSVC
+	if u := repman.assistantUserContext(carol, nil); u.create || len(u.notes) != 0 {
+		t.Fatalf("carol, no credit claim: %+v", u)
+	}
+	credit := 25.0
+	if u := repman.assistantUserContext(sessionRequest(t, repman, "carol@example.com", "", true, &credit), nil); !u.create || u.credit == nil || *u.credit != 25 {
+		t.Fatalf("carol with credit: %+v", u)
+	}
+	none := 0.0
+	u = repman.assistantUserContext(sessionRequest(t, repman, "carol@example.com", "", true, &none), nil)
+	if u.create || len(u.notes) != 1 || !strings.Contains(u.notes[0], assistantCreditPage) {
+		t.Fatalf("carol without credit: %+v", u)
+	}
+	// the person who registered the instance creates for free, whatever the credit
+	repman.Conf.Cloud18GitUser = "owner@example.com"
+	if u := repman.assistantUserContext(sessionRequest(t, repman, "owner@example.com", "", true, &none), nil); !u.create || len(u.notes) != 0 {
+		t.Fatalf("the registered owner: %+v", u)
+	}
+}
+
+// TestClusterCreatePathFree: the instance's admin and the registered owner create for free, also
+// where they hold no grant (an instance with no cluster yet); an API token never takes that path.
+func TestClusterCreatePathFree(t *testing.T) {
+	repman, _ := newTokenTestManager(t)
+	repman.Conf.TokenTimeout = 1
+	repman.Conf.OAuthProvider = "https://gitlab.signal18.io"
+	repman.initKeys()
+	repman.Conf.Cloud18GitUser = "owner@example.com"
+	if _, _, path, status, _ := repman.clusterCreatePathOf(ssoRequest(t, repman, "owner@example.com")); path != clusterCreateFree || status != 0 {
+		t.Errorf("the registered owner: path %d status %d", path, status)
+	}
+	if _, _, self, status, _ := repman.clusterAddAuthorize(ssoRequest(t, repman, "owner@example.com")); self || status != 0 {
+		t.Errorf("the registered owner creates outside self-service: self %v status %d", self, status)
+	}
+	if _, _, path, _, _ := repman.clusterCreatePathOf(ssoRequest(t, repman, "someone@example.com")); path != clusterCreateSelfService {
+		t.Errorf("another SSO identity takes the self-service path: %d", path)
+	}
+	// the admin login on an instance with no cluster yet
+	repman.Clusters = map[string]*cluster.Cluster{}
+	if _, _, path, _, _ := repman.clusterCreatePathOf(localRequest(t, repman, "admin")); path != clusterCreateFree {
+		t.Errorf("the admin on an empty instance: %d", path)
+	}
+	if _, _, path, _, _ := repman.clusterCreatePathOf(localRequest(t, repman, "bob")); path != clusterCreateRefused {
+		t.Errorf("a local account without grant: %d", path)
+	}
+}

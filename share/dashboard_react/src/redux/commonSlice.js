@@ -5,8 +5,12 @@ export const commonSlice = createSlice({
   // settingFocus: a setting to show (Vigie's "Open"): { id, scope ('cluster:<name>' or 'instance'),
   // cluster, page, tabs, section, setting, label }. The tab bars select the tabs it names (TabItems),
   // the cluster page opens the cluster and the section (Pages/Home), the popup highlights the row.
-  initialState: { isMobile: false, isTablet: false, isDesktop: false, settingFocus: null },
+  // newClusterRequest: Vigie's "Create a cluster" asks the instance's page for the New cluster window.
+  initialState: { isMobile: false, isTablet: false, isDesktop: false, settingFocus: null, newClusterRequest: null },
   reducers: {
+    requestNewCluster: (state, action) => {
+      state.newClusterRequest = action.payload
+    },
     focusSetting: (state, action) => {
       state.settingFocus = action.payload
     },
@@ -28,7 +32,7 @@ export const commonSlice = createSlice({
 })
 
 // this is for dispatch
-export const { setIsMobile, setIsTablet, setIsDesktop, focusSetting, clearSettingFocus } = commonSlice.actions
+export const { setIsMobile, setIsTablet, setIsDesktop, focusSetting, clearSettingFocus, requestNewCluster } = commonSlice.actions
 
 // this is for configureStore
 export default commonSlice.reducer

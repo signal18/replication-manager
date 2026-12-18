@@ -6,14 +6,18 @@ import { HiOutlineChatAlt2, HiMinus, HiX } from 'react-icons/hi'
 import TagPill from '../TagPill'
 import ConfirmModal from '../Modals/ConfirmModal'
 import { localApi } from '../../services/apiHelper'
-import { clearSettingFocus, focusSetting } from '../../redux/commonSlice'
+import { clearSettingFocus, focusSetting, requestNewCluster } from '../../redux/commonSlice'
 import { Answer, locationText, phaseText } from './VigieParts'
+import styles from './styles.module.scss'
 
 // Vigie, the assistant (server/api_assistant.go, ASSISTANT_PLUGIN.md): a button at the bottom right
 // of every page, shown when the instance has Vigie's plugin and the switch is on, opens a chat
 // popup that stays open while the user navigates, can be minimised, and keeps the conversation of
-// the session. A question is about the cluster selected (its name in the header); with none, the
-// popup asks to pick one (the API answers about a cluster). When Vigie cannot answer, the popup says
+// the session. A question is about the cluster selected (its name in the header); with none, it is
+// asked about "your clusters": the API answers from the user's context (the clusters the user sees,
+// the rights there, the credit), resolving a cluster the question names. Its header drags it (kept
+// inside the window), its corner resizes it, both remembered by this browser; a double-click on the
+// header docks it back at the bottom right. When Vigie cannot answer, the popup says
 // why, in the words of the state the instance holds (GWARN034). An action an answer proposes is a
 // button calling the existing endpoint with the user's own session, after a confirmation; a setting
 // its context cites has an "Open" that shows it where the GUI does (its cluster, its page, its tabs
@@ -28,6 +32,35 @@ const PUBLIC_PATHS = ['/login', '/signup', '/reveal', '/dashboard', '/slideshow'
 // how long the row of a setting is looked for once its page is asked for, and highlighted
 const FIND_MS = 8000
 const FLASH_MS = 2600
+// where the popup is and its size, once moved or resized (this browser's, kept across sessions)
+const GEOMETRY = 'vigie-popup-geometry'
+const DOCK_PX = 20
+const MIN_W = 320
+const MIN_H = 200
+
+// localStorage can be missing or refuse: the popup then docks at each page load
+const loadGeometry = () => {
+  try {
+    const g = JSON.parse(localStorage.getItem(GEOMETRY))
+    return g && typeof g === 'object' ? g : {}
+  } catch {
+    return {}
+  }
+}
+const saveGeometry = (g) => {
+  try {
+    localStorage.setItem(GEOMETRY, JSON.stringify(g))
+  } catch {
+    // ignored: kept for this page only
+  }
+}
+// a position that keeps a box of that size inside the window
+const inside = (x, y, w, h) => ({
+  x: Math.round(Math.min(Math.max(0, x), Math.max(0, window.innerWidth - w))),
+  y: Math.round(Math.min(Math.max(0, y), Math.max(0, window.innerHeight - h)))
+})
+// where a request is read and cancelled: a question asked without a cluster is the user's
+const base = (q) => (q.scope === 'user' || !q.cluster ? 'assistant' : `clusters/${q.cluster}/assistant`)
 
 // the row of a setting shown on the page: its anchor (TableType2), else its label; a row of a tab or
 // a panel mounted but hidden is not one
@@ -77,6 +110,10 @@ function VigiePopup() {
   const [action, setAction] = useState(null)
   const [results, setResults] = useState({}) // the result of each call run, by its path
   const [note, setNote] = useState('')
+  const [flow, setFlow] = useState(null) // a flow to open, its confirmation asked
+  const [geo, setGeo] = useState(loadGeometry) // { x, y } once moved, { w, h } once resized
+  const boxRef = useRef(null)
+  const drag = useRef(null)
   const polls = useRef({})
   // the view now, read by the search of a setting's row: it waits for the page asked for
   const viewRef = useRef({})
@@ -106,9 +143,10 @@ function VigiePopup() {
   }, [conversation, ui])
 
   const poll = useCallback(
-    (cluster, id) => {
+    (req) => {
+      const id = req.id
       localApi
-        .get(`clusters/${cluster}/assistant/requests/${id}`)
+        .get(`${base(req)}/requests/${id}`)
         .then(({ data, status: code }) => {
           if (code === 404) {
             // the server keeps an answer 15 minutes: one asked earlier in the session is gone
@@ -116,12 +154,12 @@ function VigiePopup() {
             return
           }
           if (code !== 200 || !data) return
-          setConversation((c) => c.map((q) => (q.id === id ? { ...data, cluster } : q)))
-          if (data.phase !== 'done') polls.current[id] = setTimeout(() => poll(cluster, id), POLL_MS)
+          setConversation((c) => c.map((q) => (q.id === id ? { ...data, cluster: data.cluster || q.cluster, scope: q.scope } : q)))
+          if (data.phase !== 'done') polls.current[id] = setTimeout(() => poll(req), POLL_MS)
           else loadStatus()
         })
         .catch(() => {
-          polls.current[id] = setTimeout(() => poll(cluster, id), POLL_MS * 3)
+          polls.current[id] = setTimeout(() => poll(req), POLL_MS * 3)
         })
     },
     [loadStatus]
@@ -130,24 +168,96 @@ function VigiePopup() {
   // a question still running when the page was reloaded is followed again
   useEffect(() => {
     if (!active) return
-    conversation.filter((q) => q.phase !== 'done' && !polls.current[q.id]).forEach((q) => poll(q.cluster, q.id))
+    conversation.filter((q) => q.phase !== 'done' && !polls.current[q.id]).forEach((q) => poll(q))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active])
+
+  // the popup stays inside the window when the window changes
+  useEffect(() => {
+    const onResize = () =>
+      setGeo((g) => {
+        if (g.x === undefined || !boxRef.current) return g
+        const r = boxRef.current.getBoundingClientRect()
+        return { ...g, ...inside(g.x, g.y, r.width, r.height) }
+      })
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  // the size the user gives it with its corner, remembered (the browser writes it in the style)
+  useEffect(() => {
+    const el = boxRef.current
+    if (!el || typeof ResizeObserver === 'undefined' || !ui.open || ui.minimised) return
+    let t
+    const ro = new ResizeObserver(() => {
+      clearTimeout(t)
+      t = setTimeout(() => {
+        if (!el.style.width && !el.style.height) return // sized by its content, never resized
+        const r = el.getBoundingClientRect()
+        setGeo((g) => {
+          if (Math.abs((g.w || 0) - r.width) < 2 && Math.abs((g.h || 0) - r.height) < 2) return g
+          const n = { ...g, w: Math.round(r.width), h: Math.round(r.height) }
+          saveGeometry(n)
+          return n
+        })
+      }, 300)
+    })
+    ro.observe(el)
+    return () => {
+      clearTimeout(t)
+      ro.disconnect()
+    }
+  }, [ui.open, ui.minimised])
+
+  // its header moves it, inside the window
+  const startDrag = (e) => {
+    if (e.button !== 0 || e.target.closest('button') || !boxRef.current) return
+    const r = boxRef.current.getBoundingClientRect()
+    drag.current = { dx: e.clientX - r.left, dy: e.clientY - r.top, w: r.width, h: r.height }
+    e.currentTarget.setPointerCapture?.(e.pointerId)
+  }
+  const moveDrag = (e) => {
+    if (!drag.current) return
+    const { dx, dy, w, h } = drag.current
+    const p = inside(e.clientX - dx, e.clientY - dy, w, h)
+    setGeo((g) => ({ ...g, ...p }))
+  }
+  const endDrag = () => {
+    if (!drag.current) return
+    drag.current = null
+    setGeo((g) => {
+      saveGeometry(g)
+      return g
+    })
+  }
+  // a double-click on the header docks it back at the bottom right, at its own size
+  const dock = (e) => {
+    if (e.target.closest('button')) return
+    if (boxRef.current) {
+      boxRef.current.style.width = ''
+      boxRef.current.style.height = ''
+    }
+    setGeo({})
+    saveGeometry({})
+  }
   useEffect(() => () => Object.values(polls.current).forEach(clearTimeout), [])
 
   const running = conversation.find((q) => q.phase !== 'done')
 
   const ask = () => {
     const text = question.trim()
-    if (!text || running || !clusterName) return
+    if (!text || running) return
     setError('')
+    // about the cluster selected, else the user's: the API resolves a cluster the question names
+    const scope = clusterName ? 'cluster' : 'user'
     localApi
-      .post(`clusters/${clusterName}/assistant/actions/ask`, { question: text })
+      .post(clusterName ? `clusters/${clusterName}/assistant/actions/ask` : 'assistant/actions/ask', { question: text })
       .then(({ data, status: code }) => {
         if (code === 202 && data?.id) {
-          setConversation((c) => [...c, { ...data, cluster: clusterName }].slice(-MAX_CONVERSATION))
+          const req = { ...data, cluster: data.cluster || clusterName, scope }
+          setConversation((c) => [...c, req].slice(-MAX_CONVERSATION))
           setQuestion('')
-          poll(clusterName, data.id)
+          if (data.phase !== 'done') poll(req)
         } else {
           setError(typeof data === 'string' ? data : code === 429 ? 'Vigie is busy: ask again in a moment' : `Refused (${code})`)
         }
@@ -156,7 +266,16 @@ function VigiePopup() {
   }
 
   const cancel = (q) => {
-    localApi.post(`clusters/${q.cluster}/assistant/requests/${q.id}/actions/cancel`).catch(() => {})
+    localApi.post(`${base(q)}/requests/${q.id}/actions/cancel`).catch(() => {})
+  }
+
+  // "Create a cluster": the New cluster window of the instance's page, after a confirmation
+  const runFlow = () => {
+    if (!flow) return
+    const onHome = pathname === '/' || /^\/clusters\/[^/]+\/?$/.test(pathname)
+    if (!onHome) navigate('/')
+    dispatch(requestNewCluster(`${Date.now()}`))
+    setFlow(null)
   }
 
   const runAction = () => {
@@ -251,30 +370,54 @@ function VigiePopup() {
     )
   }
 
+  // docked at the bottom right until moved; its size, once resized with its corner
+  const placed = {}
+  if (geo.x !== undefined && geo.y !== undefined) {
+    Object.assign(placed, { left: `${geo.x}px`, top: `${geo.y}px`, right: 'auto', bottom: 'auto' })
+  }
+  if (!ui.minimised && geo.w && geo.h) {
+    Object.assign(placed, { width: `${geo.w}px`, height: `${geo.h}px` })
+  }
+
   return (
     <Box
+      ref={boxRef}
+      className={styles.popup}
       position='fixed'
-      right={{ base: '8px', md: '20px' }}
-      bottom={{ base: '8px', md: '20px' }}
+      right={{ base: '8px', md: `${DOCK_PX}px` }}
+      bottom={{ base: '8px', md: `${DOCK_PX}px` }}
       zIndex={1400}
       w={{ base: 'calc(100vw - 16px)', md: '440px' }}
-      maxH={ui.minimised ? 'auto' : '72vh'}
+      minW={`${MIN_W}px`}
+      minH={ui.minimised ? 'auto' : `${MIN_H}px`}
+      maxW='calc(100vw - 16px)'
+      maxH={ui.minimised ? 'auto' : geo.h ? 'calc(100vh - 16px)' : '72vh'}
+      resize={ui.minimised ? 'none' : 'both'}
       display='flex'
       flexDirection='column'
-      bg='white'
-      _dark={{ bg: 'gray.800' }}
-      borderWidth='1px'
       borderRadius='10px'
       boxShadow='xl'
-      overflow='hidden'>
-      <Flex align='center' px='12px' py='8px' bg='blue.600' color='white' gap='8px'>
+      overflow='hidden'
+      style={placed}>
+      <Flex
+        className={styles.header}
+        align='center'
+        px='12px'
+        py='8px'
+        gap='8px'
+        title='Drag to move, double-click to dock at the bottom right'
+        onPointerDown={startDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onDoubleClick={dock}>
         <HiOutlineChatAlt2 size='18px' />
         <Box flex='1' minW='0'>
           <Text fontWeight='600' fontSize='sm' lineHeight='1.2'>
             Vigie
           </Text>
           <Text fontSize='xs' opacity={0.9} noOfLines={1}>
-            {clusterName ? `about the cluster ${clusterName}` : 'no cluster selected'}
+            {clusterName ? `about the cluster ${clusterName}` : 'your clusters'}
           </Text>
         </Box>
         {!status.available && <TagPill size='sm' colorScheme='orange' text='cannot answer' />}
@@ -284,25 +427,15 @@ function VigiePopup() {
           icon={<HiMinus />}
           size='xs'
           variant='ghost'
-          color='white'
-          _hover={{ bg: 'blue.500' }}
           onClick={() => setUi((u) => ({ ...u, minimised: !u.minimised }))}
         />
-        <IconButton
-          aria-label='Close Vigie'
-          icon={<HiX />}
-          size='xs'
-          variant='ghost'
-          color='white'
-          _hover={{ bg: 'blue.500' }}
-          onClick={() => setUi({ open: false, minimised: false })}
-        />
+        <IconButton aria-label='Close Vigie' icon={<HiX />} size='xs' variant='ghost' onClick={() => setUi({ open: false, minimised: false })} />
       </Flex>
       {!ui.minimised && (
         <>
           <Box flex='1' overflowY='auto' p='10px'>
             {status.external && (
-              <Text fontSize='xs' mb='8px' p='6px' borderRadius='4px' bg='orange.50' color='orange.800'>
+              <Text className={styles.notice} fontSize='xs' mb='8px' p='6px'>
                 Your question and the redacted state of the cluster are sent to {status.writer} (
                 {status.endpoint || `the public API of ${status.writer}`}
                 ). No password or key is ever sent.
@@ -315,8 +448,9 @@ function VigiePopup() {
             )}
             {conversation.length === 0 && status.available && (
               <Text fontSize='sm' opacity={0.7}>
-                Ask about the selected cluster: &quot;What does WARN0084 mean?&quot;, &quot;Why is my replica in error 1236?&quot;, &quot;How do I set
-                the backup retention?&quot;
+                {clusterName
+                  ? 'Ask about the selected cluster: "What does WARN0084 mean?", "Why is my replica in error 1236?", "How do I set the backup retention?"'
+                  : 'Ask about your clusters, or anything: "Which of my clusters has errors?", "How do I set the backup retention?", "How do I create a cluster?"'}
               </Text>
             )}
             <VStack align='stretch' spacing='10px'>
@@ -326,7 +460,7 @@ function VigiePopup() {
                     <Text fontSize='sm' fontWeight='600' whiteSpace='pre-wrap'>
                       {q.question}
                     </Text>
-                    {q.cluster !== clusterName && <TagPill size='sm' colorScheme='gray' text={q.cluster} />}
+                    {q.cluster && q.cluster !== clusterName && <TagPill size='sm' colorScheme='gray' text={q.cluster} />}
                   </Flex>
                   {q.phase !== 'done' ? (
                     <HStack spacing='8px'>
@@ -337,7 +471,7 @@ function VigiePopup() {
                       </Button>
                     </HStack>
                   ) : (
-                    <Answer q={q} onAction={setAction} onOpen={openSetting} results={results} />
+                    <Answer q={q} onAction={setAction} onOpen={openSetting} onFlow={setFlow} results={results} />
                   )}
                 </Box>
               ))}
@@ -345,27 +479,23 @@ function VigiePopup() {
             <div ref={endRef} />
           </Box>
           <Box p='10px' borderTopWidth='1px'>
-            {clusterName ? (
-              <Flex gap='8px' align='flex-end'>
-                <Textarea
-                  value={question}
-                  onChange={(e) => setQuestion(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ask()
-                  }}
-                  placeholder={`Ask about ${clusterName} (Ctrl+Enter)`}
-                  size='sm'
-                  rows={2}
-                  maxLength={2000}
-                  isDisabled={!status.available}
-                />
-                <Button size='sm' colorScheme='blue' onClick={ask} isDisabled={!question.trim() || !!running || !status.available}>
-                  Ask
-                </Button>
-              </Flex>
-            ) : (
-              <Text fontSize='sm'>Pick a cluster: Vigie answers about the cluster you open.</Text>
-            )}
+            <Flex gap='8px' align='flex-end'>
+              <Textarea
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) ask()
+                }}
+                placeholder={clusterName ? `Ask about ${clusterName} (Ctrl+Enter)` : 'Ask about your clusters (Ctrl+Enter)'}
+                size='sm'
+                rows={2}
+                maxLength={2000}
+                isDisabled={!status.available}
+              />
+              <Button size='sm' colorScheme='blue' onClick={ask} isDisabled={!question.trim() || !!running || !status.available}>
+                Ask
+              </Button>
+            </Flex>
             {error && (
               <Text fontSize='sm' color='red.500' mt='6px'>
                 {error}
@@ -377,7 +507,7 @@ function VigiePopup() {
               </Text>
             )}
             <Text fontSize='xs' opacity={0.6} mt='6px'>
-              From the documentation of this release and the state of the cluster, written by {writer}
+              From the documentation of this release and the state of {clusterName ? 'the cluster' : 'your clusters'}, written by {writer}
               {status.variant && !status.external ? ` (${status.variant})` : ''}. It can be wrong: check the sources.
             </Text>
           </Box>
@@ -385,6 +515,9 @@ function VigiePopup() {
       )}
       {action && (
         <ConfirmModal isOpen={!!action} closeModal={() => setAction(null)} title={`${action.label}?`} onConfirmClick={runAction} />
+      )}
+      {flow && (
+        <ConfirmModal isOpen={!!flow} closeModal={() => setFlow(null)} title='Open the New cluster window?' onConfirmClick={runFlow} />
       )}
     </Box>
   )

@@ -1,0 +1,309 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package server
+
+// Vigie without a selected cluster (ASSISTANT_PLUGIN.md § The user's context, decided 2026-12-18):
+// a question is answered from the asking user's context, gathered here by the program, never chosen
+// by the model: the clusters the user sees (as the cluster list shows them), each summarized (its
+// topology, its servers by state, its open states counted and its errors named) with the user's
+// rights there, and the Cloud18 credit the user's session carries. A question that names one of the
+// user's clusters is about it; one that means a single cluster among several is answered by asking
+// which. A user who sees no cluster and may create one is offered the New cluster window: for free
+// (the instance's admin, the person who registered it, a holder of cluster-create), or paid on the
+// self-service path, then only with credit, the rule of the cluster creation itself
+// (clusterCreatePathOf).
+
+import (
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/signal18/replication-manager/cluster"
+	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/state"
+)
+
+// The bounds of a user's context (F4).
+const (
+	assistantMaxUserClusters = 50
+	assistantMaxCritical     = 5
+)
+
+// assistantCreditPage is where a Cloud18 member sees and adds credit: the member zone of the website.
+const assistantCreditPage = "https://www.signal18.io/members"
+
+// assistantUserAsk is what the API decided for a question of the user's context, read again by
+// Prepare when the worker reaches it: the clusters the user sees (by name) with their rights, the
+// credit of the session, and whether to offer the creation of a cluster.
+type assistantUserAsk struct {
+	name     string
+	clusters []assistantUserCluster
+	more     int
+	credit   *float64
+	create   bool
+	notes    []string
+}
+
+type assistantUserCluster struct {
+	name   string
+	rights []string
+}
+
+// assistantVisibleClusters are the clusters the request's user sees, as the cluster list shows them
+// (handlerMuxClusters: the ACL of GET /api/clusters on each), in name order.
+func (repman *ReplicationManager) assistantVisibleClusters(r *http.Request) []*cluster.Cluster {
+	r2 := r.Clone(r.Context())
+	r2.Method = http.MethodGet
+	r2.URL.Path = "/api/clusters"
+	r2.URL.RawPath = ""
+	var out []*cluster.Cluster
+	for _, cl := range repman.clustersSnapshot() {
+		if ok, _ := repman.IsValidClusterACL(r2, cl); ok {
+			out = append(out, cl)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// assistantRightWords name, in the order a person reads them, the grants that let a user do more
+// than read a cluster.
+var assistantRightWords = []struct{ grant, word string }{
+	{config.GrantClusterSettings, "change its settings"},
+	{config.GrantClusterSwitchover, "switchover"},
+	{config.GrantClusterFailover, "failover"},
+	{config.GrantDBBackup, "back up"},
+	{config.GrantDBRestore, "restore"},
+	{config.GrantProvClusterProvision, "provision"},
+	{config.GrantClusterGrant, "manage its accounts"},
+	{config.GrantClusterDelete, "delete it"},
+}
+
+// assistantRights is what the request's user may do on the cluster beyond reading it (an API
+// token's narrowed grants included), with the user's roles there.
+func (repman *ReplicationManager) assistantRights(r *http.Request, cl *cluster.Cluster) []string {
+	u, ok := repman.requestACLUser(r, cl)
+	if !ok {
+		return nil
+	}
+	var out []string
+	var roles []string
+	for role, on := range u.Roles {
+		if on {
+			roles = append(roles, role)
+		}
+	}
+	sort.Strings(roles)
+	for _, role := range roles {
+		out = append(out, "role "+role)
+	}
+	for _, rw := range assistantRightWords {
+		if u.Grants[rw.grant] {
+			out = append(out, rw.word)
+		}
+	}
+	return out
+}
+
+// assistantSessionCredit is the Cloud18 credit balance the request's session carries (the realm
+// token's claim config.Cloud18CreditClaim at sign-in or resume), nil when it does not.
+func assistantSessionCredit(r *http.Request) *float64 {
+	info, ok := jwtUserInfo(r)
+	if !ok {
+		return nil
+	}
+	if v, ok := info[config.Cloud18CreditClaim].(float64); ok {
+		return &v
+	}
+	return nil
+}
+
+// assistantCreateOffer decides, for a user who sees no cluster, whether Vigie offers the New
+// cluster window, with the rule of the cluster creation itself (clusterCreatePathOf, the rule of
+// POST /api/clusters/actions/add): offered for free to whoever creates for free; on the
+// self-service path, where the creator pays the default unit plan, only when the instance takes
+// self-service clusters and the session carries credit; nothing is said when it carries none.
+func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, credit *float64) (offer bool, note string) {
+	identity, _, path, _, _ := repman.clusterCreatePathOf(r)
+	switch path {
+	case clusterCreateFree:
+		return true, ""
+	case clusterCreateSelfService:
+		if st := repman.selfServiceStatusFor(identity); !st.Enabled {
+			return false, ""
+		}
+		switch {
+		case credit == nil:
+			return false, ""
+		case *credit > 0:
+			return true, ""
+		default:
+			return false, fmt.Sprintf("You have no Cloud18 credit left (%s credits), and a cluster here is paid: credit is added on %s.",
+				strconv.FormatFloat(*credit, 'f', -1, 64), assistantCreditPage)
+		}
+	}
+	return false, ""
+}
+
+// assistantUserContext gathers the user's context at ask time: the clusters the user sees with the
+// rights there, the credit, the offer to create a cluster.
+func (repman *ReplicationManager) assistantUserContext(r *http.Request, visible []*cluster.Cluster) *assistantUserAsk {
+	u := &assistantUserAsk{name: repman.GetUserFromRequest(r), credit: assistantSessionCredit(r)}
+	r2 := r.Clone(r.Context())
+	r2.URL.Path = "/api/clusters"
+	r2.URL.RawPath = ""
+	for i, cl := range visible {
+		if i >= assistantMaxUserClusters {
+			u.more = len(visible) - assistantMaxUserClusters
+			break
+		}
+		u.clusters = append(u.clusters, assistantUserCluster{name: cl.Name, rights: repman.assistantRights(r2, cl)})
+	}
+	if len(visible) == 0 {
+		var note string
+		u.create, note = repman.assistantCreateOffer(r, u.credit)
+		if note != "" {
+			u.notes = append(u.notes, note)
+		}
+	}
+	return u
+}
+
+// assistantUser is the user's context as the plugin reads it, its clusters read now.
+func (repman *ReplicationManager) assistantUser(a *assistantUserAsk) *assistantwire.User {
+	if a == nil {
+		return nil
+	}
+	out := &assistantwire.User{Name: a.name, More: a.more, Credit: a.credit, Notes: a.notes}
+	for _, c := range a.clusters {
+		cl := repman.getClusterByName(c.name)
+		if cl == nil {
+			continue
+		}
+		out.Clusters = append(out.Clusters, assistantClusterSummary(cl, c.rights))
+	}
+	return out
+}
+
+// assistantClusterSummary summarizes a cluster: its topology, its database servers by state, its
+// open states counted and its errors named (at most assistantMaxCritical).
+func assistantClusterSummary(cl *cluster.Cluster, rights []string) assistantwire.ClusterSummary {
+	s := assistantwire.ClusterSummary{Name: cl.Name, Topology: cl.GetTopology(), Rights: rights}
+	count := map[string]int{}
+	for _, srv := range cl.GetServers() {
+		if srv != nil {
+			count[srv.State]++
+		}
+	}
+	keys := make([]string, 0, len(count))
+	for k := range count {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var parts []string
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%d %s", count[k], k))
+	}
+	s.Servers = strings.Join(parts, ", ")
+	for _, sm := range []*state.StateMachine{cl.GetStateMachine(), cl.WorkloadStateMachine, cl.SecurityStateMachine, cl.SchemaStateMachine} {
+		if sm == nil {
+			continue
+		}
+		errs := sm.GetOpenErrors()
+		s.OpenStates += len(errs) + len(sm.GetOpenWarnings())
+		for _, e := range errs {
+			if len(s.Critical) < assistantMaxCritical {
+				s.Critical = append(s.Critical, assistantwire.State{Code: e.ErrNumber, Severity: "ERROR", From: e.ErrFrom, Message: assistantCut(e.ErrDesc)})
+			}
+		}
+	}
+	sort.SliceStable(s.Critical, func(i, j int) bool { return s.Critical[i].Code < s.Critical[j].Code })
+	return s
+}
+
+// assistantWordRe splits a question into the words a cluster's name can be.
+var assistantWordRe = regexp.MustCompile(`[\p{L}\p{N}_.-]+`)
+
+// assistantOneClusterRe: the question means one cluster without naming it.
+var assistantOneClusterRe = regexp.MustCompile(`(?i)\b(my|this|our)\s+cluster\b|\b(mon|ce|notre)\s+cluster\b`)
+
+// assistantNotNames are words a cluster's name may start with that a question uses for themselves.
+var assistantNotNames = map[string]bool{"the": true, "and": true, "how": true, "why": true, "what": true, "can": true, "for": true,
+	"with": true, "all": true, "are": true, "not": true, "red": true, "les": true, "des": true, "pour": true, "pourquoi": true,
+	"comment": true, "quel": true, "quelle": true, "est": true, "une": true, "cluster": true, "clusters": true}
+
+// assistantResolveCluster finds the cluster a question is about, among the clusters the user sees:
+// one it names (a word of the question is the cluster's name, else a word of three letters or more
+// starts the name of one and only one), or the only one when the question means one cluster ("my
+// cluster"). Several matching a question about one cluster: which is asked (the candidates). No
+// match: the question is the user's, answered from their context.
+func assistantResolveCluster(question string, visible []*cluster.Cluster) (target *cluster.Cluster, candidates []string) {
+	words := assistantWordRe.FindAllString(strings.ToLower(question), -1)
+	for i, w := range words {
+		words[i] = strings.Trim(w, ".-_")
+	}
+	var exact, prefix []*cluster.Cluster
+	for _, cl := range visible {
+		name := strings.ToLower(cl.Name)
+		if slices.Contains(words, name) {
+			exact = append(exact, cl)
+			continue
+		}
+		for _, w := range words {
+			if len(w) >= 3 && len(name) > len(w) && strings.HasPrefix(name, w) && !assistantNotNames[w] {
+				prefix = append(prefix, cl)
+				break
+			}
+		}
+	}
+	switch {
+	case len(exact) == 1:
+		return exact[0], nil
+	case len(exact) > 1:
+		return nil, nil // several named: a question about them, answered from the user's context
+	case len(prefix) == 1:
+		return prefix[0], nil
+	case len(prefix) > 1:
+		return nil, clusterNames(prefix)
+	}
+	if assistantOneClusterRe.MatchString(question) {
+		switch len(visible) {
+		case 1:
+			return visible[0], nil
+		case 0:
+			return nil, nil
+		default:
+			return nil, clusterNames(visible)
+		}
+	}
+	return nil, nil
+}
+
+func clusterNames(cls []*cluster.Cluster) []string {
+	out := make([]string, 0, len(cls))
+	for _, cl := range cls {
+		out = append(out, cl.Name)
+	}
+	return out
+}
+
+// assistantWhichCluster is the program's answer to a question about one cluster that matches
+// several: which one.
+func assistantWhichCluster(candidates []string) assistantwire.Answer {
+	shown := candidates
+	if len(shown) > 12 {
+		shown = shown[:12]
+	}
+	text := "Which cluster do you mean: " + strings.Join(shown, ", ")
+	if len(candidates) > len(shown) {
+		text += fmt.Sprintf(" (and %d more)", len(candidates)-len(shown))
+	}
+	return assistantwire.Answer{Text: text + "? Open it, or name it in your question."}
+}

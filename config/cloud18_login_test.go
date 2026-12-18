@@ -250,3 +250,22 @@ func TestCloud18InstanceLoginWaits(t *testing.T) {
 		t.Fatalf("a refusal is kept past the outage's wait, no new login: %v", err)
 	}
 }
+
+// TestCloud18Credit: the credit claim of a realm token, a decimal as a string or a number; anything
+// else is no credit known.
+func TestCloud18Credit(t *testing.T) {
+	for _, c := range []struct {
+		v    any
+		want *float64
+	}{
+		{"1000.00", ptrFloat(1000)}, {" 12.5 ", ptrFloat(12.5)}, {float64(3), ptrFloat(3)}, {"0", ptrFloat(0)},
+		{nil, nil}, {"", nil}, {"ten", nil}, {true, nil}, {"NaN", nil}, {"+Inf", nil},
+	} {
+		got := cloud18Credit(c.v)
+		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
+			t.Errorf("%#v: %v, want %v", c.v, got, c.want)
+		}
+	}
+}
+
+func ptrFloat(f float64) *float64 { return &f }

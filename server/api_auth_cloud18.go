@@ -356,8 +356,10 @@ func (repman *ReplicationManager) cloud18SSOSessionInfo(u config.Cloud18User, lo
 		Chat         string `json:"chat"`
 		Cloud18      string `json:"cloud18,omitempty"`
 		Cloud18Token string `json:"cloud18_token"`
+		// the credit balance the realm token carried at this sign-in or resume (Vigie reads it)
+		Cloud18Credit *float64 `json:"cloud18_credit,omitempty"`
 	}{u.Email, u.Name, "Member", "", u.Email, repman.Conf.OAuthProvider, "", chatNeedsPassword,
-		loginClaim, repman.Conf.GetEncryptedString(access)}
+		loginClaim, repman.Conf.GetEncryptedString(access), u.Credit}
 }
 
 // cloud18LogoutSession is the session of a logout's bearer, an expired one included: a tab left open

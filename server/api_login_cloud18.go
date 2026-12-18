@@ -53,6 +53,19 @@ func (l ssoLogin) cloud18Claim(conf *config.Config) string {
 	return conf.GetEncryptedString(l.cloud18.Refresh)
 }
 
+// cloud18Credit is the credit balance the login's realm token carries (claim
+// config.Cloud18CreditClaim), nil without a realm token or without the claim.
+func (l ssoLogin) cloud18Credit(conf *config.Config) *float64 {
+	if l.cloud18 == nil || l.cloud18.Access == "" {
+		return nil
+	}
+	u, err := conf.VerifyCloud18Token(l.cloud18.Access)
+	if err != nil {
+		return nil
+	}
+	return u.Credit
+}
+
 // cloud18Refresh is the login's first refresh token, "" without a Cloud18 login: the key under which
 // the end of its sessions is recorded (#2341).
 func (l ssoLogin) cloud18Refresh() string {
@@ -198,15 +211,16 @@ func (repman *ReplicationManager) cloud18TokenSession(raw string) (string, confi
 		return "", u, err
 	}
 	info := struct {
-		Name         string
-		DisplayName  string `json:"display_name"`
-		Role         string
-		Password     string
-		Email        string `json:"email"`
-		Profile      string `json:"profile"`
-		MeetUserID   string `json:"meet_user_id"`
-		Cloud18Token string `json:"cloud18_token"`
-	}{u.Email, u.Name, "Member", "", u.Email, repman.Conf.OAuthProvider, "", repman.Conf.GetEncryptedString(raw)}
+		Name          string
+		DisplayName   string `json:"display_name"`
+		Role          string
+		Password      string
+		Email         string   `json:"email"`
+		Profile       string   `json:"profile"`
+		MeetUserID    string   `json:"meet_user_id"`
+		Cloud18Token  string   `json:"cloud18_token"`
+		Cloud18Credit *float64 `json:"cloud18_credit,omitempty"`
+	}{u.Email, u.Name, "Member", "", u.Email, repman.Conf.OAuthProvider, "", repman.Conf.GetEncryptedString(raw), u.Credit}
 	jwt, err := repman.issueJWT(info, "")
 	if err != nil {
 		return "", u, err

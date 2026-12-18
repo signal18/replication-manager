@@ -305,6 +305,29 @@ func (r *Runtime) Ask(user, clusterName, question string, host any) (Request, er
 	return r.copyLocked(req), nil
 }
 
+// Answered records a question replication-manager answered itself, no model involved (which
+// cluster a question means): a done request the asking user reads as any other, under the same
+// bounds (an answer kept 15 minutes, 4 per user).
+func (r *Runtime) Answered(user, clusterName, question string, a wire.Answer) (Request, error) {
+	question = strings.TrimSpace(question)
+	if question == "" {
+		return Request{}, errors.New("empty question")
+	}
+	if len(question) > MaxQuestionBytes {
+		return Request{}, fmt.Errorf("question over %d bytes", MaxQuestionBytes)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now()
+	a.Writer = wire.WriterProgram
+	req := &Request{ID: newID(), User: user, Cluster: clusterName, Question: question, Created: now, Finished: now,
+		Phase: wire.PhaseDone, Answer: &a}
+	req.Answer.ID = req.ID
+	r.byID[req.ID] = req
+	r.dropOldLocked(now)
+	return r.copyLocked(req), nil
+}
+
 // positionsLocked numbers the waiting requests (1 = next).
 func (r *Runtime) positionsLocked() {
 	for i, q := range r.pending {

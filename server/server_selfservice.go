@@ -450,27 +450,70 @@ func (repman *ReplicationManager) selfServiceCheck(identity string) error {
 	return err
 }
 
-// clusterAddAuthorize decides who may create a cluster (POST
-// /api/clusters/actions/add): a principal holding cluster-create or
-// prov-cluster anywhere (local account, SSO identity or token) creates as
-// before; an SSO identity without them goes through the self-service rules.
-// status is 0 when allowed, otherwise the HTTP status and reason to answer.
-func (repman *ReplicationManager) clusterAddAuthorize(r *http.Request) (identity string, sso bool, selfService bool, status int, reason string) {
+// clusterCreatePath is how a principal may create a cluster here.
+type clusterCreatePath int
+
+const (
+	clusterCreateRefused     clusterCreatePath = iota
+	clusterCreateFree                          // no self-service rule, no sponsorship plan to pay
+	clusterCreateSelfService                   // an SSO identity: the self-service rules decide, the creator sponsors it on the default unit plan
+)
+
+// clusterCreatePathOf decides, running nothing, how the request's principal may create a cluster:
+// for free (cluster-create held anywhere, prov-cluster held outside a sponsorship, the instance's
+// admin, the person who registered the instance), on the self-service path (an SSO identity
+// without them), or not at all (a local account without them). status and reason are those to
+// answer a refusal. The rule of POST /api/clusters/actions/add (clusterAddAuthorize) and of what
+// Vigie offers a user who sees no cluster (assistantCreateOffer).
+func (repman *ReplicationManager) clusterCreatePathOf(r *http.Request) (identity string, sso bool, path clusterCreatePath, status int, reason string) {
 	identity, sso = repman.requestIdentity(r)
 	if identity == "" {
-		return "", false, false, http.StatusInternalServerError, "User is not valid"
+		return "", false, clusterCreateRefused, http.StatusInternalServerError, "User is not valid"
 	}
 	if repman.UserHasGlobalGrant(r, config.GrantClusterCreate) {
-		return identity, sso, false, 0, ""
+		return identity, sso, clusterCreateFree, 0, ""
 	}
 	// prov-cluster also opens the route (ACL table), but a sponsor holds it on
 	// their own self-service clusters: only prov-cluster held elsewhere counts,
 	// or the limit would end after the first cluster.
 	if repman.UserHasGlobalGrant(r, config.GrantProvCluster) && (!sso || repman.holdsProvClusterOutsideSponsorship(identity)) {
-		return identity, sso, false, 0, ""
+		return identity, sso, clusterCreateFree, 0, ""
+	}
+	if repman.isFreeClusterCreator(r, identity) {
+		return identity, sso, clusterCreateFree, 0, ""
 	}
 	if !sso {
-		return identity, false, false, http.StatusForbidden, "No valid ACL: cluster-create or prov-cluster grant required"
+		return identity, false, clusterCreateRefused, http.StatusForbidden, "No valid ACL: cluster-create or prov-cluster grant required"
+	}
+	return identity, true, clusterCreateSelfService, 0, ""
+}
+
+// isFreeClusterCreator: the instance's admin (global-admin-show, or the admin login on an instance
+// that has no cluster yet: isCloud18Admin) and the person who registered the instance with Cloud18
+// (cloud18-gitlab-user) create clusters for free, also where they hold no grant yet (decided
+// 2026-12-18). Only in a session they signed in to: an API token's narrowed grants decide alone.
+func (repman *ReplicationManager) isFreeClusterCreator(r *http.Request, identity string) bool {
+	if _, isToken := repman.parseAPITokenFromRequest(r); isToken {
+		return false
+	}
+	if repman.isCloud18Admin(r) {
+		return true
+	}
+	return repman.Conf.Cloud18GitUser != "" && strings.EqualFold(identity, repman.Conf.Cloud18GitUser)
+}
+
+// clusterAddAuthorize decides who may create a cluster (POST
+// /api/clusters/actions/add), by clusterCreatePathOf: the free path creates as
+// before; the self-service path runs the self-service rules (the switch, the
+// enabled script, the per-user limit, the pool), a refusal logged as a security
+// event. status is 0 when allowed, otherwise the HTTP status and reason to answer.
+func (repman *ReplicationManager) clusterAddAuthorize(r *http.Request) (identity string, sso bool, selfService bool, status int, reason string) {
+	identity, sso, path, status, reason := repman.clusterCreatePathOf(r)
+	switch path {
+	case clusterCreateFree:
+		return identity, sso, false, 0, ""
+	case clusterCreateRefused:
+		return identity, sso, false, status, reason
 	}
 	if err := repman.selfServiceCheck(identity); err != nil {
 		repman.logSecurityEvent("cloud18_self_service_denied", identity, r.RemoteAddr, err.Error())

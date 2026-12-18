@@ -6,8 +6,9 @@ import TagPill from '../TagPill'
 // The parts of a Vigie answer (server/api_assistant.go, ASSISTANT_PLUGIN.md), shown by the popup
 // (VigiePopup): the phase of a question, the states the program quotes verbatim, the answer as text
 // (never HTML), its actions (an API call the user may make, after a confirmation; a setting the
-// context cites, opened where the GUI shows it), the Sources as links, who wrote it and how long it
-// took.
+// context cites, opened where the GUI shows it; a GUI flow the program offers, such as the New
+// cluster window), what the program adds for this user (its notes), the Sources as links, who wrote
+// it and how long it took.
 
 export const phaseText = (q) => {
   switch (q?.phase) {
@@ -84,7 +85,7 @@ export const locationText = (l) => {
 
 // the actions of an answer: a call runs after a confirmation, as the user (the API checks the
 // user's rights again), its result shown; a setting opens where the GUI shows it
-export function ActionList({ actions, unknown, results, onCall, onOpen }) {
+export function ActionList({ actions, unknown, results, onCall, onOpen, onFlow }) {
   if (!Array.isArray(actions) || actions.length === 0) return null
   return (
     <Box mt='8px'>
@@ -107,6 +108,12 @@ export function ActionList({ actions, unknown, results, onCall, onOpen }) {
                 </Text>
               </Box>
             </Flex>
+          ) : act.kind === 'flow' ? (
+            <Flex key={`${act.name}-${i}`} align='center' gap='8px'>
+              <Button size='xs' colorScheme='blue' onClick={() => onFlow(act)}>
+                {act.label}
+              </Button>
+            </Flex>
           ) : (
             <Flex key={`${act.path}-${i}`} align='center' gap='8px' wrap='wrap'>
               <Button size='xs' colorScheme='blue' onClick={() => onCall(act)}>
@@ -125,7 +132,21 @@ export function ActionList({ actions, unknown, results, onCall, onOpen }) {
   )
 }
 
-export function Answer({ q, onAction, onOpen, results }) {
+// what the program says to this user whatever the model wrote (no credit left, and where to add it)
+export function Notes({ notes }) {
+  if (!Array.isArray(notes) || notes.length === 0) return null
+  return (
+    <VStack align='stretch' spacing='4px' mt='8px'>
+      {notes.map((n) => (
+        <Text key={n} fontSize='sm' p='6px' borderRadius='4px' borderWidth='1px' borderColor='orange.300'>
+          {n}
+        </Text>
+      ))}
+    </VStack>
+  )
+}
+
+export function Answer({ q, onAction, onOpen, onFlow, results }) {
   const a = q.answer
   if (q.error && !a?.text) {
     return (
@@ -141,12 +162,15 @@ export function Answer({ q, onAction, onOpen, results }) {
       <Text fontSize='sm' whiteSpace='pre-wrap' fontStyle={a.gated ? 'italic' : 'normal'}>
         {a.text}
       </Text>
-      <ActionList actions={a.actions} unknown={/^I don't know/.test(a.text || '')} results={results} onCall={onAction} onOpen={(act) => onOpen(q, act)} />
+      <Notes notes={a.notes} />
+      <ActionList actions={a.actions} unknown={/^I don't know/.test(a.text || '')} results={results} onCall={onAction} onOpen={(act) => onOpen(q, act)} onFlow={onFlow} />
       <SourceList sources={a.sources} />
       <Text fontSize='xs' opacity={0.7} mt='6px'>
         {a.gated
           ? 'Answered by the program: the documentation does not cover this question.'
-          : `Written by ${a.writer === 'local' || !a.writer ? 'the local model' : a.writer}`}
+          : a.writer === 'program'
+            ? 'Answered by the program'
+            : `Written by ${a.writer === 'local' || !a.writer ? 'the local model' : a.writer}`}
         {a.stats?.totalMillis ? `, ${(a.stats.totalMillis / 1000).toFixed(1)} s` : ''}
         {a.stats?.promptTokens ? `, ${a.stats.promptTokens} prompt tokens` : ''}
       </Text>
