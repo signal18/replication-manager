@@ -117,7 +117,9 @@ func StartProcess(bin string, init wire.Init, lim Limits, logf func(level int, f
 	go func() { defer p.readers.Done(); p.readStderr(stderr) }()
 	go func() {
 		// Wait closes the pipes: called once both readers have reached their end, so a frame the
-		// plugin wrote just before it exited (its last answer) is never lost (os/exec)
+		// plugin wrote just before it exited (its last answer) is never lost (os/exec). The plugin
+		// starts no child that would keep its stdout or stderr open; if one did, the process
+		// group kill (Kill) ends it.
 		p.readers.Wait()
 		err := cmd.Wait()
 		p.mu.Lock()
@@ -208,6 +210,16 @@ func (p *Process) readFrames(stdout io.Reader) {
 			continue
 		default: // EOF or a read error: the process is ending
 			return
+		}
+		if f.Type == wire.FrameProgress {
+			// a progress frame is never waited for: dropped when the channel is full (late frames
+			// of a cancelled question), so the reader always reaches the end of the pipe and the
+			// process's exit is always seen
+			select {
+			case p.frames <- f:
+			default:
+			}
+			continue
 		}
 		select {
 		case p.frames <- f:
@@ -345,6 +357,13 @@ func (p *Process) Stop() {
 	}
 }
 
+// killed says whether the core killed the process (its memory cap, a timeout, a stop).
+func (p *Process) killed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.killedBy != ""
+}
+
 // ExitReason says why the process ended: the core's kill reason, else how it exited.
 func (p *Process) ExitReason() string {
 	p.mu.Lock()
@@ -369,6 +388,8 @@ var ErrEndedUnread = errors.New("the assistant process ended before it read the 
 // (the timeout, or the user's cancel) a cancel frame is sent and the answer awaited for the grace,
 // then the process is killed: the next question starts a fresh one.
 func (p *Process) Ask(ctx context.Context, ask wire.Ask, progress func(wire.Progress)) (wire.Answer, error) {
+	for range p.pending() { // frames left by an earlier question (late progress, a late answer)
+	}
 	if err := p.write(wire.Frame{Type: wire.FrameAsk, Ask: &ask}); err != nil {
 		p.Kill("ask not written: " + err.Error())
 		return wire.Answer{}, fmt.Errorf("assistant plugin: %w", err)
@@ -395,11 +416,16 @@ func (p *Process) Ask(ctx context.Context, ask wire.Ask, progress func(wire.Prog
 			// its frames were all read before: an answer it wrote just before it exited is there
 			for f := range p.pending() {
 				if f.Type == wire.FrameAnswer && f.Answer != nil && f.Answer.ID == ask.ID {
+					if grace != nil {
+						return *f.Answer, ctxErr(ctx) // as on the live path: the cancel stands
+					}
 					return *f.Answer, nil
 				}
 				read = read || (f.Type == wire.FrameProgress && f.Progress != nil && f.Progress.ID == ask.ID)
 			}
-			if !read {
+			if !read && !p.killed() {
+				// it ended on its own before reading the question: worth asking a fresh one; never
+				// after a kill of the core (its memory cap, a timeout): that would only repeat it
 				return wire.Answer{}, fmt.Errorf("%w: %s", ErrEndedUnread, p.ExitReason())
 			}
 			return wire.Answer{}, fmt.Errorf("the assistant process ended: %s", p.ExitReason())

@@ -1178,6 +1178,9 @@ func (repman *ReplicationManager) syncPluginDataFromPull(pullDir string) {
 	if err != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlWarn,
 			"[logplugin] cannot read pull plugin data dir %s: %v", srcDir, err)
+		if _, serr := os.Stat(filepath.Join(srcDir, assistantwire.DataDirName)); serr == nil {
+			assistantErr = err // as when the share directory cannot be made: Vigie's copy failed
+		}
 		return
 	}
 	changed := 0

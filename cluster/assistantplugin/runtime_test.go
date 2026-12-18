@@ -25,7 +25,8 @@ import (
 // The test binary is also the fake plugin: run with VIGIE_FAKE_PLUGIN set, it answers the frames
 // (or its manifest) as assistantplugin-rag would, and misbehaves on purpose for some questions:
 // "slow" never answers, "eat" allocates memory until it is killed, "last words" answers and exits
-// at once, "noisy" writes 200 KB of stderr (a line far over the bound first) before it answers.
+// at once, "noisy" writes 200 KB of stderr (a line far over the bound first) before it answers,
+// "flood" answers, then writes 300 late progress frames and exits.
 func TestMain(m *testing.M) {
 	if os.Getenv("VIGIE_FAKE_PLUGIN") != "" {
 		fakePlugin()
@@ -74,6 +75,12 @@ func fakePlugin() {
 			wire.WriteFrame(os.Stdout, wire.Frame{Type: wire.FrameAnswer, Answer: &wire.Answer{ID: f.Ask.ID, Text: "echo: " + f.Ask.Question,
 				Writer: wire.WriterLocal, Sources: []wire.Source{{Kind: "state", Ref: "WARN0084"}}}})
 			if f.Ask.Question == "last words" {
+				os.Exit(0)
+			}
+			if f.Ask.Question == "flood" {
+				for i := 0; i < 300; i++ {
+					wire.WriteFrame(os.Stdout, wire.Frame{Type: wire.FrameProgress, Progress: &wire.Progress{ID: f.Ask.ID, Phase: wire.PhaseDecode, Tokens: i}})
+				}
 				os.Exit(0)
 			}
 		}
@@ -214,6 +221,17 @@ func TestAnswerThenExit(t *testing.T) {
 	if done := wait(t, rt, "alice", q.ID, 20*time.Second); done.Error != "" || done.Answer == nil {
 		t.Fatalf("a plugin flooding its stderr: %+v", done)
 	}
+	// late frames that nobody reads (more than the channel holds) and an exit: the exit is seen,
+	// the next question gets a fresh process and its answer
+	for _, question := range []string{"flood", "after the flood"} {
+		q, err := rt.Ask("alice", "c1", question, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done := wait(t, rt, "alice", q.ID, 20*time.Second); done.Error != "" || done.Answer == nil || done.Answer.Text != "echo: "+question {
+			t.Fatalf("%q: %+v", question, done)
+		}
+	}
 }
 
 // TestQueueBounded: QueueSize waiting, the next refused (counted), the queue order kept.
@@ -311,6 +329,10 @@ func TestMemoryCapKills(t *testing.T) {
 	_, err = p.Ask(t.Context(), wire.Ask{ID: "x", Question: "eat"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "over the cap") {
 		t.Fatalf("want a kill over the cap, got %v (%s)", err, p.ExitReason())
+	}
+	// killed by the core before any frame of the question: never asked again to a fresh process
+	if errors.Is(err, ErrEndedUnread) {
+		t.Fatalf("a process the cap killed must not make the question asked again: %v", err)
 	}
 	if _, peak := p.RSS(); peak < 200<<20 {
 		t.Fatalf("peak %d", peak)
