@@ -612,6 +612,10 @@ asked with or without a selected cluster.
   (`app-stateful`, or a monitor: `app-monitor-mode`), else a web server, runtime or tool; its image
   (`prov-app-docker-img`), port (`app-port`) and monitor. 100 templates at most; a template that does
   not read is named. With the answer, **Create an app in <cluster>** when the user may add one there.
+  A question never clones the template repository (a network wait inside the request): it lists the
+  repository from its cache only (`appTemplateCatalogue`'s `cachedOnly`), and when the repository is
+  configured but was never read (`Config.AppTemplateRepoNeedsClone`), only the local templates are
+  read and the answer says the repository was not read yet (the GUI's New server window reads it).
 - **A request to create an app, add a server or create a cluster** (`assistantActionOf`: a creation
   verb, English or French, then its object within three words, "new" then its object at once; an
   object misspelt by one edit still counts, never two: replication is two edits from application;
@@ -641,6 +645,15 @@ when the plugin opens the index; one edit up to 7 letters, two from 8, none unde
 word among the nearest), and then serves the search as that word would. The edit distance is one
 implementation for the core and the plugin: `utils/textdist` (optimal string alignment, in runes).
 A question out of the domain is still gated.
+
+**Testing a plugin branch on a dev instance.** An instance that receives the enterprise plugins by
+delivery (the pull of its delivery repository, `syncPluginsFromPull`) replaces a locally built
+plugin with the delivered one whenever the two files differ, at start and at each pull: a plugin
+built from a signer branch at deploy time (`PLUGIN_SIGNER_SOURCE_BRANCH`) is replaced by the
+delivered nightly, built from the signer main, within seconds of the start (found on 2026-12-18:
+the running binary had none of the branch's functions). The core of a branch is tested there; its
+plugin part is tested on the index (the plugin's tests, and its reading of the instance's real
+index), and reaches the instance once merged and delivered.
 
 ## API (T6)
 
