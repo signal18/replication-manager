@@ -79,6 +79,18 @@ func TestAssistantStateOrNavigation(t *testing.T) {
 	if a := ask("quel est le status", cl); !strings.HasPrefix(a.Text, "c1: ") {
 		t.Errorf("the selected cluster: %s", a.Text)
 	}
+	// a name that is no cluster of the user's: said, never read as another cluster, even the only one
+	// or the selected one
+	for _, sel := range []*cluster.Cluster{nil, cl} {
+		if a := ask("pourquoi dev3 est en échec ?", sel); !strings.HasPrefix(a.Text, "No cluster of yours on this instance is named dev3.\n") {
+			t.Errorf("an unknown cluster (selected %v): %s", sel != nil, a.Text)
+		}
+	}
+	// a server's name is no unknown cluster
+	cl.Servers = append(cl.Servers, &cluster.ServerMonitor{URL: "db3.c1.svc:3306", Host: "db3.c1.svc", State: "Failed"})
+	if a := ask("why is db3 down?", cl); !strings.HasPrefix(a.Text, "c1: ") {
+		t.Errorf("a server of the cluster: %s", a.Text)
+	}
 }
 
 // fakeLink is a replication into a server, as the monitor last read it: the verbs the state answer

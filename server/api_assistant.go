@@ -210,10 +210,17 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 	}
 	if assistantIsClusterState(question) {
 		// information about one cluster: the one it names, else the one asked about (selected), else
-		// the only one; none named among several: all of them
+		// the only one; none named among several: all of them. A name that is none of the user's
+		// clusters nor one of their services ("dev3" on an instance of dev4 clusters) is said, never
+		// read as another cluster, then the state of the user's clusters.
 		target := cl
-		if named, _ := assistantResolveCluster(question, seen()); named != nil {
+		named, _ := assistantResolveCluster(question, seen())
+		if named != nil {
 			target = named
+		} else if w := assistantUnknownClusterName(question, seen()); w != "" {
+			a := repman.assistantClustersStateAnswerFor(r, seen())
+			a.Text = "No cluster of yours on this instance is named " + w + ".\n" + a.Text
+			return said(a)
 		}
 		if target == nil && len(seen()) == 1 {
 			target = seen()[0]
@@ -233,6 +240,43 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 	}
 	return assistantwire.Answer{}, false, dropped
 }
+
+// assistantUnknownClusterName is a word of the question that looks like a cluster's name (letters
+// and digits: dev3, prod-2) and names none of the user's clusters nor a service of theirs (a server's
+// or proxy's host, an app: "why is db3 down?" is about a server), "" when there is none.
+func assistantUnknownClusterName(question string, visible []*cluster.Cluster) string {
+	names := map[string]bool{}
+	for _, cl := range visible {
+		names[strings.ToLower(cl.Name)] = true
+		for _, s := range cl.GetServers() {
+			if s != nil {
+				names[strings.ToLower(strings.SplitN(s.Host, ".", 2)[0])] = true
+			}
+		}
+		for _, p := range cl.GetProxies() {
+			if p != nil {
+				names[strings.ToLower(strings.SplitN(p.GetHost(), ".", 2)[0])] = true
+			}
+		}
+		for _, a := range cl.GetAppsCopy() {
+			if a != nil {
+				names[strings.ToLower(a.Name)] = true
+			}
+		}
+	}
+	for _, w := range assistantWordRe.FindAllString(strings.ToLower(question), -1) {
+		w = strings.Trim(w, ".-_")
+		if len(w) < 3 || names[w] || assistantCodeRe.MatchString(w) || !strings.ContainsAny(w, "0123456789") ||
+			!strings.ContainsFunc(w, func(r rune) bool { return r >= 'a' && r <= 'z' }) {
+			continue
+		}
+		return w
+	}
+	return ""
+}
+
+// assistantCodeRe: a state's code or a version, never a cluster's name (err00042, warn0084, v4, 3306).
+var assistantCodeRe = regexp.MustCompile(`^(err|warn|info)\d+$|^v?\d+(\.\d+)*$`)
 
 // assistantQuestionRe: a message that asks a question, by its first word (folded).
 var assistantQuestionRe = regexp.MustCompile(`^\s*(how|what|what's|whats|why|which|where|when|who|whose|can|could|does|do|did|is|are|` +
