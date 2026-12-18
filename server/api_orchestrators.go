@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -46,6 +47,12 @@ type OrchestratorBlockView struct {
 	Keys       map[string]string `json:"keys"`
 	SecretsSet []string          `json:"secretsSet"`
 	Clusters   []string          `json:"clusters"`
+	// TypeEntry: the type's own entry (named after the type), which every cluster of the type
+	// inherits; never removed (#2657)
+	TypeEntry bool `json:"typeEntry"`
+	// LockedKeys are the keys of a type entry set in the configuration file, the command line or
+	// the environment of the instance: they win and are not changed here (T16)
+	LockedKeys []string `json:"lockedKeys"`
 }
 
 // OrchestratorListResult is the answer of GET /api/orchestrators.
@@ -105,7 +112,8 @@ func (repman *ReplicationManager) orchestratorView(b *config.OrchestratorConfig)
 	if set == nil {
 		set = []string{}
 	}
-	v := OrchestratorBlockView{Name: r.Name, Type: r.Type, Immutable: r.Immutable, Keys: r.Values(), SecretsSet: set, Clusters: []string{}}
+	v := OrchestratorBlockView{Name: r.Name, Type: r.Type, Immutable: r.Immutable, Keys: r.Values(), SecretsSet: set, Clusters: []string{},
+		TypeEntry: config.IsOrchestratorTypeEntry(b), LockedKeys: repman.orchestratorLockedKeys(b)}
 	for _, cl := range repman.clustersSnapshot() {
 		if cl != nil && cl.Conf.ProvOrchestratorName == b.Name {
 			v.Clusters = append(v.Clusters, cl.Name)
@@ -136,6 +144,26 @@ func (repman *ReplicationManager) orchestratorList() OrchestratorListResult {
 	}
 	return res
 }
+
+// orchestratorLockedKeys are the keys of a type entry the instance's configuration file, command
+// line or environment sets (T16): shown locked, refused by putOrchestrator. None for an extra
+// instance (a block of a configuration file is immutable as a whole).
+func (repman *ReplicationManager) orchestratorLockedKeys(b *config.OrchestratorConfig) []string {
+	locked := []string{}
+	if !config.IsOrchestratorTypeEntry(b) {
+		return locked
+	}
+	for _, k := range config.OrchestratorBlockKeys(b.Type) {
+		if _, ok := repman.Conf.GetImmuableFlag(k); ok {
+			locked = append(locked, k)
+		}
+	}
+	return locked
+}
+
+// errOrchestratorTypeEntryRemoved refuses removing a type's entry: every cluster of the type
+// inherits it (#2657).
+var errOrchestratorTypeEntryRemoved = errors.New("a type's own entry is never removed: every cluster of the type inherits it")
 
 // orchestratorBlockName is a block's name as stored: trimmed, lower case (the blocks of a
 // configuration file are read so, ReadOrchestratorBlocks). Every handler looks a block up by it.
@@ -176,6 +204,17 @@ func (repman *ReplicationManager) putOrchestrator(name string, spec Orchestrator
 	}
 	if err := config.ValidateOrchestratorIdentity(b); err != nil {
 		return nil, err
+	}
+	// a type entry's key locked by the instance's configuration file (T16): never changed here
+	// (the same value is accepted: the migration builds the entry from the instance's values)
+	for _, k := range repman.orchestratorLockedKeys(b) {
+		v, set := spec.Keys[k]
+		if set && v == repman.Conf.OrchestratorKeyText(k) {
+			set = false
+		}
+		if set || slices.Contains(spec.Unset, k) {
+			return nil, fmt.Errorf("orchestrator %s: %s is set in the configuration file, the command line or the environment: %w", name, k, errOrchestratorImmutable)
+		}
 	}
 	typeKeys := map[string]bool{}
 	for _, k := range config.OrchestratorBlockKeys(b.Type) {
@@ -223,6 +262,9 @@ func (repman *ReplicationManager) deleteOrchestrator(name string) error {
 	}
 	if b.Immutable {
 		return fmt.Errorf("orchestrator %s: %w", name, errOrchestratorImmutable)
+	}
+	if config.IsOrchestratorTypeEntry(b) {
+		return fmt.Errorf("orchestrator %s: %w", name, errOrchestratorTypeEntryRemoved)
 	}
 	if repman.isDefaultOrchestratorBlock(name) {
 		return fmt.Errorf("orchestrator %s: %w", name, errDefaultOrchestratorRemoved)
@@ -419,6 +461,20 @@ func (repman *ReplicationManager) loadOrchestratorBlocks(conf *config.Config, me
 		if !seen[err.Error()] {
 			seen[err.Error()] = true
 			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Orchestrator block left out: %s", err)
+		}
+	}
+	// a type's entry (#2657): a key the instance's configuration file, command line or environment
+	// sets wins over the entry's saved value (T16), as it wins over a cluster's
+	for _, b := range all {
+		if !config.IsOrchestratorTypeEntry(b) || b.Immutable {
+			continue
+		}
+		for _, k := range config.OrchestratorBlockKeys(b.Type) {
+			if v, ok := conf.GetImmuableFlag(k); ok && v != nil {
+				if err := b.Set(k, fmt.Sprintf("%v", v)); err != nil {
+					repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Orchestrator %s: %s", b.Name, err)
+				}
+			}
 		}
 	}
 	for _, b := range all {

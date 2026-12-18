@@ -3380,6 +3380,10 @@ func (repman *ReplicationManager) Run() error {
 		cluster.SetCarbonLogger(repman.clog)
 	}
 
+	// Phase 2b: the upgrade to the orchestrator entries (#2657), before any cluster runs:
+	// idempotent, a no-op once applied
+	repman.runOrchestratorMigration()
+
 	// Phase 3: gateway conflict detection.
 	// Both intra- and cross-cluster conflicts are cached in GatewayConflicts so
 	// that APPERR005 fires, route ownership is accurate, and stale gateway

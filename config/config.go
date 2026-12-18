@@ -3535,6 +3535,9 @@ func (conf *Config) GetOrchestratorsProv() []ConfigVariableType {
 	}
 	sort.Strings(names)
 	for i, name := range names {
+		if IsOrchestratorType(name) {
+			continue // a type's own entry (#2657): the type's row above is the choice
+		}
 		list = append(list, ConfigVariableType{Id: 100 + i, Name: name, Available: true, Label: blocks[name].Type})
 	}
 	return list

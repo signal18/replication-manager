@@ -41,6 +41,9 @@ import { NAME_PATTERN, SettingField } from './ArchiveListSettings'
 // keeps its own SSH identity, sizes and VMs. One block (or a type) is the default of the
 // clusters created without a choice: the instance's prov-orchestrator, marked here.
 
+// the types whose extra instance is usually a remote site, reached through a network path (VPN)
+const REMOTE_TYPES = ['onpremise', 'opensvc', 'proxmox', 'openstack']
+
 const TYPE_HELP = {
   opensvc: 'An OpenSVC collector and cluster.',
   kube: 'A Kubernetes cluster.',
@@ -79,6 +82,7 @@ function OrchestratorFormModal({ isOpen, closeModal, types, block, onSave }) {
     const out = {}
     const unset = []
     keys.forEach((k) => {
+      if ((block?.lockedKeys || []).includes(k.key)) return // the configuration file's (T16)
       const v = values[k.key]
       if (v === '' || v === null || v === undefined) {
         if (isEdit && !k.secret && block.keys?.[k.key] !== '' && block.keys?.[k.key] !== undefined) unset.push(k.key)
@@ -102,7 +106,7 @@ function OrchestratorFormModal({ isOpen, closeModal, types, block, onSave }) {
           <Stack spacing='3'>
             <FormControl>
               <FormLabel fontSize='sm' mb='1'>Type</FormLabel>
-              <Select size='sm' value={type} onChange={(e) => setType(e.target.value)}>
+              <Select size='sm' value={type} isDisabled={!!block?.typeEntry} onChange={(e) => setType(e.target.value)}>
                 {Object.keys(types).sort().map((t) => <option key={t} value={t}>{t}</option>)}
               </Select>
               <Text fontSize='sm' opacity='0.7' mt='1'>{TYPE_HELP[type]}</Text>
@@ -116,7 +120,7 @@ function OrchestratorFormModal({ isOpen, closeModal, types, block, onSave }) {
                 </Flex>
               </FormControl>
             )}
-            {!isEdit && (
+            {!isEdit && REMOTE_TYPES.includes(type) && (
               <Alert status='warning' fontSize='sm' borderRadius='md'>
                 <AlertIcon />
                 A remote orchestrator needs a network path (VPN) from this replication-manager to its hosts.
@@ -129,8 +133,11 @@ function OrchestratorFormModal({ isOpen, closeModal, types, block, onSave }) {
                 <Stack key={group} spacing='2'>
                   <Heading as='h4' size='xs' mt='2'>{group}</Heading>
                   {groupKeys.map((k) => (
-                    <FormControl key={k.key}>
-                      <FormLabel fontSize='sm' mb='1'>{k.key}</FormLabel>
+                    <FormControl key={k.key} isDisabled={(block?.lockedKeys || []).includes(k.key)}>
+                      <FormLabel fontSize='sm' mb='1'>
+                        {k.key}
+                        {(block?.lockedKeys || []).includes(k.key) && <Text as='span' fontSize='xs' opacity='0.7'> (set in the configuration file)</Text>}
+                      </FormLabel>
                       <SettingField st={{ name: k.key, type: ['secret', 'bool', 'int'].includes(k.type) ? k.type : 'string' }}
                         value={values[k.key] ?? (k.type === 'bool' ? undefined : '')}
                         onChange={(v) => setValues((prev) => ({ ...prev, [k.key]: v }))}
@@ -227,12 +234,14 @@ function OrchestratorBlocks() {
 
   return (
     <Stack spacing='2' width='100%'>
-      {list.orchestrators.length === 0 && <Text as='span' color={mutedColor}>no named orchestrator: each cluster uses its own flat settings</Text>}
+      {list.orchestrators.length === 0 && <Text as='span' color={mutedColor}>no orchestrator entry yet: they are created at the first start of this version</Text>}
       <Text as='span' fontSize='sm' color={mutedColor}>
         Default of new clusters: <b>{defaultOrchestrator || '—'}</b>
         {defaultLock ? ' (set in the configuration file)' : ''}
       </Text>
-      {list.orchestrators.map((b) => (
+      <Text as='span' fontWeight='semibold' mt='1'>Orchestrator types</Text>
+      <Text as='span' fontSize='sm' color={mutedColor}>One entry per type: the clusters of the type inherit its values; a value left empty keeps each cluster's own.</Text>
+      {list.orchestrators.filter((b) => b.typeEntry).map((b) => (
         <Flex key={b.name} align='center' gap='3' wrap='wrap'>
           <Tooltip label={defaultLock ? 'the default is set in the configuration file: change it there' : 'the orchestrator of the clusters created without a choice'} hasArrow>
             <span>
@@ -251,11 +260,39 @@ function OrchestratorBlocks() {
             {b.clusters?.length ? `used by ${b.clusters.join(', ')}` : 'not used'}
           </Text>
           <RMButton size='sm' variant='outline' isDisabled={b.immutable} onClick={() => setEditing(b)}>Edit</RMButton>
-          <RMButton size='sm' variant='outline' isDisabled={b.immutable || b.clusters?.length > 0 || markedDefault === b.name} onClick={() => setRemoveName(b.name)}>Remove</RMButton>
+          {!b.typeEntry && (
+            <RMButton size='sm' variant='outline' isDisabled={b.immutable || b.clusters?.length > 0 || markedDefault === b.name} onClick={() => setRemoveName(b.name)}>Remove</RMButton>
+          )}
+        </Flex>
+      ))}
+      <Text as='span' fontWeight='semibold' mt='3'>Extra instances</Text>
+      <Text as='span' fontSize='sm' color={mutedColor}>Another orchestrator of a type, named &lt;type&gt;-&lt;suffix&gt;: usually a remote site.</Text>
+      {list.orchestrators.filter((b) => !b.typeEntry).map((b) => (
+        <Flex key={b.name} align='center' gap='3' wrap='wrap'>
+          <Tooltip label={defaultLock ? 'the default is set in the configuration file: change it there' : 'the orchestrator of the clusters created without a choice'} hasArrow>
+            <span>
+              <Radio isChecked={defaultOrchestrator === b.name} isDisabled={!!defaultLock}
+                onChange={() => markDefault(b.name)}>default</Radio>
+            </span>
+          </Tooltip>
+          <Text as='span' fontWeight='semibold'>{b.name}</Text>
+          <Badge colorScheme='purple' variant={badgeVariant}>{b.type}</Badge>
+          {b.immutable && (
+            <Tooltip label='set in a configuration file: change it there' hasArrow>
+              <Badge colorScheme='gray' variant={badgeVariant}>Config file</Badge>
+            </Tooltip>
+          )}
+          <Text as='span' fontSize='sm' color={mutedColor}>
+            {b.clusters?.length ? `used by ${b.clusters.join(', ')}` : 'not used'}
+          </Text>
+          <RMButton size='sm' variant='outline' isDisabled={b.immutable} onClick={() => setEditing(b)}>Edit</RMButton>
+          {!b.typeEntry && (
+            <RMButton size='sm' variant='outline' isDisabled={b.immutable || b.clusters?.length > 0 || markedDefault === b.name} onClick={() => setRemoveName(b.name)}>Remove</RMButton>
+          )}
         </Flex>
       ))}
       <Flex gap='2' align='center'>
-        <RMButton size='sm' onClick={() => setEditing({})}>Add an orchestrator</RMButton>
+        <RMButton size='sm' onClick={() => setEditing({})}>Add an extra instance</RMButton>
       </Flex>
       {error && <Text color={theme === 'dark' ? 'red.300' : 'red.500'} fontSize='sm'>{error}</Text>}
       {editing && (

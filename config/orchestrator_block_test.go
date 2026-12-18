@@ -95,11 +95,12 @@ type = "nope"
 type = "kube"
 opensvc-host = "x"
 `)
-	if len(blocks) != 1 || blocks["infra1"] == nil {
-		t.Fatalf("only infra1 is valid, got %v", blocks)
+	// [orchestrator.opensvc] of type opensvc is the type's own entry (#2657): valid
+	if len(blocks) != 2 || blocks["infra1"] == nil || blocks["opensvc"] == nil {
+		t.Fatalf("infra1 and the opensvc type entry are valid, got %v", blocks)
 	}
-	if len(errs) != 3 {
-		t.Fatalf("three blocks refused (type name, unknown type, foreign key), got %v", errs)
+	if len(errs) != 2 {
+		t.Fatalf("two blocks refused (unknown type, foreign key), got %v", errs)
 	}
 
 	conf := &Config{ProvOrchestrator: "infra1", ProvHost: "own:1215", ProvOpensvcV3ProvisionDelay: 30, DefaultFlagMap: testDefaults}
@@ -313,8 +314,9 @@ type = "openstack"
 openstack-api-insecure = true
 onpremise-ssh-port = 22
 `)
-	if len(errs) != 5 {
-		t.Fatalf("five blocks refused, got %d: %v", len(errs), errs)
+	// [orchestrator.kube] of type kube is the type's own entry (#2657): valid
+	if len(errs) != 4 {
+		t.Fatalf("four blocks refused, got %d: %v", len(errs), errs)
 	}
 }
 

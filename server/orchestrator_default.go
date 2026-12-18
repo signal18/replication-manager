@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/signal18/replication-manager/config"
 )
 
 // The default orchestrator (#2657) is the instance's prov-orchestrator, the key of the default
@@ -37,10 +39,15 @@ func (repman *ReplicationManager) defaultOrchestratorExplicit() bool {
 // block exists, that block.
 func (repman *ReplicationManager) defaultOrchestrator() string {
 	if !repman.defaultOrchestratorExplicit() {
-		if blocks := repman.Conf.OrchestratorBlocks(); len(blocks) == 1 {
-			for name := range blocks {
-				return name
+		// the extra instances only: a type's entry is the type itself (#2657)
+		var extras []string
+		for name, b := range repman.Conf.OrchestratorBlocks() {
+			if !config.IsOrchestratorTypeEntry(b) {
+				extras = append(extras, name)
 			}
+		}
+		if len(extras) == 1 {
+			return extras[0]
 		}
 	}
 	return repman.Conf.ProvOrchestrator
