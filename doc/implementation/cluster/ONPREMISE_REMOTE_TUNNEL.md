@@ -761,3 +761,16 @@ as the technical documentation.
 10. **Plugin or core:** confirm the separate signed `tunnel-wireguard` executable (3.4),
     recommended for F2 and the dependency pinning, rather than a licence-gated in-process
     implementation in the public core.
+
+## Decisions (Stéphane, 2026-12-18)
+
+- **Failover behind a tunnel that is down: no failover.** Without access to the site, repman cannot fence,
+  elect or repoint anything there; a tunnel down is never a reason to fail over.
+- **The old SSH tunnel (`monitoring-tunnel-*`) is retired**: it never worked as intended and kills the
+  monitor on an SSH error (`log.Fatalln`). The new tunnel replaces it.
+- Taken as recommended: one tunnel address list in the block indexed by the arbitration id; one cluster
+  alert instead of per-server alerts while a tunnel is down; repman dials the site by default (site-dials
+  -repman and its UDP exposure come later); the DR does not take over a site whose tunnel is down only on
+  the active in the first version; the site reaches the backup receivers only; WireGuard pre-shared key
+  later; the nine `prov-orchestrator-tunnel-*` keys approved, MTU 1420, the 180 s threshold and the caps as
+  constants; a separate signed enterprise program per site.
