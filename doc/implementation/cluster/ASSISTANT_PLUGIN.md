@@ -312,8 +312,11 @@ never waits for it), clones each repository whose linked commit is not the one h
   (`assistant.commit`); the free space checked first (1.5 GB plus twice the copy in place, F3);
 - an `https` URL only (a link of the instance's own -pull repository), through the same outbound
   guard as every git operation of replication-manager (no internal address);
-- a failure keeps the data in place, is retried after 10 minutes, and is said in GWARN034 when the
-  data is missing; a success restarts the plugin on the new files.
+- a failure keeps the data in place, is retried at the first pull 10 minutes after it (the pull
+  runs every minute), and is said in GWARN034 when the data is missing; a success restarts the
+  plugin on the new files;
+- its environment holds only `PATH`, `HOME`, and the monitor's certificate (`SSL_CERT_FILE`,
+  `SSL_CERT_DIR`) and proxy variables: an instance behind its own CA clones as its -pull pull does.
 
 An instance without -pull (air-gapped) gets the same data by a copy of the repository's files in
 `<datadir>/.pull-data/assistant`.

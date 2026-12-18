@@ -29,12 +29,14 @@ const PUBLIC_PATHS = ['/login', '/signup', '/reveal', '/dashboard', '/slideshow'
 const FIND_MS = 8000
 const FLASH_MS = 2600
 
-// the row of a setting on the page: its anchor (TableType2), else its label
+// the row of a setting shown on the page: its anchor (TableType2), else its label; a row of a tab or
+// a panel mounted but hidden is not one
+const shown = (e) => e.getClientRects().length > 0
 const findSetting = (focus) => {
-  const rows = [...document.querySelectorAll('[data-setting]')]
+  const rows = [...document.querySelectorAll('[data-setting]')].filter(shown)
   const el = rows.find((e) => e.getAttribute('data-setting') === focus.setting)
   if (el) return el
-  return focus.label ? [...document.querySelectorAll('[data-setting-label]')].find((e) => e.getAttribute('data-setting-label') === focus.label) : null
+  return focus.label ? [...document.querySelectorAll('[data-setting-label]')].filter(shown).find((e) => e.getAttribute('data-setting-label') === focus.label) : null
 }
 
 // sessionStorage can be missing or refuse (a private window, blocked site data): the popup works

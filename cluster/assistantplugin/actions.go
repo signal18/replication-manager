@@ -23,6 +23,14 @@ const maxLocationText = 200
 // checks are not trusted for this: what the GUI renders as a button comes from here.
 func KeepOffered(actions []wire.Action, ask wire.Ask) []wire.Action {
 	var out []wire.Action
+	seen := map[string]bool{}
+	keep := func(a wire.Action) {
+		key := a.Kind + "|" + a.Name + "|" + a.Target + "|" + a.Path
+		if !seen[key] { // once each
+			seen[key] = true
+			out = append(out, a)
+		}
+	}
 	for _, a := range actions {
 		if len(out) >= MaxActions {
 			break
@@ -31,13 +39,13 @@ func KeepOffered(actions []wire.Action, ask wire.Ask) []wire.Action {
 		case wire.ActionCall:
 			for _, o := range ask.Actions {
 				if o.Kind == wire.ActionCall && o.Name == a.Name && o.Target == a.Target && o.Method == a.Method && o.Path == a.Path {
-					out = append(out, o)
+					keep(o)
 					break
 				}
 			}
 		case wire.ActionOpen:
 			if l := a.Open; l != nil && l.Setting != "" && a.Target == l.Setting && slices.Contains(ask.Pages, l.Page) && plainLocation(a) {
-				out = append(out, a)
+				keep(a)
 			}
 		}
 	}

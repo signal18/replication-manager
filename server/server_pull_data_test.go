@@ -121,6 +121,17 @@ func TestPullDataSync(t *testing.T) {
 	}
 }
 
+// TestPullDataEnv: the child keeps the certificate and proxy variables, nothing else of the
+// monitor's environment.
+func TestPullDataEnv(t *testing.T) {
+	t.Setenv("SSL_CERT_FILE", "/etc/ssl/own-ca.pem")
+	t.Setenv("REPLICATION_MANAGER_SOME_SECRET", "s3cr3t")
+	env := strings.Join(pullDataEnv(), "\n")
+	if !strings.Contains(env, "SSL_CERT_FILE=/etc/ssl/own-ca.pem") || strings.Contains(env, "s3cr3t") || !strings.Contains(env, "PATH=") {
+		t.Fatalf("%s", env)
+	}
+}
+
 // TestLimitedBuffer: the child's error output is kept to its bound, the rest dropped, never an error.
 func TestLimitedBuffer(t *testing.T) {
 	var b bytes.Buffer

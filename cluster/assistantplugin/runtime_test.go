@@ -243,8 +243,17 @@ func TestKeepOffered(t *testing.T) {
 		fakeOpen(wire.PageSetup), fakeOpen(wire.PageSetup), fakeOpen(wire.PageSetup), fakeOpen(wire.PageSetup),
 	}
 	got := KeepOffered(many, ask)
-	if len(got) != MaxActions || got[0].Label != "core's" {
-		t.Fatalf("%d kept: %+v", len(got), got)
+	if len(got) != 2 || got[0].Label != "core's" {
+		t.Fatalf("each kept once: %d kept: %+v", len(got), got)
+	}
+	var four []wire.Action
+	for _, k := range []string{"a-1", "b-2", "c-3", "d-4", "e-5"} {
+		o := fakeOpen(wire.PageSetup)
+		o.Target, o.Open.Setting = k, k
+		four = append(four, o)
+	}
+	if got := KeepOffered(four, ask); len(got) != MaxActions {
+		t.Fatalf("bounded: %d", len(got))
 	}
 	for _, a := range got[1:] {
 		if a.Kind != wire.ActionOpen || a.Target != "failover-limit" || len(a.Open.Label) > maxLocationText {

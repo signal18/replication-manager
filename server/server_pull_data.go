@@ -233,7 +233,7 @@ var pullDataClone = func(ctx context.Context, url, commit, dir string) error {
 		return err
 	}
 	cmd := exec.Command(exe, pullDataCloneCommand, "--url", url, "--commit", commit, "--dir", dir) // #nosec G204 -- this binary, a link of its own -pull repository
-	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + os.TempDir()}
+	cmd.Env = pullDataEnv()
 	var stderr bytes.Buffer
 	cmd.Stderr = &limitedBuffer{buf: &stderr, max: pullDataStderrMax}
 	if err := assistantplugin.StartLowest(cmd); err != nil {
@@ -252,6 +252,22 @@ var pullDataClone = func(ctx context.Context, url, commit, dir string) error {
 		<-done
 		return fmt.Errorf("the clone took more than %s: stopped", pullDataTimeout)
 	}
+}
+
+// pullDataEnvKeep are the variables of the monitor's environment the child keeps: the certificate
+// authorities Go's TLS reads (an instance behind its own CA clones as its -pull pull does) and the
+// proxy variables, nothing else (no setting given by the environment, no secret).
+var pullDataEnvKeep = []string{"SSL_CERT_FILE", "SSL_CERT_DIR", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"}
+
+// pullDataEnv is the child's environment.
+func pullDataEnv() []string {
+	env := []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + os.TempDir()}
+	for _, k := range pullDataEnvKeep {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
 }
 
 // cloneDataShallow is what the child does: a clone of depth 1 of the repository's default branch,
