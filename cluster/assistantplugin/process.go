@@ -391,7 +391,13 @@ func (p *Process) Ask(ctx context.Context, ask wire.Ask, progress func(wire.Prog
 	for range p.pending() { // frames left by an earlier question (late progress, a late answer)
 	}
 	if err := p.write(wire.Frame{Type: wire.FrameAsk, Ask: &ask}); err != nil {
+		// a process that ended on its own between two questions (its stdin closed) never read
+		// this one: worth asking a fresh one, as on the exit path below
+		byCore := p.killed()
 		p.Kill("ask not written: " + err.Error())
+		if !byCore {
+			return wire.Answer{}, fmt.Errorf("%w: %v", ErrEndedUnread, err)
+		}
 		return wire.Answer{}, fmt.Errorf("assistant plugin: %w", err)
 	}
 	var grace <-chan time.Time
