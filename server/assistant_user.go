@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/cluster/assistantplugin"
@@ -115,13 +116,27 @@ func (repman *ReplicationManager) assistantRights(r *http.Request, cl *cluster.C
 	return out
 }
 
-// assistantSessionAccount is the Cloud18 account the request's session carries (the realm token's
-// claims at sign-in or resume: config.Cloud18PlanClaim, Cloud18CreditClaim in DBU,
-// Cloud18CreditAtClaim): the plan ("" when absent), the credit (nil when absent) and its date.
-func assistantSessionAccount(r *http.Request) (plan string, credit *float64, at string) {
+// assistantRealmWait bounds the wait for the realm's current token at a question: a realm slow or
+// out of reach never holds the answer, the session's own claims are read then.
+const assistantRealmWait = 2 * time.Second
+
+// assistantSessionAccount is the Cloud18 account of the request's person: the plan ("" when
+// absent), the credit balance in DBU (nil when absent) and its date (config.Cloud18PlanClaim,
+// Cloud18CreditClaim, Cloud18CreditAtClaim). A session with a Cloud18 login reads them from the
+// realm's current token (cloud18CurrentAccount: a balance the CRM wrote after the sign-in is read
+// once the token is refreshed, one token lifetime at most); a session without one, or when the realm
+// does not answer within assistantRealmWait, from the claims it was issued with at its sign-in or
+// resume.
+func (repman *ReplicationManager) assistantSessionAccount(r *http.Request) (plan string, credit *float64, at string) {
 	info, ok := jwtUserInfo(r)
 	if !ok {
 		return "", nil, ""
+	}
+	if login, _ := info["cloud18"].(string); login != "" {
+		email, _ := info["email"].(string)
+		if a, ok := repman.cloud18CurrentAccount(login, email, assistantRealmWait); ok {
+			return a.Cloud18Plan, a.Cloud18Credit, a.Cloud18CreditAt
+		}
 	}
 	plan, _ = info[config.Cloud18PlanClaim].(string)
 	if v, ok := info[config.Cloud18CreditClaim].(float64); ok {
@@ -136,8 +151,8 @@ func assistantSessionAccount(r *http.Request) (plan string, credit *float64, at 
 // POST /api/clusters/actions/add): offered for free to whoever creates for free; on the
 // self-service path, where the creator pays the default unit plan, only when the instance takes
 // self-service clusters and the session carries a DBU credit; nothing is said when it carries none.
-// The session carries the balance of its sign-in (creditAt: when the CRM wrote it), so a note about
-// a balance says its date and that a new sign-in reads a new one.
+// A note about a balance says its date (creditAt: when the CRM wrote it) and when a new one is read:
+// at the next renewal of the Cloud18 sign-in (assistantSessionAccount), or at a new sign-in.
 func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, credit *float64, creditAt string) (offer bool, note string) {
 	identity, _, path, _, _ := repman.clusterCreatePathOf(r)
 	switch path {
@@ -157,7 +172,7 @@ func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, credit *
 			if creditAt != "" {
 				asOf = " as of " + creditAt
 			}
-			return false, fmt.Sprintf("You have no Cloud18 credit left (balance: %s DBU%s), and a cluster here is paid: credit is added on %s, then sign in again.",
+			return false, fmt.Sprintf("You have no Cloud18 credit left (balance: %s DBU%s), and a cluster here is paid: credit is added on %s. Vigie reads the new balance when your Cloud18 sign-in renews, or at your next sign-in.",
 				strconv.FormatFloat(*credit, 'f', -1, 64), asOf, assistantCreditPage)
 		}
 	}
@@ -168,7 +183,7 @@ func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, credit *
 // rights there, the credit, the offer to create a cluster.
 func (repman *ReplicationManager) assistantUserContext(r *http.Request, visible []*cluster.Cluster) *assistantUserAsk {
 	u := &assistantUserAsk{name: repman.GetUserFromRequest(r)}
-	u.plan, u.credit, u.creditAt = assistantSessionAccount(r)
+	u.plan, u.credit, u.creditAt = repman.assistantSessionAccount(r)
 	r2 := r.Clone(r.Context())
 	r2.URL.Path = "/api/clusters"
 	r2.URL.RawPath = ""

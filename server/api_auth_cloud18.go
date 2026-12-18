@@ -379,6 +379,54 @@ func cloud18AccountOf(u config.Cloud18User) cloud18Account {
 	return a
 }
 
+// cloud18AccountReads are the Cloud18 logins whose current account is being read: one read of a
+// login at a time, so a realm slow or out of reach never piles them up.
+var cloud18AccountReads sync.Map
+
+// cloud18CurrentAccount is the Cloud18 account of a session's Cloud18 login (the encrypted refresh
+// token of its "cloud18" claim) as the realm's current token carries it, verified and of the
+// session's person (email): the plan and credit the CRM wrote since the sign-in, once the token is
+// refreshed. The realm is asked through Cloud18LoginAccess, which keeps the token until it ends:
+// one call to the realm per token lifetime. wait bounds the wait: a realm slow or out of reach, a
+// read of the login already running or a refused login answer false (the caller reads the session's
+// own claims), and a call still running goes on alone, its token kept for the next read.
+func (repman *ReplicationManager) cloud18CurrentAccount(loginClaim, email string, wait time.Duration) (cloud18Account, bool) {
+	refresh, err := repman.Conf.DecryptCloud18LoginClaim(loginClaim)
+	if err != nil || email == "" {
+		return cloud18Account{}, false
+	}
+	if _, running := cloud18AccountReads.LoadOrStore(refresh, struct{}{}); running {
+		return cloud18Account{}, false
+	}
+	type read struct {
+		a  cloud18Account
+		ok bool
+	}
+	done := make(chan read, 1) // buffered: a read that ends after the wait never blocks
+	go func() {
+		defer cloud18AccountReads.Delete(refresh)
+		access, err := repman.Conf.Cloud18LoginAccess(refresh)
+		if err != nil {
+			done <- read{}
+			return
+		}
+		u, err := repman.Conf.VerifyCloud18Token(access)
+		if err != nil || !strings.EqualFold(u.Email, email) {
+			done <- read{}
+			return
+		}
+		done <- read{cloud18AccountOf(u), true}
+	}()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case got := <-done:
+		return got.a, got.ok
+	case <-timer.C:
+		return cloud18Account{}, false
+	}
+}
+
 // cloud18LogoutSession is the session of a logout's bearer, an expired one included: a tab left open
 // past the session's end still ends its realm session at Logout. The signature is checked as for any
 // session (repman's key, RS256); only the expiry is not, and the session opens nothing here, it can

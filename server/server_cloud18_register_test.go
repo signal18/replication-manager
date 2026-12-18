@@ -69,6 +69,9 @@ type registerFakes struct {
 	otp            bool              // an authorization asking a level (acr_values) gets the one-time code page
 	otpAtLogin     bool              // the password post itself gets the one-time code page (OTP required for everyone)
 	ended          map[string]bool   // refresh tokens whose session a logout ended (#2292): refused afterwards
+
+	// the account claims (cloud18_plan, cloud18_credit...) of a person's tokens
+	account map[string]jwt.MapClaims
 }
 
 type fakeToken struct {
@@ -287,7 +290,7 @@ func newRegisterFakes(t *testing.T) (*registerFakes, string) {
 // realmToken is a token of the realm for email, signed with its key (call with f.mu held or
 // before the fakes serve).
 func (f *registerFakes) realmToken(email, aud string, verified bool, life time.Duration) string {
-	return signRealmTokenACR(f.realmKey, f.issuer, email, aud, f.acr, verified, life)
+	return signRealmTokenClaims(f.realmKey, f.issuer, email, aud, f.acr, verified, life, f.account[email])
 }
 
 // signRealmToken is a realm token signed with key for issuer.
@@ -297,8 +300,16 @@ func signRealmToken(key *rsa.PrivateKey, issuer, email, aud string, verified boo
 
 // signRealmTokenACR is a realm token of the authentication level acr ("": no acr claim).
 func signRealmTokenACR(key *rsa.PrivateKey, issuer, email, aud, acr string, verified bool, life time.Duration) string {
+	return signRealmTokenClaims(key, issuer, email, aud, acr, verified, life, nil)
+}
+
+// signRealmTokenClaims is a realm token with extra claims (the person's account: cloud18_plan...).
+func signRealmTokenClaims(key *rsa.PrivateKey, issuer, email, aud, acr string, verified bool, life time.Duration, extra jwt.MapClaims) string {
 	claims := jwt.MapClaims{"iss": issuer, "aud": []string{aud, "account"}, "azp": config.ConstCloud18LoginClientID,
 		"sub": "kc-" + email, "email": email, "email_verified": verified, "name": "A Person", "exp": time.Now().Add(life).Unix(), "iat": time.Now().Unix()}
+	for k, v := range extra {
+		claims[k] = v
+	}
 	if acr != "" {
 		claims["acr"] = acr
 	}

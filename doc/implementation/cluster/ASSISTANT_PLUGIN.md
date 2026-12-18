@@ -530,9 +530,18 @@ absent) at every point a session is made from a realm token: a Sign in with Clou
 token), a password login made with a Cloud18 login (`ssoLogin.cloud18Account`) and the resume of a
 session after a restart (`cloud18ResumeSession`, which asks the realm for a new token). Each session
 carries them in its user info (`cloud18Account`: `cloud18_plan`, `cloud18_credit`,
-`cloud18_credit_at`, left out when absent), where Vigie reads them (`assistantSessionAccount`). A
-repman session is not refreshed while it lives: the balance is the one of its sign-in, which is why
-its date travels with it and a note about it says "sign in again".
+`cloud18_credit_at`, left out when absent).
+
+At a question, Vigie reads them (`assistantSessionAccount`) from the realm's **current** token when
+the session carries a Cloud18 login (`cloud18CurrentAccount`): the session's login goes through
+`Cloud18LoginAccess`, which keeps the realm token until it ends and refreshes it then (one call to
+the realm per token lifetime), and the token is verified and must be the session's person's. So a
+balance the CRM wrote after the sign-in reaches Vigie at the next renewal of the token, without a new
+sign-in. The wait is bounded (2 s) and one read of a login runs at a time: a realm slow, out of reach
+or refusing the login never holds an answer, and the claims the session was issued with are read
+then, as for a session without a login (a request carrying a realm token, whose session is that
+token's). The balance's date travels with it, and the note about a balance says when a new one is
+read.
 
 Until the realm carries them, nothing is said about credit or plan, and nothing paid is proposed;
 the creation stays free, and offered, for the instance's admin and the person who registered it
@@ -556,8 +565,8 @@ whether the user pays is decided by the rule of the cluster creation, not again 
   unit plan and pays it): offered only when the instance takes self-service clusters
   (`selfServiceStatusFor`, cached, no script run for a question) and the session carries a positive
   credit; with a credit of zero or less, the program's note says so, with the balance and its date,
-  where credit is added (`https://www.signal18.io/members`) and that a new sign-in reads the new
-  balance; without the claim, nothing is offered or said;
+  where credit is added (`https://www.signal18.io/members`) and when the new balance is read (at the
+  renewal of the Cloud18 sign-in, or a new sign-in); without the claim, nothing is offered or said;
 - **refused**: nothing is offered.
 
 The program attaches the offered flow and its notes to an answer about the user's own context,
@@ -679,7 +688,8 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   the cancel of an unknown request; `TestAssistantVisibleClustersToken`: the cluster list's clusters
   for a session and for a narrowed API token; `TestCloud18Credit` and `TestCloud18Account`: the claims read,
   malformed ones absent; `TestAssistantSessionAccount`: the plan, credit and date of a sign-in through
-  its session to Vigie; `TestAnswered`: the program's
+  its session to Vigie; `TestAssistantSessionAccountRefreshed`: the realm's current token read
+  through the session's login, the session's claims when the realm refuses it; `TestAnswered`: the program's
   answer), the actions kept (`TestActionsKeptOffered`, `TestKeepOffered`: the offered call kept as the core wrote
   it, a forged call and a location on a page the user may not open dropped, the bound), the
   status of an instance without the plugin, the ACL rules.
