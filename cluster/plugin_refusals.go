@@ -63,6 +63,13 @@ func notePluginVerification(bin string, err error) {
 	}
 }
 
+// NotePluginVerification records the outcome of a check of a plugin the instance runs outside the
+// clusters (Vigie's assistant plugin): a refusal (signature, wire) is WARN0206 on every cluster
+// until the plugin passes, as for every family.
+func NotePluginVerification(bin string, err error) {
+	notePluginVerification(bin, err)
+}
+
 // pluginRefusalsCopy is every refusal by plugin name.
 func pluginRefusalsCopy() map[string]string {
 	out := map[string]string{}

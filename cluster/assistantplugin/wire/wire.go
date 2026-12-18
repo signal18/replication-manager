@@ -1,0 +1,466 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+// Package wire is the contract between replication-manager and its assistant plugin, the engine
+// of Vigie (doc/implementation/cluster/ASSISTANT_PLUGIN.md): one long-running process per
+// instance (assistantplugin-rag), started by replication-manager on the first question and
+// stopped after an idle period. replication-manager writes line-delimited JSON frames on the
+// plugin's stdin (init once, then ask and cancel) and reads the plugin's frames on its stdout
+// (ready once, then progress and answer); the plugin's own log lines go to its stderr. The API
+// key of an external provider is in the init frame only: never on the command line nor in the
+// environment, which ps and /proc/<pid>/environ show. A plugin answers ManifestFlag with its
+// Manifest: its build, the memory it needs beyond its model file and the index format it reads.
+//
+// replication-manager sends facts (the cluster's live state, its open states, the actions and the
+// GUI pages the user may use); the plugin alone writes the prompt from them, in the format of the
+// model it runs (one prompt builder, in the plugin): a retrained model changes the plugin and its
+// data, never replication-manager.
+//
+// Standard library and pluginsig only: the plugin is a module of the private signer repository
+// that imports it.
+package wire
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+
+	"github.com/signal18/replication-manager/cluster/pluginsig"
+)
+
+// WireVersion is the version of this contract (pluginsig.AssistantWireVersion): the init frame and
+// the manifest carry it, and each side refuses the other's when it differs. Any change to a frame
+// or to the manifest bumps it.
+const WireVersion = pluginsig.AssistantWireVersion
+
+// BinaryPrefix names an assistant plugin binary (pluginsig.AssistantBinaryPrefix).
+const BinaryPrefix = pluginsig.AssistantBinaryPrefix
+
+// ManifestFlag makes a plugin print its Manifest and exit.
+const ManifestFlag = "--manifest"
+
+// MaxFrameBytes bounds one frame on either side (F4): an ask carries the question and the redacted
+// state of one cluster, an answer a few hundred tokens; a longer line is refused, never buffered.
+const MaxFrameBytes = 1 << 20
+
+// DataDirName names Vigie's data: the submodule plugins/data/assistant of the -pull repository
+// links its git repository (one version: the model and the index), which replication-manager clones
+// apart into <datadir>/.pull-data/assistant (server/server_pull_data.go).
+const DataDirName = "assistant"
+
+// The data files the plugin loads from the data directory, as they are: the index under this name
+// and the model, the one file with ModelExtension. No list, no checksum: git delivered them, the
+// plugin checks only that it can load them (llama.cpp's own GGUF load, the index's format).
+const (
+	IndexFile      = "assistant-index.db"
+	ModelExtension = ".gguf"
+)
+
+// The frame types.
+const (
+	FrameInit     = "init"     // core → plugin, once, first
+	FrameReady    = "ready"    // plugin → core, once, after init
+	FrameAsk      = "ask"      // core → plugin
+	FrameCancel   = "cancel"   // core → plugin
+	FrameProgress = "progress" // plugin → core, while an ask runs
+	FrameAnswer   = "answer"   // plugin → core, the end of an ask
+)
+
+// The writers: the local model, or an external provider an API key opens.
+const (
+	WriterLocal              = "local"
+	ProviderAnthropic        = "anthropic"
+	ProviderMistral          = "mistral"
+	ProviderOpenAICompatible = "openai-compatible"
+)
+
+// Writers are the values of assistant-llm-provider, local first.
+var Writers = []string{WriterLocal, ProviderAnthropic, ProviderMistral, ProviderOpenAICompatible}
+
+// IsWriter says whether name is one of Writers.
+func IsWriter(name string) bool {
+	for _, w := range Writers {
+		if w == name {
+			return true
+		}
+	}
+	return false
+}
+
+// The phases of a request: the first two are the core's, the others the plugin's progress.
+const (
+	PhaseQueued    = "queued"    // waiting for the worker (its position in the queue)
+	PhaseStarting  = "starting"  // the plugin process is started, its model loaded
+	PhaseRetrieval = "retrieval" // the context is chosen in the index
+	PhasePrefill   = "prefill"   // the model reads the prompt
+	PhaseDecode    = "decode"    // the model writes
+	PhaseDone      = "done"
+)
+
+// Frame is one line on the plugin's stdin or stdout: its type and the payload of that type.
+type Frame struct {
+	Type     string    `json:"type"`
+	Init     *Init     `json:"init,omitempty"`
+	Ready    *Ready    `json:"ready,omitempty"`
+	Ask      *Ask      `json:"ask,omitempty"`
+	Cancel   *Cancel   `json:"cancel,omitempty"`
+	Progress *Progress `json:"progress,omitempty"`
+	Answer   *Answer   `json:"answer,omitempty"`
+}
+
+// Init configures the plugin: the first frame, once.
+type Init struct {
+	Wire int `json:"wire"`
+	// DataDir holds Vigie's data: IndexFile and the model
+	DataDir string `json:"dataDir"`
+	// Writer: WriterLocal or an external provider. Variant: the model file in DataDir the core
+	// chose to run, its memory allowing it, "" when no local model is loaded (none delivered, or
+	// not enough memory): an external provider then writes alone, without the local fallback.
+	Writer  string `json:"writer"`
+	Variant string `json:"variant,omitempty"`
+	// Endpoint, Model and APIKey are the external provider's (assistant-llm-endpoint,
+	// assistant-llm-model, assistant-llm-api-key). The key travels in this frame only.
+	Endpoint string `json:"endpoint,omitempty"`
+	Model    string `json:"model,omitempty"`
+	APIKey   string `json:"apiKey,omitempty"`
+	// Threads caps the local engine's threads (the core's thread cap).
+	Threads int `json:"threads"`
+	// MaxTokens caps the tokens of an answer.
+	MaxTokens int `json:"maxTokens"`
+	// ProviderTimeoutSeconds bounds one call to an external provider (connect and total), shorter
+	// than the core's answer timeout so the local fallback still fits in it.
+	ProviderTimeoutSeconds int `json:"providerTimeoutSeconds"`
+	// PayloadMaxBytes caps what one call sends to an external provider.
+	PayloadMaxBytes int `json:"payloadMaxBytes"`
+}
+
+// Ready answers Init: what the plugin loaded, or why it cannot answer.
+type Ready struct {
+	Wire int `json:"wire"`
+	// Engine and Variant of the local model loaded ("" when none), Writer the one configured.
+	Engine  string `json:"engine,omitempty"`
+	Variant string `json:"variant,omitempty"`
+	Writer  string `json:"writer"`
+	// IndexChunks: the chunks of the retrieval index opened.
+	IndexChunks int `json:"indexChunks"`
+	// RSSBytes: the resident memory of the plugin once loaded; LoadMillis: the time it took.
+	RSSBytes   int64 `json:"rssBytes"`
+	LoadMillis int64 `json:"loadMillis"`
+	// Error: the plugin cannot answer at all (index or model refused, wire refused): it exits after
+	// this frame. LocalError: the local model is not loaded but the external provider answers.
+	Error      string `json:"error,omitempty"`
+	LocalError string `json:"localError,omitempty"`
+}
+
+// State is an open state of the cluster asked about, as its state machine holds it.
+type State struct {
+	Code     string `json:"code"`
+	Severity string `json:"severity"` // ERROR, WARNING, INFO
+	Server   string `json:"server,omitempty"`
+	From     string `json:"from,omitempty"`
+	Message  string `json:"message"`
+}
+
+// The kinds of an action an answer offers (Action.Kind).
+const (
+	// ActionCall: an existing API call the asking user may make on this cluster now; the GUI
+	// renders it as a button that calls Path with the user's own session, after a confirmation.
+	ActionCall = "call"
+	// ActionOpen: a GUI location, where a setting the answer's context cites is shown; the GUI
+	// opens it (its tabs, its section) and highlights the setting. Nothing changes.
+	ActionOpen = "open"
+)
+
+// The GUI pages a setting is shown on (Location.Page): a cluster's Setup, Maintenance or Configs
+// tab, or the instance's Setup tab (the global settings).
+const (
+	PageSetup       = "setup"
+	PageMaintenance = "maintenance"
+	PageConfigs     = "configs"
+	PageGlobalSetup = "global-setup"
+)
+
+// Pages are the values of Location.Page.
+var Pages = []string{PageSetup, PageMaintenance, PageConfigs, PageGlobalSetup}
+
+// Action is what an answer may offer: an API call the asking user may make (ActionCall, offered
+// by replication-manager, which the model may propose, exactly) or a setting's GUI location
+// (ActionOpen, offered by the plugin from the locations its index holds, on a page the user may
+// open). The plugin never runs anything.
+type Action struct {
+	Kind   string `json:"kind"`             // ActionCall or ActionOpen
+	Name   string `json:"name"`             // stable id, e.g. "server-start-slave", "open-setting"
+	Label  string `json:"label"`            // what the button says
+	Target string `json:"target"`           // the server or the cluster it acts on; the setting it opens
+	Method string `json:"method,omitempty"` // ActionCall: POST
+	Path   string `json:"path,omitempty"`   // ActionCall: /api/clusters/{cluster}/...
+	// Open: ActionOpen's location.
+	Open *Location `json:"open,omitempty"`
+}
+
+// Location is where the GUI shows a setting, as the dashboard's source declares it: generated from
+// that source when the index is built (never written by hand) and shipped with the index.
+type Location struct {
+	Setting string `json:"setting"`
+	Page    string `json:"page"` // one of Pages
+	// Tabs are the tab labels to select, outermost first: the page's own tab (Setup, Maintenance,
+	// Configs), then the tabs inside it (High Availability, Failover).
+	Tabs []string `json:"tabs,omitempty"`
+	// Section: the Setup section's key (isRepFailOverOpen), opened as the settings links of the
+	// GUI open one; or the panel a Maintenance tab shows on demand (showBackupSettings).
+	Section string `json:"section,omitempty"`
+	// Frame: the titled frame, accordion or group inside the section that holds the setting.
+	Frame string `json:"frame,omitempty"`
+	// Label: the setting's row label.
+	Label string `json:"label,omitempty"`
+}
+
+// Live is the live state of the cluster a question is about, as facts read and redacted by
+// replication-manager (no secret, never a log line): the plugin writes them in its model's format.
+type Live struct {
+	Topology string `json:"topology"`
+	// Settings: the cluster settings the question names, when the user may read them, as the API
+	// serves them (masked), the secrets left out.
+	Settings []Setting `json:"settings,omitempty"`
+	// Servers: in the cluster's order, each with its replication channels that are not healthy.
+	Servers []Server `json:"servers,omitempty"`
+}
+
+// Setting is a setting and its value.
+type Setting struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// Server is a database server of the cluster.
+type Server struct {
+	URL         string        `json:"url"`
+	State       string        `json:"state"`
+	Version     string        `json:"version,omitempty"`
+	Replication []Replication `json:"replication,omitempty"`
+}
+
+// Replication is a replication channel of a server that is not healthy (a thread stopped, an
+// error, a delay), named as SHOW SLAVE STATUS names its fields.
+type Replication struct {
+	ConnectionName      string `json:"connectionName,omitempty"`
+	SlaveIORunning      string `json:"slaveIORunning"`
+	SlaveSQLRunning     string `json:"slaveSQLRunning"`
+	SecondsBehindMaster *int64 `json:"secondsBehindMaster,omitempty"`
+	LastIOErrno         string `json:"lastIOErrno,omitempty"`
+	LastIOError         string `json:"lastIOError,omitempty"`
+	LastSQLErrno        string `json:"lastSQLErrno,omitempty"`
+	LastSQLError        string `json:"lastSQLError,omitempty"`
+	GtidIOPos           string `json:"gtidIOPos,omitempty"`
+}
+
+// Ask is one question.
+type Ask struct {
+	ID       string `json:"id"`
+	Question string `json:"question"`
+	Cluster  string `json:"cluster"`
+	// Live: the cluster's live state, redacted and bounded.
+	Live *Live `json:"live,omitempty"`
+	// States are the cluster's open states, in the order the core read them.
+	States []State `json:"states,omitempty"`
+	// Actions: the API calls the asking user may make (ActionCall), each checked as the call
+	// itself would be.
+	Actions []Action `json:"actions,omitempty"`
+	// Pages: the GUI pages (Pages) the asking user may open on this cluster: a setting's location
+	// is offered there only.
+	Pages []string `json:"pages,omitempty"`
+}
+
+// Cancel stops the ask of that id: the plugin answers it with Error "cancelled".
+type Cancel struct {
+	ID string `json:"id"`
+}
+
+// Progress is the phase of a running ask and the tokens written so far.
+type Progress struct {
+	ID     string `json:"id"`
+	Phase  string `json:"phase"`
+	Tokens int    `json:"tokens,omitempty"`
+}
+
+// Source is one entry of the Sources line: a state code or a document of the index.
+type Source struct {
+	Kind  string `json:"kind"`  // state, doc, impl, api, setting, mcp
+	Ref   string `json:"ref"`   // the state code, else the document's URL
+	Title string `json:"title"` // the chunk's title
+}
+
+// StateNote is a state explained verbatim by the program: its message as the code writes it and,
+// when the index has it, what raises it. The model never restates a state.
+type StateNote struct {
+	Code     string `json:"code"`
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+	Cause    string `json:"cause,omitempty"`
+	Open     bool   `json:"open"` // open on this cluster now
+}
+
+// Stats of one answer.
+type Stats struct {
+	PromptTokens    int   `json:"promptTokens,omitempty"`
+	GeneratedTokens int   `json:"generatedTokens,omitempty"`
+	RetrievalMillis int64 `json:"retrievalMillis"`
+	PrefillMillis   int64 `json:"prefillMillis,omitempty"`
+	DecodeMillis    int64 `json:"decodeMillis,omitempty"`
+	TotalMillis     int64 `json:"totalMillis"`
+	PromptBytes     int   `json:"promptBytes,omitempty"`
+}
+
+// Answer ends an ask: the model's text (empty when gated or failed), the program's own parts
+// (the states verbatim, the Sources line, the "I don't know" gate) and how it was written.
+type Answer struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+	// Gated: no state code in the question and a term of it the index never names: the
+	// documentation does not cover it, Text is the program's "I don't know" and no model ran.
+	Gated   bool     `json:"gated,omitempty"`
+	Unknown []string `json:"unknown,omitempty"`
+	// States explained verbatim, Sources of the chunks put in the prompt, in prompt order.
+	States  []StateNote `json:"states,omitempty"`
+	Sources []Source    `json:"sources,omitempty"`
+	// Writer that wrote Text; Fallback says why the local model wrote it instead of the provider.
+	Writer   string `json:"writer,omitempty"`
+	Fallback string `json:"fallback,omitempty"`
+	// ProviderError: the external provider failed (the core keeps the fallback state open until a
+	// provider answer succeeds); empty when it answered or was not asked.
+	ProviderError string `json:"providerError,omitempty"`
+	// Actions the answer offers: the API call of the ask's list the model proposes, kept only when
+	// it names one of them exactly, and the GUI locations of the settings its context cites, on
+	// the pages of the ask. replication-manager keeps only those (assistantplugin.KeepOffered).
+	Actions []Action `json:"actions,omitempty"`
+	// Error: the ask failed (cancelled, engine error, provider error without a local model).
+	Error string `json:"error,omitempty"`
+	Stats Stats  `json:"stats"`
+}
+
+// Manifest is what a plugin prints for ManifestFlag.
+type Manifest struct {
+	WireVersion int    `json:"wireVersion"`
+	Name        string `json:"name"`
+	Tier        string `json:"tier"`
+	License     string `json:"license,omitempty"`
+	Description string `json:"description,omitempty"`
+	// Build is the processor the binary is built for: avx2 (x86-64 with AVX2 and FMA), avx (x86-64
+	// with AVX), arm64.
+	Build  string `json:"build"`
+	Engine string `json:"engine"`
+	// ModelOverheadBytes: the resident memory the plugin needs beyond the model file it maps (the
+	// context cache, the compute buffers, the index, the process): the core runs the model only
+	// when its file size plus this fits the memory it has.
+	ModelOverheadBytes int64 `json:"modelOverheadBytes"`
+	// IndexFormat: the format of IndexFile the plugin reads (the index's SQLite user_version).
+	IndexFormat int `json:"indexFormat"`
+	// Providers are the external providers the plugin can call.
+	Providers []string `json:"providers"`
+}
+
+// The processor builds.
+const (
+	BuildAVX2  = "avx2"
+	BuildAVX   = "avx"
+	BuildARM64 = "arm64"
+)
+
+// ErrWire is a peer of another wire version.
+var ErrWire = errors.New("assistant wire version mismatch")
+
+// WireMismatch is the refusal of a peer of another version, naming both.
+func WireMismatch(what string, got int) error {
+	return fmt.Errorf("%w: %s speaks assistant wire %d, replication-manager speaks assistant wire %d", ErrWire, what, got, WireVersion)
+}
+
+// CheckManifest refuses a manifest of another wire version.
+func CheckManifest(m *Manifest) error {
+	if m.WireVersion != WireVersion {
+		return WireMismatch("plugin manifest "+m.Name, m.WireVersion)
+	}
+	if m.ModelOverheadBytes < 0 {
+		return fmt.Errorf("assistant plugin manifest %s: negative model overhead", m.Name)
+	}
+	return nil
+}
+
+// WriteManifest prints a plugin's manifest, with this wire version.
+func WriteManifest(w io.Writer, m Manifest) error {
+	m.WireVersion = WireVersion
+	return json.NewEncoder(w).Encode(m)
+}
+
+// ReadManifest reads a manifest a plugin printed, refusing another wire version.
+func ReadManifest(r io.Reader) (*Manifest, error) {
+	var m Manifest
+	if err := json.NewDecoder(io.LimitReader(r, MaxFrameBytes)).Decode(&m); err != nil {
+		return nil, fmt.Errorf("assistant plugin manifest: %w", err)
+	}
+	if err := CheckManifest(&m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// WriteFrame writes one frame as one line.
+func WriteFrame(w io.Writer, f Frame) error {
+	b, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	if len(b) >= MaxFrameBytes {
+		return fmt.Errorf("assistant frame %s of %d bytes exceeds %d", f.Type, len(b), MaxFrameBytes)
+	}
+	_, err = w.Write(append(b, '\n'))
+	return err
+}
+
+// ErrFrameTooLong is a line over MaxFrameBytes, ErrBadFrame a line that is not a frame: the reader
+// drops the line and goes on.
+var (
+	ErrFrameTooLong = errors.New("assistant frame too long")
+	ErrBadFrame     = errors.New("assistant frame unreadable")
+)
+
+// NewReader is the reader ReadFrame expects.
+func NewReader(r io.Reader) *bufio.Reader {
+	return bufio.NewReaderSize(r, 64<<10)
+}
+
+// ReadFrame reads the next frame. A line over MaxFrameBytes is skipped whole and reported as
+// ErrFrameTooLong (the next call reads the following line); io.EOF ends the stream.
+func ReadFrame(r *bufio.Reader) (Frame, error) {
+	var f Frame
+	var line []byte
+	tooLong := false
+	for {
+		chunk, isPrefix, err := r.ReadLine()
+		if err != nil {
+			if err == io.EOF && len(line) > 0 && !tooLong {
+				break
+			}
+			return f, err
+		}
+		if !tooLong {
+			if len(line)+len(chunk) > MaxFrameBytes {
+				tooLong, line = true, nil
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		if !isPrefix {
+			break
+		}
+	}
+	if tooLong {
+		return f, ErrFrameTooLong
+	}
+	if err := json.Unmarshal(line, &f); err != nil {
+		return Frame{}, fmt.Errorf("%w: %v", ErrBadFrame, err)
+	}
+	return f, nil
+}

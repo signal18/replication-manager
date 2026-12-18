@@ -402,6 +402,10 @@ var clusterACLRules = []ACLRule{
 	{"/actions/checksum-cancel", nil, []string{config.GrantClusterChecksum}}, // cancel the running table checksums (#2465)
 	{"/actions/checksum-repair-all-tables", nil, []string{config.GrantClusterChecksumRepair}},
 	{"/actions/analyze-all-tables", nil, []string{config.GrantClusterAnalyze}},
+	// Vigie, the assistant (api_assistant.go): an analysis, no change, heavy on CPU; a request is
+	// read and cancelled by the user who asked only (the handler checks it)
+	{"/assistant/actions/ask", nil, []string{config.GrantClusterAnalyze}},
+	{"/assistant/requests/", nil, []string{config.GrantClusterAnalyze}},
 
 	// Provisioning
 	{"/services/actions/provision", nil, []string{config.GrantProvCluster}},

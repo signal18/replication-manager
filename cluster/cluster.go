@@ -3018,6 +3018,8 @@ func (cluster *Cluster) GetEncryptedValueFromMemory(key string) (string, bool) {
 		return cluster.Conf.GetStableEncryptedValue(key, cluster.Conf.GetDecryptedValue(key))
 	case "mail-smtp-password":
 		return cluster.Conf.GetStableEncryptedValue("mail-smtp-password", cluster.Conf.GetDecryptedValue("mail-smtp-password"))
+	case "assistant-llm-api-key":
+		return cluster.Conf.GetStableEncryptedValue("assistant-llm-api-key", cluster.Conf.GetDecryptedValue("assistant-llm-api-key"))
 	case "api-oauth-client-secret":
 		return cluster.Conf.GetStableEncryptedValue("api-oauth-client-secret", cluster.Conf.GetDecryptedValue("api-oauth-client-secret"))
 	case "cloud18-gitlab-password":

@@ -43,8 +43,8 @@ function ClustersGlobalSettings({ user, section }) {
     setConfirmTitle('')
   }
   // the global settings' tabs (#2268): Cloud18 (Registration / Support / Marketplace), Monitoring
-  // Units, HTTP & API, Logs, Arbitration, AI Assistant (the MCP server), Orchestrators (#2657); a
-  // section of the URL (/setup/orchestrators) opens its tab
+  // Units, HTTP & API, Logs, Arbitration, AI Assistant (Vigie, then the MCP server), Orchestrators
+  // (#2657); a section of the URL (/setup/orchestrators) opens its tab
   const sectionTab = SETUP_TABS.findIndex((t) => t.toLowerCase() === String(section || '').toLowerCase())
   const [globalTab, setGlobalTab] = useState(() => (sectionTab >= 0 ? sectionTab : parseInt(localStorage.getItem('globalSettingsTab'), 10) || 0))
   const changeGlobalTab = (index) => {
@@ -114,7 +114,7 @@ function ClustersGlobalSettings({ user, section }) {
           <SectionFrame key='arbitration' title='Arbitration'>
             <ArbitrationSettings config={monitor?.config} />
           </SectionFrame>,
-          <GlobalSettings key='assistant' config={monitor?.config} openConfirmModal={openConfirmModal} cards={['AI Assistant (MCP)']} />,
+          <GlobalSettings key='assistant' config={monitor?.config} openConfirmModal={openConfirmModal} cards={['Vigie', 'AI Assistant (MCP)']} />,
           <GlobalSettings key='orchestrators' config={monitor?.config} openConfirmModal={openConfirmModal} cards={['Orchestrators']} />
         ]}
       />

@@ -159,13 +159,20 @@ PLUGIN_GO_TOOLCHAIN := go$(shell awk '/^go /{print $$2; exit}' go.mod)
 # .pull/<cluster>/plugins/.
 #
 # Set PLUGIN_SIGNER_USER + PLUGIN_SIGNER_TOKEN (GitHub PAT, repo:read+write)
-# to fetch keys AND push built binaries.
+# in the environment to fetch keys AND push built binaries (not on the make command line:
+# a command line is readable by every local user in ps).
 # Without credentials a fresh local keypair is generated — dev builds still
 # get signed plugins, just with a local key.
 
 PLUGIN_SIGNER_REPO  ?= https://github.com/signal18/replication-manager-plugin-signer
 PLUGIN_SIGNER_USER  ?=
 PLUGIN_SIGNER_TOKEN ?=
+# The credentials reach git through the environment only, never a command line or a URL: a
+# value expanded into a recipe is readable by every local user in ps during the build, and a
+# token inside a clone URL stays in .git/config. SIGNER_GIT hands them to git through a
+# credential helper that reads the environment: its text holds the variable names, not values.
+export PLUGIN_SIGNER_USER PLUGIN_SIGNER_TOKEN
+SIGNER_GIT = git -c credential.helper= -c 'credential.helper=!f() { test "$$1" = get || exit 0; echo "username=$$PLUGIN_SIGNER_USER"; echo "password=$$PLUGIN_SIGNER_TOKEN"; }; f'
 PLUGIN_PUSH         ?= OFF
 PLUGIN_KEY_DIR      ?= $(HOME)/.replication-manager
 PLUGIN_SIGNING_KEY  ?= $(PLUGIN_KEY_DIR)/plugin-signing.key
@@ -291,16 +298,15 @@ $(PLUGIN_SIGNER_BIN):
 # Bootstrap an empty signer repo: generate keypair, commit both keys, push.
 # Run once before the first 'make plugins' with credentials.
 plugin-repo-init: $(PLUGIN_SIGNER_BIN)
-	@if [ -z "$(PLUGIN_SIGNER_USER)" ] || [ -z "$(PLUGIN_SIGNER_TOKEN)" ]; then \
+	@if [ -z "$$PLUGIN_SIGNER_USER" ] || [ -z "$$PLUGIN_SIGNER_TOKEN" ]; then \
 		echo "ERROR: set PLUGIN_SIGNER_USER and PLUGIN_SIGNER_TOKEN"; exit 1; \
 	fi
 	@mkdir -p $(PLUGIN_KEY_DIR)
-	@AUTH_URL=$$(echo "$(PLUGIN_SIGNER_REPO)" | sed "s|https://|https://$(PLUGIN_SIGNER_USER):$(PLUGIN_SIGNER_TOKEN)@|"); \
-	if [ ! -d "$(PLUGIN_SIGNER_CLONE)/.git" ]; then \
+	@if [ ! -d "$(PLUGIN_SIGNER_CLONE)/.git" ]; then \
 		echo "Cloning signer repo..."; \
-		git clone --quiet "$$AUTH_URL" "$(PLUGIN_SIGNER_CLONE)" 2>/dev/null || \
+		$(SIGNER_GIT) clone --quiet "$(PLUGIN_SIGNER_REPO)" "$(PLUGIN_SIGNER_CLONE)" 2>/dev/null || \
 		  { mkdir -p "$(PLUGIN_SIGNER_CLONE)" && cd "$(PLUGIN_SIGNER_CLONE)" \
-		    && git init && git remote add origin "$$AUTH_URL"; }; \
+		    && git init && git remote add origin "$(PLUGIN_SIGNER_REPO)"; }; \
 	fi; \
 	if [ ! -f "$(PLUGIN_SIGNING_KEY)" ]; then \
 		echo "Generating keypair..."; \
@@ -318,7 +324,7 @@ plugin-repo-init: $(PLUGIN_SIGNER_BIN)
 	git add plugin-signing.key plugin-signing.pub && \
 	git diff --cached --quiet || \
 	  git commit -m "init: add plugin signing keypair" && \
-	git -c http.postBuffer=104857600 push "$$AUTH_URL" HEAD:main && \
+	$(SIGNER_GIT) -c http.postBuffer=104857600 push "$(PLUGIN_SIGNER_REPO)" HEAD:main && \
 	echo "Signer repo initialised with keypair."
 
 # Fetch or generate the plugin signing keypair.
@@ -331,15 +337,14 @@ plugin-repo-init: $(PLUGIN_SIGNER_BIN)
 #   3. No credentials — generate a fresh local keypair (dev build).
 plugin-keys: $(PLUGIN_SIGNER_BIN)
 	@mkdir -p $(PLUGIN_KEY_DIR)
-	@if [ -n "$(PLUGIN_SIGNER_USER)" ] && [ -n "$(PLUGIN_SIGNER_TOKEN)" ]; then \
-		AUTH_URL=$$(echo "$(PLUGIN_SIGNER_REPO)" | sed "s|https://|https://$(PLUGIN_SIGNER_USER):$(PLUGIN_SIGNER_TOKEN)@|"); \
+	@if [ -n "$$PLUGIN_SIGNER_USER" ] && [ -n "$$PLUGIN_SIGNER_TOKEN" ]; then \
 		if [ ! -d "$(PLUGIN_SIGNER_CLONE)/.git" ]; then \
 			echo "Cloning plugin signer repo..."; \
-			git clone --depth 1 --quiet "$$AUTH_URL" "$(PLUGIN_SIGNER_CLONE)"; \
+			$(SIGNER_GIT) clone --depth 1 --quiet "$(PLUGIN_SIGNER_REPO)" "$(PLUGIN_SIGNER_CLONE)"; \
 		else \
 			echo "Updating plugin signer repo..."; \
 			cd "$(PLUGIN_SIGNER_CLONE)" && \
-			  git fetch --quiet "$$AUTH_URL" main && \
+			  $(SIGNER_GIT) fetch --quiet "$(PLUGIN_SIGNER_REPO)" main && \
 			  git merge --ff-only FETCH_HEAD --quiet 2>/dev/null || true; \
 		fi; \
 		if [ ! -f "$(PLUGIN_SIGNER_CLONE)/plugin-signing.key" ]; then \
@@ -409,6 +414,12 @@ plugin-signed-names:
 # (docker/dev) set it too. A local build without the switch or without credentials: public
 # plugins only, one line says so.
 #
+# A plugin whose source holds a build.sh (assistantplugin-rag: cgo, llama.cpp linked in it) is built
+# by that script instead (OS, ARCH, OUT, REPO, VERSION set), which may make several binaries (one per
+# processor build: assistantplugin-rag and assistantplugin-rag-avx on amd64); it lists its binaries in
+# OUT/.<name>.built, each one signed and listed as enterprise. (Vigie's model and index are data of
+# their own git repository, linked as a submodule of the -pull repositories: never built here.)
+#
 # A plugin's go.mod points at the sibling checkout (replace ... => ../../../replication-manager),
 # and at a shared module of the signer source when it has one (replace ... => ../cdc-formats, a
 # directory without main.go, built into the plugins that import it, never as a plugin).
@@ -450,7 +461,7 @@ plugins-enterprise:
 	@rm -f "$(PLUGIN_ENTERPRISE_LIST)"
 	@if [ "$(PLUGIN_ENTERPRISE)" != "ON" ]; then \
 		echo "PLUGIN_ENTERPRISE not ON -- enterprise plugins (signer repo source) skipped, public plugins only"; \
-	elif [ -z "$(PLUGIN_SIGNER_USER)" ] || [ -z "$(PLUGIN_SIGNER_TOKEN)" ]; then \
+	elif [ -z "$$PLUGIN_SIGNER_USER" ] || [ -z "$$PLUGIN_SIGNER_TOKEN" ]; then \
 		echo "No signer credentials (PLUGIN_SIGNER_USER + PLUGIN_SIGNER_TOKEN) -- enterprise plugins skipped, public plugins only"; \
 		if [ "$(PLUGIN_PUSH)" = "ON" ]; then echo "ERROR: a publishing build (PLUGIN_PUSH=ON) needs the enterprise plugins"; exit 1; fi; \
 	elif [ ! -d "$(PLUGIN_ENTERPRISE_SRC_DIR)" ]; then \
@@ -466,8 +477,7 @@ plugins-enterprise:
 		bdir="$(CURDIR)/$(PLUGIN_ENTERPRISE_BRANCH_DIR)"; rm -rf "$$bdir"; mkdir -p "$$bdir"; \
 		src=""; \
 		if [ "$(PLUGIN_SIGNER_SOURCE_BRANCH)" != "main" ]; then \
-			AUTH_URL=$$(echo "$(PLUGIN_SIGNER_REPO)" | sed "s|https://|https://$(PLUGIN_SIGNER_USER):$(PLUGIN_SIGNER_TOKEN)@|"); \
-			if (cd "$(PLUGIN_SIGNER_CLONE)" && git fetch --quiet --depth 1 "$$AUTH_URL" "$(PLUGIN_SIGNER_SOURCE_BRANCH)" 2>/dev/null); then \
+			if (cd "$(PLUGIN_SIGNER_CLONE)" && $(SIGNER_GIT) fetch --quiet --depth 1 "$(PLUGIN_SIGNER_REPO)" "$(PLUGIN_SIGNER_SOURCE_BRANCH)" 2>/dev/null); then \
 				(cd "$(PLUGIN_SIGNER_CLONE)" && git archive FETCH_HEAD source) | tar -x -C "$$bdir" && \
 				src="$$bdir/source" && \
 				echo "Enterprise plugin source: signer branch $(PLUGIN_SIGNER_SOURCE_BRANCH)"; \
@@ -486,7 +496,6 @@ plugins-enterprise:
 				failed="$$failed $$name"; \
 				echo "ERROR: enterprise plugin $$name has the name of a public plugin -- skipped, the public one kept"; \
 				continue;; esac; \
-			echo "$$name" >> "$(PLUGIN_ENTERPRISE_LIST)"; \
 			echo "Building enterprise plugin: $$name"; \
 			sed -E -e 's#=>[[:space:]]+(\.\./)+replication-manager(/|[[:space:]]|$$)#=> ../../../..\2#' "$$dir/go.mod" > "$$dir/go.mod.rel" && mv "$$dir/go.mod.rel" "$$dir/go.mod"; \
 			if grep -q 'github.com/signal18/replication-manager' "$$dir/go.mod" && ! grep -q '=> \.\./\.\./\.\./\.\.' "$$dir/go.mod"; then \
@@ -494,20 +503,33 @@ plugins-enterprise:
 				echo "ERROR: enterprise plugin $$name requires replication-manager without a replace to ../replication-manager -- skipped"; \
 				continue; fi; \
 			[ -f "$$dir/go.sum" ] || : > "$$dir/go.sum"; \
-			if (cd "$$dir" && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN) \
+			bins="$$name"; ok=1; \
+			if [ -f "$$dir/build.sh" ]; then \
+				rm -f "$(PLUGIN_BINDIR)/.$$name.built"; \
+				if (cd "$$dir" && env OS=$(OS) ARCH=$(ARCH) OUT="$(CURDIR)/$(PLUGIN_BINDIR)" REPO="$(CURDIR)" VERSION="$(FULLVERSION)" \
+				      GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN) GOFLAGS=-mod=mod sh build.sh) \
+				   && [ -s "$(PLUGIN_BINDIR)/.$$name.built" ]; then \
+					bins=$$(cat "$(PLUGIN_BINDIR)/.$$name.built"); \
+				else ok=; fi; \
+				rm -f "$(PLUGIN_BINDIR)/.$$name.built"; \
+			elif ! (cd "$$dir" && env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) GOTOOLCHAIN=$(PLUGIN_GO_TOOLCHAIN) \
 			      go build $(PLUGIN_BUILD_FLAGS) -tags enterprise -mod=mod \
 			        --ldflags "-extldflags '-static' -w -s -buildid=" \
-			        -o "$(CURDIR)/$(PLUGIN_BINDIR)/$$name" .) \
-			   && $(PLUGIN_SIGNER_BIN) sign --build-version "$(FULLVERSION)" \
-			        --private-key "$(PLUGIN_SIGNING_KEY)" \
-			        "$(PLUGIN_BINDIR)/$$name"; then \
-				rm -f "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
-				if [ -f "$$dir/$$name.manifest.json" ]; then \
-					cp "$$dir/$$name.manifest.json" "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
+			        -o "$(CURDIR)/$(PLUGIN_BINDIR)/$$name" .); then ok=; fi; \
+			for b in $$bins; do \
+				[ -n "$$ok" ] || break; \
+				echo "$$b" >> "$(PLUGIN_ENTERPRISE_LIST)"; \
+				$(PLUGIN_SIGNER_BIN) sign --build-version "$(FULLVERSION)" --private-key "$(PLUGIN_SIGNING_KEY)" "$(PLUGIN_BINDIR)/$$b" || ok=; \
+				rm -f "$(PLUGIN_BINDIR)/$$b.manifest.json"; \
+				if [ -n "$$ok" ] && [ -f "$$dir/$$name.manifest.json" ]; then \
+					cp "$$dir/$$name.manifest.json" "$(PLUGIN_BINDIR)/$$b.manifest.json"; \
 				fi; \
-				built="$$built $$name"; echo "  signed $$name"; \
+			done; \
+			if [ -n "$$ok" ]; then \
+				built="$$built $$bins"; echo "  signed $$bins"; \
 			else \
-				rm -f "$(PLUGIN_BINDIR)/$$name" "$(PLUGIN_BINDIR)/$$name.manifest.json"; \
+				echo "$$name" >> "$(PLUGIN_ENTERPRISE_LIST)"; \
+				for b in $$bins; do rm -f "$(PLUGIN_BINDIR)/$$b" "$(PLUGIN_BINDIR)/$$b.manifest.json"; done; \
 				failed="$$failed $$name"; \
 				echo "ERROR: enterprise plugin $$name failed to build or sign -- skipped"; \
 			fi; \
@@ -544,9 +566,8 @@ plugins-enterprise:
 # Only runs when PLUGIN_SIGNER_USER + TOKEN are set (i.e. CI builds).
 # Skipped silently for dev/source builds.
 plugin-push:
-	@if [ -n "$(PLUGIN_SIGNER_USER)" ] && [ -n "$(PLUGIN_SIGNER_TOKEN)" ] && [ -d "$(PLUGIN_SIGNER_CLONE)/.git" ]; then \
+	@if [ -n "$$PLUGIN_SIGNER_USER" ] && [ -n "$$PLUGIN_SIGNER_TOKEN" ] && [ -d "$(PLUGIN_SIGNER_CLONE)/.git" ]; then \
 		echo "Publishing plugins to signer repo [$(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)]"; \
-		AUTH_URL=$$(echo "$(PLUGIN_SIGNER_REPO)" | sed "s|https://|https://$(PLUGIN_SIGNER_USER):$(PLUGIN_SIGNER_TOKEN)@|"); \
 		publish() { \
 			WIREDIR="$(PLUGIN_SIGNER_CLONE)/plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)"; \
 			echo "  into plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)/ (enterprise plugins in enterprise/)"; \
@@ -563,12 +584,12 @@ plugin-push:
 		git config user.name  "replication-manager CI" || exit 1; \
 		pushed=""; \
 		for attempt in 1 2 3 4 5; do \
-			git fetch --quiet "$$AUTH_URL" main && git reset --quiet --hard FETCH_HEAD || { echo "plugin-push: attempt $$attempt: cannot fetch the signer main"; sleep 5; continue; }; \
+			$(SIGNER_GIT) fetch --quiet "$(PLUGIN_SIGNER_REPO)" main && git reset --quiet --hard FETCH_HEAD || { echo "plugin-push: attempt $$attempt: cannot fetch the signer main"; sleep 5; continue; }; \
 			publish || { echo "ERROR: plugin-push could not publish the whole built set into the signer clone"; exit 1; }; \
 			git add -A; \
 			if git diff --cached --quiet; then echo "Signer repo already holds this set"; pushed=1; break; fi; \
 			git commit --quiet -m "plugins($(PLUGIN_CHANNEL)) [$(PLUGIN_PLATFORM)] → $(PLUGIN_PUBLISH_SUBDIR) [$(FULLVERSION)]" && \
-			if perr=$$(git -c http.postBuffer=104857600 push --quiet "$$AUTH_URL" HEAD:main 2>&1); then pushed=1; break; fi; \
+			if perr=$$($(SIGNER_GIT) -c http.postBuffer=104857600 push --quiet "$(PLUGIN_SIGNER_REPO)" HEAD:main 2>&1); then pushed=1; break; fi; \
 			case "$$perr" in *uthentication*|*" 403"*|*"403 "*|*"not found"*) echo "ERROR: plugin-push refused: $$(printf '%s' "$$perr" | sed -E 's#://[^@/ ]+@#://***@#g' | tail -2)"; break;; esac; \
 			echo "plugin-push: attempt $$attempt refused: $$(printf '%s' "$$perr" | sed -E 's#://[^@/ ]+@#://***@#g' | tail -2), retrying on the latest main"; sleep $$((attempt * 5)); \
 		done; \

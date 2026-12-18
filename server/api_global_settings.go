@@ -22,6 +22,7 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/signal18/replication-manager/cluster"
+	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/netguard"
@@ -762,6 +763,35 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 	case "mcp-auth-enabled":
 		repman.Conf.MCPAuthEnabled = isactive
 		repman.restartMCPServer()
+	case "assistant-enabled":
+		repman.Conf.AssistantEnabled = isactive
+		repman.assistantSettingsChanged()
+	case "assistant-llm-provider":
+		if value == "" {
+			value = assistantwire.WriterLocal
+		}
+		if !assistantwire.IsWriter(value) {
+			return fmt.Errorf("assistant-llm-provider %q: one of %s", value, strings.Join(assistantwire.Writers, ", "))
+		}
+		repman.Conf.AssistantLLMProvider = value
+		repman.assistantSettingsChanged()
+	case "assistant-llm-endpoint":
+		repman.Conf.AssistantLLMEndpoint = value
+		repman.assistantSettingsChanged()
+	case "assistant-llm-model":
+		repman.Conf.AssistantLLMModel = value
+		repman.assistantSettingsChanged()
+	case "assistant-llm-api-key":
+		// base64 from the GUI, as every secret; empty clears it
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		if err := repman.CredentialChain().Set("assistant-llm-api-key", string(val)); err != nil {
+			return err
+		}
+		repman.Conf.AssistantLLMAPIKey = string(val)
+		repman.assistantSettingsChanged()
 	case "arbitration-external":
 		if isactive && !repman.Conf.IsEligibleForArbitration() {
 			return errors.New("arbitration requires a registered Cloud18 account with a support or partner subscription plan")
@@ -1017,6 +1047,9 @@ func (repman *ReplicationManager) switchRepmanSetting(name string) error {
 		if repman.resourceManager != nil {
 			repman.resourceManager.SetConsumeForSale(repman.Conf.Cloud18SelfServiceClustersCanConsumeForSale)
 		}
+	case "assistant-enabled":
+		repman.Conf.AssistantEnabled = !repman.Conf.AssistantEnabled
+		repman.assistantSettingsChanged()
 	case "mcp-auth-enabled":
 		repman.Conf.MCPAuthEnabled = !repman.Conf.MCPAuthEnabled
 		repman.restartMCPServer()
