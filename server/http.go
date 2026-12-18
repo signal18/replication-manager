@@ -198,11 +198,6 @@ func (repman *ReplicationManager) httpserver() {
 		negroni.Wrap(http.HandlerFunc(repman.handlerRegister)),
 	))
 
-	router.Handle("/api/register/confirm", negroni.New(
-		negroni.HandlerFunc(repman.validateTokenMiddleware),
-		negroni.Wrap(http.HandlerFunc(repman.handlerRegisterConfirm)),
-	))
-
 	router.Handle("/api/register/status", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerRegisterStatus)),

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -46,55 +47,57 @@ func makeJWTWithGitLabToken(t *testing.T, gitlabToken string) string {
 	return tokenStr
 }
 
-func TestHandlerBillingPersonal_BootstrapAndRetry(t *testing.T) {
-	var creditsCalls int
-	var bootstrapCalls int
-
+// TestHandlerBillingPersonal_FromSessionClaims: the personal credit is the session's Cloud18
+// account, read from the realm token's claims (assistantSessionAccount); the CRM is never called,
+// whatever its URL. A session without claims answers an empty object.
+func TestHandlerBillingPersonal_FromSessionClaims(t *testing.T) {
 	crm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := r.Header.Get("Authorization"); got != "Bearer user-token" {
-			t.Fatalf("unexpected authorization header: %q", got)
-		}
-
-		switch r.URL.Path {
-		case "/api/credits/personal":
-			creditsCalls++
-			if creditsCalls == 1 {
-				w.WriteHeader(http.StatusPreconditionRequired)
-				_, _ = w.Write([]byte(`{"error":"session_bootstrap_required"}`))
-				return
-			}
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"balance":123}`))
-		case "/api/session/bootstrap":
-			bootstrapCalls++
-			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"ok":true}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
+		t.Errorf("the CRM was called: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer crm.Close()
 
-	repman := &ReplicationManager{Conf: &config.Config{Cloud18CrmApiUrl: crm.URL}}
-	tok := makeJWTWithGitLabToken(t, "user-token")
+	repman, _ := newTokenTestManager(t)
+	repman.Conf.TokenTimeout = 1
+	repman.Conf.OAuthProvider = "https://gitlab.signal18.io"
+	repman.Conf.Cloud18CrmApiUrl = crm.URL
+	repman.initKeys()
+	get := func(u config.Cloud18User) *httptest.ResponseRecorder {
+		tok, err := repman.issueJWT(repman.cloud18SSOSessionInfo(u, "", ""), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/billing/personal", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		repman.handlerBillingPersonal(w, req)
+		return w
+	}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/billing/personal", nil)
-	req.Header.Set("Authorization", "Bearer "+tok)
-	w := httptest.NewRecorder()
-
-	repman.handlerBillingPersonal(w, req)
-
+	credit, limit := 42.5, 500.0
+	w := get(config.Cloud18User{Email: "carol@example.com", Plan: "pro", Credit: &credit,
+		CreditAt: time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC), DebitAllowed: true, DebitLimit: &limit})
 	if w.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d body=%q", w.Code, w.Body.String())
+		t.Fatalf("expected 200, got %d body=%q", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "balance") {
-		t.Fatalf("expected balance payload, got %q", w.Body.String())
+	var got map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("not JSON: %q", w.Body.String())
 	}
-	if creditsCalls != 2 {
-		t.Fatalf("expected 2 credits calls, got %d", creditsCalls)
+	if got["cloud18_plan"] != "pro" || got["cloud18_credit"] != 42.5 || got["cloud18_credit_at"] != "2026-12-18T10:00:00Z" ||
+		got["cloud18_debit_allowed"] != true || got["cloud18_debit_limit"] != 500.0 {
+		t.Fatalf("the session's account: %v", got)
 	}
-	if bootstrapCalls != 1 {
-		t.Fatalf("expected 1 bootstrap call, got %d", bootstrapCalls)
+
+	if w := get(config.Cloud18User{Email: "carol@example.com"}); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "{}" {
+		t.Fatalf("no claims: expected 200 {}, got %d %q", w.Code, w.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/billing/personal", nil)
+	w = httptest.NewRecorder()
+	repman.handlerBillingPersonal(w, req)
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST: expected 405, got %d", w.Code)
 	}
 }
 

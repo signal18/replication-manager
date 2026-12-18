@@ -139,8 +139,9 @@ count; the displayed count comes back from the shape (`deriveUnitFromStoredResou
 Resources, `AppUnits.jsx`). Per-unit tracking: `apu.<c>.<unit>.plan_apu` (compute units), `plan_dbu` + `dbu`
 (stateful apps) next to the consumed `apu.<c>.<unit>.apu*` series (`computeUnitPlanMetrics`). The old keys
 are ignored at load (no struct field) and dropped from the app file at its next save; `ClearAppProvisioned`
-keeps the cookie bookkeeping of the former `ClearAppProvisionedCredits`. The CRM sponsor credits
-(`/api/credits/personal`, registration) are a different thing and untouched.
+keeps the cookie bookkeeping of the former `ClearAppProvisionedCredits`. The Cloud18 credit of a
+person (the sign-in token's claims, `/api/billing/personal`, `doc/implementation/server/CRM_CALLS.md`) is a
+different thing and untouched.
 
 **Memory scale-DOWN is a state (Stéphane 2026-09-29, curepipe stayed at 16 GB after a plan decrease under
 dynamic resources):** memory was dropped from every under-use axis (occupancy means nothing, the pool fills what it

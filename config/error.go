@@ -505,7 +505,7 @@ var GlobalError = map[string]string{
 	"GWARN002": "ReplicationManager git push reported warning-level failure: %s",
 	"GWARN003": "ReplicationManager git pull reported warning-level failure: %s",
 	"GWARN004": "ReplicationManager cannot reach GitLab identity provider: %s",
-	"GWARN005": "ReplicationManager cannot reach Cloud18 CRM API: %s",
+	// GWARN005 (the CRM reachability probe) is retired and never reused: replication-manager never calls the CRM.
 	"GERR001":  "ReplicationManager detected prolonged stalled cluster heartbeat for %s",
 	"GERR002":  "ReplicationManager git push reported persistent failure: %s",
 	"GERR003":  "ReplicationManager git pull reported persistent failure: %s",
