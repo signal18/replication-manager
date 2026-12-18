@@ -14,8 +14,10 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -122,6 +124,18 @@ type assistantForm struct {
 	updated  time.Time
 }
 
+// clone is a copy of the form that shares nothing with it: what the store hands out and keeps, so
+// that two messages of one user at once (a double click, two tabs) never write the same form.
+func (f *assistantForm) clone() *assistantForm {
+	c := *f
+	c.clusters = slices.Clone(f.clusters)
+	c.values = maps.Clone(f.values)
+	if c.values == nil {
+		c.values = map[string]string{}
+	}
+	return &c
+}
+
 // assistantFormStore holds the forms in progress, by user.
 type assistantFormStore struct {
 	mu sync.Mutex
@@ -142,8 +156,8 @@ var assistantDigitsRe = regexp.MustCompile(`^\d+$`)
 // assistantPortRe is a template's port (app-port), its default port in the window.
 var assistantPortRe = regexp.MustCompile(`(?m)^\s*app-port\s*=\s*"?(\d{1,5})"?`)
 
-// get is the user's form in progress, if any, not idle beyond assistantFormIdle (an idle one is
-// forgotten).
+// get is a copy of the user's form in progress, if any, not idle beyond assistantFormIdle (an idle
+// one is forgotten): the caller changes its copy, then puts it back.
 func (s *assistantFormStore) get(user string, now time.Time) (*assistantForm, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -155,11 +169,13 @@ func (s *assistantFormStore) get(user string, now time.Time) (*assistantForm, bo
 		delete(s.m, user)
 		return nil, false
 	}
-	return f, true
+	return f.clone(), true
 }
 
-// put keeps the user's form in progress, dropping the oldest when assistantMaxForms are kept.
+// put keeps a copy of the user's form in progress, dropping the oldest when assistantMaxForms are
+// kept.
 func (s *assistantFormStore) put(user string, f *assistantForm, now time.Time) {
+	f = f.clone()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f.updated = now

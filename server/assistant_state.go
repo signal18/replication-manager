@@ -119,9 +119,10 @@ func assistantClusterStateAnswer(cl *cluster.Cluster) assistantwire.Answer {
 			if s.IsMaintenance && !strings.Contains(strings.ToLower(s.State), "maint") {
 				line += " (maintenance)"
 			}
-			for j, rep := range s.Replications {
+			reps := s.Replications // read once: the monitor replaces the list whole
+			for j, rep := range reps {
 				if j >= assistantMaxChannels {
-					line += fmt.Sprintf("; and %d more replications", len(s.Replications)-j)
+					line += fmt.Sprintf("; and %d more replications", len(reps)-j)
 					break
 				}
 				if rep != nil {
@@ -268,7 +269,8 @@ func assistantChildrenText(b *strings.Builder, cl *cluster.Cluster) {
 			if s == nil {
 				continue
 			}
-			for _, rep := range s.Replications {
+			reps := s.Replications // read once: the monitor replaces the list whole
+			for _, rep := range reps {
 				if rep == nil || len(links) >= assistantMaxChannels {
 					continue
 				}

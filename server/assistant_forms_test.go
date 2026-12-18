@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -213,6 +214,27 @@ func TestAssistantFormNotAnAnswer(t *testing.T) {
 	}
 }
 
+// TestAssistantFormConcurrent: two messages of one user at once (a double click, two tabs) each
+// work on their own copy of the form: no data race (go test -race), and the form stays whole.
+func TestAssistantFormConcurrent(t *testing.T) {
+	repman, cl, carl := formsManager(t)
+	now := time.Now()
+	repman.assistantFormStart(carl, "carl", assistantwire.FlowCreateApp, cl, nil, now)
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			answer := []string{"wordpress", "valkey", "no-such-template", "blog"}[i%4]
+			repman.assistantProgramAnswer(carl, "carl", answer, cl, nil, false)
+		}(i)
+	}
+	wg.Wait()
+	if f, ok := repman.assistantForms().get("carl", now); ok && (f.form != "new-app" || f.values == nil) {
+		t.Fatalf("the form stays whole: %+v", f)
+	}
+}
+
 // TestAssistantMatchChoice: as written, its last part, a unique start, a typo; several: which.
 func TestAssistantMatchChoice(t *testing.T) {
 	list := []assistantChoice{{Name: "postgres/postgres", Value: "postgres/postgres"}, {Name: "postgres/postgres-peer", Value: "postgres/postgres-peer"},
@@ -303,6 +325,11 @@ func TestAssistantSettingCard(t *testing.T) {
 	}
 	if named, rest := assistantTrailingCluster("7 jours", visible); named != nil || rest != "7 jours" {
 		t.Fatalf("no cluster named: %v %q", named, rest)
+	}
+	for _, q := range []string{"create an app in c1", "add a server to c1", "create a cluster"} {
+		if _, _, ok := assistantSettingRequestOf(q); ok {
+			t.Errorf("%q is a request to create, never a setting to change", q)
+		}
 	}
 	if _, _, ok := assistantSettingRequestOf("What does failover-limit do?"); ok {
 		t.Fatal("a question about a setting is not a change")
