@@ -23484,7 +23484,7 @@ const docTemplate = `{
                     "200": {
                         "description": "The last start",
                         "schema": {
-                            "$ref": "#/definitions/cluster.ServicesStart"
+                            "$ref": "#/definitions/cluster.ServicesRun"
                         }
                     },
                     "403": {
@@ -23531,7 +23531,7 @@ const docTemplate = `{
                     "202": {
                         "description": "The plan: each service pending, running or skipped",
                         "schema": {
-                            "$ref": "#/definitions/cluster.ServicesStart"
+                            "$ref": "#/definitions/cluster.ServicesRun"
                         }
                     },
                     "403": {
@@ -23549,7 +23549,62 @@ const docTemplate = `{
                     "409": {
                         "description": "A start of the services is already running: its state",
                         "schema": {
-                            "$ref": "#/definitions/cluster.ServicesStart"
+                            "$ref": "#/definitions/cluster.ServicesRun"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/services/actions/stop": {
+            "post": {
+                "description": "Holds the cluster's failover first: failover-mode manual (saved, so the peers read it too), inside an intervention naming the stop and who asked, kept across a restart. Then stops, in the background and one after the other, the cluster's running services: the apps, the proxies, the replicas, the master last, each through its own stop (as .../apps/{appName}/actions/stop, .../proxies/{proxyName}/actions/stop and .../servers/{serverName}/actions/stop do). No replication link is changed. A stop that fails ends the run there: what is stopped is said, the hold stays. The hold stays while the services are down; a start of the services where every database server comes back lifts it (failover-mode given back). Refused before anything changes: a failover or a switchover running, a running service the caller may not stop (its own stop's grant: db-stop, proxy-stop, app-stop). Returns the plan at once; GET .../services/actions/start gives the outcome of the last start or stop. The MCP tool cluster-stop does the same.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterProvision"
+                ],
+                "summary": "Stop the services of a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "The plan: each service pending, or skipped when it does not run",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ServicesRun"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL, or a running service the caller may not stop",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "A start or a stop is running, or a failover or a switchover is",
+                        "schema": {
+                            "type": "string"
                         }
                     }
                 }
@@ -34819,7 +34874,7 @@ const docTemplate = `{
                 }
             }
         },
-        "cluster.ServiceStart": {
+        "cluster.ServiceRun": {
             "type": "object",
             "properties": {
                 "detail": {
@@ -34842,9 +34897,13 @@ const docTemplate = `{
                 }
             }
         },
-        "cluster.ServicesStart": {
+        "cluster.ServicesRun": {
             "type": "object",
             "properties": {
+                "action": {
+                    "description": "start, stop",
+                    "type": "string"
+                },
                 "by": {
                     "type": "string"
                 },
@@ -34854,7 +34913,7 @@ const docTemplate = `{
                 "services": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/cluster.ServiceStart"
+                        "$ref": "#/definitions/cluster.ServiceRun"
                     }
                 },
                 "started": {
@@ -43346,7 +43405,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "follow": {
-                    "description": "Follow: a read tool the card calls with the same arguments until it says the run is done\n(get-cluster-start after cluster-start: each service's outcome).",
+                    "description": "Follow: a read tool the card calls with the same arguments until it says the run is done\n(get-cluster-services after cluster-start: each service's outcome).",
                     "type": "string"
                 },
                 "missing": {
