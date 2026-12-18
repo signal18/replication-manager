@@ -45,6 +45,9 @@ func TestAssistantActionOf(t *testing.T) {
 		"How do I add a replica?": assistantwire.FlowAddServer,
 		// an action on a cluster named in a question about it: only the cluster's page is offered
 		"why did the restart fail?": assistantwire.FlowOpenCluster,
+		// an action on a cluster between the verb and an object: not a creation
+		"create a backup of the replica": assistantwire.FlowOpenCluster,
+		"create backup replica":          assistantwire.FlowOpenCluster,
 	}
 	for q, want := range cases {
 		if got := assistantActionOf(q); got != want {

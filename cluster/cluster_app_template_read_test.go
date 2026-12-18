@@ -44,3 +44,21 @@ func TestReadTemplateContentNeverWrites(t *testing.T) {
 		t.Fatal("GetTemplateContent rewrites a non-canonical local copy (the difference this test relies on)")
 	}
 }
+
+// TestReadTemplateContentNeverSyncs: a template that is neither local nor in the repository cache
+// is an error for ReadTemplateContent, which never syncs nor clones the repository (no cache is
+// created, nothing is fetched), whatever its configuration.
+func TestReadTemplateContentNeverSyncs(t *testing.T) {
+	dir := t.TempDir()
+	cl := &Cluster{Name: "c1", Conf: &config.Config{WorkingDir: dir, ProvAppTemplateRepo: "https://templates.example.invalid/apps.git"}}
+	if _, err := cl.ReadTemplateContent("wordpress/wordpress"); err == nil {
+		t.Fatal("a template not read yet is an error")
+	}
+	cache, err := cl.Conf.ResolveAppTemplateRepoCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Fatalf("the repository cache was created (a clone was tried): %v", err)
+	}
+}

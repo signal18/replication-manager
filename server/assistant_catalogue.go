@@ -93,10 +93,10 @@ func assistantTemplateOf(cl *cluster.Cluster, name string) (assistantTemplate, b
 // assistantCatalogue is the program's answer about the app catalogue a cluster offers: the
 // templates of the GUI's New server window (appTemplateCatalogue, the same list), grouped by kind,
 // each with its short description; the templates it could not read are named. A question never
-// clones the template repository: one never read yet is left out (the New server window reads it),
-// and only the local templates are read then (any other read would clone it).
+// clones nor syncs the template repository: one never read yet is left out of the list (the New
+// server window reads it), and each template is read with ReadTemplateContent, which reads the
+// repository's cache only.
 func (repman *ReplicationManager) assistantCatalogue(cl *cluster.Cluster) string {
-	cloneFirst := cl.Conf.AppTemplateRepoNeedsClone()
 	list, err := repman.appTemplateCatalogue(cl, false, true)
 	groups := map[string][]string{}
 	var unread []string
@@ -105,10 +105,6 @@ func (repman *ReplicationManager) assistantCatalogue(cl *cluster.Cluster) string
 		if i >= assistantMaxTemplates {
 			more = len(list) - i
 			break
-		}
-		if cloneFirst && s.Origin != "local" {
-			unread = append(unread, s.Name)
-			continue
 		}
 		t, ok := assistantTemplateOf(cl, s.Name)
 		if !ok {
@@ -229,6 +225,9 @@ func assistantActionOf(question string) string {
 			continue
 		}
 		for j := i + 1; j < len(words) && j <= i+reach; j++ {
+			if assistantClusterActionRe.MatchString(words[j]) {
+				break // "create a backup of the replica": an action on a cluster, not a creation
+			}
 			if flow := assistantObjectOf(words[j]); flow != "" {
 				return flow
 			}

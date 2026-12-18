@@ -607,15 +607,16 @@ asked with or without a selected cluster.
   of the cluster asked about, else of the first cluster the user sees whose catalogue they may read
   (that GET's ACL). Each template is read with the GUI's reader in a read-only form
   (`Cluster.ReadTemplateContent`: `GetTemplateContent` without rewriting a local copy in its
-  canonical form; a question never writes), for its own fields, which decide its kind and its short
+  canonical form and without syncing the repository; a question never writes nor fetches), for its own fields, which decide its kind and its short
   description: an application on the cluster's database (`app-db-auto-create`), a data service
   (`app-stateful`, or a monitor: `app-monitor-mode`), else a web server, runtime or tool; its image
   (`prov-app-docker-img`), port (`app-port`) and monitor. 100 templates at most; a template that does
   not read is named. With the answer, **Create an app in <cluster>** when the user may add one there.
-  A question never clones the template repository (a network wait inside the request): it lists the
-  repository from its cache only (`appTemplateCatalogue`'s `cachedOnly`), and when the repository is
-  configured but was never read (`Config.AppTemplateRepoNeedsClone`), only the local templates are
-  read and the answer says the repository was not read yet (the GUI's New server window reads it).
+  A question never clones nor syncs the template repository (a network wait inside the request): it
+  lists the repository from its cache only (`appTemplateCatalogue`'s `cachedOnly`; a repository
+  configured but never read, `Config.AppTemplateRepoNeedsClone`, is left out and the answer says so,
+  the GUI's New server window reads it), and reads each template with `ReadTemplateContent`, which
+  reads the repository's cache only (a template not in it is named, not fetched).
 - **A request to create an app, add a server or create a cluster** (`assistantActionOf`: a creation
   verb, English or French, then its object within three words, "new" then its object at once; an
   object misspelt by one edit still counts, never two: replication is two edits from application;

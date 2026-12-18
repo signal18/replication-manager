@@ -2054,7 +2054,10 @@ func (cluster *Cluster) readTemplateFromRepoCache(repoDir, template string) ([]b
 	return content, nil
 }
 
-func (cluster *Cluster) loadTemplateFromRepo(template string, forceRefresh bool) ([]byte, error) {
+// loadTemplateFromRepo reads a template from the repository cache: refreshed first when
+// forceRefresh, synced (cloned the first time) when it is not in the cache, unless noSync: then
+// a template not in the cache is an error and the network is never used.
+func (cluster *Cluster) loadTemplateFromRepo(template string, forceRefresh, noSync bool) ([]byte, error) {
 	repoDir, err := cluster.Conf.ResolveAppTemplateRepoCacheDir()
 	if err != nil {
 		return nil, err
@@ -2068,6 +2071,9 @@ func (cluster *Cluster) loadTemplateFromRepo(template string, forceRefresh bool)
 	hasStaleCopy := readErrBeforeSync == nil
 	unlockRead()
 
+	if noSync && !hasStaleCopy {
+		return nil, fmt.Errorf("template %q is not in the repository cache (not read without a sync)", template)
+	}
 	if forceRefresh || !hasStaleCopy {
 		if _, syncErr := cluster.Conf.SyncAppTemplateRepoCache(forceRefresh); syncErr != nil {
 			if hasStaleCopy {
@@ -2116,21 +2122,22 @@ func (cluster *Cluster) loadTemplateFromShared(template string) ([]byte, error) 
 }
 
 func (cluster *Cluster) GetTemplateContent(template string) ([]byte, error) {
-	return cluster.getTemplateContent(template, false, true)
+	return cluster.getTemplateContent(template, false, false)
 }
 
-// ReadTemplateContent is GetTemplateContent that never writes: a local copy whose canonical form
-// differs is read in its canonical form, not rewritten (a question to the assistant reads the
-// catalogue, it never changes it).
+// ReadTemplateContent is GetTemplateContent that only reads: a local copy whose canonical form
+// differs is read in its canonical form, not rewritten, and the repository is read from its cache
+// only, never synced or cloned (a question to the assistant reads the catalogue as it is, it never
+// changes it nor waits on the network).
 func (cluster *Cluster) ReadTemplateContent(template string) ([]byte, error) {
-	return cluster.getTemplateContent(template, false, false)
+	return cluster.getTemplateContent(template, false, true)
 }
 
 // RefreshTemplateContent bypasses local cache and refreshes template content
 // from repo/shared source, then overwrites local cache with validated canonical
 // content.
 func (cluster *Cluster) RefreshTemplateContent(template string) ([]byte, error) {
-	return cluster.getTemplateContent(template, true, true)
+	return cluster.getTemplateContent(template, true, false)
 }
 
 func (cluster *Cluster) loadAndValidateLocalTemplate(path, normalizedName string, rewriteOnChange bool) ([]byte, error) {
@@ -2163,9 +2170,10 @@ func (cluster *Cluster) loadAndValidateLocalTemplate(path, normalizedName string
 	return canonicalContent, nil
 }
 
-// getTemplateContent reads a template: a local copy (rewritten in its canonical form when rewrite
-// and it differs), else the repo cache (refreshed when forceRefresh), else the shared dummy.
-func (cluster *Cluster) getTemplateContent(template string, forceRefresh, rewrite bool) ([]byte, error) {
+// getTemplateContent reads a template: a local copy (rewritten in its canonical form when it
+// differs, unless readOnly), else the repo cache (refreshed when forceRefresh, synced when the
+// template is not in it, unless readOnly), else the shared dummy.
+func (cluster *Cluster) getTemplateContent(template string, forceRefresh, readOnly bool) ([]byte, error) {
 	normalizedTemplateName, err := normalizeTemplateIdentifier(template)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn,
@@ -2176,7 +2184,7 @@ func (cluster *Cluster) getTemplateContent(template string, forceRefresh, rewrit
 	if !forceRefresh {
 		// Walk layered read paths: cluster-specific first, then global.
 		for _, readPath := range cluster.resolveTemplateReadPaths(normalizedTemplateName) {
-			content, err := cluster.loadAndValidateLocalTemplate(readPath, normalizedTemplateName, rewrite)
+			content, err := cluster.loadAndValidateLocalTemplate(readPath, normalizedTemplateName, !readOnly)
 			if err == nil {
 				return content, nil
 			}
@@ -2187,7 +2195,7 @@ func (cluster *Cluster) getTemplateContent(template string, forceRefresh, rewrit
 	}
 
 	// Try repo cache, then fall back to embedded/shared dir
-	content, err := cluster.loadTemplateFromRepo(normalizedTemplateName, forceRefresh)
+	content, err := cluster.loadTemplateFromRepo(normalizedTemplateName, forceRefresh, readOnly)
 	if err != nil {
 		if IsSharedDummyTemplate(normalizedTemplateName) {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn,
