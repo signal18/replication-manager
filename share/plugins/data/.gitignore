@@ -2,5 +2,3 @@
 # The root .gitignore has "data/" which would otherwise exclude this directory.
 !.gitignore
 !*.json
-# Vigie's data (the model files and the index of the release), delivered with its plugin: never in git
-assistant/

@@ -152,11 +152,12 @@ type Status struct {
 	Binary   string `json:"binary,omitempty"`
 	Baseline string `json:"baseline"`
 	Engine   string `json:"engine,omitempty"`
-	// Variant chosen, and why the faster ones were not.
+	// Variant: the local model run (its name), Model its file in DataDir, NeedBytes the memory it
+	// needs; DataDir: where Vigie's data is (the submodule of the -pull repository, cloned apart).
 	Variant      string         `json:"variant,omitempty"`
 	Model        string         `json:"model,omitempty"`
 	NeedBytes    int64          `json:"needBytes,omitempty"`
-	Skipped      []string       `json:"skipped,omitempty"`
+	DataDir      string         `json:"dataDir,omitempty"`
 	Memory       hostres.Memory `json:"memory"`
 	ReserveBytes int64          `json:"reserveBytes"`
 	// Writer: local or the external provider; Endpoint and Model its (no key, ever).
@@ -178,18 +179,13 @@ type Status struct {
 	QueueLength int  `json:"queueLength"`
 	QueueSize   int  `json:"queueSize"`
 	Busy        bool `json:"busy"`
-	// Verifying: the data file being checked, bytes done and total (the first start).
-	Verifying      string `json:"verifying,omitempty"`
-	VerifiedBytes  int64  `json:"verifiedBytes,omitempty"`
-	VerifyingBytes int64  `json:"verifyingBytes,omitempty"`
 	// Refused: questions refused because the queue was full, in the window of the state.
 	Refused int `json:"refused"`
 }
 
 // Runtime is the assistant of one instance.
 type Runtime struct {
-	host     Host
-	verifier *Verifier
+	host Host
 
 	mu       sync.Mutex
 	pending  []*Request
@@ -228,7 +224,7 @@ type cachedManifest struct {
 
 // New starts the runtime's worker.
 func New(host Host) *Runtime {
-	r := &Runtime{host: host, verifier: NewVerifier(), byID: map[string]*Request{}, wake: make(chan struct{}, 1),
+	r := &Runtime{host: host, byID: map[string]*Request{}, wake: make(chan struct{}, 1),
 		quit: make(chan struct{}), stopped: make(chan struct{}), manifests: map[string]cachedManifest{}, signatures: map[string]verifiedFile{}}
 	go r.worker()
 	return r
@@ -582,7 +578,7 @@ func (r *Runtime) ensure(q *Request, s Settings) (*Process, bool, error) {
 	}
 	r.mu.Unlock()
 	r.setDetail(q, "loading the model")
-	init := wire.Init{Wire: wire.WireVersion, DataDir: r.host.DataDir(), Writer: s.Provider, Variant: plan.choice.Variant.Name,
+	init := wire.Init{Wire: wire.WireVersion, DataDir: r.host.DataDir(), Writer: s.Provider, Variant: plan.choice.Model,
 		Endpoint: s.Endpoint, Model: s.Model, APIKey: s.APIKey, Threads: plan.limits.Threads, MaxTokens: MaxTokens,
 		ProviderTimeoutSeconds: int(ProviderTimeout / time.Second), PayloadMaxBytes: PayloadMaxBytes}
 	if init.Writer == "" {
@@ -651,13 +647,16 @@ func (r *Runtime) plan(s Settings, q *Request) (startPlan, error) {
 	if err != nil {
 		return pl, err
 	}
-	r.setDetail(q, "verifying the index (sha256 of the signed plugin)")
-	if err := r.verifier.Verify(r.host.DataDir(), m.Index); err != nil {
-		return pl, fmt.Errorf("the index of Vigie is not delivered or does not match the plugin: %w", err)
+	// the data as git delivered it: the plugin checks it can load the files (llama.cpp's own GGUF
+	// load, the index's format) and says why not
+	model, size, derr := FindData(r.host.DataDir())
+	var choice Choice
+	cerr := derr
+	if derr == nil {
+		choice, cerr = ChooseModel(model, size, m.ModelOverheadBytes, hostres.ReadMemory())
+	} else {
+		choice.Reason = derr.Error()
 	}
-	mem := hostres.ReadMemory()
-	r.setDetail(q, "verifying the model (sha256 of the signed plugin)")
-	choice, cerr := ChooseVariant(m, mem, func(f wire.DataFile) error { return r.verifier.Verify(r.host.DataDir(), f) })
 	pl.choice = choice
 	threads := max(1, hostres.CPUs()/2)
 	threads = min(threads, MaxThreads)
@@ -666,12 +665,19 @@ func (r *Runtime) plan(s Settings, q *Request) (startPlan, error) {
 		pl.limits = Limits{Threads: threads, MemoryCapBytes: min(int64(MemoryCapBytes), choice.AvailableBytes), ReadyTimeout: ReadyTimeout}
 	case s.external():
 		// the provider writes alone, no local fallback
-		pl.choice.Variant = wire.Variant{}
+		pl.choice.Model = ""
 		pl.limits = Limits{Threads: 1, MemoryCapBytes: min(int64(ExternalOnlyCapBytes), max(choice.AvailableBytes, 128<<20)), ReadyTimeout: ReadyTimeout}
 	default:
 		return pl, cerr
 	}
 	return pl, nil
+}
+
+// verifiedFile is a check of a file, remembered for its content (size, time).
+type verifiedFile struct {
+	size  int64
+	mtime time.Time
+	err   error
 }
 
 // verifyPlugin checks the binary's signature once per content (path, size, time).
@@ -697,9 +703,9 @@ func (r *Runtime) verifyPlugin(path string) error {
 // and the GUI say why not before anyone asks.
 const PrecheckInterval = time.Minute
 
-// Precheck resolves a start without starting (build, signature, licence, manifest, index, variant):
-// its refusal is the reason the state holds, none clears it. The first verification of a model
-// reads the whole file: it runs in its own goroutine, never in the caller's (the monitor tick).
+// Precheck resolves a start without starting (build, signature, licence, manifest, the data present,
+// the memory): its refusal is the reason the state holds, none clears it. It runs in its own
+// goroutine, never in the caller's (the monitor tick): the plugin's signature check reads its file.
 func (r *Runtime) Precheck() {
 	if !r.precheckMu.TryLock() {
 		return
@@ -786,7 +792,6 @@ func (r *Runtime) Status() Status {
 	}
 	st.Binary = BinaryFor(st.Baseline)
 	st.Memory = hostres.ReadMemory()
-	st.Verifying, st.VerifiedBytes, st.VerifyingBytes = r.verifier.Progress()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	st.QueueLength = len(r.pending)
@@ -795,10 +800,11 @@ func (r *Runtime) Status() Status {
 	st.LastExit = r.lastExit
 	st.ProviderFailing = r.providerErr
 	st.Refused = r.recentRefusalsLocked(time.Now())
-	if c := r.lastChoice; c.Variant.Name != "" {
-		st.Variant, st.Model, st.NeedBytes = c.Variant.Name, c.Variant.Model, c.Variant.RSSBytes
+	st.DataDir = r.host.DataDir()
+	if c := r.lastChoice; c.Model != "" {
+		st.Variant, st.Model = strings.TrimSuffix(c.Model, wire.ModelExtension), c.Model
 	}
-	st.Skipped = r.lastChoice.Skipped
+	st.NeedBytes = r.lastChoice.NeedBytes
 	if p := r.proc; p != nil && p.Alive() {
 		st.Running = true
 		st.RSSBytes, st.PeakRSSBytes = p.RSS()
@@ -806,7 +812,7 @@ func (r *Runtime) Status() Status {
 		st.Started = p.Started()
 		st.Engine = r.engine
 		if rd := p.Ready(); rd.Variant != "" {
-			st.Variant = rd.Variant
+			st.Variant = strings.TrimSuffix(rd.Variant, wire.ModelExtension)
 		}
 	}
 	switch {

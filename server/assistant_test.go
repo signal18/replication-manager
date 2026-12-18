@@ -7,13 +7,10 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/signal18/replication-manager/cluster/assistantplugin"
-	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -88,47 +85,4 @@ func TestAssistantAskRefusedWithoutACL(t *testing.T) {
 		t.Fatalf("nothing queued: %+v", st)
 	}
 	_ = assistantplugin.QueueSize
-}
-
-// TestAssistantReasonNamesDataSync: a copy of Vigie's data from the -pull repository that fails
-// (here its place in the share directory taken by a file; on an instance, a share directory the
-// monitor's user cannot write) is said in the reason of GWARN034 and of the status, not only in a
-// log line; the next copy that succeeds clears it.
-func TestAssistantReasonNamesDataSync(t *testing.T) {
-	cl := newTestClusterForAPI(t)
-	repman := newTestRepmanWithCluster(t, cl.Name, cl)
-	pull := t.TempDir()
-	src := filepath.Join(pull, "plugins", "data", assistantwire.DataDirName)
-	if err := os.MkdirAll(src, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(src, "assistant-index.db"), []byte("index"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	repman.Conf.ShareDir = t.TempDir()
-	dst := filepath.Join(repman.Conf.ShareDir, "plugins", "data", assistantwire.DataDirName)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dst, []byte("not a directory"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	repman.syncPluginDataFromPull(pull)
-	reason := repman.assistantReason("the index of Vigie is not delivered or does not match the plugin")
-	if !strings.Contains(reason, "(the copy of its data from the -pull repository failed: ") {
-		t.Fatalf("the failed copy is not said: %q", reason)
-	}
-	if got := repman.assistantReason(""); got != "" {
-		t.Fatalf("nothing to explain, nothing said: %q", got)
-	}
-	if err := os.Remove(dst); err != nil {
-		t.Fatal(err)
-	}
-	repman.syncPluginDataFromPull(pull)
-	if got := repman.assistantReason("x"); got != "x" {
-		t.Fatalf("a copy that succeeds clears it: %q", got)
-	}
-	if _, err := os.Stat(filepath.Join(dst, "assistant-index.db")); err != nil {
-		t.Fatalf("copied: %v", err)
-	}
 }

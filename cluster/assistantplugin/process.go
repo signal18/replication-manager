@@ -457,3 +457,21 @@ func ctxErr(ctx context.Context) error {
 	}
 	return ctx.Err()
 }
+
+// StartLowest starts cmd as the plugin is started: its own process group, nice 19, the OOM
+// killer's first victim. For a helper process of the assistant's (the clone of its data): its
+// memory and its CPU never come out of the monitor's.
+func StartLowest(cmd *exec.Cmd) error {
+	setProcessGroup(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = lowerPriority(cmd.Process.Pid)
+	return nil
+}
+
+// KillGroup kills a process started by StartLowest, its children with it.
+func KillGroup(cmd *exec.Cmd) { killGroup(cmd) }
+
+// ExitDescription names how a process ended (its code, or the signal that killed it).
+func ExitDescription(err error) string { return exitDescription(err) }

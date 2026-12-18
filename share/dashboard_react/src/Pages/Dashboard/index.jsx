@@ -10,7 +10,6 @@ import DBServers from './components/DBServers'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import Proxies from './components/Proxies'
 import Apps from './components/Apps/index.jsx'
-import VigiePanel from './components/VigiePanel/index.jsx'
 import RMIconButton from '../../components/RMIconButton'
 import TableType2 from '../../components/TableType2'
 import styles from './styles.module.scss'
@@ -43,12 +42,6 @@ function Dashboard({ selectedCluster, user, openSettings = {} }) {
           </Flex>
         )}
       </Flex>
-      {/* Vigie, the assistant: shown only on an instance that has its plugin */}
-      {selectedCluster && (
-        <ErrorBoundary name='Vigie' resetKey={selectedCluster?.name}>
-          <VigiePanel selectedCluster={selectedCluster} />
-        </ErrorBoundary>
-      )}
       {selectedCluster?.workLoad && (
         <AccordionComponent
           heading={'Cluster Workload'}

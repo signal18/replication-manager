@@ -42,10 +42,18 @@ const ManifestFlag = "--manifest"
 // state of one cluster, an answer a few hundred tokens; a longer line is refused, never buffered.
 const MaxFrameBytes = 1 << 20
 
-// DataDirName is the directory of the plugin's data files under <ShareDir>/plugins/data: the
-// retrieval index and the model files, delivered with the plugin (kind "data" of the plugin
-// package, or plugins/data/assistant/ of the -pull repository).
+// DataDirName names Vigie's data: the submodule plugins/data/assistant of the -pull repository
+// links its git repository (one version: the model and the index), which replication-manager clones
+// apart into <datadir>/.pull-data/assistant (server/server_pull_data.go).
 const DataDirName = "assistant"
+
+// The data files the plugin loads from the data directory, as they are: the index under this name
+// and the model, the one file with ModelExtension. No list, no checksum: git delivered them, the
+// plugin checks only that it can load them (llama.cpp's own GGUF load, the index's format).
+const (
+	IndexFile      = "assistant-index.db"
+	ModelExtension = ".gguf"
+)
 
 // The frame types.
 const (
@@ -102,12 +110,11 @@ type Frame struct {
 // Init configures the plugin: the first frame, once.
 type Init struct {
 	Wire int `json:"wire"`
-	// DataDir holds the data files of the manifest (<ShareDir>/plugins/data/assistant)
+	// DataDir holds Vigie's data: IndexFile and the model
 	DataDir string `json:"dataDir"`
-	// Writer: WriterLocal or an external provider. Variant: the local variant the core chose by
-	// the memory it has (a Variant.Name of the manifest), "" when no local model is loaded (no
-	// variant fits, or none is delivered): an external provider then writes alone, without the
-	// local fallback.
+	// Writer: WriterLocal or an external provider. Variant: the model file in DataDir the core
+	// chose to run, its memory allowing it, "" when no local model is loaded (none delivered, or
+	// not enough memory): an external provider then writes alone, without the local fallback.
 	Writer  string `json:"writer"`
 	Variant string `json:"variant,omitempty"`
 	// Endpoint, Model and APIKey are the external provider's (assistant-llm-endpoint,
@@ -243,28 +250,6 @@ type Answer struct {
 	Stats Stats  `json:"stats"`
 }
 
-// DataFile is a data file the plugin reads from DataDir, its sha256 compiled into the plugin's
-// signed binary: replication-manager checks it before it chooses a variant, the plugin before it
-// loads the file. A file that does not match is never loaded.
-type DataFile struct {
-	File   string `json:"file"`
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
-}
-
-// Variant is one way to run the local model: a model file and how it is loaded, with the resident
-// memory it needs (measured: model, context cache, index and process), in the order the core
-// prefers them (fastest first).
-type Variant struct {
-	Name     string `json:"name"`  // q8_0-repack, q8_0, q4_k_m
-	Model    string `json:"model"` // the DataFile.File of its model
-	Repack   bool   `json:"repack"`
-	RSSBytes int64  `json:"rssBytes"`
-	// SecondsPerAnswer: the measured time of an answer of about 1,000 prompt tokens on the
-	// reference host, for the GUI (indicative only).
-	SecondsPerAnswer float64 `json:"secondsPerAnswer,omitempty"`
-}
-
 // Manifest is what a plugin prints for ManifestFlag.
 type Manifest struct {
 	WireVersion int    `json:"wireVersion"`
@@ -276,10 +261,12 @@ type Manifest struct {
 	// with AVX), arm64.
 	Build  string `json:"build"`
 	Engine string `json:"engine"`
-	// Index is the retrieval index, Models the model files, Variants the ways to run them.
-	Index    DataFile   `json:"index"`
-	Models   []DataFile `json:"models"`
-	Variants []Variant  `json:"variants"`
+	// ModelOverheadBytes: the resident memory the plugin needs beyond the model file it maps (the
+	// context cache, the compute buffers, the index, the process): the core runs the model only
+	// when its file size plus this fits the memory it has.
+	ModelOverheadBytes int64 `json:"modelOverheadBytes"`
+	// IndexFormat: the format of IndexFile the plugin reads (the index's SQLite user_version).
+	IndexFormat int `json:"indexFormat"`
 	// Providers are the external providers the plugin can call.
 	Providers []string `json:"providers"`
 }
@@ -291,26 +278,6 @@ const (
 	BuildARM64 = "arm64"
 )
 
-// ModelOf returns the model file of a variant.
-func (m *Manifest) ModelOf(v Variant) (DataFile, bool) {
-	for _, f := range m.Models {
-		if f.File == v.Model {
-			return f, true
-		}
-	}
-	return DataFile{}, false
-}
-
-// VariantNamed returns the variant of that name.
-func (m *Manifest) VariantNamed(name string) (Variant, bool) {
-	for _, v := range m.Variants {
-		if v.Name == name {
-			return v, true
-		}
-	}
-	return Variant{}, false
-}
-
 // ErrWire is a peer of another wire version.
 var ErrWire = errors.New("assistant wire version mismatch")
 
@@ -319,19 +286,13 @@ func WireMismatch(what string, got int) error {
 	return fmt.Errorf("%w: %s speaks assistant wire %d, replication-manager speaks assistant wire %d", ErrWire, what, got, WireVersion)
 }
 
-// CheckManifest refuses a manifest of another wire version, or one that names no index or a
-// variant without its model.
+// CheckManifest refuses a manifest of another wire version.
 func CheckManifest(m *Manifest) error {
 	if m.WireVersion != WireVersion {
 		return WireMismatch("plugin manifest "+m.Name, m.WireVersion)
 	}
-	if m.Index.File == "" || m.Index.SHA256 == "" {
-		return fmt.Errorf("assistant plugin manifest %s: no index", m.Name)
-	}
-	for _, v := range m.Variants {
-		if _, ok := m.ModelOf(v); !ok {
-			return fmt.Errorf("assistant plugin manifest %s: variant %s names model %s, not in the manifest", m.Name, v.Name, v.Model)
-		}
+	if m.ModelOverheadBytes < 0 {
+		return fmt.Errorf("assistant plugin manifest %s: negative model overhead", m.Name)
 	}
 	return nil
 }

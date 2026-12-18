@@ -22,7 +22,6 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	git_https "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/signal18/replication-manager/cluster"
-	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 	"github.com/signal18/replication-manager/cluster/logplugin"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
@@ -773,6 +772,8 @@ func (repman *ReplicationManager) PullCloud18Configs() {
 		}
 
 		repman.applyPullDir(pullDir, false)
+		// the plugin data its submodules link, apart: never in this pull's time (server_pull_data.go)
+		repman.startPullDataSync(pullDir)
 	}
 
 	// A standby also imports the clusters created on the active since it
@@ -1158,9 +1159,6 @@ func (repman *ReplicationManager) ensurePluginSymlinksAtStartup() {
 // pushed by the back office.  Only files that actually changed (MD5 comparison)
 // are overwritten.
 func (repman *ReplicationManager) syncPluginDataFromPull(pullDir string) {
-	// the outcome of the copy of Vigie's data, kept for its state until the next pull
-	var assistantErr error
-	defer func() { repman.noteAssistantDataSync(assistantErr) }()
 	srcDir := filepath.Join(pullDir, "plugins", "data")
 	if _, err := os.Stat(srcDir); os.IsNotExist(err) {
 		return
@@ -1169,37 +1167,17 @@ func (repman *ReplicationManager) syncPluginDataFromPull(pullDir string) {
 	if err := os.MkdirAll(dstDir, 0755); err != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlErr,
 			"[logplugin] cannot create plugin data dir %s: %v", dstDir, err)
-		if _, serr := os.Stat(filepath.Join(srcDir, assistantwire.DataDirName)); serr == nil {
-			assistantErr = err
-		}
 		return
 	}
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlWarn,
 			"[logplugin] cannot read pull plugin data dir %s: %v", srcDir, err)
-		if _, serr := os.Stat(filepath.Join(srcDir, assistantwire.DataDirName)); serr == nil {
-			assistantErr = err // as when the share directory cannot be made: Vigie's copy failed
-		}
 		return
 	}
 	changed := 0
 	for _, e := range entries {
 		if e.IsDir() {
-			// a plugin's own data (Vigie: plugins/data/assistant/, its model and index): large files,
-			// copied bounded and atomically, the ones the pull no longer has removed (logplugin.SyncDataDir)
-			if e.Name() == assistantwire.DataDirName {
-				n, err := logplugin.SyncDataDir(filepath.Join(srcDir, e.Name()), filepath.Join(dstDir, e.Name()))
-				assistantErr = err
-				if err != nil {
-					repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlWarn,
-						"[logplugin] plugin data %s not synced: %v", e.Name(), err)
-				}
-				if n > 0 {
-					repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlInfo,
-						"Synced %d file(s) of plugin data %s from pull repo", n, e.Name())
-				}
-			}
 			continue
 		}
 		src := filepath.Join(srcDir, e.Name())

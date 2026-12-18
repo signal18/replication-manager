@@ -3160,9 +3160,12 @@ func (conf *Config) CloneConfigFromGit(url string, user string, tok string, dir 
 
 		ctx, cancel := context.WithTimeout(context.Background(), gitNetworkTimeout)
 		defer cancel()
+		// No submodule inline: a -pull repository links its plugin data as submodules (Vigie's
+		// model and index, hundreds of MB); replication-manager fetches them apart, bounded, after
+		// the pull (server/server_pull_data.go), so they never hold the pull nor its timeout.
 		_, err = git.PlainCloneContext(ctx, path, false, &git.CloneOptions{
 			URL:               url,
-			RecurseSubmodules: git.DefaultSubmoduleRecursionDepth,
+			RecurseSubmodules: git.NoRecurseSubmodules,
 			Auth:              auth,
 			Depth:             1,
 		})

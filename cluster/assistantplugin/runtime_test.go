@@ -5,8 +5,6 @@
 package assistantplugin
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,11 +114,10 @@ func (h *fakeHost) Logf(level int, format string, args ...any) {
 	h.logs = append(h.logs, fmt.Sprintf(format, args...))
 }
 
-func sha(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
-
-// setup installs the fake plugin under both build names, an index and two model files, and the
-// manifest the fake prints (wireVersion of the manifest: wireOverride when not 0).
-func setup(t *testing.T, wireOverride int, rss int64) *fakeHost {
+// setup installs the fake plugin under both build names, the data as git delivers it (the index and
+// one model file), and the manifest the fake prints (wireVersion of the manifest: wireOverride when
+// not 0; the memory the plugin needs beyond the model file: overhead).
+func setup(t *testing.T, wireOverride int, overhead int64) *fakeHost {
 	t.Helper()
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("process tests run on unix")
@@ -138,14 +135,10 @@ func setup(t *testing.T, wireOverride int, rss int64) *fakeHost {
 			t.Fatal(err)
 		}
 	}
-	index, q8, q4 := []byte("index"), []byte("model q8"), []byte("model q4")
-	os.WriteFile(filepath.Join(data, "index.db"), index, 0o644)
-	os.WriteFile(filepath.Join(data, "q8.gguf"), q8, 0o644)
-	os.WriteFile(filepath.Join(data, "q4.gguf"), q4, 0o644)
+	os.WriteFile(filepath.Join(data, wire.IndexFile), []byte("index"), 0o644)
+	os.WriteFile(filepath.Join(data, "model-q4_k_m.gguf"), []byte("model q4"), 0o644)
 	m := wire.Manifest{WireVersion: wire.WireVersion, Name: PluginName, Tier: "enterprise", Build: "avx2", Engine: "fake",
-		Index:    wire.DataFile{File: "index.db", SHA256: sha(index), Size: int64(len(index))},
-		Models:   []wire.DataFile{{File: "q8.gguf", SHA256: sha(q8), Size: int64(len(q8))}, {File: "q4.gguf", SHA256: sha(q4), Size: int64(len(q4))}},
-		Variants: []wire.Variant{{Name: "q8_0", Model: "q8.gguf", RSSBytes: rss}, {Name: "q4_k_m", Model: "q4.gguf", RSSBytes: 1 << 20}}}
+		ModelOverheadBytes: overhead, IndexFormat: 1}
 	if wireOverride != 0 {
 		m.WireVersion = wireOverride
 	}
@@ -191,7 +184,7 @@ func TestAskRoundTrip(t *testing.T) {
 		t.Fatal("another user must not read the answer")
 	}
 	st := rt.Status()
-	if !st.Installed || !st.Running || !st.Available || st.Variant != "q8_0" {
+	if !st.Installed || !st.Running || !st.Available || st.Variant != "model-q4_k_m" || st.Model != "model-q4_k_m.gguf" {
 		t.Fatalf("%+v", st)
 	}
 }
@@ -360,67 +353,50 @@ func TestWireRefused(t *testing.T) {
 
 // TestVariantByMemory: the fastest variant that fits the memory less the reserve, then the next;
 // none: the reason names the need and the memory available.
-func TestVariantByMemory(t *testing.T) {
-	m := &wire.Manifest{
-		Models: []wire.DataFile{{File: "q8.gguf"}, {File: "q4.gguf"}},
-		Variants: []wire.Variant{
-			{Name: "q8_0-repack", Model: "q8.gguf", RSSBytes: 1150 << 20},
-			{Name: "q8_0", Model: "q8.gguf", RSSBytes: 660 << 20},
-			{Name: "q4_k_m", Model: "q4.gguf", RSSBytes: 535 << 20}}}
-	ok := func(wire.DataFile) error { return nil }
+func TestModelByMemory(t *testing.T) {
+	// the model of the data directory runs when its file plus the plugin's overhead fits the memory
+	// available less the reserve, else a state that says what it needs and what is available
 	mem := func(avail int64) hostres.Memory {
 		return hostres.Memory{LimitBytes: 4 << 30, UsedBytes: 4<<30 - avail, AvailableBytes: avail, Source: "cgroup v2"}
 	}
+	const size, overhead = 380 << 20, 220 << 20
 	for _, c := range []struct {
 		avail int64
-		want  string
+		runs  bool
 	}{
-		{8 << 30, "q8_0-repack"},
-		{ReserveBytes + 1000<<20, "q8_0"},
-		{ReserveBytes + 600<<20, "q4_k_m"}, // a cgroup limit that forces Q4
-		{ReserveBytes + 400<<20, ""},
+		{8 << 30, true},
+		{ReserveBytes + 600<<20, true},  // just enough, the reserve kept
+		{ReserveBytes + 400<<20, false}, // a cgroup limit too low: a state, nothing started
 	} {
-		got, err := ChooseVariant(m, mem(c.avail), ok)
-		if got.Variant.Name != c.want {
-			t.Fatalf("available %s: got %q (%v), want %q", MB(c.avail), got.Variant.Name, err, c.want)
+		got, err := ChooseModel("m-q4_k_m.gguf", size, overhead, mem(c.avail))
+		if (got.Model != "") != c.runs || got.NeedBytes != size+overhead {
+			t.Fatalf("available %s: %+v (%v)", MB(c.avail), got, err)
 		}
-		if c.want == "" && (!errors.Is(err, ErrNoVariant) || !strings.Contains(err.Error(), "q4_k_m) needs 535 MB, 400 MB available")) {
+		if !c.runs && (!errors.Is(err, ErrNoVariant) || !strings.Contains(err.Error(), "local model (m-q4_k_m): it needs 600 MB, 400 MB available")) {
 			t.Fatalf("the refusal names the need and the memory: %v", err)
 		}
 	}
-	// the Q8 model not delivered: Q4 even with all the memory
-	got, _ := ChooseVariant(m, mem(8<<30), func(f wire.DataFile) error {
-		if f.File == "q8.gguf" {
-			return errors.New("missing")
-		}
-		return nil
-	})
-	if got.Variant.Name != "q4_k_m" {
-		t.Fatalf("got %q", got.Variant.Name)
-	}
 }
 
-func TestVerifier(t *testing.T) {
+// TestFindData: the data as git delivers it, nothing read: the index under its name and one model;
+// a missing index, no model or several say so.
+func TestFindData(t *testing.T) {
 	d := t.TempDir()
-	b := []byte("model bytes")
-	os.WriteFile(filepath.Join(d, "m.gguf"), b, 0o644)
-	v := NewVerifier()
-	f := wire.DataFile{File: "m.gguf", SHA256: sha(b), Size: int64(len(b))}
-	if err := v.Verify(d, f); err != nil {
-		t.Fatal(err)
+	if _, _, err := FindData(d); !errors.Is(err, ErrNoData) || !strings.Contains(err.Error(), wire.IndexFile) {
+		t.Fatalf("no index: %v", err)
 	}
-	if err := v.Verify(d, wire.DataFile{File: "../m.gguf", SHA256: sha(b)}); err == nil {
-		t.Fatal("a path out of the data dir must be refused")
+	os.WriteFile(filepath.Join(d, wire.IndexFile), []byte("i"), 0o644)
+	if _, _, err := FindData(d); !errors.Is(err, ErrNoData) || !strings.Contains(err.Error(), "no model") {
+		t.Fatalf("no model: %v", err)
 	}
-	// tampered: same size, new content and time
-	time.Sleep(10 * time.Millisecond)
-	os.WriteFile(filepath.Join(d, "m.gguf"), []byte("model bytez"), 0o644)
-	os.Chtimes(filepath.Join(d, "m.gguf"), time.Now(), time.Now().Add(time.Second))
-	if err := v.Verify(d, f); err == nil || !strings.Contains(err.Error(), "does not match the sha256") {
-		t.Fatalf("a modified model must be refused: %v", err)
+	os.WriteFile(filepath.Join(d, "a.gguf"), []byte("model"), 0o644)
+	os.WriteFile(filepath.Join(d, ".hidden.gguf"), []byte("x"), 0o644)
+	if m, size, err := FindData(d); err != nil || m != "a.gguf" || size != 5 {
+		t.Fatalf("%s %d %v", m, size, err)
 	}
-	if err := v.Verify(d, wire.DataFile{File: "absent.gguf", SHA256: "x"}); err == nil || !strings.Contains(err.Error(), "missing") {
-		t.Fatalf("%v", err)
+	os.WriteFile(filepath.Join(d, "b.gguf"), []byte("model"), 0o644)
+	if _, _, err := FindData(d); !errors.Is(err, ErrNoData) || !strings.Contains(err.Error(), "2 models") {
+		t.Fatalf("several models: %v", err)
 	}
 }
 

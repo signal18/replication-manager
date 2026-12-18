@@ -46,38 +46,10 @@ const (
 	assistantMaxLiveBytes = 4 << 10
 )
 
-// assistantState holds the runtime, created at its first use, and the last copy of Vigie's data
-// from the -pull repository when it failed.
+// assistantState holds the runtime, created at its first use.
 type assistantState struct {
 	once sync.Once
 	rt   *assistantplugin.Runtime
-
-	syncMu  sync.Mutex
-	syncErr string
-}
-
-// noteAssistantDataSync keeps the outcome of the pull's copy of Vigie's data (nil: copied, or
-// nothing to copy), until the next pull: a copy that fails (the share directory not writable by
-// the monitor's user, the disk full) is said in GWARN034 and the status, never in a log line only
-// (F7).
-func (repman *ReplicationManager) noteAssistantDataSync(err error) {
-	repman.assistantState.syncMu.Lock()
-	defer repman.assistantState.syncMu.Unlock()
-	repman.assistantState.syncErr = ""
-	if err != nil {
-		repman.assistantState.syncErr = err.Error()
-	}
-}
-
-// assistantReason is why Vigie cannot answer, with the failed copy of its data from the -pull
-// repository when there is one: the state and the status say the same.
-func (repman *ReplicationManager) assistantReason(reason string) string {
-	repman.assistantState.syncMu.Lock()
-	defer repman.assistantState.syncMu.Unlock()
-	if reason == "" || repman.assistantState.syncErr == "" {
-		return reason
-	}
-	return reason + " (the copy of its data from the -pull repository failed: " + repman.assistantState.syncErr + ")"
 }
 
 // assistant is the instance's Vigie runtime.
@@ -147,9 +119,10 @@ func (h assistantHost) Licensed() error {
 	return config.CommercialPluginsLicensed(time.Now())
 }
 
-// DataDir: <ShareDir>/plugins/data/assistant, where the plugin package's data files are placed.
+// DataDir: <datadir>/.pull-data/assistant, the clone of the data repository the -pull repository
+// links (server_pull_data.go); on an instance without -pull, a copy of that repository put there.
 func (h assistantHost) DataDir() string {
-	return filepath.Join(h.repman.Conf.ShareDir, "plugins", "data", assistantwire.DataDirName)
+	return h.repman.pullDataDir(assistantwire.DataDirName)
 }
 
 func (h assistantHost) Logf(level int, format string, args ...any) {
@@ -360,8 +333,12 @@ func (repman *ReplicationManager) ProduceAssistantStates() {
 	rt.Precheck()
 	// without a licence, GWARN031 already names the commercial plugin not started: not twice
 	if err := rt.CannotAnswer(); err != nil && !errors.Is(err, config.ErrNoCommercialLicence) {
+		why := err.Error()
+		if failed := repman.pullDataError(assistantwire.DataDirName); failed != "" && errors.Is(err, assistantplugin.ErrNoData) {
+			why += " (its last clone failed: " + failed + ")"
+		}
 		repman.SetState(assistantCannotAnswerKey, state.State{ErrType: "WARNING", ErrKey: "GWARN034",
-			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN034"], repman.assistantReason(err.Error())), ErrFrom: "PLUGIN"})
+			ErrDesc: fmt.Sprintf(config.GlobalError["GWARN034"], why), ErrFrom: "PLUGIN"})
 	}
 	if n := rt.SustainedRefusals(); n > 0 {
 		repman.SetState(assistantRefusedKey, state.State{ErrType: "WARNING", ErrKey: "GWARN035",

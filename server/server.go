@@ -113,6 +113,7 @@ type ReplicationManager struct {
 	newsRefused                  newsRefusalRef                     `json:"-"` // the delivered news.json refused, and why (GINF006)
 	newsViewsState               newsViewsState                     `json:"-"` // the News view counts (news-views.json)
 	assistantState               assistantState                     `json:"-"` // Vigie, the assistant (assistant.go)
+	pullData                     pullDataState                      `json:"-"` // the plugin data the -pull repository links (server_pull_data.go)
 	Partner                      config.Partner                     `json:"partner"`
 	Agents                       []opensvc.Host                     `json:"agents"`
 	UUID                         string                             `json:"uuid"`

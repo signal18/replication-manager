@@ -411,8 +411,9 @@ plugin-signed-names:
 #
 # A plugin whose source holds a build.sh (assistantplugin-rag: cgo, llama.cpp linked in it) is built
 # by that script instead (OS, ARCH, OUT, REPO, VERSION set), which may make several binaries (one per
-# processor build: assistantplugin-rag and assistantplugin-rag-avx on amd64) and data files under
-# OUT/data/; it lists its binaries in OUT/.<name>.built, each one signed and listed as enterprise.
+# processor build: assistantplugin-rag and assistantplugin-rag-avx on amd64); it lists its binaries in
+# OUT/.<name>.built, each one signed and listed as enterprise. (Vigie's model and index are data of
+# their own git repository, linked as a submodule of the -pull repositories: never built here.)
 #
 # A plugin's go.mod points at the sibling checkout (replace ... => ../../../replication-manager),
 # and at a shared module of the signer source when it has one (replace ... => ../cdc-formats, a

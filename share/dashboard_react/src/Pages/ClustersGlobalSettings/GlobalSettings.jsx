@@ -692,7 +692,7 @@ function GlobalSettings({ config, cards }) {
   ]
 
   // Vigie, the assistant (server/api_assistant.go): the switch, the writer and the key (write-only,
-  // never shown), and what the instance found: the plugin, its build, the variant the memory allows,
+  // never shown), and what the instance found: the plugin, its build, the model the memory allows,
   // or why it cannot answer (the state GWARN034's words)
   const mbOf = (b) => `${Math.round((b || 0) / 1048576)} MB`
   const vigieStatusText = (st) => {
@@ -705,7 +705,7 @@ function GlobalSettings({ config, cards }) {
   }
   const hVigieEnabled = `**Vigie**
 
-The assistant of the GUI: it answers a question about a cluster from the documentation of the running release and from the cluster's own state. On (the default), it runs as soon as its commercial plugin is delivered and verified, the licence of the instance covers it, and a variant of its model fits the memory (a reserve is always kept for monitoring). Off: nothing starts and the cluster pages do not show it.
+The assistant of the GUI: it answers a question about a cluster from the documentation of the running release and from the cluster's own state. On (the default), it runs as soon as its commercial plugin is delivered and verified, the licence of the instance covers it, its data (the model and the index, linked by the -pull repository) is there, and its model fits the memory (a reserve is always kept for monitoring). Off: nothing starts and the cluster pages do not show it.
 
 Config: \`assistant-enabled\``
   const hVigieProvider = `**Writer**

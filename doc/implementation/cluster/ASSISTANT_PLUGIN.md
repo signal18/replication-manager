@@ -26,10 +26,13 @@ the technical names (`assistant` plugin family, `assistantplugin-rag`, the `assi
    (SQLite FTS5/BM25 over an index built at release time, plus the live state of the cluster).
    The model never chooses a tool, never queries anything, never executes anything. The
    "I don't know" gate, the `Sources:` line and the states quoted verbatim come from the program.
-4. **The fine-tuned Qwen2.5-0.5B (v2) by default, an AI API key can substitute for it.** Two
-   quantizations travel with the plugin as its data (Q8_0, Q4_K_M); replication-manager starts the
-   fastest variant that fits its memory. Anthropic, Mistral or any OpenAI-compatible endpoint
-   replaces the local model when the administrator sets a key; the local model is then the fallback.
+4. **The fine-tuned Qwen2.5-0.5B (v2) by default, an AI API key can substitute for it.** The model
+   (Q4_K_M, one version) and the index are **data**: the files of a public git repository that each
+   -pull repository links as a submodule (§ Vigie's data, decided 2026-12-18); replication-manager
+   clones it apart, bounded, and runs the model when its memory allows it. No list and no checksum
+   of the data: git delivered it, the plugin checks only that it can load it. Anthropic, Mistral or
+   any OpenAI-compatible endpoint replaces the local model when the administrator sets a key; the
+   local model is then the fallback.
 5. **Bounded** (F2, F3, F4, T18): one request at a time, a bounded queue, a timeout per answer, a
    memory cap, a thread cap, the lowest CPU priority, the OOM killer's first victim.
 6. **Actions are never executed by the model.** An answer may carry a proposed action; it is a
@@ -61,13 +64,13 @@ the technical names (`assistant` plugin family, `assistantplugin-rag`, the `assi
 ## Components
 
 ```
-GUI panel ──HTTP──> replication-manager (core)                         assistant plugin process
+GUI popup ──HTTP──> replication-manager (core)                         assistant plugin process
                     ├─ API handlers (Swagger, ACL)                     (assistantplugin-rag)
                     ├─ queue (bounded) + one worker                    ├─ index: SQLite FTS5 (data file)
                     ├─ live context builder ─┐                         ├─ retrieval + "I don't know" gate
                     │   (cluster state,      │ redacted, bounded       ├─ prompt assembly (training format)
                     │    user's ACL)         └──── ask (stdin) ──────> ├─ writer: llama.cpp | provider
-                    └─ runtime (build, variant, <── answer (stdout) ── └─ Sources, states verbatim, action
+                    └─ runtime (build, model,   <── answer (stdout) ── └─ Sources, states verbatim, action
                        start, RSS, timeout)
 ```
 
@@ -84,9 +87,9 @@ Nothing in it depends on a model.
   worker, the requests (an answer kept 15 minutes, 4 per user, 64 in all), the plugin process and
   the start sequence: the build for this processor (`BinaryFor`: `assistantplugin-rag` on x86-64
   with AVX2 and FMA and on arm64, `assistantplugin-rag-avx` on x86-64 with AVX only; read with
-  `golang.org/x/sys/cpu`), the signature, the licence, the `--manifest` (its wire), the index and the
-  model checked against the sha256 the signed plugin carries (`Verifier`: hashed once per file
-  content, the progress readable by the GUI), then the variant (`ChooseVariant`) and the bounds
+  `golang.org/x/sys/cpu`), the signature, the licence, the `--manifest` (its wire, the memory it
+  needs beyond the model), the data present (`FindData`: the index and the one model file, nothing
+  read), the model run when its size plus that overhead fits (`ChooseModel`), and the bounds
   (`Limits`). `StartProcess` runs the plugin in its own process group at nice 19 and
   `oom_score_adj` 1000, with `GOMAXPROCS` and `GOMEMLIMIT` set, reads its frames bounded
   (`wire.MaxFrameBytes`), logs its stderr at debug level (bounded per line and per minute), reads
@@ -99,10 +102,11 @@ Nothing in it depends on a model.
   cgroup check reads the quota from it.
 - **`server/assistant.go`**: the instance's side: the settings, where the plugins are looked for
   (`<datadir>/plugins`, then beside the binary), the signature and licence checks, the data
-  directory, the live context of a question and the states.
+  directory (`<datadir>/.pull-data/assistant`), the live context of a question and the states.
+- **`server/server_pull_data.go`**: the data the -pull repository links as submodules, cloned apart
+  (§ Vigie's data); `config.CloneConfigFromGit` no longer fetches submodules inline.
 - **`server/api_assistant.go`**: the API (§ API).
-- **The GUI**: the Vigie panel of the cluster page and the Vigie card of the global settings
-  (§ GUI).
+- **The GUI**: the Vigie popup on every page and the Vigie card of the global settings (§ GUI).
 
 ### The plugin (private signer repository)
 
@@ -114,11 +118,12 @@ whose plan includes the enterprise plugins.
   removed), behind the `Engine` interface; a build without the `llama` tag has no local engine.
 - `rag/`: the index reader, the question's analysis, the retrieval, the gate, the prompt in the
   training format, the states quoted verbatim, the action check, the French lists.
-- `index/` and `cmd/assistant-index`: the index builder of a release (§ The index).
+- `index/` and `cmd/assistant-index`: the index builder (§ The index), format `index.Format`.
 - `provider.go`: Anthropic (Messages API), Mistral and OpenAI-compatible (chat completions).
-- `manifest.go`: the data files and their sha256, the variants of each build and their memory.
-- `main.go`: the frames; tests: the retrieval checks, the providers against mock servers, the
-  fallback, the wire and data refusals.
+- `manifest.go`: the build, the memory the plugin needs beyond the model file, the index format.
+- `main.go`: the frames, the loading of the data (the index's format, llama.cpp's own GGUF load);
+  tests: the retrieval checks, the providers against mock servers, the fallback, the wire and
+  index refusals.
 
 ### The wire
 
@@ -128,24 +133,25 @@ manifest bumps `AssistantWireVersion`; each side refuses the other's version and
 
 | Frame | Direction | Content |
 |---|---|---|
-| `init` | core → plugin | wire, data directory, writer (`local` or a provider), the local variant chosen ("" when none), endpoint, model, API key (in this frame only: never argv or environment, which `ps` and `/proc/<pid>/environ` show), thread cap, token cap, provider timeout, payload cap |
-| `ready` | plugin → core | wire, engine and variant loaded, index chunks, resident size, load time; `error` (cannot answer, exits), `localError` (no local model, the provider answers alone) |
+| `init` | core → plugin | wire, data directory, writer (`local` or a provider), the model file chosen ("" when none), endpoint, model, API key (in this frame only: never argv or environment, which `ps` and `/proc/<pid>/environ` show), thread cap, token cap, provider timeout, payload cap |
+| `ready` | plugin → core | wire, engine and model loaded, index chunks, resident size, load time; `error` (cannot answer, exits), `localError` (no local model, the provider answers alone) |
 | `ask` | core → plugin | request id, question, cluster, the redacted live state, the open states (code, severity, from, message), the actions the user may run |
 | `progress` | plugin → core | request id, phase (retrieval, prefill, decode), tokens so far |
 | `answer` | plugin → core | request id, text, `gated` and the unknown terms, the states quoted verbatim, `sources`, writer, fallback, provider error, proposed action, error, stats |
 | `cancel` | core → plugin | request id |
 
 `--manifest` prints the `Manifest`: wire, name, tier, build (`avx2`, `avx`, `arm64`), engine, the
-index and the model files (`DataFile`: file, sha256, size), the variants (name, model file,
-repack, resident memory needed, indicative seconds per answer) and the providers.
+resident memory the plugin needs beyond the model file (`ModelOverheadBytes`, 220 MB), the index
+format it reads and the providers. The data is not in it: the files are whatever git delivered to
+the data directory (`wire.IndexFile`, and the one `wire.ModelExtension` file).
 
 ## Retrieval
 
-### The index, built at release time
+### The index
 
 `cmd/assistant-index -repo <checkout> -docs <docs.signal18.io clone>` builds one SQLite file
-(`assistant-index.db`, 13.5 MB and 9,214 chunks on 2026-12-17, about 1.4 s) from the release's
-public sources only (T15):
+(`assistant-index.db`, 13.5 MB and 9,226 chunks on 2026-12-18, about 1.6 s) from public sources
+only (T15); it is a file of Vigie's data repository (§ Vigie's data), refreshed with it:
 
 | Source | Chunks |
 |---|---|
@@ -166,8 +172,9 @@ out-of-domain example of the gate (a WAF), which was no longer gated.
 
 Schema: `chunks(id, kind, url, title, body)`, `states(code, severity, message)`, and
 `chunks_fts USING fts5(title, body, content='chunks', tokenize='porter unicode61')`, ranked with
-`bm25(chunks_fts, 4.0, 1.0)`. The file is the plugin's data (§ The plugin's data); its sha256 and size
-are compiled into the plugin (`-X main.indexSHA256`), so the signature covers it.
+`bm25(chunks_fts, 4.0, 1.0)`. Its format (`index.Format`, 1) is in the file's SQLite `user_version`:
+the plugin refuses an index of another format when it opens it, with both numbers, never reads it
+wrongly. Any change of the schema or of the chunks' meaning bumps it.
 
 ### Choosing the context (deterministic)
 
@@ -229,31 +236,24 @@ a state. When the model answers "I don't know", no source is shown.
 
 llama.cpp b13432 linked in the plugin, flash attention on, a 4,096-token context, greedy decoding
 with a repeat penalty of 1.1 on the last 64 tokens, at most 300 tokens (the settings the
-fine-tuned model was evaluated with). The model file and the index are checked against the sha256
-compiled in before they are opened.
+fine-tuned model was evaluated with). The model is loaded as git delivered it: llama.cpp's own GGUF
+load is the check (a file that is not a GGUF of an architecture it runs is refused there, with its
+reason, GWARN034); no checksum, no list (decided 2026-12-18: git carries the integrity of what it
+delivers).
 
-**Variants, chosen by replication-manager from the memory it has** (the fastest that fits, in the
-order decided on 2026-12-17), each declared by the plugin with the resident memory it needs (the
-measured peak plus 64 MB for the plugin itself):
+**One model, run when the memory allows it.** The data holds one model file, the fine-tuned
+Qwen2.5-0.5B v2 in Q4_K_M (decided 2026-12-17; a retrained model replaces it in the data repository,
+nothing to change in the code). It needs resident its file size plus the plugin's
+`ModelOverheadBytes` (220 MB: the 4,096-token context cache, the compute buffers, the index and the
+process; measured on Q4_K_M, 535 MB peak for a 380 MB file, and on Q8_0, 661 MB for 506 MB, plus
+64 MB): about 600 MB. Measured answer times (4 threads, prompts of about 1,000 tokens): 14.3 s on a
+Xeon E3-1245 v2 (AVX only), 4.2 to 5.2 s on an AMD EPYC 8224P under load (AVX2), 4.6 s on an Apple M5
+(arm64).
 
-| Build | Variant | Model file | Memory needed | Measured (4 threads) |
-|---|---|---|---|---|
-| arm64 | `q8_0-repack` | Q8_0 | 1,214 MB | 2.2 s, Apple M5 |
-| arm64 | `q8_0` (no repack) | Q8_0 | 724 MB | 3.2 s, Apple M5 |
-| arm64 | `q4_k_m` (no repack) | Q4_K_M | 594 MB | 4.6 s, Apple M5 |
-| avx2 | `q8_0` | Q8_0 | 726 MB | 3.6 to 6.8 s, AMD EPYC 8224P under load (peak 662 MB) |
-| avx2 | `q4_k_m` | Q4_K_M | 599 MB | 4.2 to 5.2 s, the same (peak 535 MB) |
-| avx | `q8_0` | Q8_0 | 725 MB | 22.6 s, Xeon E3-1245 v2 (peak 661 MB; 677 MB with this plugin) |
-| avx | `q4_k_m` | Q4_K_M | 599 MB | 14.3 s, the same |
-
-llama.cpp keeps a repacked, CPU-optimised copy of the Q8_0 weights on ARM only: on x86 the
-"repacked" load measured the same memory and time as the plain one (an EPYC, AVX2), so the x86
-builds declare no repacked variant.
 The memory available is `hostres.ReadMemory().AvailableBytes` (the cgroup's limit less its use,
-bounded by the host's available memory) less `ReserveBytes` (512 MB), kept for monitoring. A variant
-whose need exceeds it is skipped without reading its model; one whose model is not delivered or does
-not match is skipped too. None fits: the local model does not start, the state says why with the
-smallest need and the memory available, and an external provider answers alone if one is set.
+bounded by the host's available memory) less `ReserveBytes` (512 MB), kept for monitoring. When the
+model's need exceeds it, the local model does not start, the state says why with the need and the
+memory available, and an external provider answers alone if one is set.
 
 ### External providers
 
@@ -275,38 +275,51 @@ malformed or empty answer) makes the local model write the answer when it is loa
 is in a request header only: never logged, never in an error (an error body that echoes it is
 redacted), never returned by the API.
 
-## The plugin's data: the model and the index
+## Vigie's data: a git repository linked by the -pull repositories
 
-The plugin's data is the retrieval index of the release and the model files. It is never in the
-replication-manager binary or the plugin binary. Its place is
-`<ShareDir>/plugins/data/assistant/`, the directory of the back office's plugin data, and it
-reaches the instance the way the plugin does, **one path whatever the delivery**:
+Decided 2026-12-18. The model and the index are the files of **one public git repository** (for
+example `signal18/vigie-data` on the GitLab of the -pull repositories): one version only, its
+history replaced by a single new commit (an orphan) when they change, so it never grows. They are
+inert without the commercial plugin, so the repository is public.
 
-- **The plugin package** (the licence package tar.gz, `cluster/logplugin/package.go`) carries it as
-  entries of the kind `data` (`data/assistant/<file>`, its sha256 and size in the manifest).
-  `ExtractPackage` places it under `<ShareDir>/plugins/data/`: its size bounded (2 GB), the free space
-  of the file system checked first (the file plus 256 MB, F3), written beside its destination then
-  renamed over it once its bytes match the manifest's sha256 (atomic: never a part of a file, a
-  failure keeps the file in place). `license-pull` maps the kind to that directory. The licence
-  builder packages it, streamed from disk, for a seat whose plan includes Vigie (`Request.Assistant`:
-  the assistant plugin of the release, the index it built, the model files of
-  `LICENSE_BUILDER_ASSISTANT_DATA_DIR`); a rebuild with the same content is the same package (compared
-  by sha256, never read into memory). The builder delivers a seat's package in the seat's -pull
-  repository (`packages/<uri>.tar.gz`), as it does today.
-- **The -pull repository** of a registered instance: `plugins/data/assistant/`, beside the
-  `plugins/data/` files the back office already delivers, is copied by the pull's data sync
-  (`logplugin.SyncDataDir` from `syncPluginDataFromPull`) with the same bounds: a file new or changed
-  copied bounded and atomically, an unchanged one (same size and time) never read again, a file the
-  pull no longer has removed: one version of each file is kept. Writing it in a -pull repository is
-  the back office's side (not in this change).
+**The link.** Each -pull repository whose instance's plan includes the enterprise plugins links it as
+the **git submodule `plugins/data/assistant`** (the back office adds it once, then moves its commit
+when the data repository is replaced; § Open points 1 has the exact commands). An instance whose
+-pull repository has no submodule behaves as before.
 
-Before loading, replication-manager checks each file against the sha256 the signed plugin carries
-(`Verifier`), and the plugin checks it again before it maps it. A file that does not match is never
-loaded (GWARN034 names it).
+**The fetch, apart and bounded** (`server/server_pull_data.go`). replication-manager's -pull clone
+never fetches submodules inline (`config.CloneConfigFromGit`: no submodule recursion; go-git's pull
+never recursed): hundreds of MB would hold the pull, its 120 s timeout and the config git lock, and
+stop every other delivery (licences, plugins, News, the Cloud18 configuration). After each pull,
+`startPullDataSync` reads the submodules under `plugins/data/` (their URL from `.gitmodules`, the
+commit the -pull repository's tree links) and, in its own goroutine (one sync at a time, the pull
+never waits for it), clones each repository whose linked commit is not the one held:
 
-**What the model costs the -pull git delivery (measured 2026-12-17).** See § Open points 1: the
-model does not fit the -pull repositories as they are kept today (both variants: 853 MB in git, a
-clone of 85 s and 2.7 GB resident in the monitor, a model update over the 120 s timeout).
+- in a **child process**, the replication-manager binary itself (`pull-data-clone`, a hidden
+  command), started at nice 19 and as the OOM killer's first victim, in its own process group:
+  go-git holds a large object in memory while it clones (1.3 GB resident for this data, measured),
+  never in the monitor; killed after 15 minutes;
+- a **shallow clone** (depth 1) of the repository's default branch, refused when its commit is not
+  the linked one (the link moves with the next delivery), then its `.git` removed: one copy of the
+  files, 394 MB, no history kept on the instance;
+- into `<datadir>/.pull-data/assistant.new`, swapped in for `<datadir>/.pull-data/assistant` only
+  once complete (the old copy kept until then, removed after), the commit held written beside it
+  (`assistant.commit`); the free space checked first (1.5 GB plus twice the copy in place, F3);
+- an `https` URL only (a link of the instance's own -pull repository), through the same outbound
+  guard as every git operation of replication-manager (no internal address);
+- a failure keeps the data in place, is retried after 10 minutes, and is said in GWARN034 when the
+  data is missing; a success restarts the plugin on the new files.
+
+An instance without -pull (air-gapped) gets the same data by a copy of the repository's files in
+`<datadir>/.pull-data/assistant`.
+
+**Measured on the dev instance** (2026-12-18, AVX-only Xeon E3-1245 v2, go-git depth 1 over smart
+HTTP from a server on the same host, the monitor running beside): the data repository is 373 MB in
+git (the model barely compresses); the first clone took 53.7 s and an update (the version replaced by
+an orphan commit, the old objects pruned) 34.7 s, 1.3 GB resident in the cloning process each time;
+the child command itself, from a local path, 36 s. Both stay under the -pull pull's 120 s here, but
+the data clone is not bounded by it: it runs apart with its own 15-minute limit, so a slow link
+delays Vigie's data only. The download from GitLab adds the network time (373 MB: 37 s at 10 MB/s).
 
 ## Build
 
@@ -315,8 +328,10 @@ clone of 85 s and 2.7 GB resident in the monitor, a model update over the 120 s 
 and listed as enterprise):
 
 1. llama.cpp fetched at tag b13432 and checked against its commit (34100709e7d8);
-2. the index of the release built from the checkout and a docs.signal18.io clone, then the
-   deterministic retrieval checks run on it (the build fails if they fail);
+2. an index of the checkout built in the work directory (docs.signal18.io at the last commit before
+   the replication-manager commit's date), and the deterministic retrieval checks run on it (the
+   build fails if they fail); the index of the data repository is made with the same
+   `cmd/assistant-index`;
 3. the binaries: on linux/amd64 `assistantplugin-rag` (AVX2, FMA, F16C, BMI2) and
    `assistantplugin-rag-avx` (AVX, F16C); linux/arm64 cross-compiled with `aarch64-linux-gnu-g++`
    (ARMv8.2 with the dot product); darwin/arm64 on a Mac (CPU only). Static (`-extldflags -static`,
@@ -333,14 +348,15 @@ applied live; immutable when set under `/etc`, T16).
 
 | Key | Values | Notes |
 |---|---|---|
-| `assistant-enabled` | `true` (default), `false` | **approved 2026-12-17, default true: enterprise users see Vigie at upgrade**; Vigie runs when the plugin is delivered and verified, the licence covers it and a variant fits the memory; off, nothing starts and the GUI does not show it (T14) |
+| `assistant-enabled` | `true` (default), `false` | **approved 2026-12-17, default true: enterprise users see Vigie at upgrade**; Vigie runs when the plugin is delivered and verified, the licence covers it, its data is there and its model fits the memory; off, nothing starts and the GUI does not show it (T14) |
 | `assistant-llm-provider` | `local` (default), `anthropic`, `mistral`, `openai-compatible` | approved 2026-12-17 |
 | `assistant-llm-endpoint` | URL | approved; required for `openai-compatible`, optional otherwise |
 | `assistant-llm-model` | model name | approved; the provider's model, no default |
 | `assistant-llm-api-key` | secret | approved; `secret:"true"`, `json:"-"`: encrypted with the instance key before it reaches a config file or the config git repository (F9), held in the credential stores like any other server secret, never in the API's JSON (the status says only whether one is set), masked in the change log, never logged (F10), given to the plugin in its `init` frame only |
 
-There is no setting for the model's location: the model is the plugin's data, delivered with it
-(the setting `assistant-llm-model-path` once proposed is dropped).
+There is no setting for the model's location: the model is data, linked by the -pull repository and
+cloned into `<datadir>/.pull-data/assistant` (the setting `assistant-llm-model-path` once proposed is
+dropped).
 
 The bounds are constants (§ Bounds); none is a setting.
 
@@ -352,7 +368,8 @@ The bounds are constants (§ Bounds); none is a setting.
 | Queue | 8 waiting; a full queue refuses (HTTP 429), the refusals counted; refusals in 3 distinct minutes of the last 10 open GWARN035, closed when the queue drains |
 | Answer timeout | 600 s with a local model, 120 s with an external provider alone; then `cancel`, 5 s, kill; the next question starts a fresh process |
 | Start | 120 s from `init` to `ready` |
-| Memory cap | the memory available less the reserve, at most 2 GB (512 MB for a plugin without a local model); `VmRSS` read every 500 ms, the process killed above it; `GOMEMLIMIT` set to it (a soft limit for the Go heap only: the model's memory is C++); `oom_score_adj` 1000. A burst between two reads can overshoot the cap: the kernel's OOM killer, which takes the plugin first, covers it (killed on the dev instance under a lowered container limit, the monitor running on) |
+| Memory cap | the memory available less the reserve, at most 2 GB (512 MB for a plugin without a local model); `VmRSS` read every 500 ms, the process killed above it; `GOMEMLIMIT` set to it (a soft limit for the Go heap only: the model's memory is C++); `oom_score_adj` 1000. A burst between two reads can overshoot the cap: the kernel's OOM killer, which takes the plugin first, covers it (seen on the dev instance under a lowered container limit) |
+| Data clone | apart from the -pull pull, one at a time, in a child process at nice 19 and `oom_score_adj` 1000, 15 minutes at most, 1.5 GB free first (plus twice the copy in place), retried after 10 minutes; one copy of the files kept (no `.git`) |
 | Threads | half the CPUs the cgroup allows, at least 1, at most 8; nice 19 |
 | Idle stop | 10 minutes without a question |
 | Outputs | 300 tokens; a frame 1 MB; an answer kept 15 minutes, 4 per user, 64 in all; the plugin's stderr 4 KB per line, 120 lines a minute |
@@ -384,7 +401,7 @@ gateway keeps an idle request: asking is asynchronous, the GUI polls.
 | `POST /api/clusters/{clusterName}/assistant/actions/ask` | queue a question (`{"question": ...}`, 2 KB): 202 with the request (id, position), 429 when the queue is full, 409 when disabled, 404 when not installed | `cluster-analyze` (an analysis, no change, but heavy on CPU) |
 | `GET /api/clusters/{clusterName}/assistant/requests/{requestId}` | the request's phase, position, tokens, detail of a start, and its answer once done | `cluster-analyze`, and the asking user only (404 for another) |
 | `POST /api/clusters/{clusterName}/assistant/requests/{requestId}/actions/cancel` | cancel a queued or running request | `cluster-analyze`, the asking user only |
-| `GET /api/assistant/status` | enabled, installed, available or why not, build, variant and memory, writer, endpoint and model (whether a key is set, never the key), process, queue, the verification in progress | any signed-in user |
+| `GET /api/assistant/status` | enabled, installed, available or why not, build, model and memory, data directory, writer, endpoint and model (whether a key is set, never the key), process, queue, the verification in progress | any signed-in user |
 | global settings `assistant-*` | the existing global settings endpoints | `global-settings` |
 
 An MCP tool for the assistant is not planned: an MCP client is itself a model, and it has the MCP
@@ -392,21 +409,27 @@ tools.
 
 ## GUI (T6)
 
-- **The Vigie panel** of the cluster page (`Pages/Dashboard/components/VigiePanel`), shown only on an
-  instance that has the plugin with the switch on (and never for a cluster of a peer): a question box
-  (Ctrl+Enter asks), the queue position and the phase while it runs (waiting, starting: verifying or
-  loading the model, choosing the context, reading the context, writing with the tokens so far), a
-  Cancel button, then the answer: the states quoted verbatim, the text (always as text, never HTML),
-  a proposed action as a button with a confirmation, the Sources as state badges and links (new tab,
-  no referrer), who wrote it, the time, and the fallback line when the local model answered for a
-  failing provider. The last 4 questions of the page stay.
-- **The external notice** above the question box whenever the writer is an external provider: the
-  question and the redacted state of this cluster are sent to `<provider>` (`<endpoint>`), never a
+- **The Vigie popup** (`components/Vigie/VigiePopup.jsx`, mounted once in `App.jsx`): a button at
+  the bottom right of every page, shown only when the instance has the plugin with the switch on,
+  opens a chat popup that stays open while the user navigates, can be minimised or closed, and keeps
+  the conversation of the session (`sessionStorage`, the last 12 questions; a question still running
+  after a reload is followed again). Its header names the cluster selected (the cluster page open,
+  or the cluster of the URL); a question is about it. With no cluster selected it asks to pick one:
+  the API answers about a cluster (`cluster-analyze`). A question asked about another cluster keeps
+  that cluster's name beside it.
+- In the popup, as the panel showed it before (`components/Vigie/VigieParts.jsx`): a question box
+  (Ctrl+Enter asks), the queue position and the phase while it runs (waiting, starting, choosing the
+  context, reading the context, writing with the tokens so far), a Cancel button, then the answer:
+  the states quoted verbatim, the text (always as text, never HTML), a proposed action as a button
+  with a confirmation, the Sources as state badges and links (new tab, no referrer), who wrote it,
+  the time, and the fallback line when the local model answered for a failing provider.
+- **The external notice** above the conversation whenever the writer is an external provider: the
+  question and the redacted state of the cluster are sent to `<provider>` (`<endpoint>`), never a
   password or a key.
-- **When Vigie cannot answer**, the panel shows why, in the words of the state the instance holds
-  (GWARN034), instead of the question box, with the progress of the first verification of a model.
+- **When Vigie cannot answer**, the popup shows why, in the words of the state the instance holds
+  (GWARN034), and the question box is disabled.
 - **The Vigie card** of the global settings, AI Assistant tab, before the MCP card: the switch, the
-  status (installed, the build, the variant and its memory, the memory available and the reserve, or
+  status (installed, the build, the model and its memory, the memory available and the reserve, or
   why not), the writer, and for an external provider its endpoint, model and key (write-only: a set
   key shows as `********`).
 
@@ -417,7 +440,7 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
 | Code | Severity | When |
 |---|---|---|
 | WARN0206 (existing) | WARNING, on every cluster | the plugin's signature refused, or its manifest or ready frame of another wire (the refusal names both versions), as for every family |
-| GWARN034 | WARNING | Vigie enabled, its plugin delivered, and it cannot answer: its build for this processor not delivered, the index or the model not delivered or not matching the plugin's sha256, not enough memory (the smallest need and the memory available), a processor without AVX and no provider, the plugin not starting. Without a licence GWARN031 already names it: not twice |
+| GWARN034 | WARNING | Vigie enabled, its plugin delivered, and it cannot answer: its build for this processor not delivered, its data not there (no index, no model, or several models; with the last clone's failure when there is one), the index of another format or the model refused by llama.cpp's load, not enough memory (the need and the memory available), a processor without AVX and no provider, the plugin not starting. Without a licence GWARN031 already names it: not twice |
 | GWARN035 | WARNING | questions refused for a full queue in 3 distinct minutes of the last 10, until the queue drains |
 | GINF008 | INFO | the external provider failed and the local model answers in its place, until a provider answer succeeds |
 
@@ -430,26 +453,30 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
 
 ## Tests (T13)
 
-- **Every build, no model, milliseconds** (the plugin's `rag` tests, run by `build.sh` on the index
-  it just built): the ten prototype questions and four French ones (§ Prototype results): the state
+- **Every build, no model, milliseconds** (the plugin's `rag` tests, run by `build.sh` on an index
+  of the checkout it builds in its work directory): the ten prototype questions and four French ones (§ Prototype results): the state
   chunks first for a code asked, the open states of the fixtures, `failover-limit` pinned, the
   retention and MCP pages for their questions, question 4 and its French version gated; the prompt
   byte for byte in the training format; the Sources; the French lists; the action check.
 - **Unit tests of the core**: the queue bound and the 429, the cancel of a waiting and of a running
   question, a stuck plugin killed after the cancel's grace, a real process killed above its memory
-  cap (`VmRSS`), a manifest of another wire refused naming both versions, the variant by memory (a
-  cgroup limit that forces Q4_K_M), the verifier (a modified model refused), the cgroup v1 and v2 and
-  host memory readings, the CPU quota, the processor baseline, the data kind of the package (a file
-  that does not match its sha256 refused, the file in place kept, no temporary file left), the pull's
-  data sync (one version kept), the redaction of the live context (a secret setting named in the
-  question never reaches it), the status of an instance without the plugin, the ACL rules.
+  cap (`VmRSS`), a plugin that answers and exits at once, a plugin flooding its stderr, late frames
+  that fill the channel then an exit, a manifest of another wire refused naming both versions, the
+  model by memory (a cgroup limit too low gives the state), the data found as git delivers it (no
+  index, no model, several models), the cgroup v1 and v2 and host memory readings, the CPU quota,
+  the processor baseline, the data submodule of a -pull repository (`TestPullDataSync`: cloned apart
+  without its `.git`, nothing again while the link stays, a moved link cloned again and swapped, a
+  link not at the data repository's tip refused with the data in place kept, no submodule: nothing),
+  the redaction of the live context (a secret setting named in the question never reaches it), the
+  status of an instance without the plugin, the ACL rules.
 - **Unit tests of the plugin**: the providers against mock servers (Anthropic's thinking blocks and
   refusal, an error body echoing the key redacted, the OpenAI-compatible payload cap), the fallback to
-  the local model, the wire and data refusals, the manifest of each build, the index parity with v2.
-- **On a real instance** (dev, AVX-only Xeon, 2026-12-17): the build in the container; the data
-  delivered through the pull and verified (GWARN034 opened, then resolved; a rebuilt plugin refusing
-  the old index); the variant by memory (Q8_0 with 16 GB, Q4_K_M under a 2 GB container limit,
-  GWARN034 "not enough memory" under 1.4 GB); 14 questions through the API on a cluster in error;
+  the local model, the wire refusal, an index of another format refused, a model outside the data
+  directory refused, the manifest of each build, the index parity with v2.
+- **On a real instance** (dev, AVX-only Xeon, 2026-12-17 and 18): the build in the container; the
+  data placed for the plugin and loaded (GWARN034 opened while it was missing, then resolved); the
+  model by memory (Q4_K_M under a 2 GB container limit, GWARN034 "not enough memory" under 1.4 GB);
+  the data repository's clone (first clone and an update, § Vigie's data); 14 questions through the API on a cluster in error;
   an external provider through a mock endpoint (answer, 503 and the local fallback with GINF008, the
   key in no log); the kernel's OOM killer taking the plugin first under a lowered limit (a limit
   below the monitor's own needs then takes the monitor too, with or without Vigie: the test's limit,
@@ -459,7 +486,8 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   MCP server setting and the backup retention; "I don't know" for the replica in error 1236 (no such
   state open), the partner identity provider, "why is my cluster not healthy" and the French
   retention question; the French MCP question answered poorly; the out-of-domain questions refused by
-  the program in both languages. 9 to 25 s per answer on that processor (Q8_0).
+  the program in both languages. 9 to 25 s per answer on that processor (Q8_0 then; Q4_K_M, the one
+  shipped now, answered the same questions it was asked, 14 to 25 s).
 
 ## Prototype results (2026-12-17)
 
@@ -525,48 +553,24 @@ paraphrasing a state. The Sources lines were right in every answer: the program 
 
 ## Open points
 
-1. **The model in the -pull repositories (measured 2026-12-17, a decision for Stéphane).** The
-   licence package carries the model as designed, and the instance's side of the -pull path is
-   ready (the pull's data sync). What the model costs a -pull git repository, measured with
-   replication-manager's own clone and pull (go-git, depth 1) from a smart-HTTP server on the same
-   host (no network limit), on the slowest processor measured (Xeon E3-1245 v2, 4 CPUs, a host
-   shared with builds):
-
-   | Data in the repository | In git | Clone | Model update (both files replaced): pull | The instance's clone after the update |
-   |---|---|---|---|---|
-   | Q8_0 + Q4_K_M + index (929 MB of files) | 853 MB | 85.0 s, peak RSS 2,677 MB | 212.4 s, peak RSS 2,473 MB | `.git` 1.7 GB + 899 MB of files |
-   | Q4_K_M + index (411 MB of files) | 372 MB | 36.8 s, peak RSS 1,400 MB | 48.5 s, peak RSS 1,301 MB | `.git` 739 MB + 393 MB of files |
-
-   - GGUF does not compress, and git never shares the files between repositories: each instance's
-     -pull repository holds its own copy (43 repositories today), and every model version adds as
-     much again, in the repository and in the instance's clone: the back office never squashes, and
-     go-git never collects garbage (a dev instance's `.pull` holds 780 MB today, before any model).
-   - The GitLab that serves the -pull repositories had **700 MB free** of its 50 GB on 2026-12-17:
-     38.7 GB of it in the 43 -pull repositories (median 113 MB, p90 4.0 GB, largest 5.1 GB). One
-     instance with both variants would fill it.
-   - The clone and the pull run inside replication-manager: the peak RSS above is the monitor's.
-   - The pull runs every 60 s (a cycle still running raises GWARN013) under a 120 s timeout
-     (`gitNetworkTimeout`). A pull that fails removes the clone's `.git` and clones again
-     (`PullCloud18Configs`); a clone that fails fails the pull. Both variants in a repository: a
-     model update already took 212 s without any network, so the pull fails and every cycle
-     downloads the repository again, and from then on **no -pull delivery reaches the instance**
-     (licences, plugins, News, the Cloud18 configuration), not Vigie only. Q4_K_M alone fits the
-     timeout here, but over a link slower than about 4 MB/s it does not either.
-
-   **Q4_K_M alone is saner** (less than half the size, the time and the memory, the variant that
-   fits every host measured: 0.60 GB, 14 s on the slowest processor) but it does not remove the
-   growth with each model version nor the timeout on a slow link. Recommended: keep the model out of
-   the per-instance -pull repositories (the licence package's path, or one copy per release that
-   every instance reads outside the config git lock with its own bound), Q4_K_M alone if it stays in
-   git, after point 2. The builder adds the data to a seat's package only when the request asks for
-   it (`Request.Assistant`, which the back office does not send today): nothing reaches a -pull
-   repository before this decision. The core reads the model from `<ShareDir>/plugins/data/assistant/`
-   whatever the path. With the decision comes the publication of each release's index for the back
-   office: the release's plugin set (`share/scripts/plugin_publish_set.sh`) publishes the binaries
-   and their manifests, not `build/plugins/data/` (the licence builder builds its own index).
-2. **Q4_K_M against Q8_0.** On three questions on the EPYC, Q4_K_M answered "I don't know" to the
-   retention question Q8_0 answered: the quality parity of the two quantizations of the fine-tuned
-   model is to measure on the held-out set before Q4_K_M is shipped alone (point 1).
+1. **Vigie's data repository and its link, prepared, waiting for the go** (not created: the
+   repository and the back office are not touched by this change).
+   - **GitLab is full**: on 2026-12-18 08:23 UTC its dataset had 0 bytes left of its 50 GB quota
+     (700 MB the day before); the data repository needs 373 MB, about twice during an update until
+     GitLab's housekeeping prunes the old version.
+   - The repository: the model, the index (format 1) and a README, one commit; its update is an
+     orphan commit force-pushed, then the project's housekeeping (prune) so the old version leaves
+     the disk.
+   - The back office, for each -pull repository whose instance's plan includes the enterprise
+     plugins, records the link without cloning the data (a gitlink and `.gitmodules`):
+     `git config -f .gitmodules submodule.plugins/data/assistant.path plugins/data/assistant`,
+     `git config -f .gitmodules submodule.plugins/data/assistant.url <data repository URL>`,
+     `git update-index --add --cacheinfo 160000,<data commit>,plugins/data/assistant`,
+     `git add .gitmodules`, commit, push; when the data repository is replaced, the same
+     `update-index` with the new commit (`git ls-remote <URL> refs/heads/main`). A link is kept when
+     a plan changes (paid once, for life).
+2. **The data repository's history on the instance.** None: the clone keeps the files only, and an
+   update is a new clone; the old copy is removed once the new one is in place.
 3. **The model's answers.** The retrieval finds the right pages (the French list included), but the
    0.5B model, fine-tuned on English questions, answers "I don't know" to some questions whose
    context holds the answer (French how-to questions, the generic "why is my cluster not

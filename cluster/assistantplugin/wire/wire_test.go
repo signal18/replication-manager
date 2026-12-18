@@ -74,10 +74,7 @@ func TestReadFrameBounded(t *testing.T) {
 }
 
 func TestManifestRefusesAnotherWire(t *testing.T) {
-	m := Manifest{Name: "assistantplugin-rag", Build: BuildAVX2,
-		Index:    DataFile{File: "index.db", SHA256: "aa"},
-		Models:   []DataFile{{File: "m.gguf", SHA256: "bb"}},
-		Variants: []Variant{{Name: "q4_k_m", Model: "m.gguf", RSSBytes: 1}}}
+	m := Manifest{Name: "assistantplugin-rag", Build: BuildAVX2, ModelOverheadBytes: 220 << 20, IndexFormat: 1}
 	var buf bytes.Buffer
 	if err := WriteManifest(&buf, m); err != nil {
 		t.Fatal(err)
@@ -94,8 +91,7 @@ func TestManifestRefusesAnotherWire(t *testing.T) {
 	if !errors.Is(err, ErrWire) || !strings.Contains(err.Error(), "wire 99") || !strings.Contains(err.Error(), "replication-manager speaks assistant wire 1") {
 		t.Fatalf("the refusal must name both versions: %v", err)
 	}
-	m.Variants[0].Model = "missing.gguf"
-	if err := CheckManifest(&Manifest{WireVersion: WireVersion, Name: "x", Index: m.Index, Models: m.Models, Variants: m.Variants}); err == nil {
-		t.Fatal("a variant without its model must be refused")
+	if got.ModelOverheadBytes != 220<<20 || got.IndexFormat != 1 {
+		t.Fatalf("the plugin's needs: %+v", got)
 	}
 }
