@@ -161,10 +161,9 @@ func TestSyncSubscriptionPlanFromCRMWithToken_LeavesPlanUntouchedWhenDisconnecte
 
 // TestSyncSubscriptionPlanFromCRM_NoCredentials verifies the production
 // entry point (token derivation + sync) never panics and never touches the
-// local plan when Cloud18 credentials aren't configured — this is the path
-// applyCloudConnect takes if InitGitConfig's own credential setup left the
-// instance without usable Cloud18GitUser/password, and it must not block
-// or corrupt registration success.
+// local plan when Cloud18 credentials aren't configured (an instance without a
+// usable Cloud18GitUser/password): the sync is best-effort and never blocks
+// or corrupts the caller's flow.
 func TestSyncSubscriptionPlanFromCRM_NoCredentials(t *testing.T) {
 	repman := &ReplicationManager{
 		Conf: &config.Config{
