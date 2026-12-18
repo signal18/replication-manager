@@ -473,6 +473,7 @@ function Home() {
               <ClusterList
                 onClick={setDashboardTab}
                 emptyLink={sharedClustersTab ? { text: `Open ${sharedClustersTab}`, onClick: openSharedClusters } : null}
+                onCreateCluster={localStorage.getItem('username') == 'admin' ? openNewClusterModal : null}
               />
               {!isClusterOpenRef.current && <GlobalLogsTabs />}
             </Flex>,
