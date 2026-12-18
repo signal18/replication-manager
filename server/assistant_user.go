@@ -29,6 +29,7 @@ import (
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
+	"github.com/signal18/replication-manager/utils/textdist"
 )
 
 // The bounds of a user's context (F4).
@@ -291,9 +292,10 @@ var assistantNotNames = map[string]bool{"the": true, "and": true, "how": true, "
 
 // assistantResolveCluster finds the cluster a question is about, among the clusters the user sees:
 // one it names (a word of the question is the cluster's name, else a word of three letters or more
-// starts the name of one and only one), or the only one when the question means one cluster ("my
-// cluster"). Several matching a question about one cluster: which is asked (the candidates). No
-// match: the question is the user's, answered from their context.
+// starts the name of one and only one, else a word of four letters or more is one edit away from
+// one and only one name, two from eight letters: "dve4"), or the only one when the question means
+// one cluster ("my cluster"). Several matching a question about one cluster: which is asked (the
+// candidates). No match: the question is the user's, answered from their context.
 func assistantResolveCluster(question string, visible []*cluster.Cluster) (target *cluster.Cluster, candidates []string) {
 	words := assistantWordRe.FindAllString(strings.ToLower(question), -1)
 	for i, w := range words {
@@ -322,6 +324,19 @@ func assistantResolveCluster(question string, visible []*cluster.Cluster) (targe
 		return prefix[0], nil
 	case len(prefix) > 1:
 		return nil, clusterNames(prefix)
+	}
+	var near []*cluster.Cluster
+	for _, cl := range visible {
+		name := strings.ToLower(cl.Name)
+		for _, w := range words {
+			if len(w) >= 4 && !assistantNotNames[w] && !assistantStateKeyword(w) && textdist.Within(w, name, max(1, textdist.Tolerance(w))) {
+				near = append(near, cl)
+				break
+			}
+		}
+	}
+	if len(near) == 1 { // one typo away from one name only; several: none (a word, not a name)
+		return near[0], nil
 	}
 	if assistantOneClusterRe.MatchString(question) {
 		switch len(visible) {

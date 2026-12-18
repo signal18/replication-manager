@@ -245,7 +245,13 @@ func (repman *ReplicationManager) assistantSettingAnswer(r *http.Request, cl *cl
 		}
 		change.Scope, change.Cluster = "cluster", cl.Name
 		if err := immutableClusterSetting(cl, s.key); err != nil {
-			return assistantwire.Answer{Text: err.Error()}
+			// the settings API's own refusal (its 409); a key the cluster's orchestrator block sets
+			// is changed in that block, in the global Setup
+			text := err.Error()
+			if cl.Conf.OrchestratorBlockOwns(s.key) {
+				text += ". The orchestrators' settings are in Setup → Orchestrators."
+			}
+			return assistantwire.Answer{Text: text}
 		}
 		if cl.Conf.IsVariableImmutable(s.key) {
 			return assistantwire.Answer{Text: fmt.Errorf("%s: %w", s.key, errImmutableGlobalSetting).Error()}

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -113,9 +114,13 @@ func (h *fakeHost) RefusePlugin(path string, err error) {
 func (h *fakeHost) Licensed() error { return h.licence }
 func (h *fakeHost) DataDir() string { return h.data }
 func (h *fakeHost) Prepare(q *Request) (wire.Ask, error) {
-	return wire.Ask{Live: &wire.Live{Topology: "master-slave"}, Pages: []string{wire.PageSetup},
+	ask := wire.Ask{Live: &wire.Live{Topology: "master-slave"}, Pages: []string{wire.PageSetup},
 		Actions: []wire.Action{{Kind: wire.ActionCall, Name: "server-start-slave", Label: "Start the replication of db1:3306", Target: "db1:3306",
-			Method: "POST", Path: "/api/clusters/" + q.Cluster + "/servers/1/actions/start-slave"}}}, nil
+			Method: "POST", Path: "/api/clusters/" + q.Cluster + "/servers/1/actions/start-slave"}}}
+	if q.Question == "noted" {
+		ask.Notes = []string{"Create app abandoned."}
+	}
+	return ask, nil
 }
 
 // fakeOpen is the location of failover-limit on a page.
@@ -201,6 +206,21 @@ func TestAskRoundTrip(t *testing.T) {
 	st := rt.Status()
 	if !st.Installed || !st.Running || !st.Available || st.Variant != "model-q4_k_m" || st.Model != "model-q4_k_m.gguf" {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// TestAskNotes: the program's notes of an ask reach the answer, whatever the plugin wrote.
+func TestAskNotes(t *testing.T) {
+	h := setup(t, 0, 1<<20)
+	rt := New(h)
+	defer rt.Close()
+	q, err := rt.Ask("alice", "c1", "noted", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := wait(t, rt, "alice", q.ID, 20*time.Second)
+	if done.Answer == nil || !slices.Contains(done.Answer.Notes, "Create app abandoned.") {
+		t.Fatalf("%+v", done.Answer)
 	}
 }
 

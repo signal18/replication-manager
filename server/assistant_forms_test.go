@@ -16,6 +16,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
+	"github.com/signal18/replication-manager/config"
 )
 
 // formsManager is a manager whose cluster c1 holds two app templates, with carl, who may add a
@@ -80,8 +81,9 @@ func TestAssistantFormCreateApp(t *testing.T) {
 		t.Fatalf("the template question with the catalogue as buttons: %+v", a)
 	}
 	a = formReply(t, repman, carl, "carl", "no-such-template", now)
-	if !strings.Contains(a.Text, `Template: "no-such-template" is not in the list.`) {
-		t.Fatalf("a template out of the list is asked again: %s", a.Text)
+	if !strings.HasPrefix(a.Text, `Template: "no-such-template" is not in the list: pick one below.`) || strings.Contains(a.Text, "offers") ||
+		!slices.Contains(replies(a), "valkey/valkey") || !slices.Contains(replies(a), "cancel") {
+		t.Fatalf("a template out of the list is asked again, with the choices as buttons: %+v", a)
 	}
 	a = formReply(t, repman, carl, "carl", "wordpress/wordpress", now)
 	if !strings.Contains(a.Text, "What name (host) for the app?") {
@@ -100,7 +102,7 @@ func TestAssistantFormCreateApp(t *testing.T) {
 		t.Fatalf("a port out of range: %s", a.Text)
 	}
 	a = formReply(t, repman, carl, "carl", "80", now)
-	if len(a.Actions) != 1 || a.Actions[0].Name != assistantwire.FlowCreateApp || a.Actions[0].Target != "c1" ||
+	if len(a.Actions) != 1 || a.Actions[0].Name != assistantwire.FlowCreateApp || a.Actions[0].Target != "c1" || !a.Actions[0].Auto ||
 		a.Actions[0].Prefill["template"] != "wordpress/wordpress" || a.Actions[0].Prefill["host"] != "blog" || a.Actions[0].Prefill["port"] != "80" {
 		t.Fatalf("the window prefilled: %+v", a)
 	}
@@ -131,7 +133,7 @@ func TestAssistantFormCancelIdleForget(t *testing.T) {
 		t.Fatal("a new conversation forgets the form")
 	}
 	// a Cancel clicked once the questions were dropped is answered by the program, not the model
-	if a, ok := repman.assistantProgramAnswer(carl, "carl", "cancel", cl, nil, false); !ok || !strings.HasPrefix(a.Text, "Nothing to cancel") {
+	if a, ok, _ := repman.assistantProgramAnswer(carl, "carl", "cancel", cl, nil, false); !ok || !strings.HasPrefix(a.Text, "Nothing to cancel") {
 		t.Fatalf("%v %q", ok, a.Text)
 	}
 	alice := sessionRequest(t, repman, "alice", "x", false, nil)
@@ -140,6 +142,92 @@ func TestAssistantFormCancelIdleForget(t *testing.T) {
 	}
 	if _, ok := repman.assistantForms().get("alice", now); ok {
 		t.Fatal("no form for a user who may not")
+	}
+}
+
+// TestAssistantFormNotAnAnswer: a form's question takes only an answer that fits it (a choice as
+// written, by the start of its name or with a typo; a value of its type); a new request (opening a
+// cluster, a question, a setting to change) drops the form, said in one line, and is answered; a
+// plausible answer the window refuses is asked again with the choices.
+func TestAssistantFormNotAnAnswer(t *testing.T) {
+	repman, cl, carl := formsManager(t)
+	now := time.Now()
+	ask := func(q string) (assistantwire.Answer, bool, string) {
+		t.Helper()
+		return repman.assistantProgramAnswer(carl, "carl", q, cl, nil, false)
+	}
+	start := func() {
+		t.Helper()
+		repman.assistantForms().forget("carl")
+		repman.assistantFormStart(carl, "carl", assistantwire.FlowCreateApp, cl, nil, now)
+	}
+	// a template by the start of its name, then by a typo
+	for _, answer := range []string{"word", "wordpess", "WordPress", "wordpress/wordpress"} {
+		start()
+		if a, ok, _ := ask(answer); !ok || !strings.Contains(a.Text, "What name (host) for the app?") {
+			t.Fatalf("%q is wordpress/wordpress: %+v", answer, a)
+		}
+	}
+	start()
+	if a, _, _ := ask("valkex"); !strings.Contains(a.Text, "What name (host) for the app?") {
+		t.Fatalf("a typo of valkey: %s", a.Text)
+	}
+	// the live failure: "enter dev4" at the template step opened the cluster, never a template
+	start()
+	a, ok, dropped := ask("enter c1")
+	if !ok || dropped != "" || !strings.HasPrefix(a.Text, "Create app abandoned.\nOpening c1.") || len(a.Actions) != 1 ||
+		a.Actions[0].Name != assistantwire.FlowOpenCluster || a.Actions[0].Target != "c1" || !a.Actions[0].Auto {
+		t.Fatalf("a request to open a cluster drops the form and opens it: %+v", a)
+	}
+	if _, inForm := repman.assistantForms().get("carl", now); inForm {
+		t.Fatal("the form is dropped")
+	}
+	// a question for the model: dropped, the line goes with the model's answer
+	start()
+	if _, ok, dropped := ask("what is wordpress?"); ok || dropped != "Create app abandoned." {
+		t.Fatalf("a question drops the form for the model: %v %q", ok, dropped)
+	}
+	// a setting to change: dropped, then its card
+	start()
+	if a, _, _ := ask("set failover-limit to 3"); !strings.HasPrefix(a.Text, "Create app abandoned.\nChange failover-limit on c1") ||
+		len(a.Actions) != 1 || a.Actions[0].Kind != assistantwire.ActionSetting {
+		t.Fatalf("a setting to change drops the form: %+v", a)
+	}
+	// plausible answers that do not pass: asked again, the form kept
+	start()
+	ask("wordpress")
+	if a, _, _ := ask("my blog"); !strings.HasPrefix(a.Text, "Host: one word, without spaces.") || !slices.Contains(replies(a), "cancel") {
+		t.Fatalf("a host of two words: %+v", a)
+	}
+	ask("blog")
+	if a, _, _ := ask("abc"); !strings.HasPrefix(a.Text, "Port is required (1-65535)") || !slices.Contains(replies(a), "80") {
+		t.Fatalf("a port that is not a number: %+v", a)
+	}
+	if _, inForm := repman.assistantForms().get("carl", now); !inForm {
+		t.Fatal("an answer asked again keeps the form")
+	}
+	// every question offers Cancel
+	start()
+	if a, _, _ := ask("no-such-template"); !slices.Contains(replies(a), "cancel") {
+		t.Fatalf("Cancel at every step: %+v", a)
+	}
+}
+
+// TestAssistantMatchChoice: as written, its last part, a unique start, a typo; several: which.
+func TestAssistantMatchChoice(t *testing.T) {
+	list := []assistantChoice{{Name: "postgres/postgres", Value: "postgres/postgres"}, {Name: "postgres/postgres-peer", Value: "postgres/postgres-peer"},
+		{Name: "MariaDB", Value: "mariadb"}, {Name: "dummy", Value: "dummy"}, {Name: "shared/dummy", Value: "shared/dummy"}}
+	for answer, want := range map[string]string{"postgres": "postgres/postgres", "postgres-peer": "postgres/postgres-peer",
+		"maria": "mariadb", "MariaDB": "mariadb", "mariadv": "mariadb", "dummy": "dummy", "shared/dummy": "shared/dummy"} {
+		if got, several := assistantMatchChoice(answer, list); got.Value != want || several != nil {
+			t.Errorf("%q: got %q %v, want %q", answer, got.Value, several, want)
+		}
+	}
+	if got, several := assistantMatchChoice("postgres/p", list); got.Value != "" || len(several) != 2 {
+		t.Errorf("a start of two: which one: %v %v", got, several)
+	}
+	if got, several := assistantMatchChoice("enter dev4", list); got.Value != "" || several != nil {
+		t.Errorf("nothing: %v %v", got, several)
 	}
 }
 
@@ -194,12 +282,25 @@ func TestAssistantSettingCard(t *testing.T) {
 	if a := repman.assistantSettingAnswer(carl, cl, "api-token-timeout", "24"); !strings.Contains(a.Text, "Only the local admin account changes global settings") {
 		t.Fatalf("an instance setting: %s", a.Text)
 	}
-	// the cluster a request names at its end is the target, never a word of the setting or the value
-	if got := assistantStripCluster("backup restic sur c1", cl); got != "backup restic" {
-		t.Fatalf("%q", got)
+	// a key the cluster's orchestrator block sets: the settings API's refusal, and where to change it
+	cl.Conf.SetOrchestratorBlocks(map[string]*config.OrchestratorConfig{"infra1": {Name: "infra1", Type: config.ConstOrchestratorOpenSVC}})
+	if err := cl.Conf.ResolveOrchestrator("infra1"); err != nil {
+		t.Fatal(err)
 	}
-	if got := assistantStripCluster("3 on c1", cl); got != "3" {
-		t.Fatalf("%q", got)
+	if a := repman.assistantSettingAnswer(carl, cl, "opensvc-host", "collector.example:443"); !strings.Contains(a.Text, "opensvc-host is set by orchestrator infra1") ||
+		!strings.Contains(a.Text, "Setup → Orchestrators") || len(a.Actions) != 0 {
+		t.Fatalf("an orchestrator's key: %+v", a)
+	}
+	// the cluster a request names at its end is the target, never a word of the setting or the value
+	visible := []*cluster.Cluster{cl, {Name: "dev4-tpcc"}}
+	if named, rest := assistantTrailingCluster("backup restic sur c1", visible); named != cl || rest != "backup restic" {
+		t.Fatalf("%v %q", named, rest)
+	}
+	if named, rest := assistantTrailingCluster("3 on dev4-tpcx", visible); named == nil || named.Name != "dev4-tpcc" || rest != "3" {
+		t.Fatalf("a cluster named with a typo: %v %q", named, rest)
+	}
+	if named, rest := assistantTrailingCluster("7 jours", visible); named != nil || rest != "7 jours" {
+		t.Fatalf("no cluster named: %v %q", named, rest)
 	}
 	if _, _, ok := assistantSettingRequestOf("What does failover-limit do?"); ok {
 		t.Fatal("a question about a setting is not a change")

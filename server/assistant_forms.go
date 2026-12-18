@@ -24,6 +24,7 @@ import (
 	"github.com/signal18/replication-manager/cluster"
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 	"github.com/signal18/replication-manager/share"
+	"github.com/signal18/replication-manager/utils/textdist"
 )
 
 // The forms of share/assistant/forms.json, by the window they fill.
@@ -204,7 +205,7 @@ func (repman *ReplicationManager) assistantFormStart(r *http.Request, user, flow
 		}
 		f := &assistantForm{form: assistantFormNewCluster, values: map[string]string{}}
 		repman.assistantForms().put(user, f, now)
-		return repman.assistantFormQuestion(r, f, "Creating a cluster: a few questions, then the New cluster window opens with your answers.")
+		return repman.assistantFormQuestion(r, f, "Creating a cluster: a few questions, then the New cluster window opens with your answers.", false, nil)
 	}
 	candidates := visible
 	if target != nil {
@@ -234,12 +235,13 @@ func (repman *ReplicationManager) assistantFormStart(r *http.Request, user, flow
 		f.clusters, f.step = allowed, -1
 	}
 	repman.assistantForms().put(user, f, now)
-	return repman.assistantFormQuestion(r, f, fmt.Sprintf("Adding %s: a few questions, then the New server window opens with your answers.", what))
+	return repman.assistantFormQuestion(r, f, fmt.Sprintf("Adding %s: a few questions, then the New server window opens with your answers.", what), false, nil)
 }
 
 // assistantFormReply takes the user's message as the answer to the question of their form in
 // progress: a cancel ends it, an answer the window would refuse is asked again with the window's
-// message, the last answer opens the window prefilled.
+// message and the choices as buttons (the ones it matches when it matches several), the last
+// answer opens the window prefilled.
 func (repman *ReplicationManager) assistantFormReply(r *http.Request, user string, f *assistantForm, message string, now time.Time) assistantwire.Answer {
 	m := strings.TrimSpace(message)
 	if assistantIsCancel(m) {
@@ -252,15 +254,17 @@ func (repman *ReplicationManager) assistantFormReply(r *http.Request, user strin
 		return assistantwire.Answer{Text: "The creation questions cannot be read: " + err.Error()}
 	}
 	if f.step == -1 {
-		for _, name := range f.clusters {
-			if strings.EqualFold(m, name) {
-				f.cluster, f.step = name, 0
-				repman.assistantForms().put(user, f, now)
-				return repman.assistantFormQuestion(r, f, "")
-			}
+		choice, several := assistantMatchChoice(m, assistantClusterChoices(f.clusters))
+		if choice.Value != "" {
+			f.cluster, f.step = choice.Value, 0
+			repman.assistantForms().put(user, f, now)
+			return repman.assistantFormQuestion(r, f, "", false, nil)
 		}
 		repman.assistantForms().put(user, f, now)
-		return repman.assistantFormQuestion(r, f, "Pick one of the clusters below.")
+		if len(several) > 0 {
+			return repman.assistantFormQuestion(r, f, fmt.Sprintf("%q matches several clusters: which one?", m), true, several)
+		}
+		return repman.assistantFormQuestion(r, f, fmt.Sprintf("%q is not one of your clusters: pick one below.", m), true, nil)
 	}
 	fields := spec.Forms[f.form].asked()
 	if f.step >= len(fields) {
@@ -268,56 +272,141 @@ func (repman *ReplicationManager) assistantFormReply(r *http.Request, user strin
 		return assistantwire.Answer{Text: "This form is already complete."}
 	}
 	field := fields[f.step]
-	value, problem := repman.assistantFormCheck(f, field, m, spec)
+	value, problem, several := repman.assistantFormCheck(f, field, m, spec)
 	if problem != "" {
 		repman.assistantForms().put(user, f, now)
-		return repman.assistantFormQuestion(r, f, problem)
+		return repman.assistantFormQuestion(r, f, problem, true, several)
 	}
 	f.values[field.Name] = value
 	f.step++
 	if f.step < len(fields) {
 		repman.assistantForms().put(user, f, now)
-		return repman.assistantFormQuestion(r, f, "")
+		return repman.assistantFormQuestion(r, f, "", false, nil)
 	}
 	repman.assistantForms().forget(user)
 	return repman.assistantFormDone(f, spec)
 }
 
+// assistantFormAccepts: the message answers the current question of the form, as it is (a choice
+// of the list, a value of the field's type): it is taken, never read as a new request.
+func (repman *ReplicationManager) assistantFormAccepts(f *assistantForm, message string) bool {
+	if f.step == -1 {
+		choice, _ := assistantMatchChoice(message, assistantClusterChoices(f.clusters))
+		return choice.Value != ""
+	}
+	spec, err := repman.assistantFormSpec()
+	if err != nil {
+		return false
+	}
+	fields := spec.Forms[f.form].asked()
+	if f.step >= len(fields) {
+		return false
+	}
+	_, problem, _ := repman.assistantFormCheck(f, fields[f.step], message, spec)
+	return problem == ""
+}
+
+// assistantFormAbandoned is the line that says a new request dropped the form.
+func assistantFormAbandoned(f *assistantForm) string {
+	switch f.form {
+	case "new-cluster":
+		return "Create cluster abandoned."
+	case "new-server":
+		return "Add server abandoned."
+	}
+	return "Create app abandoned."
+}
+
+// assistantClusterChoices are clusters as the choices of "In which cluster?".
+func assistantClusterChoices(names []string) []assistantChoice {
+	out := make([]assistantChoice, 0, len(names))
+	for _, n := range names {
+		out = append(out, assistantChoice{Name: n, Value: n})
+	}
+	return out
+}
+
+// assistantMatchChoice reads an answer as one of a list, in this order: its value or its name as
+// written (case ignored); the last part of one value ("wordpress" for wordpress/wordpress); the
+// start of one value, name or last part only ("word"); one value, name or last part one edit away,
+// two from eight letters ("wordpess"). A step that several choices match: none, and those choices
+// (the next steps are not tried).
+func assistantMatchChoice(answer string, choices []assistantChoice) (assistantChoice, []assistantChoice) {
+	v := strings.ToLower(strings.TrimSpace(answer))
+	if v == "" {
+		return assistantChoice{}, nil
+	}
+	last := func(s string) string { return s[strings.LastIndexByte(s, '/')+1:] }
+	steps := []func(c assistantChoice) bool{
+		func(c assistantChoice) bool { return v == strings.ToLower(c.Value) || v == strings.ToLower(c.Name) },
+		func(c assistantChoice) bool { return v == strings.ToLower(last(c.Value)) },
+		func(c assistantChoice) bool {
+			return len(v) >= 2 && (strings.HasPrefix(strings.ToLower(c.Value), v) || strings.HasPrefix(strings.ToLower(c.Name), v) ||
+				strings.HasPrefix(strings.ToLower(last(c.Value)), v))
+		},
+		func(c assistantChoice) bool {
+			tol := textdist.Tolerance(v)
+			return tol > 0 && (textdist.Within(v, strings.ToLower(c.Value), tol) || textdist.Within(v, strings.ToLower(c.Name), tol) ||
+				textdist.Within(v, strings.ToLower(last(c.Value)), tol))
+		},
+	}
+	for _, match := range steps {
+		var found []assistantChoice
+		for _, c := range choices {
+			if match(c) {
+				found = append(found, c)
+			}
+		}
+		if len(found) == 1 {
+			return found[0], nil
+		}
+		if len(found) > 1 {
+			return assistantChoice{}, found
+		}
+	}
+	return assistantChoice{}, nil
+}
+
 // assistantFormCheck checks an answer as the window checks its field: required, a port a whole
-// number from 1 to 65535, a value of the field's list (its value or its name, ignoring case; the
-// list's "none" leaves it empty). It returns the value, or the window's message.
-func (repman *ReplicationManager) assistantFormCheck(f *assistantForm, field assistantFormField, answer string, spec *assistantFormSpec) (string, string) {
+// number from 1 to 65535, a value of the field's list (assistantMatchChoice; the list's "none"
+// leaves it empty), a name or a host one word. It returns the value, or the window's message and,
+// when the answer matches several choices, those choices.
+func (repman *ReplicationManager) assistantFormCheck(f *assistantForm, field assistantFormField, answer string, spec *assistantFormSpec) (string, string, []assistantChoice) {
 	v := strings.TrimSpace(answer)
 	lv := strings.ToLower(v)
 	if field.Default == "type-port" && (lv == "default" || lv == "defaut") {
-		return "", "" // the window computes the type's port from the cluster's settings
+		return "", "", nil // the window computes the type's port from the cluster's settings
 	}
 	if field.None != "" && (strings.EqualFold(v, field.None) || lv == "none" || lv == "aucun" || lv == "aucune") {
-		return "", ""
+		return "", "", nil
 	}
 	if v == "" {
 		if field.Required {
-			return "", field.RequiredMessage
+			return "", field.RequiredMessage, nil
 		}
-		return "", ""
+		return "", "", nil
 	}
 	if field.Kind == "port" {
 		n, err := strconv.Atoi(v)
 		if !assistantDigitsRe.MatchString(v) || err != nil || n < 1 || n > 65535 {
-			return "", field.RequiredMessage
+			return "", field.RequiredMessage, nil
 		}
-		return strconv.Itoa(n), ""
+		return strconv.Itoa(n), "", nil
 	}
 	if field.Choices != "" {
-		choices := repman.assistantFormChoices(f, field, spec)
-		for _, c := range choices {
-			if strings.EqualFold(v, c.Value) || strings.EqualFold(v, c.Name) {
-				return c.Value, ""
-			}
+		choice, several := assistantMatchChoice(v, repman.assistantFormChoices(f, field, spec))
+		switch {
+		case choice.Value != "":
+			return choice.Value, "", nil
+		case len(several) > 0:
+			return "", fmt.Sprintf("%s: %q matches several: which one?", field.Label, v), several
 		}
-		return "", fmt.Sprintf("%s: %q is not in the list.", field.Label, v)
+		return "", fmt.Sprintf("%s: %q is not in the list: pick one below.", field.Label, v), nil
 	}
-	return v, ""
+	if strings.ContainsAny(v, " \t") {
+		return "", fmt.Sprintf("%s: one word, without spaces.", field.Label), nil
+	}
+	return v, "", nil
 }
 
 // assistantFormChoices is the list a field offers, from the same source as the window: the
@@ -367,8 +456,9 @@ func (repman *ReplicationManager) assistantFormDefault(f *assistantForm, field a
 }
 
 // assistantFormQuestion asks the form's current question: its text (after a line saying why, when
-// it is asked again), the field's list as buttons, its default, and Cancel.
-func (repman *ReplicationManager) assistantFormQuestion(r *http.Request, f *assistantForm, before string) assistantwire.Answer {
+// it is asked again: reask, without the catalogue then), the field's list as buttons (only the
+// choices an answer matched, when it matched several), its default, and Cancel.
+func (repman *ReplicationManager) assistantFormQuestion(r *http.Request, f *assistantForm, before string, reask bool, only []assistantChoice) assistantwire.Answer {
 	reply := func(label, value string) assistantwire.Action {
 		return assistantwire.Action{Kind: assistantwire.ActionReply, Name: "reply", Label: label, Target: value}
 	}
@@ -379,16 +469,20 @@ func (repman *ReplicationManager) assistantFormQuestion(r *http.Request, f *assi
 	}
 	if f.step == -1 {
 		lines = append(lines, "In which cluster?")
-		for _, name := range f.clusters {
-			a.Actions = append(a.Actions, reply(name, name))
+		choices := only
+		if choices == nil {
+			choices = assistantClusterChoices(f.clusters)
+		}
+		for _, c := range choices {
+			a.Actions = append(a.Actions, reply(c.Name, c.Value))
 		}
 	} else if spec, err := repman.assistantFormSpec(); err == nil {
 		def := spec.Forms[f.form]
 		field := def.asked()[f.step]
-		if f.cluster != "" && f.step == 0 {
+		if f.cluster != "" && f.step == 0 && !reask {
 			lines = append(lines, "In "+f.cluster+".")
 		}
-		if field.Choices == "app-templates" {
+		if field.Choices == "app-templates" && !reask {
 			if cl := repman.getClusterByName(f.cluster); cl != nil && repman.assistantMayReadCatalogue(r, cl) {
 				lines = append(lines, repman.assistantCatalogue(cl))
 			}
@@ -399,7 +493,11 @@ func (repman *ReplicationManager) assistantFormQuestion(r *http.Request, f *assi
 		} else if field.Default == "type-port" {
 			a.Actions = append(a.Actions, reply("The type's default port", "default"))
 		}
-		for i, c := range repman.assistantFormChoices(f, field, spec) {
+		choices := only
+		if choices == nil {
+			choices = repman.assistantFormChoices(f, field, spec)
+		}
+		for i, c := range choices {
 			if i >= assistantMaxChoices {
 				break
 			}
@@ -440,6 +538,7 @@ func (repman *ReplicationManager) assistantFormDone(f *assistantForm, spec *assi
 	return assistantwire.Answer{
 		Text: fmt.Sprintf("Ready: the %s opens with %s. Review it and confirm there: nothing is created from the chat.",
 			where, strings.Join(parts, ", ")),
-		Actions: []assistantwire.Action{{Kind: assistantwire.ActionFlow, Name: flow, Label: label, Target: f.cluster, Prefill: prefill}},
+		// Auto: the window opens at once, prefilled; the user still reviews and confirms there
+		Actions: []assistantwire.Action{{Kind: assistantwire.ActionFlow, Name: flow, Label: label, Target: f.cluster, Prefill: prefill, Auto: true}},
 	}
 }

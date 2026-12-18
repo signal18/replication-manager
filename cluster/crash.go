@@ -476,6 +476,15 @@ func (cluster *Cluster) rearmRejoin(url string, method string) bool {
 // failover history, or "" if there is none. Resolves the default rejoin target when
 // the operator triggers a cluster rejoin without naming a server.
 func (cluster *Cluster) LatestCrashURL() string {
+	if newest := cluster.LatestCrash(); newest != nil {
+		return newest.URL
+	}
+	return ""
+}
+
+// LatestCrash is the most recent crash of the failover history (a failover, or a switchover with
+// Switchover set), nil when there is none. The crash itself: read its fields, never change them.
+func (cluster *Cluster) LatestCrash() *Crash {
 	var newest *Crash
 	cluster.rejoinMarkerMu.Lock()
 	history := cluster.FailoverHistory
@@ -488,10 +497,7 @@ func (cluster *Cluster) LatestCrashURL() string {
 			newest = cr
 		}
 	}
-	if newest == nil {
-		return ""
-	}
-	return newest.URL
+	return newest
 }
 
 // RejoinMethodStatus is the per-method availability for the GUI: whether the

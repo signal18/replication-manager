@@ -244,6 +244,10 @@ type Action struct {
 	Prefill map[string]string `json:"prefill,omitempty"`
 	// Setting: an ActionSetting's change.
 	Setting *SettingChange `json:"setting,omitempty"`
+	// Auto: the GUI opens an ActionFlow at once, without a confirmation: the program sets it only on
+	// a flow that changes nothing (a cluster's page the user asked to open, a window opened
+	// prefilled after its questions, where the user still confirms), in answer to the user's request.
+	Auto bool `json:"auto,omitempty"`
 }
 
 // Location is where the GUI shows a setting, as the dashboard's source declares it: generated from
@@ -354,6 +358,9 @@ type Ask struct {
 	Pages []string `json:"pages,omitempty"`
 	// User: the asking user's context. Cluster is "" for a question asked without a cluster.
 	User *User `json:"user,omitempty"`
+	// Notes: what the program says with the answer whatever it is (a form in progress dropped by
+	// this question): the runtime adds them to the answer's notes.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // Cancel stops the ask of that id: the plugin answers it with Error "cancelled".

@@ -675,11 +675,58 @@ confirms there, and nothing is created from the chat (`server/assistant_forms.go
   is forgotten after 10 minutes without an answer, on a new conversation, and one per user is kept
   (1,000 in all, F4). Only the last answer's choices can be clicked (an older answer's are shown
   disabled), and a Cancel with no question waiting is answered by the program ("Nothing to cancel"),
-  never sent to the model.
+  never sent to the model. Every question shows a Cancel button.
+- **A step takes only an answer that fits it** (decided on 2026-12-18, after "enter dev4" was read as
+  a template): a choice of its list, read as written, by its last part ("wordpress" for
+  wordpress/wordpress), by the start of one choice only, else one edit away (two from eight
+  letters); or a value of its type (a port, one word for a name or a host). Anything else is never
+  forced into the form:
+  - a new request (a question, a request to open a cluster, to change a setting, to create
+    something, about a state or the catalogue; one word without a question mark is never one)
+    drops the form, said in one line ("Create app abandoned."), and is answered: by the program,
+    the line first; by the model, the line as a note of its answer (`Ask.Notes`, which the runtime
+    adds to the answer whatever the plugin wrote);
+  - a plausible answer the window refuses is asked again with the window's message and the
+    choices as buttons (only those it matches, when it matches several), without the catalogue
+    again.
 - **The window opens prefilled** as soon as the last answer arrives, from a flow (`create-cluster`,
-  `create-app`, `add-server`) whose `prefill` holds the answers (its button opens it again); the user's rights are checked as for the window
-  itself (the cluster creation rule, the right of `POST .../actions/addserver`), and the creation is
-  the window's own API call, as the user.
+  `create-app`, `add-server`) whose `prefill` holds the answers, marked `Auto` (the GUI opens an
+  auto flow at once, without its confirmation; its button opens it again); the user's rights are
+  checked as for the window itself (the cluster creation rule, the right of
+  `POST .../actions/addserver`), and the creation is the window's own API call, as the user.
+
+### Information or action: the state of a cluster, opening a cluster
+
+Decided on 2026-12-18, after "quel est le status de dev4" got "I don't know": the program tells
+information from action before anything reaches the model (`server/assistant_state.go`,
+`assistantProgramAnswer`).
+
+- **Information: the state of a cluster.** "quel est le status de dev4", "status of dev4", "how is
+  dev4?", "comment va mon cluster", "what's wrong with dev4", "qu'est-ce qui ne va pas sur dev4",
+  "état / santé / health de dev4", a keyword misspelt ("statsu"): at most 12 words, never a how-to
+  nor what a word or a code means. The cluster is the one the question names (its name, the start of
+  one name only, else one typo away from one name only), else the selected one, else the user's
+  only one; none named among several: the state of all of them. The program answers at once from
+  the facts the cluster's page shows, to a user who may read its servers (a member read):
+  - its topology; its database servers, each with its role and state and every replication into it
+    (the native channels and the CDC feeds), running with its delay, or its threads and its errors;
+  - its child clusters, with the links from it into them and their indexes; its own indexes, with
+    their state and their error;
+  - its proxies and apps, up or down;
+  - its open states, errors then warnings, each code with its message verbatim;
+  - its last failover or switchover (`Cluster.LatestCrash`).
+
+  The cluster's page is only suggested under it (a button), never opened in its place.
+- **Action: opening a cluster.** "enter dev4", "open dev4", "va sur dev4", "ouvre le cluster dev4",
+  "show me dev4": the verb, then one word that names a cluster the user sees. Opening a page changes
+  nothing: the flow `open-cluster` is marked `Auto` and the page opens at once; several clusters
+  matching get a button each.
+- **Next, in the follow-up change:** the INFO part of such an answer built by the program (for each
+  open state and degraded element, the retrieval queries it writes: the state's own documentation,
+  the user documentation, the CDC documentation, the API, the GitHub issues, each entry labelled
+  with its source and linked), and three role prompts chosen by this routing (documentalist,
+  operator, assistant), each SystemV5 with a one-line role header, measured against SystemV5 on
+  the known failures before use. **The next retraining must train with the three role prompts.**
 
 ### Changing a setting from the chat
 

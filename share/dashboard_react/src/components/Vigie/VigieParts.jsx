@@ -145,8 +145,8 @@ export function ActionList({ actions, unknown, results, onCall, onOpen, onFlow, 
               <WrapItem key={`${act.target}-${i}`}>
                 <Button
                   size='xs'
-                  variant={act.target === 'cancel' ? 'ghost' : 'outline'}
-                  colorScheme='blue'
+                  variant='outline'
+                  colorScheme={act.target === 'cancel' ? 'red' : 'blue'}
                   isDisabled={!onReply}
                   onClick={() => onReply?.(act)}
                 >

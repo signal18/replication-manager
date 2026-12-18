@@ -575,6 +575,7 @@ func (r *Runtime) serve(q *Request) {
 	}
 	r.mu.Unlock()
 	a.Actions = KeepOffered(a.Actions, ask)
+	a.Notes = append(a.Notes, ask.Notes...) // the program's, whatever the plugin wrote
 	finish(&a, nil)
 }
 

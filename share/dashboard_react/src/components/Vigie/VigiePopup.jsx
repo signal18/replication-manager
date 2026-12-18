@@ -151,7 +151,7 @@ function VigiePopup() {
   const boxRef = useRef(null)
   const drag = useRef(null)
   const polls = useRef({})
-  const openPrefilledRef = useRef(null) // the latest openPrefilled, for the poll callback
+  const openAutoRef = useRef(null) // the latest openAuto, for the poll callback
   // the view now, read by the search of a setting's row: it waits for the page asked for
   const viewRef = useRef({})
   viewRef.current = { cluster: isClusterView ? clusterData?.name : '', clusterView: !!isClusterView }
@@ -195,7 +195,7 @@ function VigiePopup() {
           if (data.phase !== 'done') polls.current[id] = setTimeout(() => poll(req), POLL_MS)
           else {
             loadStatus()
-            openPrefilledRef.current?.(data)
+            openAutoRef.current?.(data)
           }
         })
         .catch(() => {
@@ -303,7 +303,7 @@ function VigiePopup() {
           setConversation((c) => [...c, req].slice(-MAX_CONVERSATION))
           if (typed) setQuestion('')
           if (data.phase !== 'done') poll(req)
-          else openPrefilled(data)
+          else openAuto(data)
         } else {
           setError(typeof data === 'string' ? data : code === 429 ? 'Vigie is busy: ask again in a moment' : `Refused (${code})`)
         }
@@ -335,13 +335,14 @@ function VigiePopup() {
     setFlow(null)
   }
 
-  // the answer to the last of a creation window's questions opens that window prefilled at once: the
-  // user reviews and confirms there (nothing is created from the chat); its button opens it again
-  const openPrefilled = (data) => {
-    const f = data?.answer?.actions?.find((a) => a.kind === 'flow' && a.prefill && Object.keys(a.prefill).length > 0)
+  // a flow the program marks auto opens at once, without a confirmation: the cluster the user asked to
+  // open, the window prefilled after its questions (the user reviews and confirms there, nothing is
+  // created from the chat); its button opens it again
+  const openAuto = (data) => {
+    const f = data?.answer?.actions?.find((a) => a.kind === 'flow' && a.auto)
     if (f) openFlow(f)
   }
-  openPrefilledRef.current = openPrefilled
+  openAutoRef.current = openAuto
 
   // a setting card: Apply (or Undo: the previous value) through the settings page's own API call,
   // as the user; a switch is set to its state, never toggled

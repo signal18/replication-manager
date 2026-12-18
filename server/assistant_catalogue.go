@@ -250,6 +250,56 @@ func assistantDialogAction(flow, clusterName string) assistantwire.Action {
 	return assistantwire.Action{Kind: assistantwire.ActionFlow, Name: flow, Label: label, Target: clusterName}
 }
 
+// assistantNavRe: a request to open a cluster's page (folded): the verb, then what to open.
+var assistantNavRe = regexp.MustCompile(`^\s*((please|stp|svp)\s+)?(enter|open|go\s+to|goto|go\s+on|show(\s+me)?|display|switch\s+to|view|` +
+	`navigate\s+to|jump\s+to|ouvre(-moi|\s+moi)?|ouvrir|ouvrez|(va|vas|aller|allez)\s+(sur|a|dans|voir)|affiche(-moi|\s+moi)?|afficher|` +
+	`affichez|montre(-moi|\s+moi)?|montrer|montrez|(entre|entrer|entrez)\s+dans)\s+(.+?)\s*[.!?]*\s*$`)
+
+// assistantNavFillers are the words around the cluster a request to open it names.
+var assistantNavFillers = map[string]bool{"the": true, "my": true, "cluster": true, "page": true, "dashboard": true, "of": true,
+	"le": true, "la": true, "l'": true, "mon": true, "ma": true, "du": true, "de": true, "tableau": true, "bord": true, "please": true,
+	"stp": true, "svp": true}
+
+// assistantNavigationOf reads a request to open a cluster ("enter dev4", "ouvre le cluster dev4",
+// "va sur dev4"): the verb, then one word that names one of the clusters the user sees (its name,
+// the start of one name only, or one typo away). ok: the message is such a request; several
+// clusters matching are the candidates.
+func assistantNavigationOf(question string, visible []*cluster.Cluster) (target *cluster.Cluster, candidates []string, ok bool) {
+	m := assistantNavRe.FindStringSubmatch(assistantFold.Replace(strings.ToLower(question)))
+	if m == nil {
+		return nil, nil, false
+	}
+	var rest []string
+	for _, w := range strings.Fields(m[len(m)-1]) {
+		if w = strings.Trim(w, ".,;:!?"); w != "" && !assistantNavFillers[w] {
+			rest = append(rest, w)
+		}
+	}
+	if len(rest) != 1 {
+		return nil, nil, false
+	}
+	target, candidates = assistantResolveCluster(rest[0], visible)
+	return target, candidates, target != nil || len(candidates) > 0
+}
+
+// assistantNavigationAnswer opens the cluster's page at once (Auto: opening a page changes
+// nothing), or asks which cluster with a button each.
+func assistantNavigationAnswer(target *cluster.Cluster, candidates []string) assistantwire.Answer {
+	if target != nil {
+		act := assistantDialogAction(assistantwire.FlowOpenCluster, target.Name)
+		act.Auto = true
+		return assistantwire.Answer{Text: "Opening " + target.Name + ".", Actions: []assistantwire.Action{act}}
+	}
+	a := assistantwire.Answer{Text: "Which cluster?"}
+	for i, name := range candidates {
+		if i >= assistantMaxChoices {
+			break
+		}
+		a.Actions = append(a.Actions, assistantDialogAction(assistantwire.FlowOpenCluster, name))
+	}
+	return a
+}
+
 // assistantMayAddServer: the user may add a server or an app to the cluster: the right of the New
 // server window's own call (POST /api/clusters/{name}/actions/addserver: cluster-create-monitor or
 // app-deployment).
