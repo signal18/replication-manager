@@ -579,6 +579,51 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/billing/personal": {
+            "get": {
+                "description": "The Cloud18 account the session carries, read from the realm's token claims\n(cloud18_plan, cloud18_credit in credits, 1 credit = 1 EUR, cloud18_credit_at,\ncloud18_debit_allowed, cloud18_debit_limit), the same reader as Vigie\n(assistantSessionAccount). replication-manager never asks the CRM: the CRM writes the\naccount to the realm. Absent claims are left out: an empty object for a session\nwithout a Cloud18 sign-in.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Cloud18"
+                ],
+                "summary": "The signed-in person's Cloud18 credit",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The session's Cloud18 account",
+                        "schema": {
+                            "$ref": "#/definitions/server.cloud18Account"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "405": {
+                        "description": "Method not allowed",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/api/cloud18/self-service": {
             "get": {
                 "description": "Whether this instance accepts self-service cluster creation from Cloud18 users, the per-user limit, and how many clusters the caller already sponsors here.",
@@ -42143,6 +42188,26 @@ const docTemplate = `{
                 },
                 "takenAt": {
                     "description": "TakenAt (RFC 3339) is when the backup was taken, for one that records no time of its\nown (a splitdump, a dump written with --skip-comments); refused for one that does",
+                    "type": "string"
+                }
+            }
+        },
+        "server.cloud18Account": {
+            "type": "object",
+            "properties": {
+                "cloud18_credit": {
+                    "type": "number"
+                },
+                "cloud18_credit_at": {
+                    "type": "string"
+                },
+                "cloud18_debit_allowed": {
+                    "type": "boolean"
+                },
+                "cloud18_debit_limit": {
+                    "type": "number"
+                },
+                "cloud18_plan": {
                     "type": "string"
                 }
             }

@@ -273,7 +273,6 @@ type ReplicationManager struct {
 	v3Config               Repmanv3Config                 `json:"-"`
 	cloud18CheckSum        hash.Hash                      `json:"-"`
 	RegStatus              RegistrationStatus             `json:"-"`
-	regPassword            string                         // GitLab password of the registration in progress (MCP confirm reuses it)
 	clog                   *clog.Logger                   `json:"-"`
 	cApiLog                *clog.Logger                   `json:"-"`
 	Logrus                 *log.Logger                    `json:"-"`
@@ -3626,7 +3625,7 @@ func (repman *ReplicationManager) Run() error {
 			// The connectivity probes only run every %60 ticks while the
 			// lifecycle clears every tick: carry their states across the
 			// skipped ticks so they do not flap open/resolved.
-			repman.PreserveState(gitlabConnectWarnErrKey, crmConnectWarnErrKey, meetConnectWarnErrKey)
+			repman.PreserveState(gitlabConnectWarnErrKey, meetConnectWarnErrKey)
 		}
 		// Busy-overrun states are asserted only at their tick boundaries:
 		// keep them open while the corresponding task is still running.

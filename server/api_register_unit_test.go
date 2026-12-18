@@ -8,37 +8,6 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
-func TestCRMCallConfirm_SendsBearerToken(t *testing.T) {
-	crm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			t.Fatalf("expected method POST, got %s", r.Method)
-		}
-		if r.URL.Path != "/api/register/confirm" {
-			t.Fatalf("expected path /api/register/confirm, got %s", r.URL.Path)
-		}
-		if got := r.Header.Get("Authorization"); got != "Bearer user-token" {
-			t.Fatalf("expected Authorization Bearer header, got %q", got)
-		}
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"message":"ok"}`))
-	}))
-	defer crm.Close()
-
-	status, body, err := crmCallConfirm(crm.URL, "user-token", crmConfirmPayload{
-		Email:     "admin@example.com",
-		Password:  "secret",
-		Domain:    "example",
-		Subdomain: "dev",
-		Zone:      "zone",
-	})
-	if err != nil {
-		t.Fatalf("crmCallConfirm returned error: %v", err)
-	}
-	if status != http.StatusCreated {
-		t.Fatalf("expected status 201, got %d body=%q", status, string(body))
-	}
-}
-
 func TestCRMGetPlans_UsesCanonicalInstancePlansEndpoint(t *testing.T) {
 	crm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -192,10 +161,9 @@ func TestSyncSubscriptionPlanFromCRMWithToken_LeavesPlanUntouchedWhenDisconnecte
 
 // TestSyncSubscriptionPlanFromCRM_NoCredentials verifies the production
 // entry point (token derivation + sync) never panics and never touches the
-// local plan when Cloud18 credentials aren't configured — this is the path
-// applyCloudConnect takes if InitGitConfig's own credential setup left the
-// instance without usable Cloud18GitUser/password, and it must not block
-// or corrupt registration success.
+// local plan when Cloud18 credentials aren't configured (an instance without a
+// usable Cloud18GitUser/password): the sync is best-effort and never blocks
+// or corrupts the caller's flow.
 func TestSyncSubscriptionPlanFromCRM_NoCredentials(t *testing.T) {
 	repman := &ReplicationManager{
 		Conf: &config.Config{

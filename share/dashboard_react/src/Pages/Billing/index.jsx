@@ -121,8 +121,13 @@ function Billing() {
     dispatch(fetchBillingTransactions({ limit: PAGE_SIZE, offset, direction: 'desc' }))
   }, [dispatch, offset])
 
-  const balanceValue = balance?.balance ?? balance?.credits ?? balance?.amount ?? '—'
-  const balanceCurrency = balance?.currency || ''
+  // The personal credit is the Cloud18 account the session carries (the realm token's claims,
+  // written by the CRM; replication-manager never asks the CRM): 1 credit = 1 EUR.
+  const credit = typeof balance?.cloud18_credit === 'number' ? balance.cloud18_credit : null
+  const creditAt = balance?.cloud18_credit_at ? new Date(balance.cloud18_credit_at) : null
+  const debitLimit = typeof balance?.cloud18_debit_limit === 'number' ? balance.cloud18_debit_limit : null
+  const accountPlan = balance?.cloud18_plan || ''
+  const debitAllowed = balance?.cloud18_debit_allowed === true
   const currentSubscription = subscription?.subscription && typeof subscription.subscription === 'object'
     ? subscription.subscription
     : null
@@ -188,7 +193,7 @@ function Billing() {
   }
 
   const crmUnavailableMessage = useMemo(() => {
-    const candidates = [errorBalance, errorSubscription, errorPlansCatalog, errorTransactions, errorChangeSubscription, errorBillingProfile]
+    const candidates = [errorSubscription, errorPlansCatalog, errorTransactions, errorChangeSubscription, errorBillingProfile]
       .filter((msg) => typeof msg === 'string' && msg.trim().length > 0)
 
     const unavailable = candidates.find((msg) => {
@@ -197,7 +202,7 @@ function Billing() {
     })
 
     return unavailable || null
-  }, [errorBalance, errorSubscription, errorPlansCatalog, errorTransactions, errorChangeSubscription, errorBillingProfile])
+  }, [errorSubscription, errorPlansCatalog, errorTransactions, errorChangeSubscription, errorBillingProfile])
 
   const isDBaaSServiceUnavailable = useMemo(() => {
     const dbassCandidates = [errorSubscription, errorPlansCatalog, errorChangeSubscription]
@@ -278,15 +283,37 @@ function Billing() {
           boxShadow='sm'
           bg={balanceCardBg}
         >
-          <Text fontSize='xs' color={mutedTextColor} textTransform='uppercase' letterSpacing='wider'>Personal Balance</Text>
+          <Text fontSize='xs' color={mutedTextColor} textTransform='uppercase' letterSpacing='wider'>Cloud18 Credit</Text>
           {loadingBalance ? (
             <HStack py={3}><Spinner size='sm' /><Text fontSize='sm'>Loading balance…</Text></HStack>
           ) : errorBalance && showInlineServiceErrors ? (
             <Text fontSize='sm' color='red.500'>{errorBalance}</Text>
           ) : (
             <VStack align='start' spacing={1} pt={1}>
-              <Text fontSize='2xl' fontWeight='bold' lineHeight='1.1'>{balanceValue} {balanceCurrency}</Text>
-              <Text fontSize='xs' color={mutedTextColor}>Available personal credits</Text>
+              {credit !== null ? (
+                <>
+                  <Text fontSize='2xl' fontWeight='bold' lineHeight='1.1' color={credit < 0 ? 'red.500' : undefined}>
+                    {credit.toFixed(2)} credits
+                  </Text>
+                  <Text fontSize='xs' color={mutedTextColor}>
+                    1 credit = 1 EUR{creditAt && !isNaN(creditAt) ? ` · as of ${creditAt.toLocaleString()}` : ''}
+                  </Text>
+                </>
+              ) : (
+                <>
+                  <Text fontSize='2xl' fontWeight='bold' lineHeight='1.1'>—</Text>
+                  <Text fontSize='xs' color={mutedTextColor}>Your session carries no Cloud18 credit: sign in with Cloud18 to see it.</Text>
+                </>
+              )}
+              {accountPlan && (
+                <Text fontSize='sm' color='var(--text-color)'>Plan: <Text as='span' fontWeight='semibold'>{accountPlan}</Text></Text>
+              )}
+              {debitAllowed && (
+                <Text fontSize='sm' color='var(--text-color)'>
+                  Debit allowed{debitLimit !== null ? `, up to ${debitLimit.toFixed(2)} EUR` : ''}
+                </Text>
+              )}
+              <Text fontSize='xs' color={mutedTextColor}>A new balance is read when your Cloud18 sign-in renews, or at your next sign-in.</Text>
             </VStack>
           )}
         </Box>

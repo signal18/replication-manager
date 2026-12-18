@@ -42,7 +42,6 @@ export const globalClustersService = {
   refreshAppTemplateRepo,
   getAppTemplateStructureGuide,
   register,
-  confirmRegister,
   getRegisterStatus,
   unregister,
   getSubscription,
@@ -239,10 +238,6 @@ function getAppTemplateStructureGuide(clusterName, baseURL) {
 // or the details of a new Cloud18 account (signUp)
 function register(body) {
   return getApi().post('register', body)
-}
-
-function confirmRegister(email, password, uri) {
-  return getApi().post('register/confirm', { email, password, uri })
 }
 
 function getRegisterStatus() {

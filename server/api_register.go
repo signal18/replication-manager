@@ -74,12 +74,6 @@ type registerRequest struct {
 // cloud18URIPartRe is one part of a Cloud18 URI: a GitLab group or project path piece.
 var cloud18URIPartRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
-type registerConfirmRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	URI      string `json:"uri"`
-}
-
 type signupRequest struct {
 	FirstName   string `json:"first_name"`
 	LastName    string `json:"last_name"`
@@ -94,22 +88,6 @@ type signupRequest struct {
 	URI         string `json:"uri,omitempty"`
 }
 
-type crmRegisterPayload struct {
-	Email     string `json:"email"`
-	Password  string `json:"password"`
-	Domain    string `json:"domain"`
-	Subdomain string `json:"subdomain"`
-	Zone      string `json:"zone"`
-}
-
-type crmConfirmPayload struct {
-	Email     string `json:"email"`
-	Password  string `json:"password"`
-	Domain    string `json:"domain"`
-	Subdomain string `json:"subdomain"`
-	Zone      string `json:"zone"`
-}
-
 type crmSignupPayload struct {
 	FirstName   string `json:"first_name"`
 	LastName    string `json:"last_name"`
@@ -122,11 +100,8 @@ type crmSignupPayload struct {
 }
 
 // ---------------------------------------------------------------------------
-// Polling constants
+// Constants
 // ---------------------------------------------------------------------------
-
-const confirmPollInterval = 10 * time.Second
-const confirmPollTimeout = 5 * time.Minute
 
 const defaultCrmBaseURL = "https://api.crm.ovh-fr-2.signal18.cloud18.io"
 
@@ -134,10 +109,6 @@ var basicEmailRegexp = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 
 var crmHTTPClient15s = &http.Client{Timeout: 15 * time.Second}
 var crmHTTPClient30s = &http.Client{Timeout: 30 * time.Second}
-
-const crmBootstrapMaxInFlight = 32
-
-var crmBootstrapSem = make(chan struct{}, crmBootstrapMaxInFlight)
 
 const (
 	signupRatePerMinute      = 5
@@ -348,159 +319,14 @@ func (repman *ReplicationManager) registeredInstanceURI() string {
 // Helpers
 // ---------------------------------------------------------------------------
 
-// crmCallConfirm calls the CRM /api/register/confirm endpoint once.
-func crmCallConfirm(crmBase, gitlabToken string, payload crmConfirmPayload) (int, []byte, error) {
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return 0, nil, err
-	}
-	req, err := http.NewRequest(http.MethodPost, crmBase+"/api/register/confirm", bytes.NewReader(b))
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", "Bearer "+gitlabToken)
-
-	resp, err := crmHTTPClient30s.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, body, err
-}
-
-// applyCloudConnect configures Cloud18 settings and runs InitGitConfig.
-// It updates the registration status on the ReplicationManager.
-func (repman *ReplicationManager) applyCloudConnect(
-	domain, subdomain, zone, email, password string,
-	respBody []byte,
-) {
-	repman.Conf.Cloud18 = false
-	repman.Conf.Cloud18Domain = domain
-	repman.Conf.Cloud18SubDomain = subdomain
-	repman.Conf.Cloud18SubDomainZone = zone
-	repman.Conf.Cloud18GitUser = email
-	// through the credential chain (#2075): a refusal (the password pinned in a config file)
-	// ends the registration with the reason
-	if err := repman.CredentialChain().Set("cloud18-gitlab-password", password); err != nil {
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "register: the gitlab password can not be stored: %s", err)
-		repman.RegStatus.set(RegStateError, "Registration failed: the gitlab password can not be stored: "+err.Error(), nil)
-		return
-	}
-	repman.Conf.Cloud18GitPassword = password
-	if repman.Conf.ImmuableFlagMap == nil {
-		repman.Conf.ImmuableFlagMap = make(map[string]interface{})
-	}
-	repman.Conf.Cloud18 = true
-
-	if err := repman.InitGitConfig(repman.Conf); err != nil {
-		repman.Conf.Cloud18 = false
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-			"register: InitGitConfig failed: %s", err)
-
-		// Still mark complete — the CRM part succeeded; connect_error is advisory
-		var crmBody map[string]interface{}
-		if json.Unmarshal(respBody, &crmBody) == nil {
-			crmBody["connect_error"] = err.Error()
-			if out, e := json.Marshal(crmBody); e == nil {
-				repman.RegStatus.set(RegStateOK, "Registration complete (connect error: "+err.Error()+")", out)
-				return
-			}
-		}
-	} else {
-		// Sync the CRM's current plan for this URI so a second node registering
-		// against an already-subscribed URI (or a node reconnecting after losing
-		// its local config) doesn't stay stuck on the local default. Best-effort:
-		// see syncSubscriptionPlanFromCRM.
-		repman.syncSubscriptionPlanFromCRM()
-	}
-
-	repman.RegStatus.set(RegStateOK, "Registration complete", json.RawMessage(respBody))
-}
-
-// pollConfirmLoop runs in a goroutine: polls CRM every confirmPollInterval until
-// the user confirms their email or the timeout expires.
-func (repman *ReplicationManager) pollConfirmLoop(crmBase string, payload crmConfirmPayload,
-	domain, subdomain, zone, email, password string) {
-
-	deadline := time.Now().Add(confirmPollTimeout)
-	ticker := time.NewTicker(confirmPollInterval)
-	defer ticker.Stop()
-
-	gitlabToken := ""
-
-	for time.Now().Before(deadline) {
-		<-ticker.C
-
-		if gitlabToken == "" {
-			tok, err := githelper.GetGitLabTokenBasicAuth(email, password, repman.Conf.Verbose)
-			if err != nil {
-				repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-					"register: token exchange failed for %s: %s (retrying)", email, err)
-				continue
-			}
-			gitlabToken = tok
-		}
-
-		status, respBody, err := crmCallConfirm(crmBase, gitlabToken, payload)
-		if err != nil {
-			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-				"register: confirm poll error: %s (retrying)", err)
-			continue
-		}
-
-		if status == http.StatusCreated {
-			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-				"register: email confirmed for %s — running Cloud18 connect flow", email)
-			repman.applyCloudConnect(domain, subdomain, zone, email, password, respBody)
-			return
-		}
-
-		if status == http.StatusBadRequest {
-			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-				"register: waiting for %s to confirm email…", email)
-			continue
-		}
-
-		if status == http.StatusAccepted {
-			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-				"register: confirmation pending for %s (HTTP %d)", email, status)
-			continue
-		}
-
-		if status == http.StatusUnauthorized {
-			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-				"register: confirm unauthorized for %s, refreshing token", email)
-			gitlabToken = ""
-			continue
-		}
-
-		// Terminal error
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-			"register: confirm returned unexpected status %d: %s", status, respBody)
-		repman.RegStatus.set(RegStateError,
-			fmt.Sprintf("CRM confirm error (HTTP %d): %s", status, respBody), nil)
-		return
-	}
-
-	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
-		"register: email confirmation timeout for %s", email)
-	repman.RegStatus.set(RegStateTimeout,
-		fmt.Sprintf("Email confirmation timeout — please ask %s to click the confirmation link and try again", email),
-		nil)
-}
-
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
 
 // handlerRegister — POST /api/register  (admin JWT required)
 //
-// Creates the GitLab account via CRM, returns 202 immediately, then launches
-// a background goroutine that polls CRM confirm every 10 s for up to 5 min.
-// The client polls GET /api/register/status to track progress.
+// Registers the instance with the admin's existing Cloud18 account (cloud18Register, #2159; no
+// CRM call), returns 202 immediately; the client polls GET /api/register/status to track progress.
 func (repman *ReplicationManager) handlerRegister(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -812,74 +638,6 @@ func (repman *ReplicationManager) handlerRegisterStatus(w http.ResponseWriter, r
 	w.Write(out)
 }
 
-// handlerRegisterConfirm — POST /api/register/confirm  (admin JWT required)
-//
-// Manual single-shot confirm: verifies email is confirmed via CRM and runs
-// the Cloud18 connect flow.  Useful if the background poller is not running
-// or the client wants explicit control.
-func (repman *ReplicationManager) handlerRegisterConfirm(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-
-	if r.Method != http.MethodPost {
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-		return
-	}
-
-	if !repman.isCloud18Admin(r) {
-		http.Error(w, `{"error":"administrator access required"}`, http.StatusForbidden)
-		return
-	}
-
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil {
-		http.Error(w, `{"error":"failed to read request body"}`, http.StatusBadRequest)
-		return
-	}
-	defer r.Body.Close()
-
-	var req registerConfirmRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		http.Error(w, `{"error":"invalid JSON body"}`, http.StatusBadRequest)
-		return
-	}
-
-	if req.Email == "" || req.URI == "" || req.Password == "" {
-		http.Error(w, `{"error":"email, uri and password are required"}`, http.StatusBadRequest)
-		return
-	}
-
-	parts := strings.SplitN(req.URI, ".", 3)
-	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-		http.Error(w, `{"error":"uri must be in domain.subdomain.zone format"}`, http.StatusBadRequest)
-		return
-	}
-	domain := strings.TrimSpace(strings.ToLower(parts[0]))
-	subdomain := strings.TrimSpace(strings.ToLower(parts[1]))
-	zone := strings.TrimSpace(strings.ToLower(parts[2]))
-	email := strings.TrimSpace(strings.ToLower(req.Email))
-
-	status, respBody, err := repman.confirmCloud18Registration(email, domain, subdomain, zone, req.Password)
-	if err != nil {
-		http.Error(w, fmt.Sprintf(`{"error":"%s"}`, err), http.StatusBadGateway)
-		return
-	}
-	if status != http.StatusCreated {
-		w.WriteHeader(status)
-		w.Write(respBody)
-		return
-	}
-
-	_, _, result := repman.RegStatus.snapshot()
-	if result != nil {
-		w.WriteHeader(http.StatusCreated)
-		w.Write(result)
-		return
-	}
-	w.WriteHeader(http.StatusCreated)
-	w.Write(respBody)
-}
-
 // ---------------------------------------------------------------------------
 // Subscription plans
 // ---------------------------------------------------------------------------
@@ -1086,22 +844,6 @@ func crmGetSubscription(crmBase, gitlabToken, uri string) (int, []byte, error) {
 	return resp.StatusCode, body, err
 }
 
-func crmGetPersonalCredits(crmBase, gitlabToken string) (int, []byte, error) {
-	req, err := http.NewRequest(http.MethodGet, crmBase+"/api/credits/personal", nil)
-	if err != nil {
-		return 0, nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+gitlabToken)
-	req.Header.Set("Accept", "application/json")
-	resp, err := crmHTTPClient15s.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, body, err
-}
-
 func crmBootstrapSession(crmBase, gitlabToken string) (int, []byte, error) {
 	req, err := http.NewRequest(http.MethodPost, crmBase+"/api/session/bootstrap", nil)
 	if err != nil {
@@ -1236,32 +978,29 @@ func (repman *ReplicationManager) fetchWithSessionBootstrap(gitlabToken string, 
 	return fetch()
 }
 
-// handlerBillingPersonal — GET /api/billing/personal (JWT required)
+// handlerBillingPersonal godoc
+// @Summary The signed-in person's Cloud18 credit
+// @Description The Cloud18 account the session carries, read from the realm's token claims
+// @Description (cloud18_plan, cloud18_credit in credits, 1 credit = 1 EUR, cloud18_credit_at,
+// @Description cloud18_debit_allowed, cloud18_debit_limit), the same reader as Vigie
+// @Description (assistantSessionAccount). replication-manager never asks the CRM: the CRM writes the
+// @Description account to the realm. Absent claims are left out: an empty object for a session
+// @Description without a Cloud18 sign-in.
+// @Tags Cloud18
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Success 200 {object} cloud18Account "The session's Cloud18 account"
+// @Failure 401 {string} string "Unauthenticated"
+// @Failure 405 {object} map[string]string "Method not allowed"
+// @Router /api/billing/personal [get]
 func (repman *ReplicationManager) handlerBillingPersonal(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-
-	gitlabToken, err := repman.GetJWTGitLabToken(r)
-	if err != nil {
-		writeJSONError(w, http.StatusPreconditionFailed, "gitlab sso token required")
-		return
-	}
-
-	status, body, err := repman.fetchWithSessionBootstrap(gitlabToken, func() (int, []byte, error) {
-		return crmGetPersonalCredits(repman.crmBase(), gitlabToken)
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, "CRM API unreachable")
-		return
-	}
-
-	w.WriteHeader(crmStatusToHTTP(status))
-	_, _ = w.Write(body)
+	_ = json.NewEncoder(w).Encode(repman.assistantSessionAccount(r))
 }
 
 // handlerBillingSubscription — GET /api/billing/subscription (JWT required)
@@ -1410,86 +1149,6 @@ func (repman *ReplicationManager) handlerBillingTransactions(w http.ResponseWrit
 
 	w.WriteHeader(crmStatusToHTTP(status))
 	_, _ = w.Write(body)
-}
-
-// ensureCRMSessionBootstrapped runs a best-effort CRM bootstrap flow for SSO logins.
-func (repman *ReplicationManager) ensureCRMSessionBootstrapped(gitlabToken string) {
-	if strings.TrimSpace(gitlabToken) == "" {
-		return
-	}
-
-	status, _, err := crmGetPersonalCredits(repman.crmBase(), gitlabToken)
-	if err != nil {
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-			"crm bootstrap: credits lookup failed: %s", err)
-		return
-	}
-
-	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-		"crm bootstrap: credits lookup returned status %d", status)
-
-	if status != http.StatusPreconditionRequired {
-		return
-	}
-
-	bootStatus, _, err := crmBootstrapSession(repman.crmBase(), gitlabToken)
-	if err != nil {
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-			"crm bootstrap: session bootstrap call failed: %s", err)
-		return
-	}
-
-	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-		"crm bootstrap: session bootstrap returned status %d", bootStatus)
-
-	if bootStatus < http.StatusOK || bootStatus >= http.StatusMultipleChoices {
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-			"crm bootstrap: session bootstrap unsuccessful (status %d), skipping credits retry", bootStatus)
-		return
-	}
-
-	retryStatus, _, err := crmGetPersonalCredits(repman.crmBase(), gitlabToken)
-	if err != nil {
-		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-			"crm bootstrap: credits retry failed: %s", err)
-		return
-	}
-
-	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-		"crm bootstrap: credits retry returned status %d", retryStatus)
-}
-
-// ensureCRMSessionBootstrappedAsync starts CRM bootstrap flow in a background
-// goroutine so authentication responses are not blocked by CRM latencies.
-func (repman *ReplicationManager) ensureCRMSessionBootstrappedAsync(gitlabToken string) {
-	if repman == nil || strings.TrimSpace(gitlabToken) == "" {
-		return
-	}
-
-	select {
-	case crmBootstrapSem <- struct{}{}:
-		// proceed
-	default:
-		if repman.Conf != nil {
-			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-				"crm bootstrap: skipped async bootstrap, too many in-flight requests")
-		}
-		return
-	}
-
-	go func() {
-		defer func() {
-			<-crmBootstrapSem
-			if r := recover(); r != nil {
-				if repman.Conf != nil {
-					repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-						"crm bootstrap: recovered panic in async flow: %v", r)
-				}
-			}
-		}()
-
-		repman.ensureCRMSessionBootstrapped(gitlabToken)
-	}()
 }
 
 // gitlabTokenFromConfig obtains a GitLab PAT from the stored Cloud18 credentials,
@@ -1658,46 +1317,6 @@ func (repman *ReplicationManager) isCloud18Admin(r *http.Request) bool {
 	return err == nil && claims["User"] == "admin" && len(repman.Clusters) == 0
 }
 
-// startCloud18Registration is step 1 of the registration, shared by the REST
-// handler and the MCP tool: create the GitLab account through the CRM and start
-// the background poller that waits for the email confirmation. Returns the CRM
-// status and body.
-func (repman *ReplicationManager) startCloud18Registration(email, domain, subdomain, zone, password string) (int, []byte, error) {
-	crmBase := repman.crmBase()
-	if state, _, _ := repman.RegStatus.snapshot(); state == RegStatePending {
-		return http.StatusConflict, []byte(`{"error":"a registration is already in progress — poll /api/register/status"}`), nil
-	}
-	step1Bytes, _ := json.Marshal(crmRegisterPayload{
-		Email: email, Password: password,
-		Domain: domain, Subdomain: subdomain, Zone: zone,
-	})
-	step1Req, err := http.NewRequest(http.MethodPost, crmBase+"/api/register", bytes.NewReader(step1Bytes))
-	if err != nil {
-		return 0, nil, fmt.Errorf("failed to build CRM request: %s", err)
-	}
-	step1Req.Header.Set("Content-Type", "application/json")
-	step1Req.Header.Set("Accept", "application/json")
-	step1Resp, err := crmHTTPClient30s.Do(step1Req)
-	if err != nil {
-		return 0, nil, fmt.Errorf("CRM API unreachable: %s", err)
-	}
-	step1Body, _ := io.ReadAll(step1Resp.Body)
-	step1Resp.Body.Close()
-	if step1Resp.StatusCode != http.StatusAccepted && step1Resp.StatusCode != http.StatusOK {
-		return step1Resp.StatusCode, step1Body, nil
-	}
-	repman.regPassword = password
-	repman.RegStatus.set(RegStatePending,
-		fmt.Sprintf("GitLab account created — waiting for %s to confirm email (timeout %s)", email, confirmPollTimeout),
-		nil)
-	go repman.pollConfirmLoop(crmBase,
-		crmConfirmPayload{Email: email, Password: password, Domain: domain, Subdomain: subdomain, Zone: zone},
-		domain, subdomain, zone, email, password)
-	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-		"register: confirmation email sent to %s — background poller started", email)
-	return step1Resp.StatusCode, step1Body, nil
-}
-
 // parseCloud18URI splits domain.subdomain.zone.
 func parseCloud18URI(uri string) (domain, subdomain, zone string, err error) {
 	parts := strings.SplitN(uri, ".", 3)
@@ -1705,27 +1324,4 @@ func parseCloud18URI(uri string) (domain, subdomain, zone string, err error) {
 		return "", "", "", fmt.Errorf("uri must be in domain.subdomain.zone format (e.g. mycompany.ovh.fr-1)")
 	}
 	return strings.TrimSpace(strings.ToLower(parts[0])), strings.TrimSpace(strings.ToLower(parts[1])), strings.TrimSpace(strings.ToLower(parts[2])), nil
-}
-
-// confirmCloud18Registration is step 2, shared by the REST handler and the MCP
-// tool: obtain the GitLab token, confirm with the CRM and, on 201, connect the
-// instance (applyCloudConnect stores the credentials and the URI).
-func (repman *ReplicationManager) confirmCloud18Registration(email, domain, subdomain, zone, password string) (int, []byte, error) {
-	crmBase := repman.crmBase()
-	gitlabToken, err := githelper.GetGitLabTokenBasicAuth(email, password, repman.Conf.Verbose)
-	if err != nil {
-		return 0, nil, fmt.Errorf("could not obtain GitLab token: %s", err)
-	}
-	status, respBody, err := crmCallConfirm(crmBase, gitlabToken, crmConfirmPayload{
-		Email: email, Password: password,
-		Domain: domain, Subdomain: subdomain, Zone: zone,
-	})
-	if err != nil {
-		return 0, nil, fmt.Errorf("CRM API unreachable: %s", err)
-	}
-	if status == http.StatusCreated {
-		repman.applyCloudConnect(domain, subdomain, zone, email, password, respBody)
-		repman.regPassword = ""
-	}
-	return status, respBody, nil
 }

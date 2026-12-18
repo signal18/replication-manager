@@ -108,10 +108,11 @@ catalogue, `MarketplaceCatalogue`, see peer/MARKETPLACE.md §3), `list-cloud18-c
 (`global-admin-show`): `cloud18-register`, `cloud18-register-confirm`, `cloud18-unregister`,
 `cloud18-change-subscription`. Prompt `cloud18-onboarding`.
 
-The registration core was extracted from the REST handlers (`startCloud18Registration`,
-`confirmCloud18Registration`) so both paths share it. From MCP the GitLab password is
-generated server-side (`generateCloud18Password`), kept in `regPassword` for the confirm step
-and stored by `applyCloudConnect` on success, never returned. The REST registration and
+Registration goes through Cloud18 (#2159) and needs the person's Cloud18 password, which an
+assistant never handles: `cloud18-register` and `cloud18-register-confirm` only answer where to
+register (the GUI's Cloud18 settings or `replication-manager-cli register`). The registration
+through the CRM (`startCloud18Registration`, `confirmCloud18Registration`, the confirm step) is
+removed (#2671, `doc/implementation/server/CRM_CALLS.md`). The REST registration and
 subscription endpoints now authorize with `isCloud18Admin` (`global-admin-show` on the
 caller's effective grants, token narrowing applied; the literal `admin` login is still
 accepted when no cluster is loaded) instead of the literal user name `admin`, which a narrowed
