@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -226,4 +227,62 @@ title = "plain"
 	if m := config.ClusterImmutableFromDefault(map[string]interface{}{"prov-orchestrator": "x", "failover-mode": "manual"}); len(m) != 1 || m["failover-mode"] != "manual" {
 		t.Fatalf("only the instance-default keys are left out: %v", m)
 	}
+}
+
+// #2657: the upgrade at start. The instance's onpremise settings become the entry onpremise; a
+// cluster with the instance's values runs on it, one with its own SSH port gets onpremise-<name>
+// with its port; nothing a cluster runs with changes; a second start does nothing.
+func TestRunOrchestratorMigration(t *testing.T) {
+	repman := newDefaultOrchestratorTestRepman(t)
+	repman.Conf.SecretKey = []byte("0123456789abcdef")
+	repman.Conf.ConfRewrite = true
+	repman.Conf.ProvOrchestratorEnable = "onpremise"
+	repman.Conf.OnPremiseSSHPort = 22
+	same := newOnPremiseSSHTestCluster(t)
+	same.Name = "c1"
+	same.Conf.ProvOrchestrator = config.ConstOrchestratorOnPremise
+	same.Conf.OnPremiseSSHPort = 22
+	own := newOnPremiseSSHTestCluster(t)
+	own.Name = "c2"
+	own.Conf.ProvOrchestrator = config.ConstOrchestratorOnPremise
+	own.Conf.OnPremiseSSHPort = 2222
+	repman.Clusters = map[string]*cluster.Cluster{"c1": same, "c2": own}
+
+	repman.runOrchestratorMigration()
+	blocks := repman.Conf.OrchestratorBlocks()
+	if blocks["onpremise"] == nil || blocks["onpremise-c2"] == nil || len(blocks) != 2 {
+		t.Fatalf("blocks %v", sortedBlockNames(blocks))
+	}
+	if same.Conf.ProvOrchestratorName != "onpremise" || same.Conf.OnPremiseSSHPort != 22 {
+		t.Fatalf("c1 on %q port %d", same.Conf.ProvOrchestratorName, same.Conf.OnPremiseSSHPort)
+	}
+	if own.Conf.ProvOrchestratorName != "onpremise-c2" || own.Conf.OnPremiseSSHPort != 2222 {
+		t.Fatalf("c2 kept its own port on its own instance: %q port %d", own.Conf.ProvOrchestratorName, own.Conf.OnPremiseSSHPort)
+	}
+	// an edit of the type entry reaches c1, never c2
+	if _, err := repman.putOrchestrator("onpremise", OrchestratorSpec{Keys: map[string]string{"onpremise-ssh-port": "2200"}}); err != nil {
+		t.Fatal(err)
+	}
+	if same.Conf.OnPremiseSSHPort != 2200 || own.Conf.OnPremiseSSHPort != 2222 {
+		t.Fatalf("edit: c1 %d (want 2200), c2 %d (want 2222)", same.Conf.OnPremiseSSHPort, own.Conf.OnPremiseSSHPort)
+	}
+	// idempotent
+	before := sortedBlockNames(repman.Conf.OrchestratorBlocks())
+	repman.runOrchestratorMigration()
+	if after := sortedBlockNames(repman.Conf.OrchestratorBlocks()); strings.Join(after, ",") != strings.Join(before, ",") {
+		t.Fatalf("a second start changed the blocks: %v -> %v", before, after)
+	}
+	// a type's entry is never removed
+	if err := repman.deleteOrchestrator("onpremise"); !errors.Is(err, errOrchestratorTypeEntryRemoved) {
+		t.Fatalf("removing a type's entry: %v", err)
+	}
+}
+
+func sortedBlockNames(m map[string]*config.OrchestratorConfig) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

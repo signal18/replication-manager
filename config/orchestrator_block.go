@@ -368,8 +368,10 @@ func ValidateOrchestratorIdentity(b *OrchestratorConfig) error {
 	if err := validateEntryName("orchestrator", b.Name); err != nil {
 		return err
 	}
-	if IsOrchestratorType(b.Name) {
-		return fmt.Errorf("orchestrator name %q is a type: ambiguous, choose another name", b.Name)
+	// a type's own entry is named after the type (#2657): opensvc of type opensvc. Another
+	// type's name stays ambiguous
+	if IsOrchestratorType(b.Name) && b.Name != b.Type {
+		return fmt.Errorf("orchestrator name %q is another type: ambiguous, choose another name", b.Name)
 	}
 	switch b.Name {
 	case "default", "saved-default", "overwrite-default", OrchestratorConfigTable:
@@ -791,4 +793,24 @@ func ClusterImmutableFromDefault(m map[string]interface{}) map[string]interface{
 		}
 	}
 	return out
+}
+
+// IsOrchestratorTypeEntry: b is a type's own entry, named after its type (#2657): the instance's
+// settings for that type, which every cluster of the type inherits. Another block is an extra
+// instance of its type (opensvc-bis, a remote site).
+func IsOrchestratorTypeEntry(b *OrchestratorConfig) bool {
+	return b != nil && b.Name == b.Type && IsOrchestratorType(b.Name)
+}
+
+// OrchestratorKeyText is the value of the orchestrator key on conf as text, a secret
+// decrypted: for a comparison or a block built from conf, never for an answer or a log (F10).
+func (conf *Config) OrchestratorKeyText(key string) string {
+	f, ok := orchestratorFieldOf(key)
+	if !ok || f.twin < 0 {
+		return ""
+	}
+	if f.secret {
+		return conf.GetDecryptedValue(key)
+	}
+	return fmt.Sprintf("%v", reflect.ValueOf(conf).Elem().Field(f.twin).Interface())
 }
