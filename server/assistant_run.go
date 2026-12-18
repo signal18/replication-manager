@@ -73,8 +73,8 @@ func (repman *ReplicationManager) assistantRunCard(cl *cluster.Cluster, tool str
 	} else if run.Destructive {
 		run.Confirm = assistantRunTarget(args)
 	}
-	if tool == "cluster-start" {
-		run.Follow = "get-cluster-start"
+	if tool == "cluster-start" || tool == "cluster-stop" {
+		run.Follow = "get-cluster-services"
 	}
 	return &assistantwire.Action{Kind: assistantwire.ActionRun, Name: tool, Label: label, Target: cl.Name, Run: run}
 }
@@ -98,6 +98,26 @@ func assistantFirstSentence(s string) string {
 
 // assistantRunRequestRe: the message a card's Fill sends, "run <tool> on <cluster>".
 var assistantRunRequestRe = regexp.MustCompile(`^run ([a-z0-9-]+) on ([A-Za-z0-9_.-]+)$`)
+
+// assistantServicesRequestRe: a request to start or stop a cluster's services (folded): "start the
+// services of dev4", "démarre les services de dev4", "arrête le cluster dev4", "stop cluster dev4".
+var assistantServicesRequestRe = regexp.MustCompile(`^\s*((please|stp|svp)\s+)?(start|restart|demarre[rz]?|lance[rz]?|relance[rz]?|stop|stoppe[rz]?|arrete[rz]?)\s+` +
+	`((the|les|le|all|tous|toutes)\s+)*(services?|serveurs?|cluster)\b(\s+(of|de|du|des|on|sur|in))?\s+(.+?)\s*[.!?]*\s*$`)
+
+// assistantServicesRequestOf reads a request to start or stop a cluster's services: the tool
+// (cluster-start, cluster-stop) and the cluster it names.
+func assistantServicesRequestOf(question string, visible []*cluster.Cluster) (tool string, target *cluster.Cluster, ok bool) {
+	m := assistantServicesRequestRe.FindStringSubmatch(assistantFold.Replace(strings.ToLower(question)))
+	if m == nil {
+		return "", nil, false
+	}
+	tool = "cluster-start"
+	if verb := m[3]; strings.HasPrefix(verb, "stop") || strings.HasPrefix(verb, "arret") {
+		tool = "cluster-stop"
+	}
+	target, _ = assistantResolveCluster(strings.Fields(m[len(m)-1])[0], visible)
+	return tool, target, target != nil
+}
 
 // assistantToolFormStart asks, in the chat, the required arguments a tool's card is missing, each
 // with its list when it is one of the cluster's (a server, a proxy, an app); the last answer gives

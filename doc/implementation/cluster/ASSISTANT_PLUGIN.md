@@ -772,7 +772,7 @@ actions of Vigie's own.
   The registry is the running MCP server's, or Vigie's own (the same tools, no transport) when the
   MCP server is off.
 - **The result** is on the card: the tool's status, or its refusal. A cluster start is followed
-  (`Follow`: get-cluster-start every 3 s, two minutes at most), so the card shows each service's
+  (`Follow`: get-cluster-services every 3 s, two minutes at most), so the card shows each service's
   outcome as it comes.
 - **Settings:** a cluster's setting is applied through `cluster-set-setting`, the settings API's
   own set. A switch takes on or off there: the state is set, never toggled. An instance's setting

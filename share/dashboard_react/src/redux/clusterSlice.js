@@ -967,6 +967,21 @@ export const startClusterServices = createGuardedAsyncThunk(
   }
 )
 
+export const stopClusterServices = createGuardedAsyncThunk(
+  'cluster/stopClusterServices',
+  async ({ clusterName }, thunkAPI) => {
+    try {
+      const baseURL = thunkAPI.getState()?.auth?.baseURL || ''
+      const { data, status } = await clusterService.stopClusterServices(clusterName, baseURL)
+      showSuccessBanner('Stop of the cluster services requested: its failover is held until a start', status, thunkAPI)
+      return { data, status }
+    } catch (error) {
+      showErrorBanner('Stop of the cluster services refused', error, thunkAPI)
+      return handleError(error, thunkAPI)
+    }
+  }
+)
+
 export const unProvisionCluster = createGuardedAsyncThunk(
   'cluster/unProvisionCluster',
   async ({ clusterName }, thunkAPI) => {

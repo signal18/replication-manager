@@ -12,12 +12,17 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 // startTestCluster is a cluster with no orchestrator: every start fails, which the start reports.
 func startTestCluster(t *testing.T) *Cluster {
 	t.Helper()
-	return &Cluster{Name: "c1", Conf: &config.Config{WorkingDir: t.TempDir()}, crcTable: crc64.MakeTable(crc64.ISO)}
+	sm := new(state.StateMachine)
+	sm.Init()
+	dir := t.TempDir()
+	return &Cluster{Name: "c1", Conf: &config.Config{WorkingDir: dir, FailMode: "automatic"}, WorkingDir: dir, StateMachine: sm,
+		crcTable: crc64.MakeTable(crc64.ISO)}
 }
 
 // TestStartServicesPlan: the failed servers are started, the master first, then the others; a
@@ -56,19 +61,19 @@ func TestStartServicesPlan(t *testing.T) {
 func TestStartServicesRun(t *testing.T) {
 	cl := startTestCluster(t)
 	cl.Servers = serverList{&ServerMonitor{URL: "db1:3306", Id: "1", State: stateFailed}, &ServerMonitor{URL: "db2:3306", Id: "2", State: stateFailed}}
-	cl.servicesStart = &ServicesStart{By: "alice", Started: time.Now()} // a start still running
-	if running, err := cl.StartServices("carl", nil); !errors.Is(err, ErrServicesStartRunning) || running.By != "alice" {
+	cl.servicesRun = &ServicesRun{By: "alice", Started: time.Now()} // a start still running
+	if running, err := cl.StartServices("carl", nil); !errors.Is(err, ErrServicesBusy) || running.By != "alice" {
 		t.Fatalf("a second start while one runs: %+v %v", running, err)
 	}
-	cl.servicesStart = nil
+	cl.servicesRun = nil
 	plan, err := cl.StartServices("carl", nil)
 	if err != nil || plan.By != "carl" || len(plan.Services) != 2 || plan.Services[0].Status != "pending" {
 		t.Fatalf("the plan at once: %+v %v", plan, err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	var last ServicesStart
+	var last ServicesRun
 	for time.Now().Before(deadline) {
-		if last, _ = cl.LastServicesStart(); last.Done() {
+		if last, _ = cl.LastServicesRun(); last.Done() {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

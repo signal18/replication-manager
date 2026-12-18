@@ -133,14 +133,16 @@ type assistantFacts struct {
 	failCount    int
 	inFailover   bool
 	lastCrash    *cluster.Crash
-	connErrors   map[string]string // the monitor's last connection error of a server (WARN0171), by URL
+	connErrors   map[string]string     // the monitor's last connection error of a server (WARN0171), by URL
+	hold         *cluster.ServicesHold // the cluster's services stopped on purpose: its failover held
 }
 
 // assistantReadFacts reads the cluster's facts: the monitor's state of each unit, and what the
 // orchestrator observes of each one's service, all read at once within
 // assistantServiceReadTimeout; a read not back in time is said, never waited for.
 func assistantReadFacts(cl *cluster.Cluster, states []assistantwire.State) assistantFacts {
-	f := assistantFacts{cluster: cl.Name, connErrors: map[string]string{}, lastCrash: cl.LatestCrash(), failCount: cl.GetFailoverCtr()}
+	f := assistantFacts{cluster: cl.Name, connErrors: map[string]string{}, lastCrash: cl.LatestCrash(), failCount: cl.GetFailoverCtr(),
+		hold: cl.ServicesHeld()}
 	if cl.GetStateMachine() != nil {
 		f.inFailover = cl.IsInFailover()
 	}
@@ -258,6 +260,10 @@ func assistantDiagnose(f assistantFacts) []assistantDiagnosis {
 	var out []assistantDiagnosis
 	add := func(sev int, format string, args ...any) {
 		out = append(out, assistantDiagnosis{severity: sev, text: fmt.Sprintf(format, args...)})
+	}
+	if f.hold != nil {
+		add(0, "The services of %s were stopped on purpose by %s at %s: its failover is held (failover-mode manual, was %s) until a start of its services brings every database server back.",
+			f.cluster, f.hold.By, f.hold.At.UTC().Format("2006-01-02 15:04 UTC"), assistantOr(f.hold.FailoverModeBefore, "not set"))
 	}
 	if f.orchErr != nil {
 		add(0, "The orchestrator %s does not answer (%s): the state of the services could not be read from it.",
@@ -397,8 +403,12 @@ func assistantConnErrors(f assistantFacts, units []assistantUnit) string {
 }
 
 // assistantStartable: a unit is down because its service is stopped on the orchestrator, and its
-// service exists there (a start, not a provision).
+// service exists there (a start, not a provision); or the services were stopped on purpose (a
+// stop's hold: the start lifts it).
 func assistantStartable(f assistantFacts) bool {
+	if f.hold != nil {
+		return true
+	}
 	for _, list := range [][]assistantUnit{f.databases, f.proxies, f.apps} {
 		for _, u := range list {
 			if u.down && u.stoppedByOrchestrator() && len(u.instances) > 0 {

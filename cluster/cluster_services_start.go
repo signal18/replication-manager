@@ -17,23 +17,24 @@ import (
 // MCP tool cluster-start): every service that is not running, through its own start, in order.
 // Design: doc/implementation/cluster/CLUSTER_SERVICES_START.md.
 
-// ErrServicesStartRunning: a start of the cluster's services is already running.
-var ErrServicesStartRunning = errors.New("a start of the cluster's services is already running")
+// ErrServicesBusy: a start or a stop of the cluster's services is already running.
+var ErrServicesBusy = errors.New("a start or a stop of the cluster's services is already running")
 
-// ServicesStart is a start of the cluster's services: who asked, when, and each service's outcome.
-// The cluster keeps the last one (LastServicesStart).
-type ServicesStart struct {
-	By       string         `json:"by"`
-	Started  time.Time      `json:"started"`
-	Finished time.Time      `json:"finished,omitzero"`
-	Services []ServiceStart `json:"services"`
+// ServicesRun is a start or a stop of the cluster's services: which, who asked, when, and each
+// service's outcome. The cluster keeps the last one (LastServicesRun); one runs at a time.
+type ServicesRun struct {
+	Action   string       `json:"action"` // start, stop
+	By       string       `json:"by"`
+	Started  time.Time    `json:"started"`
+	Finished time.Time    `json:"finished,omitzero"`
+	Services []ServiceRun `json:"services"`
 }
 
-// ServiceStart is one service of a start and its outcome. Status: pending (waits its turn),
+// ServiceRun is one service of a start and its outcome. Status: pending (waits its turn),
 // starting, started (its start returned without error: the monitor sees it come up), failed (the
 // start returned an error: Detail), skipped (not started: Detail says why), running (it already
 // runs, nothing to do).
-type ServiceStart struct {
+type ServiceRun struct {
 	Kind   string `json:"kind"` // database, proxy, app
 	Name   string `json:"name"` // the server's or proxy's URL, the app's name
 	Status string `json:"status"`
@@ -45,7 +46,7 @@ type ServiceStart struct {
 }
 
 // Done: the start has finished.
-func (s ServicesStart) Done() bool { return !s.Finished.IsZero() }
+func (s ServicesRun) Done() bool { return !s.Finished.IsZero() }
 
 // servicesStartPlan lists the cluster's services in their start order, each pending, running or
 // skipped. Only a failed service is started: a suspect one, or one whose login fails, may run
@@ -54,10 +55,10 @@ func (s ServicesStart) Done() bool { return !s.Finished.IsZero() }
 // started first), then the proxies (their backends up), then the apps (their databases and
 // proxies up). may tells whether the caller may start a service (the right of its own start,
 // Path); a service it may not is skipped.
-func (cluster *Cluster) servicesStartPlan(may func(path string) bool) []ServiceStart {
-	out := []ServiceStart{}
+func (cluster *Cluster) servicesStartPlan(may func(path string) bool) []ServiceRun {
+	out := []ServiceRun{}
 	add := func(kind, name, path string, running bool, why string) {
-		s := ServiceStart{Kind: kind, Name: name, Path: path, Status: "pending"}
+		s := ServiceRun{Kind: kind, Name: name, Path: path, Status: "pending"}
 		switch {
 		case running:
 			s.Status = "running"
@@ -82,7 +83,8 @@ func (cluster *Cluster) servicesStartPlan(may func(path string) bool) []ServiceS
 	}
 	for _, pass := range []bool{true, false} {
 		for _, s := range servers {
-			if s == nil || first[s.URL] != pass {
+			// a child cluster's server shown here (AddChildServers) is the child's: never started here
+			if s == nil || first[s.URL] != pass || !cluster.ownsServer(s) {
 				continue
 			}
 			why := ""
@@ -114,44 +116,44 @@ func (cluster *Cluster) servicesStartPlan(may func(path string) bool) []ServiceS
 // the order of servicesStartPlan, one after the other, each through its own start (the database
 // server's StartDatabaseService, the proxy's StartProxyService, the app's orchestrator start: the
 // starts behind database-start, proxy-start and app-start). It returns the plan at once; the
-// outcomes are kept as they come (LastServicesStart) and each is logged with who asked (F11).
-// ErrServicesStartRunning: a start is already running on this cluster.
-func (cluster *Cluster) StartServices(by string, may func(path string) bool) (ServicesStart, error) {
-	cluster.servicesStartMu.Lock()
-	if cluster.servicesStart != nil && !cluster.servicesStart.Done() {
-		running := cluster.copyServicesStartLocked()
-		cluster.servicesStartMu.Unlock()
-		return running, ErrServicesStartRunning
+// outcomes are kept as they come (LastServicesRun) and each is logged with who asked (F11).
+// ErrServicesBusy: a start is already running on this cluster.
+func (cluster *Cluster) StartServices(by string, may func(path string) bool) (ServicesRun, error) {
+	cluster.servicesMu.Lock()
+	if cluster.servicesRun != nil && !cluster.servicesRun.Done() {
+		running := cluster.copyServicesRunLocked()
+		cluster.servicesMu.Unlock()
+		return running, ErrServicesBusy
 	}
-	run := &ServicesStart{By: by, Started: time.Now(), Services: cluster.servicesStartPlan(may)}
-	cluster.servicesStart = run
-	plan := cluster.copyServicesStartLocked()
-	cluster.servicesStartMu.Unlock()
+	run := &ServicesRun{Action: "start", By: by, Started: time.Now(), Services: cluster.servicesStartPlan(may)}
+	cluster.servicesRun = run
+	plan := cluster.copyServicesRunLocked()
+	cluster.servicesMu.Unlock()
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-		"Start of the cluster's services asked by %s: %s", by, servicesStartSummary(plan.Services))
+		"Start of the cluster's services asked by %s: %s", by, servicesRunSummary(plan.Services))
 	go cluster.runServicesStart(run)
 	return plan, nil
 }
 
 // runServicesStart runs the pending starts of run, one after the other.
-func (cluster *Cluster) runServicesStart(run *ServicesStart) {
+func (cluster *Cluster) runServicesStart(run *ServicesRun) {
 	for i := range run.Services {
-		cluster.servicesStartMu.Lock()
+		cluster.servicesMu.Lock()
 		s := run.Services[i]
 		if s.Status != "pending" {
-			cluster.servicesStartMu.Unlock()
+			cluster.servicesMu.Unlock()
 			continue
 		}
 		run.Services[i].Status = "starting"
-		cluster.servicesStartMu.Unlock()
+		cluster.servicesMu.Unlock()
 		err := cluster.startService(s)
-		cluster.servicesStartMu.Lock()
+		cluster.servicesMu.Lock()
 		if err != nil {
 			run.Services[i].Status, run.Services[i].Detail = "failed", err.Error()
 		} else {
 			run.Services[i].Status = "started"
 		}
-		cluster.servicesStartMu.Unlock()
+		cluster.servicesMu.Unlock()
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
 				"Start of the cluster's services asked by %s: %s %s failed: %s", run.By, s.Kind, s.Name, err)
@@ -160,15 +162,29 @@ func (cluster *Cluster) runServicesStart(run *ServicesStart) {
 				"Start of the cluster's services asked by %s: %s %s started", run.By, s.Kind, s.Name)
 		}
 	}
-	cluster.servicesStartMu.Lock()
+	cluster.servicesMu.Lock()
 	run.Finished = time.Now()
-	summary := servicesStartSummary(run.Services)
-	cluster.servicesStartMu.Unlock()
+	summary := servicesRunSummary(run.Services)
+	// the hold of a stop on the failover is lifted only when every database server runs again: a
+	// master left down with its replicas up would be failed over the moment the hold went
+	databasesUp := true
+	for _, s := range run.Services {
+		if s.Kind == "database" && s.Status != "started" && s.Status != "running" {
+			databasesUp = false
+		}
+	}
+	cluster.servicesMu.Unlock()
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Start of the cluster's services asked by %s done: %s", run.By, summary)
+	if databasesUp {
+		cluster.releaseServicesHold(run.By)
+	} else if cluster.ServicesHeld() != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
+			"Start of the cluster's services asked by %s: a database server is not up, the failover stays held", run.By)
+	}
 }
 
 // startService starts one service through its own start.
-func (cluster *Cluster) startService(s ServiceStart) error {
+func (cluster *Cluster) startService(s ServiceRun) error {
 	switch s.Kind {
 	case "database":
 		for _, srv := range cluster.GetServers() {
@@ -199,25 +215,25 @@ func (cluster *Cluster) startService(s ServiceStart) error {
 	return fmt.Errorf("unknown kind of service %q", s.Kind)
 }
 
-// LastServicesStart is a copy of the cluster's last start of its services, false when none ran
+// LastServicesRun is a copy of the cluster's last start of its services, false when none ran
 // since the monitor started.
-func (cluster *Cluster) LastServicesStart() (ServicesStart, bool) {
-	cluster.servicesStartMu.Lock()
-	defer cluster.servicesStartMu.Unlock()
-	if cluster.servicesStart == nil {
-		return ServicesStart{}, false
+func (cluster *Cluster) LastServicesRun() (ServicesRun, bool) {
+	cluster.servicesMu.Lock()
+	defer cluster.servicesMu.Unlock()
+	if cluster.servicesRun == nil {
+		return ServicesRun{}, false
 	}
-	return cluster.copyServicesStartLocked(), true
+	return cluster.copyServicesRunLocked(), true
 }
 
-func (cluster *Cluster) copyServicesStartLocked() ServicesStart {
-	c := *cluster.servicesStart
-	c.Services = append([]ServiceStart(nil), cluster.servicesStart.Services...)
+func (cluster *Cluster) copyServicesRunLocked() ServicesRun {
+	c := *cluster.servicesRun
+	c.Services = append([]ServiceRun(nil), cluster.servicesRun.Services...)
 	return c
 }
 
-// servicesStartSummary counts the services by status, for the log: "3 pending, 1 running".
-func servicesStartSummary(services []ServiceStart) string {
+// servicesRunSummary counts the services by status, for the log: "3 pending, 1 running".
+func servicesRunSummary(services []ServiceRun) string {
 	count := map[string]int{}
 	var order []string
 	for _, s := range services {

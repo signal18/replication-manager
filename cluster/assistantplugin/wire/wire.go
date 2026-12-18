@@ -202,7 +202,7 @@ type RunAction struct {
 	Missing     []string          `json:"missing,omitempty"`
 	Fill        string            `json:"fill,omitempty"`
 	// Follow: a read tool the card calls with the same arguments until it says the run is done
-	// (get-cluster-start after cluster-start: each service's outcome).
+	// (get-cluster-services after cluster-start: each service's outcome).
 	Follow string `json:"follow,omitempty"`
 }
 

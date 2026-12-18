@@ -120,6 +120,7 @@ export const clusterService = {
   applyPeerAppImport,
   provisionCluster,
   startClusterServices,
+  stopClusterServices,
   unProvisionCluster,
   setCredentials,
   rotateDBCredential,
@@ -601,6 +602,12 @@ function provisionCluster(clusterName, baseURL) {
 // apps), in the background: the plan comes back at once
 function startClusterServices(clusterName, baseURL) {
   return getApi(baseURL).post(`clusters/${clusterName}/services/actions/start`)
+}
+
+// stopClusterServices holds the cluster's failover, then stops its running services (apps, proxies,
+// replicas, the master last), in the background; the hold stays until a start of the services
+function stopClusterServices(clusterName, baseURL) {
+  return getApi(baseURL).post(`clusters/${clusterName}/services/actions/stop`)
 }
 
 function unProvisionCluster(clusterName, baseURL) {

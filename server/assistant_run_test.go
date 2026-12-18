@@ -52,7 +52,7 @@ func TestAssistantRunSafe(t *testing.T) {
 		t.Fatalf("a safe tool runs, its result shown: %d %s", code, raw)
 	}
 	// its follow tool, the outcome of each service
-	if code, res, raw := runAs(t, repman, carl, AssistantRunRequest{Tool: "get-cluster-start", Arguments: map[string]string{"cluster_name": "c1"}}); code != http.StatusOK ||
+	if code, res, raw := runAs(t, repman, carl, AssistantRunRequest{Tool: "get-cluster-services", Arguments: map[string]string{"cluster_name": "c1"}}); code != http.StatusOK ||
 		!res.OK || !strings.Contains(res.Text, `"db1:3306"`) {
 		t.Fatalf("the start followed: %d %s", code, raw)
 	}
@@ -83,7 +83,7 @@ func TestAssistantRunNoRight(t *testing.T) {
 	if code != http.StatusOK || res.OK || !strings.Contains(res.Text, "forbidden") {
 		t.Fatalf("refused by the tool's ACL: %d %s", code, raw)
 	}
-	if _, ran := cl.LastServicesStart(); ran {
+	if _, ran := cl.LastServicesRun(); ran {
 		t.Fatal("nothing ran")
 	}
 	if code, _, _ := runAs(t, repman, carl, AssistantRunRequest{Tool: "no-such-tool"}); code != http.StatusNotFound {
@@ -92,12 +92,12 @@ func TestAssistantRunNoRight(t *testing.T) {
 }
 
 // TestAssistantRunCards: the card of a tool for a user who may run it (cluster-start, followed by
-// get-cluster-start), none for one who may not; a card missing arguments asks them in the chat, and
+// get-cluster-services), none for one who may not; a card missing arguments asks them in the chat, and
 // the last answer gives the card to run, destructive with its target's name to type.
 func TestAssistantRunCards(t *testing.T) {
 	repman, cl, carl := runManager(t, "db-show db-start db-stop")
 	card := repman.assistantRunAction(carl, cl, "cluster-start", map[string]string{"cluster_name": "c1"}, "Start the services of c1")
-	if card == nil || card.Kind != assistantwire.ActionRun || card.Run.Follow != "get-cluster-start" || card.Run.Destructive || len(card.Run.Missing) != 0 {
+	if card == nil || card.Kind != assistantwire.ActionRun || card.Run.Follow != "get-cluster-services" || card.Run.Destructive || len(card.Run.Missing) != 0 {
 		t.Fatalf("the cluster-start card: %+v", card)
 	}
 	alice := sessionRequest(t, repman, "alice", "x", false, nil)
@@ -167,5 +167,57 @@ func TestServicesStartREST(t *testing.T) {
 	alice := sessionRequest(t, repman, "alice", "x", false, nil)
 	if rec := post(alice, http.MethodPost); rec.Code != http.StatusForbidden {
 		t.Fatalf("no start grant: %d", rec.Code)
+	}
+}
+
+// TestServicesStopCard: "stop the services of c1" is the cluster-stop card, destructive (the
+// cluster's name to type), refused by the run without it; "démarre les services de c1" is the
+// cluster-start card; a user without the stop grants gets no card.
+func TestServicesStopCard(t *testing.T) {
+	repman, cl, carl := runManager(t, "db-show db-start db-stop")
+	a, ok, _ := repman.assistantProgramAnswer(carl, "carl", "stop the services of c1", cl, nil, false)
+	if !ok || len(a.Actions) != 1 || a.Actions[0].Run == nil || a.Actions[0].Run.Tool != "cluster-stop" || !a.Actions[0].Run.Destructive ||
+		a.Actions[0].Run.Confirm != "c1" || a.Actions[0].Run.Follow != "get-cluster-services" {
+		t.Fatalf("the stop card: %+v", a)
+	}
+	if code, _, raw := runAs(t, repman, carl, AssistantRunRequest{Tool: "cluster-stop", Arguments: map[string]string{"cluster_name": "c1"}}); code != http.StatusBadRequest ||
+		!strings.Contains(raw, "type c1 to confirm") {
+		t.Fatalf("a stop without the cluster's name: %d %s", code, raw)
+	}
+	if a, _, _ := repman.assistantProgramAnswer(carl, "carl", "démarre les services de c1", cl, nil, false); len(a.Actions) != 1 || a.Actions[0].Run.Tool != "cluster-start" {
+		t.Fatalf("the start card: %+v", a)
+	}
+	dana := sessionRequest(t, repman, "alice", "x", false, nil)
+	if a, _, _ := repman.assistantProgramAnswer(dana, "alice", "stop the services of c1", cl, nil, false); len(a.Actions) != 0 ||
+		!strings.HasPrefix(a.Text, "You may not stop the services of c1") {
+		t.Fatalf("no card without the grants: %+v", a)
+	}
+}
+
+// TestServicesStopREST: a running service the caller may not stop refuses the whole stop (403),
+// nothing held.
+func TestServicesStopREST(t *testing.T) {
+	repman, cl, carl := runManager(t, "db-show proxy-stop")
+	cl.Servers[len(cl.Servers)-1].State = "Master"
+	req := httptest.NewRequest(http.MethodPost, "/api/clusters/c1/services/actions/stop", nil)
+	req.Header.Set("Authorization", carl.Header.Get("Authorization"))
+	req = mux.SetURLVars(req, map[string]string{"clusterName": "c1"})
+	rec := httptest.NewRecorder()
+	repman.handlerMuxServicesStop(rec, req)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "db-stop grant") || cl.ServicesHeld() != nil {
+		t.Fatalf("refused, nothing held: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestDiagnoseHold: the services stopped on purpose are said first, and their start offered.
+func TestDiagnoseHold(t *testing.T) {
+	f := assistantFacts{cluster: "c1", hold: &cluster.ServicesHold{By: "carl", At: time.Date(2026, 12, 18, 21, 0, 0, 0, time.UTC), FailoverModeBefore: "automatic"},
+		databases: []assistantUnit{db("db1:3306", "Failed", false)}}
+	d := assistantDiagnose(f)
+	if len(d) == 0 || !strings.HasPrefix(d[0].text, "The services of c1 were stopped on purpose by carl at 2026-12-18 21:00 UTC: its failover is held") {
+		t.Fatalf("the stop said first: %+v", d)
+	}
+	if !assistantStartable(f) || assistantDiagnosisActions(f)[0].Label != assistantStartPageLabel("c1") {
+		t.Fatal("its start offered")
 	}
 }

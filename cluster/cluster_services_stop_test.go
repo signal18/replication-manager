@@ -1,0 +1,168 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+import (
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// servicesOrch is an orchestrator whose database starts and stops succeed, except a stop of failStop.
+type servicesOrch struct {
+	*nullOrchestrator
+	mu       sync.Mutex
+	calls    []string
+	failStop string
+}
+
+func (o *servicesOrch) StopDatabaseService(s *ServerMonitor) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, "stop "+s.URL)
+	if s.URL == o.failStop {
+		return errors.New("the orchestrator refused the stop")
+	}
+	return nil
+}
+
+func (o *servicesOrch) StartDatabaseService(s *ServerMonitor) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.calls = append(o.calls, "start "+s.URL)
+	return nil
+}
+
+func (o *servicesOrch) called() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return strings.Join(o.calls, ", ")
+}
+
+// servicesCluster is a master and two replicas, running, on servicesOrch.
+func servicesCluster(t *testing.T, failStop string) (*Cluster, *servicesOrch) {
+	t.Helper()
+	cl := startTestCluster(t)
+	orch := &servicesOrch{nullOrchestrator: newNullOrchestrator(cl, ""), failStop: failStop}
+	orch.unsupportedOrchestrator.orch = orch
+	cl.Orchestrators = map[string]Orchestrator{"": orch}
+	master := &ServerMonitor{URL: "db1:3306", Id: "1", State: stateMaster, Datadir: t.TempDir(), ClusterGroup: cl}
+	r1 := &ServerMonitor{URL: "db2:3306", Id: "2", State: stateSlave, Datadir: t.TempDir(), ClusterGroup: cl}
+	r2 := &ServerMonitor{URL: "db3:3306", Id: "3", State: stateSlave, Datadir: t.TempDir(), ClusterGroup: cl}
+	// a child cluster's server shown in this cluster's topology: never this cluster's to start or stop
+	child := &ServerMonitor{URL: "dwh1:3306", Id: "9", State: stateSlave, SourceClusterName: "c1-dwh", Datadir: t.TempDir(), ClusterGroup: cl}
+	cl.Servers = serverList{master, r1, child, r2}
+	cl.master = master
+	return cl, orch
+}
+
+// waitRun waits for the cluster's last start or stop to end.
+func waitRun(t *testing.T, cl *Cluster) ServicesRun {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if last, ok := cl.LastServicesRun(); ok && last.Done() {
+			return last
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the run did not end")
+	return ServicesRun{}
+}
+
+// TestStopServicesHoldThenStart: the failover is held before anything stops (failover-mode manual
+// inside an intervention naming the stop), the replicas stop before the master, the hold stays
+// while the services are down, and a start where every database comes back lifts it (the mode
+// given back, the intervention ended).
+func TestStopServicesHoldThenStart(t *testing.T) {
+	cl, orch := servicesCluster(t, "")
+	plan, err := cl.StopServices("carl", nil)
+	if err != nil || plan.Action != "stop" || len(plan.Services) != 3 || plan.Services[2].Name != "db1:3306" {
+		t.Fatalf("the plan, the master last: %+v %v", plan, err)
+	}
+	if hold := cl.ServicesHeld(); hold == nil || hold.By != "carl" || hold.FailoverModeBefore != "automatic" || !hold.OpenedIntervention {
+		t.Fatalf("the hold: %+v", hold)
+	}
+	if !cl.Conf.Interactive || cl.Conf.FailMode != "manual" || !cl.IsIntervention || !strings.Contains(cl.InterventionCurrent.Reason, "stopped by carl") {
+		t.Fatalf("failover-mode manual inside an intervention naming the stop: %v %s %+v", cl.Conf.Interactive, cl.Conf.FailMode, cl.InterventionCurrent)
+	}
+	last := waitRun(t, cl)
+	if got := orch.called(); got != "stop db2:3306, stop db3:3306, stop db1:3306" {
+		t.Fatalf("the replicas, then the master: %s", got)
+	}
+	for _, s := range last.Services {
+		if s.Status != "stopped" {
+			t.Fatalf("each stopped: %+v", s)
+		}
+	}
+	if cl.ServicesHeld() == nil || !cl.Conf.Interactive {
+		t.Fatal("the hold stays while the services are down")
+	}
+	// the monitor sees them failed; a start brings them back, the master first, and lifts the hold
+	for _, s := range cl.Servers {
+		s.State = stateFailed
+	}
+	if _, err := cl.StartServices("dana", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitRun(t, cl)
+	if !strings.HasSuffix(orch.called(), "start db1:3306, start db2:3306, start db3:3306") {
+		t.Fatalf("the master first: %s", orch.called())
+	}
+	if cl.ServicesHeld() != nil || cl.Conf.Interactive || cl.Conf.FailMode != "automatic" || cl.IsIntervention {
+		t.Fatalf("the hold lifted, the mode given back, the intervention ended: %v %s %v", cl.Conf.Interactive, cl.Conf.FailMode, cl.IsIntervention)
+	}
+}
+
+// TestStopServicesFailsHalfWay: a stop that fails ends the run there, the services after it left
+// running and said, the hold kept; a start where a database stays down keeps it too.
+func TestStopServicesFailsHalfWay(t *testing.T) {
+	cl, orch := servicesCluster(t, "db3:3306")
+	if _, err := cl.StopServices("carl", nil); err != nil {
+		t.Fatal(err)
+	}
+	last := waitRun(t, cl)
+	if got := orch.called(); got != "stop db2:3306, stop db3:3306" {
+		t.Fatalf("the stop ends at the failure, the master never stopped: %s", got)
+	}
+	want := map[string]string{"db2:3306": "stopped", "db3:3306": "failed", "db1:3306": "running"}
+	for _, s := range last.Services {
+		if s.Status != want[s.Name] {
+			t.Fatalf("exactly what is stopped: %+v", last.Services)
+		}
+	}
+	if cl.ServicesHeld() == nil || !cl.Conf.Interactive {
+		t.Fatal("the hold stays after a failed stop")
+	}
+	// a start that leaves a database down (the caller may not start db2) keeps the hold
+	cl.Servers[1].State = stateFailed
+	if _, err := cl.StartServices("dana", func(path string) bool { return path != "/servers/2/actions/start" }); err != nil {
+		t.Fatal(err)
+	}
+	waitRun(t, cl)
+	if cl.ServicesHeld() == nil || !cl.Conf.Interactive {
+		t.Fatal("a database still down: the hold stays")
+	}
+}
+
+// TestStopServicesRefused: refused before anything changes: a running service the caller may not
+// stop, a failover running; and nothing is held.
+func TestStopServicesRefused(t *testing.T) {
+	cl, orch := servicesCluster(t, "")
+	if _, err := cl.StopServices("carl", func(path string) bool { return path != "/servers/1/actions/stop" }); !errors.Is(err, ErrServicesStopRefused) ||
+		!strings.Contains(err.Error(), "database db1:3306 (the db-stop grant)") {
+		t.Fatalf("a server the caller may not stop: %v", err)
+	}
+	cl.StateMachine.SetFailoverState()
+	if _, err := cl.StopServices("carl", nil); !errors.Is(err, ErrServicesStopRefused) {
+		t.Fatalf("a failover running: %v", err)
+	}
+	cl.StateMachine.RemoveFailoverState()
+	if orch.called() != "" || cl.ServicesHeld() != nil || cl.Conf.Interactive || cl.IsIntervention {
+		t.Fatalf("nothing stopped, nothing held: %s %v", orch.called(), cl.IsIntervention)
+	}
+}

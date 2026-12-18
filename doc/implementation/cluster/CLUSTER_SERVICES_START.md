@@ -20,7 +20,7 @@ else: the monitor's own shutdown of a cluster's monitoring, which stops no servi
   - It is not `/actions/start` because the ACL rules match by substring and fall back from one
     matching rule to the next. A `/actions/start` rule would also match `/actions/start-traffic`,
     so anyone holding db-start could start traffic.
-- **MCP:** `cluster-start` and `get-cluster-start`, calling the same function.
+- **MCP:** `cluster-start` and `get-cluster-services`, calling the same function.
 - **GUI:** the cluster menu's Provision group, item "Start Cluster Services", with the same
   confirmation as Provision.
 - **Vigie:** the diagnosis "the services are stopped on the orchestrator" offers it as a card.
@@ -52,36 +52,56 @@ else: the monitor's own shutdown of a cluster's monitoring, which stops no servi
   Each service's own REST path is part of its outcome (`path`), so an operator can replay one
   start alone.
 
-## The stop (proposed: not built)
+## The stop (built, decided on 2026-12-18 with its safeguards)
 
-A stop of a cluster's services is the reverse of the start, but it touches high availability. When
-a master stops while replicas run, the monitor sees the master failed. With `failover-mode`
-automatic, it elects a replica and fails over to it, which is exactly what a stop of the whole
-cluster must never do. The proposal:
+- **REST:** `POST /api/clusters/{clusterName}/services/actions/stop`.
+  - **MCP:** `cluster-stop`, destructive. Vigie asks for the cluster's name to be typed, and the
+    server checks it too.
+  - **GUI:** cluster menu → Provision → **Stop Cluster Services**, with a confirmation saying the
+    failover is held.
+  - The path is `/services/actions/stop` for the same reason as the start's: an `/actions/stop`
+    rule would also match `/actions/stop-traffic`.
+- **The failover is held before anything stops** (`holdServices`). It reuses the existing gate:
+  failover-mode manual. Failure detection then elects nobody (`isAutomaticFailover`), and when the
+  master is failed the existing ERR00002 says that a failover waits for an operator.
+  - The mode is saved with the cluster's settings, so the peers read it through the
+    configuration's sync: a standby repman does not fail the stopped cluster over either, and the
+    arbitrator is never asked, since no failover is attempted.
+  - The hold sits inside an **intervention** that names the stop and who asked
+    (`StartIntervention`, the tracked WARN0173). The stop opens one, or uses the operator's if one
+    is already running.
+  - The intervention is kept across a restart (`interventions.json`), together with the hold
+    (`InterventionEntry.ServicesHold`: who, when, the mode before).
+  - Notifications are muted during the intervention, as for any intervention: the cluster is down
+    on purpose.
+  - The state answer says it first: "the services of X were stopped on purpose by Y at T: its
+    failover is held".
+- **The order:**
+  1. the apps, so nothing writes;
+  2. the proxies, so no traffic comes;
+  3. the replicas, so no failover candidate is left up;
+  4. the master last.
 
-- **API:** `POST /api/clusters/{clusterName}/services/actions/stop` and the MCP tool `cluster-stop`
-  (destructiveHint: Vigie asks for the cluster's name to be typed). Its rule is any of `db-stop`,
-  `proxy-stop` or `app-stop`, and each service needs its own grant, as for the start.
-- **Order:** the reverse of the start.
-  1. The apps, so that nothing writes.
-  2. The proxies, so that no traffic arrives.
-  3. The replicas, each through `StopDatabaseService`. Then no replica is left as a failover
-     candidate.
-  4. The master last.
-- **Failover held:** for the duration of the stop, the cluster's failover is held. The stop takes
-  the same guard as a switchover in progress (`IsInFailover`), so the master's stop starts no
-  election even with automatic failover. The guard is released when the master's stop has
-  returned. To decide: whether the cluster then stays in maintenance until the start (the start
-  would release it), or the failed state is simply expected and the start is what brings it back.
-- **Replication links (T27):** no link is touched. Stopping a server stops its threads with it.
-  Starting it again resumes them from their positions, so no `RESET` and no `CHANGE MASTER`.
-  - A CDC feed into the cluster (its child clusters, a parent's feed) stops reading while the
-    master is down and resumes after the start. That is the behaviour of a server's own stop today.
-- **Refusal:** a stop asked while a failover, a switchover, a reseed or a rolling action runs is
-  refused.
-
-**To decide (maintainer):**
-1. Is the stop wanted at all? If yes, should the failover be held as above, or should the cluster
-   be put in maintenance first?
-2. Should replicas stop before the master as proposed, or the reverse (master first, then replicas,
-   with the failover held)?
+  Only the cluster's own servers are stopped: a child cluster's server shown in this cluster's
+  topology (`ownsServer`) belongs to the child and is left alone. Each service goes through its own
+  stop (`StopDatabaseService`, `StopProxyService`, the orchestrator's `StopAppService`), one after
+  the other, in the background.
+- **Refused before anything changes:**
+  - a failover or a switchover is running;
+  - a running service the caller may not stop. Its own stop's grant (`db-stop`, `proxy-stop`,
+    `app-stop`) is checked on its own path, because a cluster half stopped for lack of a right is
+    never what was asked.
+  - a start or a stop is already running (409).
+- **A stop that fails half-way ends the run there.** The services after it stay as they are, and
+  each service's outcome says exactly what is stopped (stopped / failed / running "not stopped:
+  the stop ended at an earlier failure"). The hold stays. This is "leave it as found, or stopped
+  at worst".
+- **No replication link is changed (T27):** STOP is not DROP. A server's links stop with it and
+  resume from their positions when it starts. A CDC feed into the cluster, or from it into a child,
+  pauses while its end is down and resumes after the start.
+- **The hold is lifted by a start where every database server comes back** (started, or already
+  running). Then failover-mode is given back as it was, and the intervention is ended if the stop
+  opened it. A start that leaves a database server down keeps the hold: a master left down with its
+  replicas up would be failed over as soon as the hold went.
+- **Not proven on an active/passive pair:** the dev instance has none. The peer's side rests on the
+  configuration's sync of failover-mode; the regtest pair has to prove it (T13).

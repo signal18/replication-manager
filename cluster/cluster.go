@@ -607,8 +607,8 @@ type Cluster struct {
 
 	// the last start of the cluster's services (cluster_services_start.go), its outcomes kept as
 	// they come; a leaf lock
-	servicesStartMu sync.Mutex
-	servicesStart   *ServicesStart
+	servicesMu  sync.Mutex
+	servicesRun *ServicesRun
 
 	// The apps' checks at a glance (the GUI, APPERR007): the oldest check in flight, the
 	// latest end, the longest last duration, the number of apps.

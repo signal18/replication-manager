@@ -195,6 +195,18 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 			}
 		}
 	}
+	if tool, target, isServices := assistantServicesRequestOf(question, seen()); isServices {
+		// the start or the stop of a cluster's services: its card, launched on the user's click
+		label := map[string]string{"cluster-start": "Start the services of ", "cluster-stop": "Stop the services of "}[tool] + target.Name
+		if card := repman.assistantRunAction(r, target, tool, map[string]string{"cluster_name": target.Name}, label); card != nil {
+			effect := "Nothing runs until you click Run."
+			if card.Run.Destructive {
+				effect = "Nothing runs until you type " + target.Name + " and click Run: its failover is held first, the master stops last."
+			}
+			return said(assistantwire.Answer{Text: label + ": " + card.Run.Effect + " " + effect, Actions: []assistantwire.Action{*card}})
+		}
+		return said(assistantwire.Answer{Text: "You may not " + strings.ToLower(strings.TrimSuffix(label, target.Name)) + target.Name + "."})
+	}
 	if assistantIsCancel(question) {
 		// a Cancel clicked after its questions were dropped: said, never sent to the model
 		return assistantwire.Answer{Text: "Nothing to cancel: no question is waiting for your answer (the questions are dropped after 10 minutes without an answer, and by a new conversation)."}, true, ""
@@ -305,7 +317,7 @@ func assistantIsNewRequest(message string) bool {
 	if !strings.ContainsAny(q, " \t") {
 		return false
 	}
-	if assistantQuestionRe.MatchString(q) || assistantNavRe.MatchString(q) {
+	if assistantQuestionRe.MatchString(q) || assistantNavRe.MatchString(q) || assistantServicesRequestRe.MatchString(q) {
 		return true
 	}
 	if _, _, ok := assistantSettingRequestOf(message); ok {

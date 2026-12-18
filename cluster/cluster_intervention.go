@@ -15,12 +15,15 @@ import (
 type InterventionEntry struct {
 	User             string    `json:"user"`
 	Reason           string    `json:"reason"`
-	Scope            string    `json:"scope"`    // "cluster" or "global"
+	Scope            string    `json:"scope"` // "cluster" or "global"
 	StartedAt        time.Time `json:"startedAt"`
 	EndedAt          time.Time `json:"endedAt,omitempty"`
 	ScheduledAt      time.Time `json:"scheduledAt,omitempty"` // future start time (zero = immediate)
 	AutoEndAt        time.Time `json:"autoEndAt,omitempty"`   // auto-unmute time (zero = manual)
 	SuppressedAlerts int       `json:"suppressedAlerts"`
+	// ServicesHold: the hold a stop of the cluster's services put on its failover while this
+	// intervention runs (cluster_services_stop.go); cluster-start lifts it.
+	ServicesHold *ServicesHold `json:"servicesHold,omitempty"`
 }
 
 var interventionMu sync.Mutex

@@ -29,12 +29,12 @@ func TestToolAnnotations(t *testing.T) {
 	}
 	for name, destructive := range map[string]bool{"database-start": false, "cluster-start": false, "cluster-set-setting": false,
 		"database-backup-logical": false, "database-stop": true, "cluster-switchover": true, "cluster-failover": true,
-		"proxy-unprovision": true, "app-stop": true, "get-cluster-start": false, "list-clusters": false} {
+		"proxy-unprovision": true, "app-stop": true, "get-cluster-services": false, "list-clusters": false, "cluster-stop": true} {
 		if got, ok := listed[name]; !ok || got != destructive {
 			t.Errorf("%s: destructive %v, want %v", name, got, destructive)
 		}
 	}
-	if info, ok := s.Tool("get-cluster-start"); !ok || !info.ReadOnly {
+	if info, ok := s.Tool("get-cluster-services"); !ok || !info.ReadOnly {
 		t.Errorf("a read tool is read-only: %+v", info)
 	}
 	if info, ok := s.Tool("database-stop"); !ok || !info.Destructive || len(info.Required) != 2 || info.Params["server_name"] == "" {
