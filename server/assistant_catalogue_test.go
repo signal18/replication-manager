@@ -40,6 +40,11 @@ func TestAssistantActionOf(t *testing.T) {
 		"Why is my replica in error?":                  "",
 		"make sure the cluster is up":                  "",
 		"tu as quoi comme applications au catalogue":   "",
+		"add monitoring to dev4":                       "", // monitoring is three edits from monitor
+		// a how-to about creating is answered with the window that creates (a request to do it)
+		"How do I add a replica?": assistantwire.FlowAddServer,
+		// an action on a cluster named in a question about it: only the cluster's page is offered
+		"why did the restart fail?": assistantwire.FlowOpenCluster,
 	}
 	for q, want := range cases {
 		if got := assistantActionOf(q); got != want {
@@ -113,6 +118,28 @@ func TestAssistantCatalogue(t *testing.T) {
 		if err != nil || string(b) != content {
 			t.Fatalf("%s changed: %q", name, b)
 		}
+	}
+}
+
+// TestAssistantCatalogueNeverClones: a template repository configured but never read is not cloned
+// by a question: the local templates are listed and read, the repository is said not read yet, and
+// its cache stays absent.
+func TestAssistantCatalogueNeverClones(t *testing.T) {
+	repman, _ := newTokenTestManager(t)
+	cl := catalogueCluster(t, repman, map[string]string{
+		"nginx/nginx": "app-config-version = 2\napp-port = \"80\"\nprov-app-docker-img = \"nginx:1\"\n",
+	})
+	cl.Conf.ProvAppTemplateRepo = "https://templates.example.invalid/apps.git"
+	if !cl.Conf.AppTemplateRepoNeedsClone() {
+		t.Fatal("a configured repository never read needs a clone")
+	}
+	got := repman.assistantCatalogue(cl)
+	if !strings.Contains(got, "nginx/nginx (nginx:1, port 80)") || !strings.Contains(got, "has not been read on this instance yet") {
+		t.Fatalf("%s", got)
+	}
+	cache, _ := cl.Conf.ResolveAppTemplateRepoCacheDir()
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Fatalf("the repository cache was created: %v", err)
 	}
 }
 

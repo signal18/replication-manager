@@ -14,6 +14,7 @@ package server
 // page to open.
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -91,9 +92,12 @@ func assistantTemplateOf(cl *cluster.Cluster, name string) (assistantTemplate, b
 
 // assistantCatalogue is the program's answer about the app catalogue a cluster offers: the
 // templates of the GUI's New server window (appTemplateCatalogue, the same list), grouped by kind,
-// each with its short description; the templates it could not read are named.
+// each with its short description; the templates it could not read are named. A question never
+// clones the template repository: one never read yet is left out (the New server window reads it),
+// and only the local templates are read then (any other read would clone it).
 func (repman *ReplicationManager) assistantCatalogue(cl *cluster.Cluster) string {
-	list, err := repman.appTemplateCatalogue(cl, false)
+	cloneFirst := cl.Conf.AppTemplateRepoNeedsClone()
+	list, err := repman.appTemplateCatalogue(cl, false, true)
 	groups := map[string][]string{}
 	var unread []string
 	more := 0
@@ -101,6 +105,10 @@ func (repman *ReplicationManager) assistantCatalogue(cl *cluster.Cluster) string
 		if i >= assistantMaxTemplates {
 			more = len(list) - i
 			break
+		}
+		if cloneFirst && s.Origin != "local" {
+			unread = append(unread, s.Name)
+			continue
 		}
 		t, ok := assistantTemplateOf(cl, s.Name)
 		if !ok {
@@ -126,7 +134,10 @@ func (repman *ReplicationManager) assistantCatalogue(cl *cluster.Cluster) string
 	if more > 0 {
 		fmt.Fprintf(&b, "\nAnd %d more, not read.", more)
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, errAppTemplateRepoNotRead):
+		b.WriteString("\nThe template repository has not been read on this instance yet: the New server window of a cluster reads it.")
+	case err != nil:
 		b.WriteString("\nThe template repository could not be read just now: this is the list the instance already holds.")
 	}
 	return b.String()

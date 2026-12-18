@@ -5383,6 +5383,14 @@ func (conf *Config) SyncAppTemplateRepoCache(forceRefresh bool) (string, error) 
 	return repoDir, nil
 }
 
+// AppTemplateRepoNeedsClone: an app template repository is configured and has never been read
+// into its cache (no valid clone yet): reading it would clone it now, over the network. A reader
+// that must not wait on that (a question to the assistant) skips it.
+func (conf *Config) AppTemplateRepoNeedsClone() bool {
+	dir, err := conf.ResolveAppTemplateRepoCacheDir()
+	return err == nil && !isValidGitClone(dir)
+}
+
 // isValidGitClone reports whether dir holds a usable git clone (as opposed to
 // an empty/partial directory left behind by an interrupted or failed clone).
 func isValidGitClone(dir string) bool {
