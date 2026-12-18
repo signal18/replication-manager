@@ -1515,6 +1515,8 @@ func (cluster *Cluster) tickBody() {
 		wg.Wait()
 
 		cluster.CheckInterventionSchedule()
+		// a stop's hold on the failover, kept before the failure check below (cluster_services_stop.go)
+		cluster.checkServicesHold()
 
 		if cluster.runOnceAfterTopology {
 			if cluster.Conf.BackupEncryption {

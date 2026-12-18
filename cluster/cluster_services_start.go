@@ -162,11 +162,10 @@ func (cluster *Cluster) runServicesStart(run *ServicesRun) {
 				"Start of the cluster's services asked by %s: %s %s started", run.By, s.Kind, s.Name)
 		}
 	}
-	cluster.servicesMu.Lock()
-	run.Finished = time.Now()
-	summary := servicesRunSummary(run.Services)
-	// the hold of a stop on the failover is lifted only when every database server runs again: a
+	// the hold of a stop on the failover: a start where every database server's start went through
+	// asks to lift it, and the monitor lifts it once it sees them all up (checkServicesHold); a
 	// master left down with its replicas up would be failed over the moment the hold went
+	cluster.servicesMu.Lock()
 	databasesUp := true
 	for _, s := range run.Services {
 		if s.Kind == "database" && s.Status != "started" && s.Status != "running" {
@@ -174,13 +173,17 @@ func (cluster *Cluster) runServicesStart(run *ServicesRun) {
 		}
 	}
 	cluster.servicesMu.Unlock()
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Start of the cluster's services asked by %s done: %s", run.By, summary)
 	if databasesUp {
-		cluster.releaseServicesHold(run.By)
+		cluster.askServicesHoldLift(run.By)
 	} else if cluster.ServicesHeld() != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-			"Start of the cluster's services asked by %s: a database server is not up, the failover stays held", run.By)
+			"Start of the cluster's services asked by %s: a database server is not started, the failover stays held", run.By)
 	}
+	cluster.servicesMu.Lock()
+	run.Finished = time.Now()
+	summary := servicesRunSummary(run.Services)
+	cluster.servicesMu.Unlock()
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Start of the cluster's services asked by %s done: %s", run.By, summary)
 }
 
 // startService starts one service through its own start.

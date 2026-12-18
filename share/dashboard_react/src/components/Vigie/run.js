@@ -27,8 +27,8 @@ export function parseResult(text) {
   }
 }
 
-// servicesLines are the services of a cluster start (cluster-start, get-cluster-services), one line
-// each, and whether the start is finished.
+// servicesLines are the services of a cluster start or stop (cluster-start, cluster-stop,
+// get-cluster-services), one line each, and whether the run is finished.
 export function servicesLines(result) {
   const r = parseResult(result)
   if (!r || typeof r !== 'object' || !Array.isArray(r.services)) return { lines: [], done: false }

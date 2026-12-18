@@ -261,9 +261,14 @@ func assistantDiagnose(f assistantFacts) []assistantDiagnosis {
 	add := func(sev int, format string, args ...any) {
 		out = append(out, assistantDiagnosis{severity: sev, text: fmt.Sprintf(format, args...)})
 	}
-	if f.hold != nil {
-		add(0, "The services of %s were stopped on purpose by %s at %s: its failover is held (failover-mode manual, was %s) until a start of its services brings every database server back.",
-			f.cluster, f.hold.By, f.hold.At.UTC().Format("2006-01-02 15:04 UTC"), assistantOr(f.hold.FailoverModeBefore, "not set"))
+	if h := f.hold; h != nil {
+		line := fmt.Sprintf("The services of %s were stopped on purpose by %s at %s: its failover is held (failover-mode manual, was %s) until a start of its services brings every database server back.",
+			f.cluster, h.By, h.At.UTC().Format("2006-01-02 15:04 UTC"), assistantOr(h.FailoverModeBefore, "not set"))
+		if h.LiftAskedBy != "" {
+			line += fmt.Sprintf(" The start by %s at %s went through: the hold is lifted once the monitor sees every database server up.",
+				h.LiftAskedBy, h.LiftAskedAt.UTC().Format("2006-01-02 15:04 UTC"))
+		}
+		add(0, "%s", line)
 	}
 	if f.orchErr != nil {
 		add(0, "The orchestrator %s does not answer (%s): the state of the services could not be read from it.",

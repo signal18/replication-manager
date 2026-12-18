@@ -10,6 +10,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 // servicesOrch is an orchestrator whose database starts and stops succeed, except a stop of failStop.
@@ -113,6 +116,19 @@ func TestStopServicesHoldThenStart(t *testing.T) {
 	if !strings.HasSuffix(orch.called(), "start db1:3306, start db2:3306, start db3:3306") {
 		t.Fatalf("the master first: %s", orch.called())
 	}
+	// never lifted on the start's word: the monitor has to see every database server up
+	cl.checkServicesHold()
+	if h := cl.ServicesHeld(); h == nil || h.LiftAskedBy != "dana" || !cl.Conf.Interactive {
+		t.Fatalf("held until the monitor sees them up: %+v", h)
+	}
+	cl.Servers[0].State = stateMaster
+	cl.Servers[1].State = stateSlave
+	cl.checkServicesHold()
+	if cl.ServicesHeld() == nil {
+		t.Fatal("db3 still failed: held")
+	}
+	cl.Servers[3].State = stateSlave
+	cl.checkServicesHold()
 	if cl.ServicesHeld() != nil || cl.Conf.Interactive || cl.Conf.FailMode != "automatic" || cl.IsIntervention {
 		t.Fatalf("the hold lifted, the mode given back, the intervention ended: %v %s %v", cl.Conf.Interactive, cl.Conf.FailMode, cl.IsIntervention)
 	}
@@ -144,8 +160,13 @@ func TestStopServicesFailsHalfWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitRun(t, cl)
-	if cl.ServicesHeld() == nil || !cl.Conf.Interactive {
-		t.Fatal("a database still down: the hold stays")
+	for _, s := range cl.Servers {
+		s.State = stateSlave
+	}
+	cl.Servers[0].State = stateMaster
+	cl.checkServicesHold()
+	if h := cl.ServicesHeld(); h == nil || h.LiftAskedBy != "" || !cl.Conf.Interactive {
+		t.Fatalf("a database not started: no lift asked, the hold stays: %+v", h)
 	}
 }
 
@@ -164,5 +185,74 @@ func TestStopServicesRefused(t *testing.T) {
 	cl.StateMachine.RemoveFailoverState()
 	if orch.called() != "" || cl.ServicesHeld() != nil || cl.Conf.Interactive || cl.IsIntervention {
 		t.Fatalf("nothing stopped, nothing held: %s %v", orch.called(), cl.IsIntervention)
+	}
+}
+
+// TestServicesHoldKept: while the services are held, failover-mode set back to automatic (a reload,
+// a setting, a restart reading an /etc value) is set manual again at the next tick; after a restart
+// the hold comes back from interventions.json; ending the intervention by hand drops it, the mode
+// left as it is.
+func TestServicesHoldKept(t *testing.T) {
+	cl, _ := servicesCluster(t, "")
+	if _, err := cl.StopServices("carl", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitRun(t, cl)
+	cl.SetInteractive(false) // a reload or a setting
+	cl.checkServicesHold()
+	if !cl.Conf.Interactive || cl.Conf.FailMode != "manual" {
+		t.Fatal("manual again while held")
+	}
+	// a restart: the configuration says automatic, the intervention's record says held
+	restarted := &Cluster{Name: "c1", Conf: &config.Config{WorkingDir: cl.WorkingDir, FailMode: "automatic"}, WorkingDir: cl.WorkingDir, StateMachine: cl.StateMachine}
+	restarted.LoadInterventionHistory()
+	if h := restarted.ServicesHeld(); h == nil || h.By != "carl" || h.FailoverModeBefore != "automatic" {
+		t.Fatalf("the hold across a restart: %+v", h)
+	}
+	restarted.checkServicesHold()
+	if !restarted.Conf.Interactive {
+		t.Fatal("manual again after the restart")
+	}
+	// ended by hand: the hold dropped, the mode left manual, never set again
+	if err := restarted.EndIntervention("dana"); err != nil {
+		t.Fatal(err)
+	}
+	restarted.SetInteractive(false)
+	restarted.checkServicesHold()
+	if restarted.ServicesHeld() != nil || restarted.Conf.Interactive {
+		t.Fatal("no hold once its intervention is ended")
+	}
+}
+
+// TestServicesHoldNamedInOperatorIntervention: a stop inside an operator's intervention keeps it
+// (the start does not end it), and its WARN0173 names the stop as well.
+func TestServicesHoldNamedInOperatorIntervention(t *testing.T) {
+	cl, _ := servicesCluster(t, "")
+	if err := cl.StartIntervention("olga", "disk change", "cluster"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.StopServices("carl", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitRun(t, cl)
+	cl.StateMachine.CurState = state.NewMap() // a new tick
+	cl.CheckInterventionSchedule()
+	if st := (*cl.StateMachine.CurState)["WARN0173"]; !strings.Contains(st.ErrDesc, "disk change; cluster services stopped by carl: failover held") {
+		t.Fatalf("the state names the stop: %+v", st)
+	}
+	for _, s := range cl.Servers {
+		s.State = stateFailed
+	}
+	if _, err := cl.StartServices("dana", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitRun(t, cl)
+	for _, s := range cl.Servers {
+		s.State = stateSlave
+	}
+	cl.Servers[0].State = stateMaster
+	cl.checkServicesHold()
+	if cl.ServicesHeld() != nil || !cl.IsIntervention || cl.InterventionCurrent.User != "olga" || cl.Conf.Interactive {
+		t.Fatalf("the hold lifted, the operator's intervention kept: %v %+v", cl.IsIntervention, cl.InterventionCurrent)
 	}
 }

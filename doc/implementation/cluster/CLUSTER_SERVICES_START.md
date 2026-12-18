@@ -1,8 +1,8 @@
 # Starting a cluster's services, and stopping them (design)
 
-*Decided on 2026-12-18. The start is built (`cluster/cluster_services_start.go`). The stop is only
-written below and waits for the maintainer's decision: it is HA behaviour, since stopping a master
-can trigger a failover.*
+*Decided on 2026-12-18 and built: the start (`cluster/cluster_services_start.go`), then the stop
+(`cluster/cluster_services_stop.go`), approved by the maintainer with its safeguards, since stopping
+a master can trigger a failover.*
 
 ## What existed before
 
@@ -99,9 +99,33 @@ else: the monitor's own shutdown of a cluster's monitoring, which stops no servi
 - **No replication link is changed (T27):** STOP is not DROP. A server's links stop with it and
   resume from their positions when it starts. A CDC feed into the cluster, or from it into a child,
   pauses while its end is down and resumes after the start.
-- **The hold is lifted by a start where every database server comes back** (started, or already
-  running). Then failover-mode is given back as it was, and the intervention is ended if the stop
-  opened it. A start that leaves a database server down keeps the hold: a master left down with its
-  replicas up would be failed over as soon as the hold went.
+- **Lifting the hold takes two steps.**
+  1. A start in which every database server's start went through (started, or already running)
+     asks for the lift (`ServicesHold.LiftAskedBy`).
+  2. The monitor lifts the hold at the first tick where it sees the master, and every other database
+     server of the cluster, up. That check runs after the topology's refresh and before the failure
+     check (`checkServicesHold`).
+
+  The start's word alone is never enough (F5): until the monitor has seen the master up, it still
+  holds the master as failed from the stop, and its failure check would elect a replica. Once
+  lifted, failover-mode is given back as it was, and the intervention is ended if the stop opened it.
+  A start that leaves a database server unstarted asks for nothing, and the hold stays. A new stop
+  withdraws a lift that was asked for but has not happened yet.
+- **The hold is kept while the services are down:** each monitoring tick, before the failure check,
+  sets failover-mode manual again if something set it back (`checkServicesHold`, a WARNING line
+  says so):
+  - a restart that read `failover-mode = "automatic"` from `/etc` (an immutable value is never
+    saved over, so only the intervention's record carries the hold across a restart);
+  - a reload of the configuration;
+  - a settings change.
+
+  To drop the hold without a start, end the intervention. failover-mode then stays manual, and a
+  WARNING line says to set it back by hand. An operator's intervention with a scheduled end drops
+  the hold the same way when its end comes.
+- **An operator's intervention reused by the stop:** its WARN0173 keeps the operator's reason and
+  adds "cluster services stopped by X: failover held until a start".
+- **Galera:** failover-mode does not gate the move of the virtual master (#2350). The stop stops the
+  virtual master last, so it stays in place while the other nodes stop. This is not proven on a
+  Galera cluster.
 - **Not proven on an active/passive pair:** the dev instance has none. The peer's side rests on the
   configuration's sync of failover-mode; the regtest pair has to prove it (T13).

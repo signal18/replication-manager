@@ -90,6 +90,11 @@ func (cluster *Cluster) EndIntervention(user string) error {
 
 	cluster.InterventionCurrent.EndedAt = time.Now()
 	cluster.InterventionCurrent.SuppressedAlerts = cluster.InterventionSuppressedAlerts
+	if h := cluster.InterventionCurrent.ServicesHold; h != nil {
+		// ended by hand (or its scheduled end) while a stop of the services holds the failover
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
+			"Intervention ended by %s while the services stopped by %s were held: the hold is dropped, failover-mode stays %s (set it back by hand)", user, h.By, cluster.Conf.FailMode)
+	}
 
 	duration := cluster.InterventionCurrent.EndedAt.Sub(cluster.InterventionCurrent.StartedAt)
 	suppressedCount := cluster.InterventionSuppressedAlerts
@@ -119,7 +124,12 @@ func (cluster *Cluster) CheckInterventionSchedule() {
 	}
 	if cluster.IsIntervention && cluster.InterventionCurrent != nil {
 		cur := cluster.InterventionCurrent
-		cluster.SetState("WARN0173", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["WARN0173"], cur.StartedAt.Format(time.RFC3339), cur.User, cur.Reason), ErrFrom: "INTERVENTION"})
+		reason := cur.Reason
+		if h := cur.ServicesHold; h != nil && !h.OpenedIntervention {
+			// an operator's intervention holding a stop of the services: the state names the stop too
+			reason += fmt.Sprintf("; cluster services stopped by %s: failover held (failover-mode manual) until a start", h.By)
+		}
+		cluster.SetState("WARN0173", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["WARN0173"], cur.StartedAt.Format(time.RFC3339), cur.User, reason), ErrFrom: "INTERVENTION"})
 	}
 
 	// Check pending → start
