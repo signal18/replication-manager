@@ -167,14 +167,23 @@ func (repman *ReplicationManager) assistantUserContext(r *http.Request, visible 
 		u.clusters = append(u.clusters, assistantUserCluster{name: cl.Name, rights: repman.assistantRights(r2, cl)})
 	}
 	if len(visible) == 0 {
+		// the program says what the user sees, whatever the model writes, and what it offers
 		var note string
 		u.create, note = repman.assistantCreateOffer(r, u.credit)
+		if u.create {
+			u.notes = append(u.notes, assistantNoClusterNote+" yet: Create a cluster opens the New cluster window.")
+		} else {
+			u.notes = append(u.notes, assistantNoClusterNote+".")
+		}
 		if note != "" {
 			u.notes = append(u.notes, note)
 		}
 	}
 	return u
 }
+
+// assistantNoClusterNote begins the note of a user who sees no cluster.
+const assistantNoClusterNote = "You see no cluster on this instance"
 
 // assistantUser is the user's context as the plugin reads it, its clusters read now.
 func (repman *ReplicationManager) assistantUser(a *assistantUserAsk) *assistantwire.User {

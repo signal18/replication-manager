@@ -120,7 +120,7 @@ func TestAssistantUserContext(t *testing.T) {
 	if v := repman.assistantVisibleClusters(carol); len(v) != 0 {
 		t.Fatalf("carol sees nothing: %v", clusterNames(v))
 	}
-	if u := repman.assistantUserContext(carol, nil); u.create || len(u.notes) != 0 {
+	if u := repman.assistantUserContext(carol, nil); u.create || len(u.notes) != 1 || u.notes[0] != assistantNoClusterNote+"." {
 		t.Fatalf("carol, self-service off: %+v", u)
 	}
 	// self-service on: the creation is paid; without a credit claim nothing is offered or said
@@ -128,21 +128,22 @@ func TestAssistantUserContext(t *testing.T) {
 	repman.Conf.Cloud18SelfServiceClusters = true
 	repman.Conf.Cloud18SelfServiceMaxClustersPerUser = 2
 	repman.Conf.ProvOrchestrator = config.ConstOrchestratorOpenSVC
-	if u := repman.assistantUserContext(carol, nil); u.create || len(u.notes) != 0 {
-		t.Fatalf("carol, no credit claim: %+v", u)
+	if u := repman.assistantUserContext(carol, nil); u.create || len(u.notes) != 1 {
+		t.Fatalf("carol, no credit claim: nothing about credit: %+v", u)
 	}
 	credit := 25.0
-	if u := repman.assistantUserContext(sessionRequest(t, repman, "carol@example.com", "", true, &credit), nil); !u.create || u.credit == nil || *u.credit != 25 {
+	if u := repman.assistantUserContext(sessionRequest(t, repman, "carol@example.com", "", true, &credit), nil); !u.create || u.credit == nil || *u.credit != 25 ||
+		len(u.notes) != 1 || !strings.Contains(u.notes[0], "Create a cluster") {
 		t.Fatalf("carol with credit: %+v", u)
 	}
 	none := 0.0
 	u = repman.assistantUserContext(sessionRequest(t, repman, "carol@example.com", "", true, &none), nil)
-	if u.create || len(u.notes) != 1 || !strings.Contains(u.notes[0], assistantCreditPage) {
+	if u.create || len(u.notes) != 2 || !strings.Contains(u.notes[1], assistantCreditPage) {
 		t.Fatalf("carol without credit: %+v", u)
 	}
 	// the person who registered the instance creates for free, whatever the credit
 	repman.Conf.Cloud18GitUser = "owner@example.com"
-	if u := repman.assistantUserContext(sessionRequest(t, repman, "owner@example.com", "", true, &none), nil); !u.create || len(u.notes) != 0 {
+	if u := repman.assistantUserContext(sessionRequest(t, repman, "owner@example.com", "", true, &none), nil); !u.create || len(u.notes) != 1 {
 		t.Fatalf("the registered owner: %+v", u)
 	}
 }
