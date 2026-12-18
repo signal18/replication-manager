@@ -162,7 +162,9 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 		if target == nil && len(visible) == 1 {
 			target = visible[0]
 		}
-		return repman.assistantSettingAnswer(r, target, keyText, assistantStripCluster(value, target)), true
+		// the cluster a request names at its end ("on dev4", "sur dev4") is the target, not a word of
+		// the setting nor of the value ("active le backup restic sur dev4")
+		return repman.assistantSettingAnswer(r, target, assistantStripCluster(keyText, target), assistantStripCluster(value, target)), true
 	}
 	if !assistantProgramQuestion(question) {
 		return assistantwire.Answer{}, false

@@ -190,6 +190,13 @@ func TestAssistantSettingCard(t *testing.T) {
 	if a := repman.assistantSettingAnswer(carl, cl, "api-token-timeout", "24"); !strings.Contains(a.Text, "Only the local admin account changes global settings") {
 		t.Fatalf("an instance setting: %s", a.Text)
 	}
+	// the cluster a request names at its end is the target, never a word of the setting or the value
+	if got := assistantStripCluster("backup restic sur c1", cl); got != "backup restic" {
+		t.Fatalf("%q", got)
+	}
+	if got := assistantStripCluster("3 on c1", cl); got != "3" {
+		t.Fatalf("%q", got)
+	}
 	if _, _, ok := assistantSettingRequestOf("What does failover-limit do?"); ok {
 		t.Fatal("a question about a setting is not a change")
 	}
