@@ -146,7 +146,7 @@ func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, credit *
 		case *credit > 0:
 			return true, ""
 		default:
-			return false, fmt.Sprintf("You have no Cloud18 credit left (%s credits), and a cluster here is paid: credit is added on %s.",
+			return false, fmt.Sprintf("You have no Cloud18 credit left (balance: %s credits), and a cluster here is paid: credit is added on %s.",
 				strconv.FormatFloat(*credit, 'f', -1, 64), assistantCreditPage)
 		}
 	}

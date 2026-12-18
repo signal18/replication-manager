@@ -439,7 +439,7 @@ function VigiePopup() {
           <Box flex='1' overflowY='auto' p='10px'>
             {status.external && (
               <Text className={styles.notice} fontSize='xs' mb='8px' p='6px'>
-                Your question and the redacted state of the cluster are sent to {status.writer} (
+                Your question and the redacted state of {clusterName ? 'the cluster' : 'your clusters'} are sent to {status.writer} (
                 {status.endpoint || `the public API of ${status.writer}`}
                 ). No password or key is ever sent.
               </Text>

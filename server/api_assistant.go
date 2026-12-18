@@ -272,7 +272,7 @@ func (repman *ReplicationManager) handlerMuxAssistantUserCancel(w http.ResponseW
 		return
 	}
 	if err := repman.assistant().Cancel(user, mux.Vars(r)["requestId"]); err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		http.Error(w, assistantplugin.ErrNotFound.Error(), http.StatusNotFound)
 		return
 	}
 	assistantJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})

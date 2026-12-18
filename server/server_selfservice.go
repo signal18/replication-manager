@@ -479,7 +479,7 @@ func (repman *ReplicationManager) clusterCreatePathOf(r *http.Request) (identity
 	if repman.UserHasGlobalGrant(r, config.GrantProvCluster) && (!sso || repman.holdsProvClusterOutsideSponsorship(identity)) {
 		return identity, sso, clusterCreateFree, 0, ""
 	}
-	if repman.isFreeClusterCreator(r, identity) {
+	if repman.isFreeClusterCreator(r, identity, sso) {
 		return identity, sso, clusterCreateFree, 0, ""
 	}
 	if !sso {
@@ -492,14 +492,16 @@ func (repman *ReplicationManager) clusterCreatePathOf(r *http.Request) (identity
 // that has no cluster yet: isCloud18Admin) and the person who registered the instance with Cloud18
 // (cloud18-gitlab-user) create clusters for free, also where they hold no grant yet (decided
 // 2026-12-18). Only in a session they signed in to: an API token's narrowed grants decide alone.
-func (repman *ReplicationManager) isFreeClusterCreator(r *http.Request, identity string) bool {
+// The registered person is matched on a Cloud18 session only (sso: a realm token verified at sign-in,
+// its email verified), never on a local account of the same name.
+func (repman *ReplicationManager) isFreeClusterCreator(r *http.Request, identity string, sso bool) bool {
 	if _, isToken := repman.parseAPITokenFromRequest(r); isToken {
 		return false
 	}
 	if repman.isCloud18Admin(r) {
 		return true
 	}
-	return repman.Conf.Cloud18GitUser != "" && strings.EqualFold(identity, repman.Conf.Cloud18GitUser)
+	return sso && repman.Conf.Cloud18GitUser != "" && strings.EqualFold(identity, repman.Conf.Cloud18GitUser)
 }
 
 // clusterAddAuthorize decides who may create a cluster (POST

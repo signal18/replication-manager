@@ -5,6 +5,7 @@
 package server
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -43,6 +44,7 @@ func TestAssistantResolveCluster(t *testing.T) {
 		{"Is my cluster healthy?", "", []string{"dev3", "dev4", "dev4-dwh", "prod"}},
 		{"Comment va mon cluster ?", "", []string{"dev3", "dev4", "dev4-dwh", "prod"}},
 		{"How do I add a replica to the cluster?", "", nil}, // a how-to, not one cluster
+		{"Why are all the servers red?", "", nil},           // "all", "red": words of the question
 	}
 	for _, c := range cases {
 		target, candidates := assistantResolveCluster(c.q, visible)
@@ -166,6 +168,24 @@ func TestClusterCreatePathFree(t *testing.T) {
 	if _, _, path, _, _ := repman.clusterCreatePathOf(ssoRequest(t, repman, "someone@example.com")); path != clusterCreateSelfService {
 		t.Errorf("another SSO identity takes the self-service path: %d", path)
 	}
+	// a local account named as the registered person: never that person's free path
+	if _, _, path, _, _ := repman.clusterCreatePathOf(localRequest(t, repman, "owner@example.com")); path == clusterCreateFree {
+		t.Error("a local account of the registered person's name must not create for free")
+	}
+	// an API token of the registered person: its narrowed grants decide alone
+	repman.Conf.Cloud18GitUser = "alice"
+	if _, _, path, _, _ := repman.clusterCreatePathOf(localRequest(t, repman, "alice")); path == clusterCreateFree {
+		t.Error("alice is a local account: not the registered person's path")
+	}
+	tok, err := repman.createAPIToken("alice", APITokenForm{Label: "ci", Grants: "db-show"}, "10.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := bearerRequest(tok.Token, "/api/clusters/actions/add/x")
+	if repman.isFreeClusterCreator(r, "alice", true) {
+		t.Error("an API token never takes the free path")
+	}
+	repman.Conf.Cloud18GitUser = "owner@example.com"
 	// the admin login on an instance with no cluster yet
 	repman.Clusters = map[string]*cluster.Cluster{}
 	if _, _, path, _, _ := repman.clusterCreatePathOf(localRequest(t, repman, "admin")); path != clusterCreateFree {
@@ -228,5 +248,67 @@ func TestAssistantClustersStateAnswer(t *testing.T) {
 	}
 	if got := assistantClustersStateAnswer(nil); got != assistantNoClusterNote+"." {
 		t.Fatalf("%q", got)
+	}
+}
+
+// TestAssistantResolveFalsePositives: words of a question that start cluster names.
+func TestAssistantResolveFalsePositives(t *testing.T) {
+	visible := namedClusters("production", "prod-eu", "all-in-one", "redis-cache", "howto")
+	cases := []struct {
+		q          string
+		target     string
+		candidates []string
+	}{
+		{"Is production down?", "production", nil},
+		{"What about prod?", "", []string{"production", "prod-eu"}}, // several start with it: which
+		{"Why are all servers red?", "", nil},                       // "all", "red" are the question's words
+		{"How do I set the backup retention?", "", nil},             // "how" is a question word
+		{"Is the redis cache full?", "", nil},                       // "redis" is a word of three letters or more...
+	}
+	for _, c := range cases {
+		target, candidates := assistantResolveCluster(c.q, visible)
+		got := ""
+		if target != nil {
+			got = target.Name
+		}
+		if c.q == "Is the redis cache full?" {
+			// ...that starts one name only: resolved, the known limit of the prefix rule
+			if got != "redis-cache" {
+				t.Errorf("%q: %q", c.q, got)
+			}
+			continue
+		}
+		if got != c.target || !slices.Equal(candidates, c.candidates) {
+			t.Errorf("%q: %q %v, want %q %v", c.q, got, candidates, c.target, c.candidates)
+		}
+	}
+}
+
+// TestAssistantUserHandlers: the questions without a cluster need a session and the plugin.
+func TestAssistantUserHandlers(t *testing.T) {
+	repman, _ := newTokenTestManager(t)
+	repman.Conf.TokenTimeout = 1
+	repman.initKeys()
+	repman.Conf.AssistantEnabled = true
+	repman.Conf.ShareDir = t.TempDir()
+	defer repman.assistant().Close()
+	rec := httptest.NewRecorder()
+	repman.handlerMuxAssistantUserAsk(rec, httptest.NewRequest(http.MethodPost, "/api/assistant/actions/ask", strings.NewReader(`{"question":"x"}`)))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("without a session: %d", rec.Code)
+	}
+	r := sessionRequest(t, repman, "alice", "x", false, nil)
+	r.Body = io.NopCloser(strings.NewReader(`{"question":"Which of my clusters has errors?"}`))
+	rec = httptest.NewRecorder()
+	repman.handlerMuxAssistantUserAsk(rec, r)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("without the plugin: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	r = sessionRequest(t, repman, "alice", "x", false, nil)
+	r = setMuxVars(r, map[string]string{"requestId": "nope"})
+	repman.handlerMuxAssistantUserCancel(rec, r)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "no such request") {
+		t.Fatalf("cancel of another's or no request: %d %s", rec.Code, rec.Body.String())
 	}
 }
