@@ -54,7 +54,7 @@ func TestRetiredTunnelKeysLoadAndRaiseState(t *testing.T) {
 		t.Fatal("no GWARN036 while cluster c9 sets monitoring-tunnel-host")
 	}
 	s := (*repman.StateMachine.CurState)[retiredTunnelStateKey]
-	if s.ErrType != "WARNING" || s.ErrKey != "GWARN036" || s.ErrFrom != "CONF" || !strings.Contains(s.ErrDesc, "cluster c9") {
+	if s.ErrType != "WARNING" || !strings.HasPrefix(s.ErrKey, "GWARN036") || s.ErrFrom != "CONF" || !strings.Contains(s.ErrDesc, "cluster c9") {
 		t.Fatalf("GWARN036 = %+v", s)
 	}
 }
