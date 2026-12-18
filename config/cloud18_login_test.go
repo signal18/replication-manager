@@ -270,18 +270,28 @@ func TestCloud18Credit(t *testing.T) {
 
 func ptrFloat(f float64) *float64 { return &f }
 
-// TestCloud18Account: the account claims of a realm token, each read as absent when malformed.
+// TestCloud18Account: the account claims of a realm token, as the CRM writes them (amounts as strings
+// with two decimals), each read as absent when malformed; debit allowed by "true" only.
 func TestCloud18Account(t *testing.T) {
-	plan, credit, at := cloud18Account("pro", 42.5, "2026-12-18T10:00:00Z")
-	if plan != "pro" || credit == nil || *credit != 42.5 || !at.Equal(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)) {
-		t.Fatalf("%q %v %v", plan, credit, at)
+	var u Cloud18User
+	cloud18AccountClaims{Plan: "pro", Credit: "42.50", CreditAt: "2026-12-18T10:00:00Z", DebitAllowed: "true", DebitLimit: "500.00"}.fill(&u)
+	if u.Plan != "pro" || u.Credit == nil || *u.Credit != 42.5 || !u.CreditAt.Equal(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)) ||
+		!u.DebitAllowed || u.DebitLimit == nil || *u.DebitLimit != 500 {
+		t.Fatalf("%+v", u)
 	}
-	plan, credit, at = cloud18Account(nil, nil, nil)
-	if plan != "" || credit != nil || !at.IsZero() {
-		t.Fatalf("absent: %q %v %v", plan, credit, at)
+	u = Cloud18User{}
+	cloud18AccountClaims{Credit: 7.0, DebitAllowed: true}.fill(&u)
+	if u.Credit == nil || *u.Credit != 7 || !u.DebitAllowed || u.DebitLimit != nil {
+		t.Fatalf("numbers and a JSON true: %+v", u)
 	}
-	plan, _, at = cloud18Account(strings.Repeat("x", 65), nil, "yesterday")
-	if plan != "" || !at.IsZero() {
-		t.Fatalf("malformed: %q %v", plan, at)
+	u = Cloud18User{}
+	cloud18AccountClaims{}.fill(&u)
+	if u.Plan != "" || u.Credit != nil || !u.CreditAt.IsZero() || u.DebitAllowed || u.DebitLimit != nil {
+		t.Fatalf("absent: %+v", u)
+	}
+	u = Cloud18User{}
+	cloud18AccountClaims{Plan: strings.Repeat("x", 65), Credit: "lots", CreditAt: "yesterday", DebitAllowed: "yes", DebitLimit: "NaN"}.fill(&u)
+	if u.Plan != "" || u.Credit != nil || !u.CreditAt.IsZero() || u.DebitAllowed || u.DebitLimit != nil {
+		t.Fatalf("malformed: %+v", u)
 	}
 }

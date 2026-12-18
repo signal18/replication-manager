@@ -476,7 +476,8 @@ model:
 - **A cluster the question names** is resolved among the user's clusters: a word of the question
   that is a cluster's name, else a word of three letters or more that starts the name of one and only
   one ("why is dev3 red?"); the question is then about that cluster, as if it were selected (when the
-  user may ask about it: `cluster-analyze`), with the user's context too. A question about one
+  user may ask about it: `cluster-analyze`), with the user's context too; a cluster the user sees
+  but may not ask about is answered from the summaries, with a note saying so. A question about one
   cluster that several match ("why is dev red?", or "my cluster" for a user who sees several) is
   answered at once by the program, which asks which one (writer `program`, no model). A question that
   names several is the user's, answered from the summaries. Documentation and how-to questions need
@@ -495,7 +496,7 @@ model:
   down, état…) is never gated by the documentation.
 
 The facts travel in `wire.Ask.User`; the plugin writes them as lines of the live state (`UserText`,
-`rag/prompt.go`: "User …: N clusters", one line per cluster, "Plan: …", "Credit: … DBU (as of …)") for a question
+`rag/prompt.go`: "User …: N clusters", one line per cluster, "Plan: …", "Credit: … credits (as of …)", "Debit allowed (limit … EUR)") for a question
 about the user's own context (`Query.AboutUser`: their clusters, their credit or plan, creating a
 cluster, in English or French) or about a cluster; a question about the user's context is never
 gated, and the names of the user's clusters never make a question "not covered by the
@@ -507,41 +508,49 @@ messages are the ones the GUI shows, which never hold a secret, F10). When the w
 provider (`assistant-llm-provider`), the lines the plugin writes for a question about the user's
 context or about a cluster are part of what is sent to it: the names, topologies and server counts of
 the clusters the user sees, their open errors with their messages, the user's rights there, and the
-plan and credit of the session. A documentation question sends none of them, and a question the
+plan, credit and debit of the session. A documentation question sends none of them, and a question the
 program answers (the state of the user's clusters, "which cluster?") sends nothing at all. The
 popup's notice says "the redacted state of your clusters" when no cluster is selected.
 
-### The plan and the credit: claims of the Cloud18 sign-in, never a call to the CRM
+### The plan, the credit and the debit: claims of the Cloud18 sign-in, never a call to the CRM
 
-replication-manager never calls the CRM (Stéphane's rule). The user's Cloud18 plan and credit reach
-it through the session the user signs in with, as three claims of the realm's token (names decided
-on 2026-12-18; the CRM writes them to the realm and a mapper puts them in the token, § Open points 8):
+replication-manager never calls the CRM (Stéphane's rule). The user's Cloud18 account reaches it
+through the session the user signs in with, as claims of the realm's token (names decided on
+2026-12-18; the CRM writes them to the realm and a mapper puts them in the token, § Open points 8):
 
-| Claim | Type | `config` constant | What |
+| Claim | As the CRM writes it | `config` constant | What |
 |---|---|---|---|
 | `cloud18_plan` | string | `Cloud18PlanClaim` | the person's Cloud18 plan |
-| `cloud18_credit` | number | `Cloud18CreditClaim` | the credit balance, in DBU (a decimal string is read too) |
+| `cloud18_credit` | string with two decimals (`"1000.00"`) | `Cloud18CreditClaim` | the credit balance in credits, 1 credit = 1 EUR |
 | `cloud18_credit_at` | string, RFC 3339 | `Cloud18CreditAtClaim` | when the CRM wrote that balance |
+| `cloud18_debit_allowed` | `"true"` or `"false"` | `Cloud18DebitAllowedClaim` | the person's contract allows going into debit |
+| `cloud18_debit_limit` | string with two decimals, optional | `Cloud18DebitLimitClaim` | the debit limit, in EUR |
 
-`VerifyCloud18Token` reads them (`config.Cloud18User.Plan`, `Credit`, `CreditAt`; a plan longer than
-64 characters, a credit that is not a finite number or a date that is not RFC 3339 is read as
-absent) at every point a session is made from a realm token: a Sign in with Cloud18
+`VerifyCloud18Token` reads them (`config.Cloud18User.Plan`, `Credit`, `CreditAt`, `DebitAllowed`,
+`DebitLimit`; a number is read too for an amount, and the JSON `true` for the debit; a plan longer
+than 64 characters, an amount that is not a finite number or a date that is not RFC 3339 is read
+as absent, and debit is allowed by `"true"` only) at every point a session is made from a realm
+token: a Sign in with Cloud18
 (`cloud18SSOSessionInfo`), a request carrying a realm token (`cloud18TokenSession`, one session per
 token), a password login made with a Cloud18 login (`ssoLogin.cloud18Account`) and the resume of a
 session after a restart (`cloud18ResumeSession`, which asks the realm for a new token). Each session
-carries them in its user info (`cloud18Account`: `cloud18_plan`, `cloud18_credit`,
-`cloud18_credit_at`, left out when absent).
+carries them in its user info (`cloud18Account`, under the same names, an amount as a number and the
+debit as a boolean, left out when absent).
 
 At a question, Vigie reads them (`assistantSessionAccount`) from the realm's **current** token when
 the session carries a Cloud18 login (`cloud18CurrentAccount`): the session's login goes through
 `Cloud18LoginAccess`, which keeps the realm token until it ends and refreshes it then (one call to
 the realm per token lifetime), and the token is verified and must be the session's person's. So a
 balance the CRM wrote after the sign-in reaches Vigie at the next renewal of the token, without a new
-sign-in. The wait is bounded (2 s) and one read of a login runs at a time: a realm slow, out of reach
-or refusing the login never holds an answer, and the claims the session was issued with are read
-then, as for a session without a login (a request carrying a realm token, whose session is that
-token's). The balance's date travels with it, and the note about a balance says when a new one is
-read.
+sign-in. The realm's current token is the truth: a claim it no longer carries is absent, even if
+the sign-in's token carried it (the mappers put the claims in every token of the client scope,
+refreshed ones included, so a missing claim means the account no longer has it). The wait is
+bounded (2 s), and one read of a login runs at a time: a question asked while it runs waits for its
+result (so two questions around a refresh read the same account, and the offer cannot flip between
+them). A realm slow, out of reach or refusing the login never holds an answer: the claims the
+session was issued with are read then, as for a session without a login (a request carrying a realm
+token, whose session is that token's). The balance's date travels with it, and the note about a
+balance says when a new one is read.
 
 Until the realm carries them, nothing is said about credit or plan, and nothing paid is proposed;
 the creation stays free, and offered, for the instance's admin and the person who registered it
@@ -559,12 +568,17 @@ whether the user pays is decided by the rule of the cluster creation, not again 
 - **free**: a holder of `cluster-create` (or of `prov-cluster` outside a sponsorship), and, decided on
   2026-12-18, **the instance's admin** (`global-admin-show`, or the admin login on an instance with no
   cluster yet) and **the person who registered the instance** (`cloud18-gitlab-user`), in a session
-  they signed in to (never through an API token, whose narrowed grants decide alone): offered
-  whatever the credit;
+  they signed in to (never through an API token, whose narrowed grants decide alone), the registered
+  person in a session of the Cloud18 realm only (`isCloud18LoginSession`: the session carries the
+  realm token or login whose identity the realm proved, with a verified email; a session of another
+  OAuth provider, whose email may not be verified, or a local account of that name never matches):
+  offered whatever the credit;
 - **self-service** (an SSO identity without them: the creator sponsors the cluster on the default
   unit plan and pays it): offered only when the instance takes self-service clusters
-  (`selfServiceStatusFor`, cached, no script run for a question) and the session carries a positive
-  credit; with a credit of zero or less, the program's note says so, with the balance and its date,
+  (`selfServiceStatusFor`, cached, no script run for a question) and the session's account pays
+  (decided 2026-12-18): a positive credit, **or** a contract that allows going into debit
+  (`cloud18_debit_allowed` `"true"`, whatever the balance; the debit limit is not read for the
+  offer, the creation path decides); with a credit of zero or less, the program's note says so, with the balance and its date,
   where credit is added (`https://www.signal18.io/members`) and when the new balance is read (at the
   renewal of the Cloud18 sign-in, or a new sign-in); without the claim, nothing is offered or said;
 - **refused**: nothing is offered.
@@ -678,18 +692,21 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   link not at the data repository's tip refused with the data in place kept, no submodule: nothing),
   the redaction of the live context (a secret setting named in the question never reaches it), the
   user's context (`TestAssistantUserContext`: the clusters a user sees with the rights there, the
-  credit of the session, the creation offered free to the registered owner and paid only with
+  credit of the session, a paid creation offered with a positive credit or a contract allowing debit, the creation offered free to the registered owner and paid only with
   credit, said so without; `TestAssistantResolveCluster`: a name, the start of one name, several
   matching asks which, "my cluster"; `TestAssistantClustersStateQuestion` and
   `TestAssistantClustersStateAnswer`: the questions about the clusters' state in English and French,
   the facts answer quoting each error; `TestClusterCreatePathFree`: the admin and the registered owner
-  free, never through a token or a local account of that name; `TestAssistantResolveFalsePositives`:
+  free, the registered owner in a Cloud18 session only (not a session of another OAuth provider), never
+  through a token or a local account of that name; `TestAssistantResolveFalsePositives`:
   the question's words that start cluster names; `TestAssistantUserHandlers`: no session, no plugin,
   the cancel of an unknown request; `TestAssistantVisibleClustersToken`: the cluster list's clusters
   for a session and for a narrowed API token; `TestCloud18Credit` and `TestCloud18Account`: the claims read,
   malformed ones absent; `TestAssistantSessionAccount`: the plan, credit and date of a sign-in through
   its session to Vigie; `TestAssistantSessionAccountRefreshed`: the realm's current token read
-  through the session's login, the session's claims when the realm refuses it; `TestAnswered`: the program's
+  through the session's login, the session's claims when the realm refuses it;
+  `TestCloud18CurrentAccountShared`: a question asked during a read waits for its account, another
+  person's session never gets it, a read past the wait answers false; `TestAnswered`: the program's
   answer), the actions kept (`TestActionsKeptOffered`, `TestKeepOffered`: the offered call kept as the core wrote
   it, a forged call and a location on a page the user may not open dropped, the bound), the
   status of an instance without the plugin, the ACL rules.
@@ -815,16 +832,18 @@ paraphrasing a state. The Sources lines were right in every answer: the program 
 8. **The plan and credit claims, to be added to the Cloud18 realm (CRM and Keycloak work, not in
    this repository, another session's).** Today the realm's token carries the person's email, name
    and authentication level only; no plan or credit (confirmed on 2026-12-18). The claim names are
-   decided: `cloud18_plan` (string), `cloud18_credit` (the DBU balance, a number) and
-   `cloud18_credit_at` (RFC 3339). What the realm needs for replication-manager to read them:
+   decided: `cloud18_plan`, `cloud18_credit` (credits, 1 credit = 1 EUR, two decimals),
+   `cloud18_credit_at` (RFC 3339), `cloud18_debit_allowed` (`"true"`/`"false"`) and the optional
+   `cloud18_debit_limit` (EUR, two decimals), all strings (§ The plan, the credit and the debit). What the realm needs for replication-manager to read them:
    - **User attributes** of the same names on the person's account in the realm, written by the CRM
      through the realm's admin API at each change (sign-up, purchase, settlement), with an account
      of the realm limited to managing users; the realm's user profile declares them editable and
      viewable by admins only, so that a person never sets their own credit.
    - **Protocol mappers**: one "User Attribute" mapper (`oidc-usermodel-attribute-mapper`) per
-     claim, user attribute and token claim name equal, JSON type String for `cloud18_plan` and
-     `cloud18_credit_at` and a number type (double) for `cloud18_credit`, added to the ID token, the
+     claim, user attribute and token claim name equal, JSON type String, added to the ID token, the
      access token and userinfo, in a client scope given as a default scope to the clients whose
-     tokens carry the audience `replication-manager-api` (the login client among them).
+     tokens carry the audience `replication-manager-api` (the login client among them). A mapper
+     applies to every token of the scope, refreshed ones included: replication-manager reads the
+     refreshed token as the truth.
    - **replication-manager** reads them already (§ The plan and the credit), at every sign-in, realm
      token and resume.

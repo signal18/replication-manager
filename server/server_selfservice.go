@@ -492,8 +492,11 @@ func (repman *ReplicationManager) clusterCreatePathOf(r *http.Request) (identity
 // that has no cluster yet: isCloud18Admin) and the person who registered the instance with Cloud18
 // (cloud18-gitlab-user) create clusters for free, also where they hold no grant yet (decided
 // 2026-12-18). Only in a session they signed in to: an API token's narrowed grants decide alone.
-// The registered person is matched on a Cloud18 session only (sso: a realm token verified at sign-in,
-// its email verified), never on a local account of the same name.
+// The registered person is matched in a session of the Cloud18 realm only (isCloud18LoginSession:
+// it carries the realm token or the realm login this instance encrypted when it issued the session,
+// whose identity the realm proved; VerifyCloud18Token refuses a token without a verified email):
+// never a local account of the same name, never a session of another OAuth provider, whose email
+// may not be verified.
 func (repman *ReplicationManager) isFreeClusterCreator(r *http.Request, identity string, sso bool) bool {
 	if _, isToken := repman.parseAPITokenFromRequest(r); isToken {
 		return false
@@ -501,7 +504,11 @@ func (repman *ReplicationManager) isFreeClusterCreator(r *http.Request, identity
 	if repman.isCloud18Admin(r) {
 		return true
 	}
-	return sso && repman.Conf.Cloud18GitUser != "" && strings.EqualFold(identity, repman.Conf.Cloud18GitUser)
+	if !sso || repman.Conf.Cloud18GitUser == "" || !strings.EqualFold(identity, repman.Conf.Cloud18GitUser) {
+		return false
+	}
+	claims, err := repman.GetJWTClaims(r)
+	return err == nil && isCloud18LoginSession(claims)
 }
 
 // clusterAddAuthorize decides who may create a cluster (POST

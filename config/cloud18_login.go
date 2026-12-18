@@ -157,41 +157,66 @@ type Cloud18User struct {
 	Expires time.Time
 	// The person's Cloud18 account as the realm's token carries it (the CRM keeps it and writes it
 	// to the realm, a mapper puts it in the token; replication-manager never asks the CRM, it reads
-	// the claims at each sign-in and session resume): the plan, the credit balance in DBU (nil when
-	// the token has no such claim) and when that balance was written (zero when unknown).
-	Plan     string
-	Credit   *float64
-	CreditAt time.Time
+	// the claims of the realm's tokens): the plan; the credit balance in credits, 1 credit = 1 EUR
+	// (nil when the token has no such claim), and when that balance was written (zero when
+	// unknown); whether the person's contract allows going into debit, and its limit in EUR (nil
+	// when not given).
+	Plan         string
+	Credit       *float64
+	CreditAt     time.Time
+	DebitAllowed bool
+	DebitLimit   *float64
 }
 
 // The claims of a realm token that carry the person's Cloud18 account (ASSISTANT_PLUGIN.md).
 const (
 	// Cloud18PlanClaim: the person's Cloud18 plan, a string.
 	Cloud18PlanClaim = "cloud18_plan"
-	// Cloud18CreditClaim: the person's credit balance in DBU, a number (a decimal string is read too).
+	// Cloud18CreditClaim: the credit balance in credits (1 credit = 1 EUR), a string with two
+	// decimals ("1000.00"); a number is read too.
 	Cloud18CreditClaim = "cloud18_credit"
 	// Cloud18CreditAtClaim: when the balance was written, RFC 3339.
 	Cloud18CreditAtClaim = "cloud18_credit_at"
+	// Cloud18DebitAllowedClaim: "true" when the person's contract allows going into debit, "false"
+	// otherwise.
+	Cloud18DebitAllowedClaim = "cloud18_debit_allowed"
+	// Cloud18DebitLimitClaim: the debit limit in EUR, optional, written as the credit is.
+	Cloud18DebitLimitClaim = "cloud18_debit_limit"
 )
 
-// cloud18Account reads the account claims of a realm token: a plan that is not a short string, a
-// credit that is not a number and a date that is not RFC 3339 are read as absent.
-func cloud18Account(plan, credit, at any) (string, *float64, time.Time) {
-	p, _ := plan.(string)
-	p = strings.TrimSpace(p)
-	if len(p) > 64 {
-		p = ""
-	}
-	var when time.Time
-	if s, ok := at.(string); ok {
-		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(s)); err == nil {
-			when = t
-		}
-	}
-	return p, cloud18Credit(credit), when
+// cloud18AccountClaims are the account claims of a realm token as it carries them.
+type cloud18AccountClaims struct {
+	Plan         any `json:"cloud18_plan"`
+	Credit       any `json:"cloud18_credit"`
+	CreditAt     any `json:"cloud18_credit_at"`
+	DebitAllowed any `json:"cloud18_debit_allowed"`
+	DebitLimit   any `json:"cloud18_debit_limit"`
 }
 
-// cloud18Credit reads the credit claim: nil when absent or not a number.
+// fill reads the account claims into u: a plan that is not a short string, an amount that is not
+// a finite number and a date that is not RFC 3339 are read as absent; debit is allowed by "true"
+// (or the JSON true) only.
+func (c cloud18AccountClaims) fill(u *Cloud18User) {
+	if p, _ := c.Plan.(string); len(strings.TrimSpace(p)) <= 64 {
+		u.Plan = strings.TrimSpace(p)
+	}
+	u.Credit = cloud18Credit(c.Credit)
+	if s, ok := c.CreditAt.(string); ok {
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(s)); err == nil {
+			u.CreditAt = t
+		}
+	}
+	switch v := c.DebitAllowed.(type) {
+	case bool:
+		u.DebitAllowed = v
+	case string:
+		u.DebitAllowed = strings.EqualFold(strings.TrimSpace(v), "true")
+	}
+	u.DebitLimit = cloud18Credit(c.DebitLimit)
+}
+
+// cloud18Credit reads an amount claim (the credit, the debit limit): nil when absent or not a
+// finite number.
 func cloud18Credit(v any) *float64 {
 	var f float64
 	switch x := v.(type) {
@@ -401,9 +426,7 @@ func (conf *Config) VerifyCloud18Token(raw string) (Cloud18User, error) {
 		EmailVerified bool   `json:"email_verified"`
 		Name          string `json:"name"`
 		ACR           string `json:"acr"`
-		Plan          any    `json:"cloud18_plan"`
-		Credit        any    `json:"cloud18_credit"`
-		CreditAt      any    `json:"cloud18_credit_at"`
+		cloud18AccountClaims
 	}
 	if err := t.Claims(&c); err != nil {
 		return u, fmt.Errorf("%w: %s", ErrCloud18TokenRefused, err)
@@ -414,8 +437,9 @@ func (conf *Config) VerifyCloud18Token(raw string) (Cloud18User, error) {
 	if want := conf.Cloud18LoginACRValues(); len(want) > 0 && !slices.Contains(want, c.ACR) {
 		return u, fmt.Errorf("%w: authentication level %q, cloud18-login-acr asks %s", ErrCloud18TokenRefused, c.ACR, strings.Join(want, " or "))
 	}
-	plan, credit, at := cloud18Account(c.Plan, c.Credit, c.CreditAt)
-	return Cloud18User{Email: strings.ToLower(c.Email), Name: c.Name, Expires: t.Expiry, Plan: plan, Credit: credit, CreditAt: at}, nil
+	u = Cloud18User{Email: strings.ToLower(c.Email), Name: c.Name, Expires: t.Expiry}
+	c.cloud18AccountClaims.fill(&u)
+	return u, nil
 }
 
 // cloud18LoginEntry is the realm token of one login (by its first refresh token), the newest

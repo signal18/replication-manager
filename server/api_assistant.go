@@ -222,6 +222,11 @@ func (repman *ReplicationManager) handlerMuxAssistantUserAsk(w http.ResponseWrit
 		clusterName = target.Name
 	}
 	host.user = repman.assistantUserContext(r, visible)
+	if target != nil && clusterName == "" {
+		// a cluster the user sees but may not ask about: answered from the summaries, and said so
+		host.user.notes = append(host.user.notes, "You may not ask about "+target.Name+
+			" in detail (that needs the cluster-analyze grant on it): this answer reads only your clusters' summaries.")
+	}
 	if host.user.create {
 		host.actions = append(host.actions, assistantCreateAction)
 	}

@@ -362,25 +362,37 @@ func (repman *ReplicationManager) cloud18SSOSessionInfo(u config.Cloud18User, lo
 }
 
 // cloud18Account is the Cloud18 account a session carries from the realm token it was opened or
-// resumed with (the plan, the credit balance in DBU and its date): Vigie reads it. Absent claims
-// are left out.
+// resumed with (the plan, the credit balance in credits, 1 credit = 1 EUR, and its date, whether
+// the person may go into debit and its limit in EUR): Vigie reads it. Absent claims are left out.
 type cloud18Account struct {
-	Cloud18Plan     string   `json:"cloud18_plan,omitempty"`
-	Cloud18Credit   *float64 `json:"cloud18_credit,omitempty"`
-	Cloud18CreditAt string   `json:"cloud18_credit_at,omitempty"`
+	Cloud18Plan         string   `json:"cloud18_plan,omitempty"`
+	Cloud18Credit       *float64 `json:"cloud18_credit,omitempty"`
+	Cloud18CreditAt     string   `json:"cloud18_credit_at,omitempty"`
+	Cloud18DebitAllowed bool     `json:"cloud18_debit_allowed,omitempty"`
+	Cloud18DebitLimit   *float64 `json:"cloud18_debit_limit,omitempty"`
 }
 
 // cloud18AccountOf is the account of a verified realm token's person.
 func cloud18AccountOf(u config.Cloud18User) cloud18Account {
-	a := cloud18Account{Cloud18Plan: u.Plan, Cloud18Credit: u.Credit}
+	a := cloud18Account{Cloud18Plan: u.Plan, Cloud18Credit: u.Credit, Cloud18DebitAllowed: u.DebitAllowed, Cloud18DebitLimit: u.DebitLimit}
 	if !u.CreditAt.IsZero() {
 		a.Cloud18CreditAt = u.CreditAt.UTC().Format(time.RFC3339)
 	}
 	return a
 }
 
-// cloud18AccountReads are the Cloud18 logins whose current account is being read: one read of a
-// login at a time, so a realm slow or out of reach never piles them up.
+// cloud18AccountRead is one read of a login's current account: done is closed once a and ok
+// (and the person's email) are set.
+type cloud18AccountRead struct {
+	done  chan struct{}
+	a     cloud18Account
+	email string
+	ok    bool
+}
+
+// cloud18AccountReads are the reads of the Cloud18 logins' current accounts in flight, by login: a
+// question asked while one runs waits for its result rather than starting another (two questions
+// around a refresh read the same account), and a realm slow or out of reach never piles them up.
 var cloud18AccountReads sync.Map
 
 // cloud18CurrentAccount is the Cloud18 account of a session's Cloud18 login (the encrypted refresh
@@ -388,43 +400,47 @@ var cloud18AccountReads sync.Map
 // session's person (email): the plan and credit the CRM wrote since the sign-in, once the token is
 // refreshed. The realm is asked through Cloud18LoginAccess, which keeps the token until it ends:
 // one call to the realm per token lifetime. wait bounds the wait: a realm slow or out of reach, a
-// read of the login already running or a refused login answer false (the caller reads the session's
-// own claims), and a call still running goes on alone, its token kept for the next read.
+// refused login answer false (the caller reads the session's own claims); a question asked while a
+// read of the same login runs waits for that read's result (one call to the realm), and a read
+// still running after the wait goes on alone, its token kept for the next question.
 func (repman *ReplicationManager) cloud18CurrentAccount(loginClaim, email string, wait time.Duration) (cloud18Account, bool) {
 	refresh, err := repman.Conf.DecryptCloud18LoginClaim(loginClaim)
 	if err != nil || email == "" {
 		return cloud18Account{}, false
 	}
-	if _, running := cloud18AccountReads.LoadOrStore(refresh, struct{}{}); running {
-		return cloud18Account{}, false
+	read := &cloud18AccountRead{done: make(chan struct{})}
+	if running, loaded := cloud18AccountReads.LoadOrStore(refresh, read); loaded {
+		read = running.(*cloud18AccountRead)
+	} else {
+		go repman.cloud18ReadAccount(refresh, read)
 	}
-	type read struct {
-		a  cloud18Account
-		ok bool
-	}
-	done := make(chan read, 1) // buffered: a read that ends after the wait never blocks
-	go func() {
-		defer cloud18AccountReads.Delete(refresh)
-		access, err := repman.Conf.Cloud18LoginAccess(refresh)
-		if err != nil {
-			done <- read{}
-			return
-		}
-		u, err := repman.Conf.VerifyCloud18Token(access)
-		if err != nil || !strings.EqualFold(u.Email, email) {
-			done <- read{}
-			return
-		}
-		done <- read{cloud18AccountOf(u), true}
-	}()
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
-	case got := <-done:
-		return got.a, got.ok
+	case <-read.done:
+		if !read.ok || !strings.EqualFold(read.email, email) {
+			return cloud18Account{}, false
+		}
+		return read.a, true
 	case <-timer.C:
 		return cloud18Account{}, false
 	}
+}
+
+// cloud18ReadAccount is the read itself: the realm's current token of the login, verified; the read
+// is set, then done closed, then the login's read forgotten.
+func (repman *ReplicationManager) cloud18ReadAccount(refresh string, read *cloud18AccountRead) {
+	defer cloud18AccountReads.Delete(refresh)
+	defer close(read.done)
+	access, err := repman.Conf.Cloud18LoginAccess(refresh)
+	if err != nil {
+		return
+	}
+	u, err := repman.Conf.VerifyCloud18Token(access)
+	if err != nil {
+		return
+	}
+	read.a, read.email, read.ok = cloud18AccountOf(u), u.Email, true
 }
 
 // cloud18LogoutSession is the session of a logout's bearer, an expired one included: a tab left open

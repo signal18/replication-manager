@@ -43,14 +43,12 @@ const assistantCreditPage = "https://www.signal18.io/members"
 
 // assistantUserAsk is what the API decided for a question of the user's context, read again by
 // Prepare when the worker reaches it: the clusters the user sees (by name) with their rights, the
-// credit of the session, and whether to offer the creation of a cluster.
+// Cloud18 account of the session, and whether to offer the creation of a cluster.
 type assistantUserAsk struct {
 	name     string
 	clusters []assistantUserCluster
 	more     int
-	plan     string
-	credit   *float64
-	creditAt string
+	account  cloud18Account
 	create   bool
 	notes    []string
 }
@@ -120,40 +118,48 @@ func (repman *ReplicationManager) assistantRights(r *http.Request, cl *cluster.C
 // out of reach never holds the answer, the session's own claims are read then.
 const assistantRealmWait = 2 * time.Second
 
-// assistantSessionAccount is the Cloud18 account of the request's person: the plan ("" when
-// absent), the credit balance in DBU (nil when absent) and its date (config.Cloud18PlanClaim,
-// Cloud18CreditClaim, Cloud18CreditAtClaim). A session with a Cloud18 login reads them from the
-// realm's current token (cloud18CurrentAccount: a balance the CRM wrote after the sign-in is read
-// once the token is refreshed, one token lifetime at most); a session without one, or when the realm
-// does not answer within assistantRealmWait, from the claims it was issued with at its sign-in or
-// resume.
-func (repman *ReplicationManager) assistantSessionAccount(r *http.Request) (plan string, credit *float64, at string) {
+// assistantSessionAccount is the Cloud18 account of the request's person (the claims
+// config.Cloud18PlanClaim, Cloud18CreditClaim in credits, Cloud18CreditAtClaim,
+// Cloud18DebitAllowedClaim, Cloud18DebitLimitClaim; absent ones left empty). A session with a
+// Cloud18 login reads them from the realm's current token (cloud18CurrentAccount: a balance the CRM
+// wrote after the sign-in is read once the token is refreshed, one token lifetime at most). The
+// realm's current token is the truth: a claim it no longer carries is absent, even if the sign-in's
+// token carried it (the mappers put the claims in every token of the client scope, refreshed ones
+// included). A session without a login, or when the realm does not answer within
+// assistantRealmWait, reads the claims it was issued with at its sign-in or resume.
+func (repman *ReplicationManager) assistantSessionAccount(r *http.Request) cloud18Account {
 	info, ok := jwtUserInfo(r)
 	if !ok {
-		return "", nil, ""
+		return cloud18Account{}
 	}
 	if login, _ := info["cloud18"].(string); login != "" {
 		email, _ := info["email"].(string)
 		if a, ok := repman.cloud18CurrentAccount(login, email, assistantRealmWait); ok {
-			return a.Cloud18Plan, a.Cloud18Credit, a.Cloud18CreditAt
+			return a
 		}
 	}
-	plan, _ = info[config.Cloud18PlanClaim].(string)
+	var a cloud18Account
+	a.Cloud18Plan, _ = info[config.Cloud18PlanClaim].(string)
 	if v, ok := info[config.Cloud18CreditClaim].(float64); ok {
-		credit = &v
+		a.Cloud18Credit = &v
 	}
-	at, _ = info[config.Cloud18CreditAtClaim].(string)
-	return plan, credit, at
+	a.Cloud18CreditAt, _ = info[config.Cloud18CreditAtClaim].(string)
+	a.Cloud18DebitAllowed, _ = info[config.Cloud18DebitAllowedClaim].(bool)
+	if v, ok := info[config.Cloud18DebitLimitClaim].(float64); ok {
+		a.Cloud18DebitLimit = &v
+	}
+	return a
 }
 
 // assistantCreateOffer decides, for a user who sees no cluster, whether Vigie offers the New
 // cluster window, with the rule of the cluster creation itself (clusterCreatePathOf, the rule of
 // POST /api/clusters/actions/add): offered for free to whoever creates for free; on the
 // self-service path, where the creator pays the default unit plan, only when the instance takes
-// self-service clusters and the session carries a DBU credit; nothing is said when it carries none.
-// A note about a balance says its date (creditAt: when the CRM wrote it) and when a new one is read:
-// at the next renewal of the Cloud18 sign-in (assistantSessionAccount), or at a new sign-in.
-func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, credit *float64, creditAt string) (offer bool, note string) {
+// self-service clusters and the session's account pays: a positive credit, or a contract that
+// allows going into debit (decided 2026-12-18). Nothing is said without a credit claim. A note about
+// a balance says its date (when the CRM wrote it) and when a new one is read: at the next renewal
+// of the Cloud18 sign-in (assistantSessionAccount), or at a new sign-in.
+func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, a cloud18Account) (offer bool, note string) {
 	identity, _, path, _, _ := repman.clusterCreatePathOf(r)
 	switch path {
 	case clusterCreateFree:
@@ -163,17 +169,17 @@ func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, credit *
 			return false, ""
 		}
 		switch {
-		case credit == nil:
-			return false, ""
-		case *credit > 0:
+		case a.Cloud18DebitAllowed || a.Cloud18Credit != nil && *a.Cloud18Credit > 0:
 			return true, ""
+		case a.Cloud18Credit == nil:
+			return false, ""
 		default:
 			asOf := ""
-			if creditAt != "" {
-				asOf = " as of " + creditAt
+			if a.Cloud18CreditAt != "" {
+				asOf = " as of " + a.Cloud18CreditAt
 			}
-			return false, fmt.Sprintf("You have no Cloud18 credit left (balance: %s DBU%s), and a cluster here is paid: credit is added on %s. Vigie reads the new balance when your Cloud18 sign-in renews, or at your next sign-in.",
-				strconv.FormatFloat(*credit, 'f', -1, 64), asOf, assistantCreditPage)
+			return false, fmt.Sprintf("You have no Cloud18 credit left (balance: %s credits%s), and a cluster here is paid: credit is added on %s. Vigie reads the new balance when your Cloud18 sign-in renews, or at your next sign-in.",
+				strconv.FormatFloat(*a.Cloud18Credit, 'f', 2, 64), asOf, assistantCreditPage)
 		}
 	}
 	return false, ""
@@ -182,9 +188,11 @@ func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, credit *
 // assistantUserContext gathers the user's context at ask time: the clusters the user sees with the
 // rights there, the credit, the offer to create a cluster.
 func (repman *ReplicationManager) assistantUserContext(r *http.Request, visible []*cluster.Cluster) *assistantUserAsk {
-	u := &assistantUserAsk{name: repman.GetUserFromRequest(r)}
-	u.plan, u.credit, u.creditAt = repman.assistantSessionAccount(r)
+	u := &assistantUserAsk{name: repman.GetUserFromRequest(r), account: repman.assistantSessionAccount(r)}
+	// the rights are read as for the cluster list, a GET of /api/clusters (assistantRights checks
+	// each grant on the cluster for this user; the method is set so that no check reads the POST)
 	r2 := r.Clone(r.Context())
+	r2.Method = http.MethodGet
 	r2.URL.Path = "/api/clusters"
 	r2.URL.RawPath = ""
 	for i, cl := range visible {
@@ -197,7 +205,7 @@ func (repman *ReplicationManager) assistantUserContext(r *http.Request, visible 
 	if len(visible) == 0 {
 		// the program says what the user sees, whatever the model writes, and what it offers
 		var note string
-		u.create, note = repman.assistantCreateOffer(r, u.credit, u.creditAt)
+		u.create, note = repman.assistantCreateOffer(r, u.account)
 		if u.create {
 			u.notes = append(u.notes, assistantNoClusterNote+" yet: Create a cluster opens the New cluster window.")
 		} else {
@@ -218,7 +226,8 @@ func (repman *ReplicationManager) assistantUser(a *assistantUserAsk) *assistantw
 	if a == nil {
 		return nil
 	}
-	out := &assistantwire.User{Name: a.name, More: a.more, Plan: a.plan, Credit: a.credit, CreditAt: a.creditAt, Notes: a.notes}
+	out := &assistantwire.User{Name: a.name, More: a.more, Plan: a.account.Cloud18Plan, Credit: a.account.Cloud18Credit,
+		CreditAt: a.account.Cloud18CreditAt, DebitAllowed: a.account.Cloud18DebitAllowed, DebitLimit: a.account.Cloud18DebitLimit, Notes: a.notes}
 	for _, c := range a.clusters {
 		cl := repman.getClusterByName(c.name)
 		if cl == nil {

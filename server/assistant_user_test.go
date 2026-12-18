@@ -75,7 +75,9 @@ func sessionRequest(t *testing.T, repman *ReplicationManager, user, password str
 	t.Helper()
 	info := map[string]any{"Name": user, "Role": "Member", "Password": password}
 	if sso {
+		// a Cloud18 member's session: it carries its realm token (isCloud18LoginSession)
 		info["email"], info["profile"], info["Password"] = user, repman.Conf.OAuthProvider, ""
+		info["cloud18_token"] = repman.Conf.GetEncryptedString("a-realm-token")
 		if credit != nil {
 			info[config.Cloud18CreditClaim] = *credit
 			info[config.Cloud18PlanClaim] = "member"
@@ -111,7 +113,7 @@ func TestAssistantUserContext(t *testing.T) {
 		t.Fatalf("alice sees c1 only: %v", clusterNames(visible))
 	}
 	u := repman.assistantUserContext(alice, visible)
-	if len(u.clusters) != 1 || !slices.Contains(u.clusters[0].rights, "switchover") || u.create || u.credit != nil {
+	if len(u.clusters) != 1 || !slices.Contains(u.clusters[0].rights, "switchover") || u.create || u.account.Cloud18Credit != nil {
 		t.Fatalf("alice: %+v", u)
 	}
 	bob := sessionRequest(t, repman, "bob", "y", false, nil)
@@ -139,15 +141,26 @@ func TestAssistantUserContext(t *testing.T) {
 		t.Fatalf("carol, no credit claim: nothing about credit: %+v", u)
 	}
 	credit := 25.0
-	if u := repman.assistantUserContext(sessionRequest(t, repman, "carol@example.com", "", true, &credit), nil); !u.create || u.credit == nil || *u.credit != 25 ||
-		u.plan != "member" || u.creditAt != "2026-12-18T10:00:00Z" || len(u.notes) != 1 || !strings.Contains(u.notes[0], "Create a cluster") {
+	if u := repman.assistantUserContext(sessionRequest(t, repman, "carol@example.com", "", true, &credit), nil); !u.create || u.account.Cloud18Credit == nil ||
+		*u.account.Cloud18Credit != 25 || u.account.Cloud18Plan != "member" || u.account.Cloud18CreditAt != "2026-12-18T10:00:00Z" || len(u.notes) != 1 ||
+		!strings.Contains(u.notes[0], "Create a cluster") {
 		t.Fatalf("carol with credit (the session's plan, credit and its date): %+v", u)
 	}
 	none := 0.0
 	u = repman.assistantUserContext(sessionRequest(t, repman, "carol@example.com", "", true, &none), nil)
 	if u.create || len(u.notes) != 2 || !strings.Contains(u.notes[1], assistantCreditPage) ||
-		!strings.Contains(u.notes[1], "balance: 0 DBU as of 2026-12-18T10:00:00Z") || !strings.Contains(u.notes[1], "next sign-in") {
+		!strings.Contains(u.notes[1], "balance: 0.00 credits as of 2026-12-18T10:00:00Z") || !strings.Contains(u.notes[1], "next sign-in") {
 		t.Fatalf("carol without credit (the balance, its date, when a new one is read): %+v", u)
+	}
+	// a contract that allows going into debit: offered without credit, nothing said about the balance
+	if u := repman.assistantUserContext(accountRequest(t, repman, "carol@example.com", config.Cloud18User{Credit: &none, DebitAllowed: true}), nil); !u.create || len(u.notes) != 1 {
+		t.Fatalf("carol, no credit but debit allowed: %+v", u)
+	}
+	if u := repman.assistantUserContext(accountRequest(t, repman, "carol@example.com", config.Cloud18User{DebitAllowed: true}), nil); !u.create {
+		t.Fatalf("carol, debit allowed and no credit claim: %+v", u)
+	}
+	if u := repman.assistantUserContext(accountRequest(t, repman, "carol@example.com", config.Cloud18User{Credit: &none}), nil); u.create || len(u.notes) != 2 {
+		t.Fatalf("carol, no credit and no debit: not offered, said: %+v", u)
 	}
 	// the person who registered the instance creates for free, whatever the credit
 	repman.Conf.Cloud18GitUser = "owner@example.com"
@@ -164,11 +177,17 @@ func TestClusterCreatePathFree(t *testing.T) {
 	repman.Conf.OAuthProvider = "https://gitlab.signal18.io"
 	repman.initKeys()
 	repman.Conf.Cloud18GitUser = "owner@example.com"
-	if _, _, path, status, _ := repman.clusterCreatePathOf(ssoRequest(t, repman, "owner@example.com")); path != clusterCreateFree || status != 0 {
-		t.Errorf("the registered owner: path %d status %d", path, status)
+	owner := accountRequest(t, repman, "owner@example.com", config.Cloud18User{})
+	if _, _, path, status, _ := repman.clusterCreatePathOf(owner); path != clusterCreateFree || status != 0 {
+		t.Errorf("the registered owner, in a Cloud18 session: path %d status %d", path, status)
 	}
-	if _, _, self, status, _ := repman.clusterAddAuthorize(ssoRequest(t, repman, "owner@example.com")); self || status != 0 {
+	if _, _, self, status, _ := repman.clusterAddAuthorize(owner); self || status != 0 {
 		t.Errorf("the registered owner creates outside self-service: self %v status %d", self, status)
+	}
+	// the same email in a session of the OAuth provider (no realm token or login): its email may
+	// not be verified, so not the registered person's free path
+	if _, _, path, _, _ := repman.clusterCreatePathOf(ssoRequest(t, repman, "owner@example.com")); path != clusterCreateSelfService {
+		t.Errorf("the registered owner's email in an OAuth session takes the self-service path: %d", path)
 	}
 	if _, _, path, _, _ := repman.clusterCreatePathOf(ssoRequest(t, repman, "someone@example.com")); path != clusterCreateSelfService {
 		t.Errorf("another SSO identity takes the self-service path: %d", path)
@@ -319,7 +338,7 @@ func TestAssistantUserHandlers(t *testing.T) {
 	}
 }
 
-// TestAssistantSessionAccount: the Cloud18 account of a sign-in (the realm token's plan, DBU credit
+// TestAssistantSessionAccount: the Cloud18 account of a sign-in (the realm token's plan, credit, debit
 // and its date) goes through the session the sign-in issues (cloud18SSOSessionInfo, as at a
 // Sign in with Cloud18 and at a resume) to what Vigie reads; absent claims stay absent.
 func TestAssistantSessionAccount(t *testing.T) {
@@ -338,12 +357,15 @@ func TestAssistantSessionAccount(t *testing.T) {
 	}
 	credit := 12.5
 	at := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
-	plan, got, when := repman.assistantSessionAccount(request(config.Cloud18User{Email: "carol@example.com", Plan: "pro", Credit: &credit, CreditAt: at}))
-	if plan != "pro" || got == nil || *got != 12.5 || when != "2026-12-18T10:00:00Z" {
-		t.Fatalf("the sign-in's account: %q %v %q", plan, got, when)
+	limit := 500.0
+	a := repman.assistantSessionAccount(request(config.Cloud18User{Email: "carol@example.com", Plan: "pro", Credit: &credit, CreditAt: at,
+		DebitAllowed: true, DebitLimit: &limit}))
+	if a.Cloud18Plan != "pro" || a.Cloud18Credit == nil || *a.Cloud18Credit != 12.5 || a.Cloud18CreditAt != "2026-12-18T10:00:00Z" ||
+		!a.Cloud18DebitAllowed || a.Cloud18DebitLimit == nil || *a.Cloud18DebitLimit != 500 {
+		t.Fatalf("the sign-in's account: %+v", a)
 	}
-	if plan, got, when := repman.assistantSessionAccount(request(config.Cloud18User{Email: "carol@example.com"})); plan != "" || got != nil || when != "" {
-		t.Fatalf("no claims, nothing read: %q %v %q", plan, got, when)
+	if a := repman.assistantSessionAccount(request(config.Cloud18User{Email: "carol@example.com"})); a != (cloud18Account{}) {
+		t.Fatalf("no claims, nothing read: %+v", a)
 	}
 }
 
@@ -379,8 +401,9 @@ func TestAssistantVisibleClustersToken(t *testing.T) {
 // new sign-in; a login the realm refuses falls back to the claims the session was issued with.
 func TestAssistantSessionAccountRefreshed(t *testing.T) {
 	f, repman := resumeRepman(t)
-	f.account = map[string]jwt.MapClaims{resumePerson: {config.Cloud18PlanClaim: "pro", config.Cloud18CreditClaim: 40.0,
-		config.Cloud18CreditAtClaim: "2026-12-18T12:00:00Z"}}
+	// as the CRM writes them: amounts as strings with two decimals, debit as "true"
+	f.account = map[string]jwt.MapClaims{resumePerson: {config.Cloud18PlanClaim: "pro", config.Cloud18CreditClaim: "40.00",
+		config.Cloud18CreditAtClaim: "2026-12-18T12:00:00Z", config.Cloud18DebitAllowedClaim: "true", config.Cloud18DebitLimitClaim: "500.00"}}
 	refresh := "rt-" + resumePerson
 	stale := 0.0
 	raw, err := repman.issueCloud18Session(repman.cloud18SSOSessionInfo(config.Cloud18User{Email: resumePerson, Plan: "free", Credit: &stale},
@@ -393,15 +416,65 @@ func TestAssistantSessionAccountRefreshed(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+raw)
 		return r
 	}
-	plan, credit, at := repman.assistantSessionAccount(ask())
-	if plan != "pro" || credit == nil || *credit != 40 || at != "2026-12-18T12:00:00Z" {
-		t.Fatalf("the realm's current token: %q %v %q", plan, credit, at)
+	a := repman.assistantSessionAccount(ask())
+	if a.Cloud18Plan != "pro" || a.Cloud18Credit == nil || *a.Cloud18Credit != 40 || a.Cloud18CreditAt != "2026-12-18T12:00:00Z" ||
+		!a.Cloud18DebitAllowed || a.Cloud18DebitLimit == nil || *a.Cloud18DebitLimit != 500 {
+		t.Fatalf("the realm's current token: %+v", a)
 	}
 	// the login ended at the realm (a logout elsewhere): the session's own claims
 	config.ForgetCloud18Logins()
 	f.ended = map[string]bool{refresh: true}
-	plan, credit, _ = repman.assistantSessionAccount(ask())
-	if plan != "free" || credit == nil || *credit != 0 {
-		t.Fatalf("a refused login reads the session's claims: %q %v", plan, credit)
+	a = repman.assistantSessionAccount(ask())
+	if a.Cloud18Plan != "free" || a.Cloud18Credit == nil || *a.Cloud18Credit != 0 || a.Cloud18DebitAllowed {
+		t.Fatalf("a refused login reads the session's claims: %+v", a)
+	}
+}
+
+// accountRequest is a request of a Cloud18 member's session as a Sign in with Cloud18 issues it
+// (cloud18SSOSessionInfo: its realm token kept), with the account u's claims carry.
+func accountRequest(t *testing.T, repman *ReplicationManager, email string, u config.Cloud18User) *http.Request {
+	t.Helper()
+	u.Email = email
+	tok, err := repman.issueJWT(repman.cloud18SSOSessionInfo(u, "", "a-realm-token"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/assistant/actions/ask", nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
+	r.RemoteAddr = "10.0.0.9:1234"
+	return r
+}
+
+// TestCloud18CurrentAccountShared: a question asked while a read of the same login runs waits for
+// that read and gets its account (no second call to the realm); another person's session never
+// gets it; a read that does not end within the wait answers false.
+func TestCloud18CurrentAccountShared(t *testing.T) {
+	_, repman := resumeRepman(t)
+	refresh := "rt-" + resumePerson
+	login := repman.Conf.GetEncryptedString(refresh)
+	read := &cloud18AccountRead{done: make(chan struct{})}
+	cloud18AccountReads.Store(refresh, read)
+	t.Cleanup(func() { cloud18AccountReads.Delete(refresh) })
+	type got struct {
+		a  cloud18Account
+		ok bool
+	}
+	mine, other := make(chan got, 1), make(chan got, 1)
+	go func() { a, ok := repman.cloud18CurrentAccount(login, resumePerson, 5*time.Second); mine <- got{a, ok} }()
+	go func() { a, ok := repman.cloud18CurrentAccount(login, resumeOther, 5*time.Second); other <- got{a, ok} }()
+	time.Sleep(50 * time.Millisecond) // both wait on the read
+	credit := 3.0
+	read.a, read.email, read.ok = cloud18Account{Cloud18Credit: &credit}, resumePerson, true
+	close(read.done)
+	if g := <-mine; !g.ok || g.a.Cloud18Credit == nil || *g.a.Cloud18Credit != 3 {
+		t.Fatalf("the waiting question gets the running read's account: %+v", g)
+	}
+	if g := <-other; g.ok {
+		t.Fatalf("another person's session never gets it: %+v", g)
+	}
+	stuck := &cloud18AccountRead{done: make(chan struct{})}
+	cloud18AccountReads.Store(refresh, stuck)
+	if _, ok := repman.cloud18CurrentAccount(login, resumePerson, 30*time.Millisecond); ok {
+		t.Fatal("a read that does not end within the wait answers false")
 	}
 }
