@@ -386,11 +386,6 @@ func (repman *ReplicationManager) apiserver() {
 		negroni.Wrap(http.HandlerFunc(repman.handlerRegister)),
 	))
 
-	router.Handle("/api/register/confirm", negroni.New(
-		negroni.HandlerFunc(repman.validateTokenMiddleware),
-		negroni.Wrap(http.HandlerFunc(repman.handlerRegisterConfirm)),
-	))
-
 	router.Handle("/api/register/status", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerRegisterStatus)),
@@ -1137,7 +1132,6 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 
 	// SSO fallback succeeded: build SSO JWT and return without upgrade_id.
 	resetAuthTry()
-	repman.ensureCRMSessionBootstrappedAsync(tok)
 	// Fetch full profile (name + email) from GitLab
 	var email, displayName string
 	if profile, profileErr := githelper.GetGitLabUserProfile(tok); profileErr == nil {

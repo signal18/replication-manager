@@ -28,7 +28,6 @@ const (
 	gitPullWarnErrKey              = "GWARN003"
 	gitPullErrErrKey               = "GERR003"
 	gitlabConnectWarnErrKey        = "GWARN004"
-	crmConnectWarnErrKey           = "GWARN005"
 	meetConnectWarnErrKey          = "GWARN012"
 	// Stall detection counts repman loop ticks (monitoring-ticker, 2s) with an
 	// unchanged cluster heartbeat — but a busy cluster tick can legitimately
@@ -529,13 +528,14 @@ func (repman *ReplicationManager) ProduceClusterAggregateStates() {
 }
 
 // ProduceCloud18ConnectivityStates probes the GitLab identity provider and the
-// CRM API for reachability and opens/closes GWARN004 / GWARN005 global alert
-// states accordingly.  It is a no-op when Cloud18 is not enabled.
+// Meet support service for reachability and opens/closes GWARN004 and the Meet
+// global alert states accordingly.  It is a no-op when Cloud18 is not enabled.
+// The CRM is never probed: replication-manager never calls the CRM (GWARN005,
+// the CRM probe, is retired).
 //
-// The probe is a lightweight HEAD (GitLab OAuth endpoint) / GET (CRM health)
-// with a short timeout so it never blocks the monitoring loop.  Both checks
-// run in the same goroutine — the total worst-case overhead per call is
-// 2 × cloud18ConnectivityProbeTimeout.
+// The probe is a lightweight HEAD with a short timeout so it never blocks the
+// monitoring loop.  Both checks run in the same goroutine — the total
+// worst-case overhead per call is 2 × cloud18ConnectivityProbeTimeout.
 func (repman *ReplicationManager) ProduceCloud18ConnectivityStates() {
 	if repman == nil || repman.Conf == nil || !repman.Conf.Cloud18 {
 		return
@@ -559,22 +559,6 @@ func (repman *ReplicationManager) ProduceCloud18ConnectivityStates() {
 			ErrDesc: desc,
 			ErrFrom: "REPMAN",
 		})
-	}
-
-	// ── CRM API probe ────────────────────────────────────────────────────────
-	crmURL := repman.Conf.Cloud18CrmApiUrl
-	if crmURL != "" {
-		crmProbeURL := strings.TrimRight(crmURL, "/") + "/api/health"
-		crmErr := probeHTTPReachability(client, crmProbeURL)
-		if crmErr != nil {
-			desc := fmt.Sprintf(config.GlobalError[crmConnectWarnErrKey], crmErr.Error())
-			repman.SetState(crmConnectWarnErrKey, state.State{
-				ErrType: "WARNING",
-				ErrKey:  crmConnectWarnErrKey,
-				ErrDesc: desc,
-				ErrFrom: "REPMAN",
-			})
-		}
 	}
 
 	// ── Meet / support service probe ────────────────────────────────────────
@@ -651,7 +635,7 @@ func (repman *ReplicationManager) ProduceContractedCapacityState() {
 			}
 			seen[key] = true
 			capCores += a.CoreEquivalents(repman.Conf.ResourceManagerSmtGain) // real cores (cluster/smt.go)
-			capMemMB += float64(a.MemBytes) // stored in MB despite the name
+			capMemMB += float64(a.MemBytes)                                   // stored in MB despite the name
 		}
 	}
 	if repman.Conf.ResourceManagerInfraCpuCores > 0 {
