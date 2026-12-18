@@ -172,17 +172,20 @@ function VigiePopup() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active])
 
-  // the popup stays inside the window when the window changes
+  // the popup stays inside the window: when it opens (a position remembered on a larger screen) and
+  // when the window changes
   useEffect(() => {
-    const onResize = () =>
+    const keepInside = () =>
       setGeo((g) => {
         if (g.x === undefined || !boxRef.current) return g
         const r = boxRef.current.getBoundingClientRect()
-        return { ...g, ...inside(g.x, g.y, r.width, r.height) }
+        const p = inside(g.x, g.y, r.width, r.height)
+        return p.x === g.x && p.y === g.y ? g : { ...g, ...p }
       })
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
-  }, [])
+    if (ui.open) keepInside()
+    window.addEventListener('resize', keepInside)
+    return () => window.removeEventListener('resize', keepInside)
+  }, [ui.open, ui.minimised])
 
   // the size the user gives it with its corner, remembered (the browser writes it in the style)
   useEffect(() => {
