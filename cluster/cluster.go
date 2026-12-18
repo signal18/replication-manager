@@ -609,8 +609,9 @@ type Cluster struct {
 	// kept as they come. servicesMu is held while a start or a stop is set up, the stop's hold
 	// included (servicesHoldMu, then the package's interventionMu, a Save): a GET of the last run
 	// may wait behind it, never the monitor, which does not take it. servicesHoldMu serializes the
-	// changes of a stop's hold (cluster_services_stop.go). Order: servicesMu, servicesHoldMu,
-	// interventionMu; never the reverse.
+	// changes of a stop's hold (cluster_services_stop.go); the monitor takes it with TryLock only,
+	// never waiting (a busy lock leaves the check to the next tick). Order: servicesMu,
+	// servicesHoldMu, interventionMu; never the reverse.
 	servicesMu     sync.Mutex
 	servicesRun    *ServicesRun
 	servicesHoldMu sync.Mutex
