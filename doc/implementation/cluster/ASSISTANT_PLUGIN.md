@@ -656,6 +656,78 @@ the running binary had none of the branch's functions). The core of a branch is 
 plugin part is tested on the index (the plugin's tests, and its reading of the instance's real
 index), and reaches the instance once merged and delivered.
 
+### The creation windows, asked in the chat
+
+Decided on 2026-12-18 ("why not ask what the forms ask?"): a request to create a cluster, an app or
+a server is not answered with an empty window. The program asks, in the chat, the questions the
+window asks, then opens the real window prefilled with the answers; the user still reviews and
+confirms there, and nothing is created from the chat (`server/assistant_forms.go`).
+
+- **One list of the fields** (T2): `share/assistant/forms.json`, read by the windows (the New
+  cluster window, the New server window in app mode and in server mode: their checks and messages,
+  their monitor types, through `src/utility/formSpec.js`) and by the program (embedded with the
+  share files). A field is asked when it is required or has no default.
+- **The program drives the steps**: one question at a time, the field's list as buttons (the
+  cluster's app catalogue, the orchestrators available, the plans, the monitor types; a default as
+  its own button: the instance's orchestrator, the template's port), each answer checked as the
+  window checks it (required, a port a whole number from 1 to 65535, a value of the list) and asked
+  again with the window's own message when it fails. Cancel (or "annuler", "stop") at any step; a form
+  is forgotten after 10 minutes without an answer, on a new conversation, and one per user is kept
+  (1,000 in all, F4).
+- **The window opens prefilled** after the last answer, from a flow (`create-cluster`, `create-app`,
+  `add-server`) whose `prefill` holds the answers; the user's rights are checked as for the window
+  itself (the cluster creation rule, the right of `POST .../actions/addserver`), and the creation is
+  the window's own API call, as the user.
+
+### Changing a setting from the chat
+
+Decided on 2026-12-18: the chat may change a setting, never the model (`server/assistant_settings.go`).
+
+- **The program resolves it**: "set failover-limit to 3", "active le backup restic", "passe la
+  rétention à 7 jours". The setting is resolved from the instance's own definitions, the flags
+  (`AddFlags` on a flag set of its own: key, type, default, help line): a key as written, else the
+  keys whose parts hold every word (a French word by its English parts). The value is read as the
+  setting's type takes it (a switch, a whole number, a number, a text).
+- **It checks it** before any card: never a secret or a credential; an immutable key (set in the
+  configuration file, the command line or the environment, or owned by the cluster's orchestrator
+  block) refused with the existing message; the user's right (the cluster-settings grant of the
+  settings route; the local admin for an instance setting).
+- **A card**: the setting, its scope (the cluster, or the instance), its current and new values, its
+  help line (`wire.ActionSetting`, `wire.SettingChange`). Nothing changes until the user clicks
+  Apply, which the GUI makes through the settings page's own API call (`settingsService.setSetting`,
+  `globalClustersService.setGlobalSetting`; a switch set to its state, never toggled), as the user:
+  logged and recorded like any change (F11), an orchestrator's key refused by the API with its 409
+  and its pointer. After it, the result and Undo, which sets the previous value back the same way.
+- **Ambiguity**: several settings matching, or a value that does not read, are asked with buttons
+  (`wire.ActionReply`: the button sends the precise request), never guessed.
+- **Scope**: settings only. An action with effects on databases (a switchover, a backup, a reseed)
+  only opens its page.
+
+### The actions of a question (the v5 model)
+
+The v5 model answers in three parts, Action, State and Info, from three sections of its prompt
+(ACTION, STATE, INFO). With each question about a cluster, the core sends the MCP tools that change
+something that this user may run on it (`mcp.ClusterActionTools`, each checked against the REST rule
+of the call it mirrors, as the MCP server checks it), each as a flow named by the tool
+(`server/assistant_tools.go`). The plugin gives the model only these, and a tool the model names
+becomes a button (`CheckActionV5`), which opens its window (`cluster-create-child`,
+`cluster-create-staging`: the New child cluster window; `app-add`: the New server window) or else
+the cluster's page; nothing runs from the chat. The program's own flows (create-cluster,
+create-app, add-server, open-cluster) are attached by the program; a tool's flow only when the model
+names it. The model runs with a context of 2,048 tokens (the KV cache of Qwen3-0.6B costs 448 MiB at
+4,096); the plugin's `modelOverheadBytes` is 412 MiB, measured (725 MiB peak over 17 questions on the
+AVX build, the model file 378 MiB); a prompt over the context is shortened (a shorter answer, fewer
+documentation entries, fewer actions, the live state cut at a line), never refused.
+
+### A new conversation
+
+The popup's header has a "New conversation" button: the history shown, the forms and setting cards in
+progress and the running question are dropped, on the GUI's side and on the server's
+(`POST /api/assistant/actions/new-conversation`: `Runtime.Forget` cancels the user's running question,
+removes their queued ones and forgets the answers kept for them; the user's form in progress is
+dropped). The window keeps its place, its size and its cluster. A confirmation is asked only while a
+form is half filled.
+
 ## API (T6)
 
 Swagger annotations on every handler (tag `Assistant`), an ACL rule for each in
@@ -668,6 +740,7 @@ gateway keeps an idle request: asking is asynchronous, the GUI polls.
 | `GET /api/clusters/{clusterName}/assistant/requests/{requestId}` | the request's phase, position, tokens, detail of a start, and its answer once done | `cluster-analyze`, and the asking user only (404 for another) |
 | `POST /api/clusters/{clusterName}/assistant/requests/{requestId}/actions/cancel` | cancel a queued or running request | `cluster-analyze`, the asking user only |
 | `GET /api/assistant/status` | enabled, installed, available or why not, build, model and memory, data directory, writer, endpoint and model (whether a key is set, never the key), process, queue, the verification in progress | any signed-in user |
+| `POST /api/assistant/actions/new-conversation` | a new conversation: the user's running question cancelled, their queued ones removed, the answers kept for them and their form in progress forgotten | any signed-in user, their own conversation only |
 | `POST /api/assistant/actions/ask` | a question without a selected cluster: answered from the user's context (§ The user's context), a cluster it names resolved; 202 with the request, done at once for the program's "which cluster" | any signed-in user: the answer reads only what the user sees, under the user's rights |
 | `GET /api/assistant/requests/{requestId}` | a request of the user and its answer | the asking user only |
 | `POST /api/assistant/requests/{requestId}/actions/cancel` | cancel a request of the user | the asking user only |
