@@ -517,6 +517,11 @@ const initialState = {
   pendingThunks: {},
   error: null,
   clusters: [],
+  // each polled list has had its first answer: the list shows a spinner only before it
+  // (utility/listLoadState.js), never at each refresh
+  clustersLoaded: false,
+  clusterPeersLoaded: false,
+  clusterForSaleLoaded: false,
   isDownList: {},
   isFailableList: {},
   clusterPeers: null,
@@ -551,6 +556,7 @@ export const globalClustersSlice = createSlice({
       })
       .addCase(getClusters.fulfilled, (state, action) => {
         state.loading = false
+        state.clustersLoaded = true
         state.clusters = action.payload.data
         state.isDownList = action.payload.status == 200 ? action.payload.data?.reduce((acc, cluster) => {
           acc[cluster.name] = cluster.isDown
@@ -563,6 +569,7 @@ export const globalClustersSlice = createSlice({
       })
       .addCase(getClusters.rejected, (state, action) => {
         state.loading = false
+        state.clustersLoaded = true
         state.error = action.error
       })
       .addCase(getMonitoredData.fulfilled, (state, action) => {
@@ -579,14 +586,18 @@ export const globalClustersSlice = createSlice({
       })
       .addCase(getClusterPeers.fulfilled, (state, action) => {
         state.clusterPeers = action.payload.data
+        state.clusterPeersLoaded = true
       })
       .addCase(getClusterPeers.rejected, (state, action) => {
+        state.clusterPeersLoaded = true
         state.error = action.error
       })
       .addCase(getClusterForSale.fulfilled, (state, action) => {
         state.clusterForSale = action.payload.data
+        state.clusterForSaleLoaded = true
       })
       .addCase(getClusterForSale.rejected, (state, action) => {
+        state.clusterForSaleLoaded = true
         state.error = action.error
       })
       .addCase(getClusterPeerNodes.fulfilled, (state, action) => {

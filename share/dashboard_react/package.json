@@ -19,7 +19,8 @@
     "test:events-matrix": "node src/Pages/Shards/Events/__tests__/eventsMatrix.test.js",
     "test:reseed-progress": "node src/utility/__tests__/reseedProgress.test.js",
     "test:text-form-focus": "node src/utility/__tests__/textFormFocus.test.js",
-    "test:cloud18-partner-login": "node src/utility/__tests__/cloud18PartnerLogin.test.js"
+    "test:cloud18-partner-login": "node src/utility/__tests__/cloud18PartnerLogin.test.js",
+    "test:list-load-state": "node src/utility/__tests__/listLoadState.test.js"
   },
   "dependencies": {
     "@chakra-ui/react": "^2.10.5",
