@@ -6,7 +6,7 @@ import { HiOutlineChatAlt2, HiMinus, HiX } from 'react-icons/hi'
 import TagPill from '../TagPill'
 import ConfirmModal from '../Modals/ConfirmModal'
 import { localApi } from '../../services/apiHelper'
-import { clearSettingFocus, focusSetting, requestNewCluster } from '../../redux/commonSlice'
+import { clearSettingFocus, focusSetting, requestCluster, requestNewCluster } from '../../redux/commonSlice'
 import { Answer, locationText, phaseText } from './VigieParts'
 import styles from './styles.module.scss'
 
@@ -87,6 +87,20 @@ const save = (key, value) => {
     sessionStorage.setItem(key, JSON.stringify(value))
   } catch {
     // ignored: kept in memory only
+  }
+}
+
+// flowQuestion is the confirmation a flow asks before it opens its window.
+const flowQuestion = (f) => {
+  switch (f?.name) {
+    case 'create-app':
+      return `Open the New server window of ${f.target}, type app?`
+    case 'add-server':
+      return `Open the New server window of ${f.target}?`
+    case 'open-cluster':
+      return `Open ${f.target}?`
+    default:
+      return 'Open the New cluster window?'
   }
 }
 
@@ -272,12 +286,20 @@ function VigiePopup() {
     localApi.post(`${base(q)}/requests/${q.id}/actions/cancel`).catch(() => {})
   }
 
-  // "Create a cluster": the New cluster window of the instance's page, after a confirmation
+  // a flow, after a confirmation: "Create a cluster": the New cluster window of the instance's page;
+  // "Create an app in <cluster>", "Add a server to <cluster>": the New server window of the
+  // cluster's dashboard (its type set to app for an app); "Open <cluster>": the cluster's dashboard
   const runFlow = () => {
     if (!flow) return
     const onHome = pathname === '/' || /^\/clusters\/[^/]+\/?$/.test(pathname)
-    if (!onHome) navigate('/')
-    dispatch(requestNewCluster(`${Date.now()}`))
+    if (flow.name === 'create-cluster') {
+      if (!onHome) navigate('/')
+      dispatch(requestNewCluster(`${Date.now()}`))
+    } else if (flow.target) {
+      if (!onHome) navigate(`/clusters/${encodeURIComponent(flow.target)}`)
+      const dialog = flow.name === 'create-app' || flow.name === 'add-server' ? 'new-server' : ''
+      dispatch(requestCluster({ id: `${Date.now()}`, cluster: flow.target, dialog, type: flow.name === 'create-app' ? 'app' : '' }))
+    }
     setFlow(null)
   }
 
@@ -520,7 +542,7 @@ function VigiePopup() {
         <ConfirmModal isOpen={!!action} closeModal={() => setAction(null)} title={`${action.label}?`} onConfirmClick={runAction} />
       )}
       {flow && (
-        <ConfirmModal isOpen={!!flow} closeModal={() => setFlow(null)} title='Open the New cluster window?' onConfirmClick={runFlow} />
+        <ConfirmModal isOpen={!!flow} closeModal={() => setFlow(null)} title={flowQuestion(flow)} onConfirmClick={runFlow} />
       )}
     </Box>
   )

@@ -2116,14 +2116,21 @@ func (cluster *Cluster) loadTemplateFromShared(template string) ([]byte, error) 
 }
 
 func (cluster *Cluster) GetTemplateContent(template string) ([]byte, error) {
-	return cluster.getTemplateContent(template, false)
+	return cluster.getTemplateContent(template, false, true)
+}
+
+// ReadTemplateContent is GetTemplateContent that never writes: a local copy whose canonical form
+// differs is read in its canonical form, not rewritten (a question to the assistant reads the
+// catalogue, it never changes it).
+func (cluster *Cluster) ReadTemplateContent(template string) ([]byte, error) {
+	return cluster.getTemplateContent(template, false, false)
 }
 
 // RefreshTemplateContent bypasses local cache and refreshes template content
 // from repo/shared source, then overwrites local cache with validated canonical
 // content.
 func (cluster *Cluster) RefreshTemplateContent(template string) ([]byte, error) {
-	return cluster.getTemplateContent(template, true)
+	return cluster.getTemplateContent(template, true, true)
 }
 
 func (cluster *Cluster) loadAndValidateLocalTemplate(path, normalizedName string, rewriteOnChange bool) ([]byte, error) {
@@ -2156,7 +2163,9 @@ func (cluster *Cluster) loadAndValidateLocalTemplate(path, normalizedName string
 	return canonicalContent, nil
 }
 
-func (cluster *Cluster) getTemplateContent(template string, forceRefresh bool) ([]byte, error) {
+// getTemplateContent reads a template: a local copy (rewritten in its canonical form when rewrite
+// and it differs), else the repo cache (refreshed when forceRefresh), else the shared dummy.
+func (cluster *Cluster) getTemplateContent(template string, forceRefresh, rewrite bool) ([]byte, error) {
 	normalizedTemplateName, err := normalizeTemplateIdentifier(template)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn,
@@ -2167,7 +2176,7 @@ func (cluster *Cluster) getTemplateContent(template string, forceRefresh bool) (
 	if !forceRefresh {
 		// Walk layered read paths: cluster-specific first, then global.
 		for _, readPath := range cluster.resolveTemplateReadPaths(normalizedTemplateName) {
-			content, err := cluster.loadAndValidateLocalTemplate(readPath, normalizedTemplateName, true)
+			content, err := cluster.loadAndValidateLocalTemplate(readPath, normalizedTemplateName, rewrite)
 			if err == nil {
 				return content, nil
 			}

@@ -179,7 +179,7 @@ const authTypes = [
   { name: 'Token', value: 'token' },
 ]
 
-function NewServerModal({ clusterName, isOpen, closeModal }) {
+function NewServerModal({ clusterName, isOpen, closeModal, initialType = '' }) {
   const dispatch = useDispatch()
   const { theme } = useTheme()
   const { globalClusters: { monitor, clusters, appTemplatesByCluster, pendingThunks } } = useSelector((state) => state)
@@ -349,6 +349,14 @@ function NewServerModal({ clusterName, isOpen, closeModal }) {
       dispatch(refreshAppTemplateRepo({ clusterName, silent: true }))
     }
   }, [isOpen, clusterName, dispatch])
+
+  // a type the opener set (Vigie's "Create an app in <cluster>": app), as if chosen in the list
+  useEffect(() => {
+    if (isOpen && initialType) {
+      formDispatch({ type: 'FILL_VERSION_DROPDOWN', payload: { type: initialType, defaultPort: getDefaultPortForType(initialType) } })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialType])
 
   return (
     <Modal isOpen={isOpen} onClose={closeModal}>
@@ -576,4 +584,5 @@ NewServerModal.propTypes = {
   clusterName: PropTypes.string.isRequired,
   isOpen: PropTypes.bool.isRequired,
   closeModal: PropTypes.func.isRequired,
+  initialType: PropTypes.string
 }

@@ -179,9 +179,22 @@ const (
 	ActionFlow = "flow"
 )
 
-// FlowCreateCluster opens the GUI's New cluster window: offered to a user who sees no cluster and
-// may create one (for free, or paid with the credit of their session).
-const FlowCreateCluster = "create-cluster"
+// The GUI flows replication-manager offers (ActionFlow, by Action.Name), each opened after a
+// confirmation; what it then does is checked by its own API call, as the user.
+const (
+	// FlowCreateCluster opens the GUI's New cluster window: offered to a user who may create one
+	// (for free, or paid with the credit of their session) and sees none or asks to.
+	FlowCreateCluster = "create-cluster"
+	// FlowCreateApp opens the New server window of the cluster Action.Target, its type set to app,
+	// with that cluster's template catalogue: offered to a user who may add an app there.
+	FlowCreateApp = "create-app"
+	// FlowAddServer opens the New server window of the cluster Action.Target: offered to a user who
+	// may add a server there.
+	FlowAddServer = "add-server"
+	// FlowOpenCluster opens the page of the cluster Action.Target, where the user acts on it (a
+	// backup, a switchover...): offered with an answer about such an action.
+	FlowOpenCluster = "open-cluster"
+)
 
 // The GUI pages a setting is shown on (Location.Page): a cluster's Setup, Maintenance or Configs
 // tab, or the instance's Setup tab (the global settings).

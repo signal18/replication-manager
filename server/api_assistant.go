@@ -118,8 +118,42 @@ func (repman *ReplicationManager) handlerMuxAssistantAsk(w http.ResponseWriter, 
 		assistantAsked(w, q, err)
 		return
 	}
+	// a request to create something, a question about the catalogue: the program's facts at once
+	if assistantProgramQuestion(body.Question) {
+		if !repman.Conf.AssistantEnabled {
+			http.Error(w, assistantplugin.ErrDisabled.Error(), http.StatusConflict)
+			return
+		}
+		q, err := repman.assistantProgramRequest(r, user, cl.Name, body.Question, cl, nil)
+		assistantAsked(w, q, err)
+		return
+	}
 	q, err := rt.Ask(user, cl.Name, body.Question, repman.assistantClusterAsk(r, cl, user))
 	assistantAsked(w, q, err)
+}
+
+// assistantProgramQuestion: the program answers the question itself, from facts: a request to
+// create a cluster, create an app or add a server (the GUI's window for it), a question about the
+// app catalogue.
+func assistantProgramQuestion(question string) bool {
+	switch assistantActionOf(question) {
+	case assistantwire.FlowCreateApp, assistantwire.FlowAddServer, assistantwire.FlowCreateCluster:
+		return true
+	}
+	return assistantIsCatalogue(question)
+}
+
+// assistantProgramRequest answers a question assistantProgramQuestion accepts, about the cluster
+// asked about (target) or else the clusters the user sees.
+func (repman *ReplicationManager) assistantProgramRequest(r *http.Request, user, clusterName, question string, target *cluster.Cluster,
+	visible []*cluster.Cluster) (assistantplugin.Request, error) {
+	switch act := assistantActionOf(question); act {
+	case assistantwire.FlowCreateApp, assistantwire.FlowAddServer:
+		return repman.assistantDialogRequest(r, user, clusterName, question, act, target, visible)
+	case assistantwire.FlowCreateCluster:
+		return repman.assistantCreateClusterRequest(r, user, clusterName, question)
+	}
+	return repman.assistantCatalogueRequest(r, user, clusterName, question, target, visible)
 }
 
 // assistantAsked answers an ask: the request queued (202), or why it was not.
@@ -215,6 +249,12 @@ func (repman *ReplicationManager) handlerMuxAssistantUserAsk(w http.ResponseWrit
 		assistantAsked(w, q, err)
 		return
 	}
+	// a request to create something, a question about the catalogue: the program's facts at once
+	if assistantProgramQuestion(body.Question) {
+		q, err := repman.assistantProgramRequest(r, user, "", body.Question, target, visible)
+		assistantAsked(w, q, err)
+		return
+	}
 	host := assistantAsk{pages: assistantPages(false, false, user)}
 	clusterName := ""
 	if target != nil && repman.assistantCan(r, target, http.MethodPost, "/api/clusters/"+target.Name+"/assistant/actions/ask") {
@@ -229,6 +269,17 @@ func (repman *ReplicationManager) handlerMuxAssistantUserAsk(w http.ResponseWrit
 	}
 	if host.user.create {
 		host.actions = append(host.actions, assistantCreateAction)
+	}
+	// an action on a cluster done from its page (a backup, a switchover): answered from the
+	// documentation, with the page of the cluster asked about (or the only one the user sees)
+	if assistantActionOf(body.Question) == assistantwire.FlowOpenCluster {
+		page := target
+		if page == nil && len(visible) == 1 {
+			page = visible[0]
+		}
+		if page != nil {
+			host.actions = append(host.actions, assistantDialogAction(assistantwire.FlowOpenCluster, page.Name))
+		}
 	}
 	q, err := rt.Ask(user, clusterName, body.Question, host)
 	assistantAsked(w, q, err)
