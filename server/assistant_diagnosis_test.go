@@ -7,7 +7,9 @@ package server
 import (
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/signal18/replication-manager/cluster"
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
@@ -100,6 +102,58 @@ func TestAssistantDiagnose(t *testing.T) {
 	}
 	if acts := assistantDiagnosisActions(f); len(acts) != 1 || acts[0].Label != "Thaw the frozen services of dev3 from its page" {
 		t.Errorf("the thaw, suggested: %+v", acts)
+	}
+}
+
+// hangingOrch is an orchestrator whose reads wait until released: an orchestrator call that hangs.
+type hangingOrch struct {
+	cluster.Orchestrator
+	release chan struct{}
+}
+
+func (h hangingOrch) Name() string { return "slow" }
+func (h hangingOrch) Type() string { return "opensvc" }
+func (h hangingOrch) Check() error { <-h.release; return nil }
+func (h hangingOrch) ServiceInstances(string) ([]cluster.ServiceInstance, error) {
+	<-h.release
+	return nil, nil
+}
+
+// TestAssistantObserveBounded: reads not back in time are said, never waited for; while they hang,
+// the next question starts none (at most one round of goroutines per cluster, F4); once they
+// return, the next question reads again.
+func TestAssistantObserveBounded(t *testing.T) {
+	saved := assistantServiceReadTimeout
+	assistantServiceReadTimeout = 50 * time.Millisecond
+	defer func() { assistantServiceReadTimeout = saved }()
+	orch := hangingOrch{release: make(chan struct{})}
+	facts := func() assistantFacts {
+		return assistantFacts{cluster: "slow-cluster", databases: []assistantUnit{{name: "db1:3306", state: "Failed", down: true, service: "s/svc/db1"}}}
+	}
+	f := facts()
+	assistantObserve(orch, &f)
+	if f.databases[0].readErr == nil || !strings.Contains(f.databases[0].readErr.Error(), "no answer within") || f.orchErr == nil {
+		t.Fatalf("not back in time: %+v %v", f.databases[0], f.orchErr)
+	}
+	c, _ := assistantObserving.Load("slow-cluster")
+	inFlight := c.(*atomic.Int32)
+	f = facts()
+	assistantObserve(orch, &f)
+	if f.orchErr == nil || !strings.Contains(f.orchErr.Error(), "has not returned yet") || inFlight.Load() != 2 {
+		t.Fatalf("while the previous round hangs, none started: %v (%d reads in flight, the first round's 2)", f.orchErr, inFlight.Load())
+	}
+	close(orch.release)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f = facts()
+		assistantObserve(orch, &f)
+		if f.orchErr == nil || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if f.orchErr != nil || !f.databases[0].observed {
+		t.Fatalf("once returned, read again: %v %+v", f.orchErr, f.databases[0])
 	}
 }
 

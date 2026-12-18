@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/signal18/replication-manager/cluster"
@@ -22,8 +24,13 @@ import (
 
 // assistantServiceReadTimeout bounds the reads of the orchestrator a question makes: a slow or
 // unreachable orchestrator delays the answer by this much at most, never the monitor (the reads
-// run beside it, in the question's request).
-const assistantServiceReadTimeout = 4 * time.Second
+// run beside it, in the question's request). A variable for the tests.
+var assistantServiceReadTimeout = 4 * time.Second
+
+// assistantObserving counts, by cluster, the reads of its orchestrator still running. A question
+// starts none while the previous round has not all returned: an orchestrator call that hangs
+// leaves at most one round of goroutines per cluster behind, never one per question (F4).
+var assistantObserving sync.Map // cluster name -> *atomic.Int32
 
 // assistantUnit is a database server, a proxy or an app: the monitor's state of it and what the
 // orchestrator observes of its service.
@@ -188,10 +195,20 @@ func assistantObserve(orch cluster.Orchestrator, f *assistantFacts) {
 		instances []cluster.ServiceInstance
 		err       error
 	}
+	c, _ := assistantObserving.LoadOrStore(f.cluster, new(atomic.Int32))
+	inFlight := c.(*atomic.Int32)
+	if !inFlight.CompareAndSwap(0, int32(len(units)+1)) {
+		f.orchErr = errors.New("a previous read of the orchestrator has not returned yet")
+		return
+	}
 	results := make(chan read, len(units)+1) // buffered: a read back late never blocks
-	go func() { results <- read{i: -1, err: orch.Check()} }()
+	go func() {
+		defer inFlight.Add(-1)
+		results <- read{i: -1, err: orch.Check()}
+	}()
 	for i, u := range units {
 		go func(i int, service string) {
+			defer inFlight.Add(-1)
 			in, err := orch.ServiceInstances(service)
 			results <- read{i: i, instances: in, err: err}
 		}(i, u.service)
