@@ -78,6 +78,14 @@ function App() {
           }
         />
         <Route
+          path={'/setup/:section'}
+          element={
+            <PrivateRoute>
+              <Home />
+            </PrivateRoute>
+          }
+        />
+        <Route
           path={'/clusters/:cluster'}
           element={
             <PrivateRoute>

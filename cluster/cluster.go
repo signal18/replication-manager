@@ -2684,6 +2684,12 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 		}
 		_, dynamic := cluster.Conf.GetDynamicFlag(key)
 		_, secret := cluster.Conf.Secrets.Lookup(key)
+		if !ok && config.IsInstanceDefaultKey(key) {
+			// the cluster's orchestrator is always saved, also at the setting's default: inherited
+			// at creation or chosen, it is the cluster's, and a later change of the instance
+			// default never moves it (#2657)
+			continue
+		}
 		if ok || config.IsArchiveLegacyKey(key) || cluster.Conf.ArchiveHoldsSecret(key) || cluster.Conf.SecretKvHoldsLegacyKey(key) {
 			// a legacy archive key is carried by the archive list (#2077), a secret the
 			// connected archive holds by its entry (#2088), a vault-* key by the primary

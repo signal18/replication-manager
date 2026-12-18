@@ -213,11 +213,6 @@ function GlobalSettings({ config, cards }) {
       value: <SecretKvEntries level='server' />
     },
     {
-      key: 'Orchestrators',
-      help: h(`**Orchestrators**\n\nNamed orchestrators, shared by clusters: each is a type (opensvc, kube, onpremise, local, slapos, proxmox, script, openstack) and the settings that type uses, under the names of the cluster settings. An orchestrator holds the infrastructure: its API access, the SSH port and scripts of its hosts, the VM templates and image, the network and DNS zone, the host upgrade script and timeout. A cluster attaches one (prov-orchestrator, chosen at its creation or on its Configs page) and keeps its own SSH identity, sizes and VMs. A setting the orchestrator sets is changed here, not on the cluster. The orchestrator marked default is the one of the clusters created without a choice (the instance's prov-orchestrator); with a single orchestrator and no mark, it is that one. A change of default never moves an existing cluster. An orchestrator set in a configuration file is read-only here; one a cluster uses cannot be removed. Saved in the instance's configuration, its secrets encrypted with the local key, never shown again. Only the local admin account changes them.\n\nConfig: \`[orchestrator.<name>]\``, 'Orchestrators'),
-      value: <OrchestratorBlocks />
-    },
-    {
       globalSetting: 'api-token-timeout',
       key: 'API Token Timeout in Hours',
       help: h(hTokenTimeout, 'API Token Timeout'),
@@ -926,6 +921,15 @@ What this instance found: the plugin and its build for this processor, the varia
     ...logsData.filter((row) => API_LOG_ROWS.includes(row.key))
   ]
 
+  // Setup → Orchestrators, a tab of its own (#2657): the blocks, the default of new clusters
+  const orchestratorsData = [
+    {
+      key: 'Orchestrators',
+      help: h(`**Orchestrators**\n\nSetup → Orchestrators. Named orchestrators, shared by clusters: each is a type (opensvc, kube, onpremise, local, slapos, proxmox, script, openstack) and the settings that type uses, under the names of the cluster settings. An orchestrator holds the infrastructure: its API access, the SSH port and scripts of its hosts, the VM templates and image, the network and DNS zone, the host upgrade script and timeout. A cluster attaches one (prov-orchestrator, chosen at its creation or on its Configs page) and keeps its own SSH identity, sizes and VMs. A setting the orchestrator sets is changed here, not on the cluster. The orchestrator marked default is the one of the clusters created without a choice (the instance's prov-orchestrator); with a single orchestrator and no mark, it is that one. A change of default never moves an existing cluster. An orchestrator set in a configuration file is read-only here; one a cluster uses cannot be removed. Saved in the instance's configuration, its secrets encrypted with the local key, never shown again. Only the local admin account changes them.\n\nConfig: \`[orchestrator.<name>]\``, 'Orchestrators'),
+      value: <OrchestratorBlocks />
+    }
+  ]
+
   const settingsCard = (heading, data) => (
     <SectionFrame title={heading}>
       <Flex justify='space-between' gap='0'>
@@ -938,6 +942,7 @@ What this instance found: the plugin and its build for this processor, the varia
     <>
       {showsCard('Monitoring Units') && settingsCard('Monitoring Units', monitoringUnitsData)}
       {showsCard('HTTP & API') && settingsCard('HTTP & API', httpApiData)}
+      {showsCard('Orchestrators') && settingsCard('Orchestrators', orchestratorsData)}
       {showsCard('Alerts') && settingsCard('Alerts', alertsData)}
       {showsCard('Logs') && settingsCard('Logs', logsData.filter((row) => !API_LOG_ROWS.includes(row.key)))}
       {showsCard('Vigie') && settingsCard('Vigie', vigieData)}

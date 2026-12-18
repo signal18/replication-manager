@@ -11,7 +11,7 @@ import (
 )
 
 // The default orchestrator (#2657) is the instance's prov-orchestrator, the key of the default
-// section every new cluster inherits: no new key. The admin marks it in Global settings,
+// section every new cluster inherits: no new key. The admin marks it in Setup →
 // Orchestrators (the global settings API, local admin only); a change never moves a cluster
 // (no fan-out, setServerSetting). A cluster created without a choice deploys on it.
 
