@@ -94,12 +94,46 @@ func TestPlanOrchestratorMigration(t *testing.T) {
 	if again := inst.PlanOrchestratorMigration(map[string]*Config{"late": late}, applied); !again.Empty() {
 		t.Fatalf("a type migrated before is migrated again: %v", again.Lines())
 	}
-	// an extra name already taken: the cluster is left as it is, said so
-	taken := map[string]*OrchestratorConfig{"opensvc-other_host": {Name: "opensvc-other_host", Type: ConstOrchestratorOpenSVC}}
+	// review of #2658: the migration never changes what a cluster runs with
 	otherHost.ProvOrchestratorName = ""
-	p2 := inst.PlanOrchestratorMigration(map[string]*Config{"other_host": otherHost}, taken)
-	if _, ok := p2.Attach["other_host"]; ok || p2.Skipped["other_host"] == "" {
-		t.Fatalf("a taken extra name: %+v", p2)
+	// a name taken by another block (another type): the next free suffix
+	taken := map[string]*OrchestratorConfig{"opensvc-other_host": {Name: "opensvc-other_host", Type: ConstOrchestratorOnPremise}}
+	if p2 := inst.PlanOrchestratorMigration(map[string]*Config{"other_host": otherHost}, taken); p2.Attach["other_host"] != "opensvc-other_host-2" || p2.Entries["opensvc"] == nil {
+		t.Fatalf("a taken extra name: %v", p2.Lines())
+	}
+	// a stopped migration: the cluster's instance exists with its values: reused, not skipped
+	mine := inst.NewOrchestratorConfig("opensvc-other_host", ConstOrchestratorOpenSVC)
+	if err := ApplyOrchestratorSettings(mine, orchestratorTypeEntryValues(otherHost, ConstOrchestratorOpenSVC)); err != nil {
+		t.Fatal(err)
+	}
+	p3 := inst.PlanOrchestratorMigration(map[string]*Config{"other_host": otherHost}, map[string]*OrchestratorConfig{"opensvc-other_host": mine})
+	if p3.Attach["other_host"] != "opensvc-other_host" || len(p3.Extras) != 0 || p3.Entries["opensvc"] == nil {
+		t.Fatalf("resume after a stop: %v", p3.Lines())
+	}
+	// two clusters whose names give the same extra name: two instances, each with its values
+	a := migrationConf("a.example:1215", "", "")
+	a.ProvOrchestrator = ConstOrchestratorOpenSVC
+	b := migrationConf("b.example:1215", "", "")
+	b.ProvOrchestrator = ConstOrchestratorOpenSVC
+	p4 := inst.PlanOrchestratorMigration(map[string]*Config{"Prod.A": a, "prod-a": b}, map[string]*OrchestratorConfig{})
+	if p4.Attach["Prod.A"] == p4.Attach["prod-a"] || len(p4.Extras) != 2 {
+		t.Fatalf("two clusters collapsed into one instance: %v", p4.Lines())
+	}
+	for n, e := range p4.Extras {
+		want := map[string]string{"Prod.A": "a.example:1215", "prod-a": "b.example:1215"}[e.Cluster]
+		if e.Values["opensvc-host"] != want || p4.Attach[e.Cluster] != n {
+			t.Fatalf("%s carries %q for %s", n, e.Values["opensvc-host"], e.Cluster)
+		}
+	}
+	// no valid name for a cluster with values of its own: the type entry is held (a flat cluster
+	// resolves to it by name and would run with its values), the equal clusters stay flat
+	long := migrationConf("long.example:1215", "", "")
+	long.ProvOrchestrator = ConstOrchestratorOpenSVC
+	eq := migrationConf("collector.example:1215", "p12-secret-of-the-instance", "")
+	eq.ProvOrchestrator = ConstOrchestratorOpenSVC
+	p5 := inst.PlanOrchestratorMigration(map[string]*Config{strings.Repeat("x", 80): long, "eq": eq}, map[string]*OrchestratorConfig{})
+	if p5.Entries["opensvc"] != nil || p5.Held["opensvc"] == "" || p5.Attach["eq"] != "" {
+		t.Fatalf("a type with an unplaceable cluster must be held: %v", p5.Lines())
 	}
 }
 
