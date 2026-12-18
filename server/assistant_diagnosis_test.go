@@ -13,6 +13,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // db is a database server of the fixtures: its monitor state, and the instances its orchestrator
@@ -177,5 +178,13 @@ func TestAssistantStateDiagnosisText(t *testing.T) {
 	// the cluster asked about: its orchestrator does not tell here (no orchestrator configured)
 	if got := assistantReadFacts(cl, nil); len(got.databases) != 1 || got.databases[0].observed || got.orchErr != nil {
 		t.Errorf("an orchestrator that does not tell: %+v", got)
+	}
+	// a master whose checks fail while it reads Master: said down, its links as last seen
+	cl.Conf.MaxFail = 5
+	feed := fakeLink{manifest: cluster.ReplicationManifest{Name: "repl-mariadb-mariadb-cdc", Type: "cdc", Label: "MariaDB CDC"}, name: "feed",
+		from: cluster.Endpoint{Host: "peer/dev3-tpcc"}, row: dbhelper.SlaveStatus{SlaveIORunning: yes("Yes"), SlaveSQLRunning: yes("Yes")}}
+	cl.Servers = append(cl.Servers, &cluster.ServerMonitor{URL: "db2:3306", State: "Master", FailCount: 12, Replications: cluster.ReplicationList{feed}})
+	if a := assistantClusterStateText(cl, f, nil); !strings.Contains(a.Text, "\n- db2:3306: Master (down: its last 12 checks failed); as last seen: MariaDB CDC feed") {
+		t.Errorf("a master read up while down:\n%s", a.Text)
 	}
 }

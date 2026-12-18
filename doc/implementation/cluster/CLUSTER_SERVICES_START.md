@@ -86,6 +86,21 @@ else: the monitor's own shutdown of a cluster's monitoring, which stops no servi
   topology (`ownsServer`) belongs to the child and is left alone. Each service goes through its own
   stop (`StopDatabaseService`, `StopProxyService`, the orchestrator's `StopAppService`), one after
   the other, in the background.
+
+  The order is the order of the requests. An orchestrator whose stop returns before the service is
+  down takes the services down almost together: OpenSVC v3 posts the action, and on the dev
+  instance the three requests left within 10 ms. The hold is what keeps that safe. Waiting for
+  the monitor to see each group down before stopping the next would need a wait bound, a new
+  setting: it is proposed, not built.
+- **Down is the monitor's failed checks, not the displayed state** (`Cluster.DatabaseDown`). A
+  server is down when it is Failed, or when its checks keep failing past
+  `failover-falsepositive-ping-counter`. The start plan, the stop plan and Vigie's state answer
+  all read it this way.
+  - On the dev instance (2026-12-18), a stopped master whose own replicas were all down read
+    "Master" at every tick for 7 minutes while each check of it failed: the parent re-infers its
+    master from a child cluster's server that replicates from it. This is an older monitor
+    behaviour, reported apart.
+  - A start that read the state left that master stopped.
 - **Refused before anything changes:**
   - a failover or a switchover is running;
   - a running service the caller may not stop. Its own stop's grant (`db-stop`, `proxy-stop`,
@@ -102,12 +117,14 @@ else: the monitor's own shutdown of a cluster's monitoring, which stops no servi
 - **Lifting the hold takes two steps.**
   1. A start in which every database server's start went through (started, or already running)
      asks for the lift (`ServicesHold.LiftAskedBy`).
-  2. The monitor lifts the hold at the first tick where it sees the master, and every other database
-     server of the cluster, up. That check runs after the topology's refresh and before the failure
-     check (`checkServicesHold`).
+  2. The monitor lifts the hold at the first tick where its last check of the master, and of every
+     other database server of the cluster, succeeded (the fail count reset, `servicesSeenUp`). That
+     check runs after the topology's refresh and before the failure check (`checkServicesHold`).
 
-  The start's word alone is never enough (F5): until the monitor has seen the master up, it still
-  holds the master as failed from the stop, and its failure check would elect a replica. Once
+  The start's word alone is never enough (F5), and neither is the displayed state. On the dev
+  instance, a first build lifted the hold as soon as the replica answered, because the stopped
+  master read Master. Two seconds later the master read Failed: in automatic mode, the failover
+  would have elected the replica. Once
   lifted, failover-mode is given back as it was, and the intervention is ended if the stop opened it.
   A start that leaves a database server unstarted asks for nothing, and the hold stays. A new stop
   withdraws a lift that was asked for but has not happened yet.

@@ -74,11 +74,11 @@ func (cluster *Cluster) servicesStopPlan(may func(path string) bool) ([]ServiceR
 	master := cluster.GetMaster()
 	for _, s := range cluster.GetServers() {
 		if s != nil && s != master && cluster.ownsServer(s) {
-			add("database", s.URL, "/servers/"+s.Id+"/actions/stop", s.State != stateFailed)
+			add("database", s.URL, "/servers/"+s.Id+"/actions/stop", !cluster.DatabaseDown(s))
 		}
 	}
 	if master != nil && cluster.ownsServer(master) {
-		add("database", master.URL, "/servers/"+master.Id+"/actions/stop", master.State != stateFailed)
+		add("database", master.URL, "/servers/"+master.Id+"/actions/stop", !cluster.DatabaseDown(master))
 	}
 	return out, refused
 }
@@ -252,15 +252,17 @@ func (cluster *Cluster) askServicesHoldLift(by string) {
 	}
 }
 
-// servicesSeenUp: the monitor sees the master, and every other database server of the cluster's
-// own, up (not failed, suspect or refusing the monitor's login).
+// servicesSeenUp: the monitor's last check of the master, and of every other database server of the
+// cluster's own, succeeded (databaseAnswers). Never the displayed state alone: a stopped master
+// can read Master while its replicas are down (DatabaseDown), and lifting on that view let the
+// failover elect a replica the moment the master read Failed (dev4-tpcc, 2026-12-18).
 func (cluster *Cluster) servicesSeenUp() bool {
 	master := cluster.GetMaster()
-	if master == nil || master.IsDown() {
+	if master == nil || !databaseAnswers(master) {
 		return false
 	}
 	for _, s := range cluster.GetServers() {
-		if s != nil && cluster.ownsServer(s) && s.IsDown() {
+		if s != nil && cluster.ownsServer(s) && !databaseAnswers(s) {
 			return false
 		}
 	}

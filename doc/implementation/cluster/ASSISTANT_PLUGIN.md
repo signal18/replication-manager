@@ -763,8 +763,17 @@ actions of Vigie's own.
   run.
 - **Creations keep their windows:** a creation with a GUI window of its own (child or staging
   cluster, app) stays the flow that opens it.
+  - A request to create a child or a staging cluster ("create a child cluster", "un sous-cluster",
+    "un cluster enfant", "a staging cluster") is answered by the program with that window's
+    button: for the parent the request names, else the cluster selected, else one button per
+    cluster where the user may create one (`assistantChildCreateAnswer`). It never opens the New
+    cluster form.
 - **Execution:** `POST /api/assistant/actions/run` calls `CallToolAs`:
-  - under the session's MCP identity (`AuthenticateMCP`, the MCP's own sign-in rules);
+  - as the session's user, the way the REST API takes it (`principalOf`: the login JWT or the API
+    token). `mcp-server-auth`, the MCP server's policy for its own clients, does not apply: on an
+    instance registered to Cloud18 it refused a password login's run, although the same user may
+    run the same action from the menus. This is a security-relevant choice, for the maintainer to
+    confirm;
   - through the tool's ACL, always checked;
   - with its own handler;
   - logged in the cluster's log as every acting tool call (F11).

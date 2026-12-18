@@ -64,3 +64,37 @@ func assistantToolLabel(tool, clusterName string) string {
 	}
 	return "Run " + tool + " on " + clusterName
 }
+
+// assistantChildCreateAnswer answers a request to create a child or a staging cluster: it is created
+// from its parent's page, in the window of the MCP tool (cluster-create-child,
+// cluster-create-staging), so the answer is that window's button for the parent the request names,
+// else the cluster selected, else each cluster of the user's where they may create one (at most 8).
+func (repman *ReplicationManager) assistantChildCreateAnswer(r *http.Request, tool, question string, selected *cluster.Cluster,
+	visible []*cluster.Cluster) assistantwire.Answer {
+	what := map[string]string{"cluster-create-child": "A child cluster", "cluster-create-staging": "A staging cluster"}[tool]
+	parents := visible
+	if named, _ := assistantResolveCluster(question, visible); named != nil {
+		parents = []*cluster.Cluster{named}
+	} else if selected != nil {
+		parents = []*cluster.Cluster{selected}
+	}
+	path := repmanmcp.ClusterActionTools()[tool]
+	var acts []assistantwire.Action
+	for _, p := range parents {
+		if len(acts) == 8 {
+			break
+		}
+		if p != nil && repman.assistantCan(r, p, http.MethodPost, "/api/clusters/"+p.Name+path) {
+			acts = append(acts, assistantwire.Action{Kind: assistantwire.ActionFlow, Name: tool, Label: assistantToolLabel(tool, p.Name), Target: p.Name})
+		}
+	}
+	switch {
+	case len(acts) == 0 && len(parents) == 1:
+		return assistantwire.Answer{Text: what + " of " + parents[0].Name + " is created from its page, with a right you do not have there."}
+	case len(acts) == 0:
+		return assistantwire.Answer{Text: what + " is created from its parent cluster's page, with a right none of your clusters gives you."}
+	case len(acts) == 1:
+		return assistantwire.Answer{Text: what + " of " + acts[0].Target + " is created from its page: the window opens with " + acts[0].Target + " as the parent, then you name the new cluster.", Actions: acts}
+	}
+	return assistantwire.Answer{Text: what + " is created from its parent cluster's page: pick the parent.", Actions: acts}
+}

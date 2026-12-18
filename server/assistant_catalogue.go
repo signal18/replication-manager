@@ -181,8 +181,16 @@ var (
 		{assistantwire.FlowCreateApp, []string{"app", "apps", "application", "applications", "appli", "applis"}},
 		{assistantwire.FlowAddServer, []string{"server", "servers", "serveur", "serveurs", "replica", "replicas", "replique",
 			"repliques", "node", "nodes", "noeud", "noeuds", "proxy", "proxies", "monitor", "moniteur"}},
+		// a child cluster named as one word ("un sous-cluster"): created from its parent's page
+		{"cluster-create-child", []string{"sous-cluster", "sous-clusters", "souscluster", "sub-cluster", "sub-clusters", "subcluster"}},
 		{assistantwire.FlowCreateCluster, []string{"cluster", "clusters"}},
 	}
+	// assistantChildWords qualify a cluster to create (folded): a child or a staging cluster of
+	// another is created from its parent's page, in the window of the MCP tool cluster-create-child
+	// or cluster-create-staging, never in the New cluster window
+	assistantChildWords = map[string]string{"child": "cluster-create-child", "children": "cluster-create-child",
+		"enfant": "cluster-create-child", "enfants": "cluster-create-child", "fille": "cluster-create-child",
+		"filles": "cluster-create-child", "staging": "cluster-create-staging"}
 	// assistantClusterActionRe: an action on a cluster done from its page (folded).
 	assistantClusterActionRe = regexp.MustCompile(`\b(backup|back up|restore|switchover|switch over|failover|fail over|` +
 		`rejoin|reseed|restart|reboot|upgrade|provision|unprovision|sauvegarder?|sauvegardez|restaurer?|restauration|` +
@@ -228,6 +236,13 @@ func assistantActionOf(question string) string {
 				break // "create a backup of the replica": an action on a cluster, not a creation
 			}
 			if flow := assistantObjectOf(words[j]); flow != "" {
+				if flow == assistantwire.FlowCreateCluster {
+					for _, w := range words {
+						if tool := assistantChildWords[w]; tool != "" {
+							return tool // "create a child cluster", "créer un cluster enfant"
+						}
+					}
+				}
 				return flow
 			}
 		}

@@ -52,6 +52,11 @@ func (repman *ReplicationManager) assistantSettings() (map[string]assistantSetti
 		fs.VisitAll(func(f *pflag.Flag) {
 			m[f.Name] = assistantSetting{key: f.Name, kind: f.Value.Type(), def: f.DefValue, help: f.Usage}
 		})
+		// verbose is the root command's flag (server_cmd.go), not AddFlags', and a cluster switch of
+		// the settings API: without it, "enable verbose" read backup-restic-mount-verbose
+		if f := rootCmd.PersistentFlags().Lookup("verbose"); f != nil {
+			m[f.Name] = assistantSetting{key: f.Name, kind: f.Value.Type(), def: f.DefValue, help: f.Usage}
+		}
 		keys := make([]string, 0, len(m))
 		for k := range m {
 			keys = append(keys, k)

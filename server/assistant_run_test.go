@@ -17,6 +17,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/signal18/replication-manager/cluster"
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
+	"github.com/signal18/replication-manager/config"
 )
 
 // runManager is formsManager with carl's grants set, and the server db1:3306 failed in c1.
@@ -55,6 +56,21 @@ func TestAssistantRunSafe(t *testing.T) {
 	if code, res, raw := runAs(t, repman, carl, AssistantRunRequest{Tool: "get-cluster-services", Arguments: map[string]string{"cluster_name": "c1"}}); code != http.StatusOK ||
 		!res.OK || !strings.Contains(res.Text, `"db1:3306"`) {
 		t.Fatalf("the start followed: %d %s", code, raw)
+	}
+}
+
+// TestAssistantRunNotTheMCPClientPolicy: an instance whose MCP takes Cloud18 logins and API tokens
+// only (mcp-server-auth) refuses a password login on the MCP, while Vigie's run endpoint, behind the
+// GUI's session check, runs the tool as that user with the REST rule.
+func TestAssistantRunNotTheMCPClientPolicy(t *testing.T) {
+	repman, _, carl := runManager(t, "db-show db-start")
+	repman.Conf.MCPServerAuth = config.ConstMCPAuthCloud18
+	if _, err := repman.AuthenticateMCP(carl); err == nil || !strings.Contains(err.Error(), "Cloud18 logins and API tokens only") {
+		t.Fatalf("the MCP refuses the password login: %v", err)
+	}
+	code, res, raw := runAs(t, repman, carl, AssistantRunRequest{Tool: "cluster-start", Arguments: map[string]string{"cluster_name": "c1"}})
+	if code != http.StatusOK || !res.OK || !strings.Contains(res.Text, `"by": "carl"`) {
+		t.Fatalf("Vigie runs it as the session's user: %d %s", code, raw)
 	}
 }
 
@@ -219,5 +235,32 @@ func TestDiagnoseHold(t *testing.T) {
 	}
 	if !assistantStartable(f) || assistantDiagnosisActions(f)[0].Label != assistantStartPageLabel("c1") {
 		t.Fatal("its start offered")
+	}
+}
+
+// TestChildCreateWindow: a request to create a child or a staging cluster is the button of the
+// parent's window (the MCP tool cluster-create-child, cluster-create-staging), for the parent it
+// names, else the one selected, else each one the user may create it of; never the New cluster form.
+func TestChildCreateWindow(t *testing.T) {
+	for q, want := range map[string]string{"How do I create a child cluster?": "cluster-create-child",
+		"Comment créer un sous-cluster ?": "cluster-create-child", "créer un cluster enfant de c1": "cluster-create-child",
+		"create a staging cluster": "cluster-create-staging", "create a new cluster": assistantwire.FlowCreateCluster} {
+		if got := assistantActionOf(q); got != want {
+			t.Errorf("%q: %q, want %q", q, got, want)
+		}
+	}
+	repman, cl, carl := runManager(t, "db-show cluster-replication")
+	a, ok, _ := repman.assistantProgramAnswer(carl, "carl", "How do I create a child cluster?", nil, nil, false)
+	if !ok || len(a.Actions) != 1 || a.Actions[0].Kind != assistantwire.ActionFlow || a.Actions[0].Name != "cluster-create-child" ||
+		a.Actions[0].Target != "c1" || !strings.HasPrefix(a.Text, "A child cluster of c1 is created from its page") {
+		t.Fatalf("the parent's window: %+v", a)
+	}
+	if a, _, _ := repman.assistantProgramAnswer(carl, "carl", "Comment créer un sous-cluster ?", cl, nil, false); len(a.Actions) != 1 || a.Actions[0].Target != "c1" {
+		t.Fatalf("the cluster selected: %+v", a)
+	}
+	alice := sessionRequest(t, repman, "alice", "x", false, nil)
+	if a, _, _ := repman.assistantProgramAnswer(alice, "alice", "create a child cluster of c1", nil, nil, false); len(a.Actions) != 0 ||
+		!strings.Contains(a.Text, "with a right") {
+		t.Fatalf("without the right: %+v", a)
 	}
 }

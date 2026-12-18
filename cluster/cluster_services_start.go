@@ -91,7 +91,7 @@ func (cluster *Cluster) servicesStartPlan(may func(path string) bool) []ServiceR
 			if s.IsMaintenance {
 				why = "in maintenance: take it out of maintenance, or start it alone"
 			}
-			add("database", s.URL, "/servers/"+s.Id+"/actions/start", s.State != stateFailed, why)
+			add("database", s.URL, "/servers/"+s.Id+"/actions/start", !cluster.DatabaseDown(s), why)
 		}
 	}
 	for _, p := range cluster.GetProxies() {
@@ -184,6 +184,22 @@ func (cluster *Cluster) runServicesStart(run *ServicesRun) {
 	summary := servicesRunSummary(run.Services)
 	cluster.servicesMu.Unlock()
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Start of the cluster's services asked by %s done: %s", run.By, summary)
+}
+
+// DatabaseDown: the monitor's failure detection holds the server down: Failed, or its checks failing
+// past the count at which the detector declares a server failed (failover-falsepositive-ping-counter),
+// whatever its state reads. A master whose own replicas are all down can read Master every tick
+// while each check of it fails (dev4-tpcc on 2026-12-18, a child cluster's server replicating from
+// it: "state transition from Failed changed to: Master" each tick for 7 minutes): its failed
+// checks, not its displayed state, say it is down (F5).
+func (cluster *Cluster) DatabaseDown(s *ServerMonitor) bool {
+	return s.State == stateFailed || s.FailCount >= max(cluster.Conf.MaxFail, 1)
+}
+
+// databaseAnswers: the monitor's last check of the server succeeded (its fail count is reset by a
+// successful check) and its state is not down.
+func databaseAnswers(s *ServerMonitor) bool {
+	return !s.IsDown() && s.FailCount == 0
 }
 
 // startService starts one service through its own start.

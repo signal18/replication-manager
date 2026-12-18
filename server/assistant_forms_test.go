@@ -305,6 +305,11 @@ func TestAssistantSettingCard(t *testing.T) {
 		a.Actions[0].Setting.ApplyValue != "on" || a.Actions[0].Setting.UndoValue != "off" {
 		t.Fatalf("a switch named by its words, set on and back off: %+v", a.Actions)
 	}
+	// verbose, the root command's flag and a cluster switch: never a key that ends with its word
+	if a := repman.assistantSettingAnswer(carl, cl, "verbose", "true"); len(a.Actions) != 1 || a.Actions[0].Setting.Key != "verbose" ||
+		a.Actions[0].Setting.ApplyValue != "on" {
+		t.Fatalf("enable verbose: %+v %s", a.Actions, a.Text)
+	}
 	if a := repman.assistantSettingAnswer(carl, cl, "api-token-timeout", "24"); !strings.Contains(a.Text, "Only the local admin account changes global settings") {
 		t.Fatalf("an instance setting: %s", a.Text)
 	}

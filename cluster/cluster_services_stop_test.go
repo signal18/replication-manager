@@ -170,6 +170,42 @@ func TestStopServicesFailsHalfWay(t *testing.T) {
 	}
 }
 
+// TestServicesReadTheFailedChecks: a stopped master reading Master while its checks fail is down
+// for the start (started), for the stop (not running) and for the lift (held until it answers).
+func TestServicesReadTheFailedChecks(t *testing.T) {
+	cl, orch := servicesCluster(t, "")
+	cl.Conf.MaxFail = 5
+	if _, err := cl.StopServices("carl", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitRun(t, cl)
+	// the replicas down, the master's checks failing, its state still Master
+	cl.Servers[1].State, cl.Servers[3].State = stateFailed, stateFailed
+	cl.Servers[0].FailCount = 42
+	plan, _ := cl.servicesStopPlan(nil)
+	if plan[len(plan)-1].Name != "db1:3306" || plan[len(plan)-1].Status != "skipped" {
+		t.Fatalf("the master's failed checks: not running for the stop: %+v", plan)
+	}
+	if _, err := cl.StartServices("dana", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitRun(t, cl)
+	if !strings.HasSuffix(orch.called(), "start db1:3306, start db2:3306, start db3:3306") {
+		t.Fatalf("the master started first although it reads Master: %s", orch.called())
+	}
+	// a replica back, the master still failing its checks: held
+	cl.Servers[1].State, cl.Servers[3].State = stateSlave, stateSlave
+	cl.checkServicesHold()
+	if cl.ServicesHeld() == nil || !cl.Conf.Interactive {
+		t.Fatal("the master's checks still fail: held")
+	}
+	cl.Servers[0].FailCount = 0
+	cl.checkServicesHold()
+	if cl.ServicesHeld() != nil {
+		t.Fatal("every database answers: lifted")
+	}
+}
+
 // TestStopServicesRefused: refused before anything changes: a running service the caller may not
 // stop, a failover running; and nothing is held.
 func TestStopServicesRefused(t *testing.T) {

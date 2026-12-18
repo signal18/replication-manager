@@ -201,7 +201,7 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 		if card := repman.assistantRunAction(r, target, tool, map[string]string{"cluster_name": target.Name}, label); card != nil {
 			effect := "Nothing runs until you click Run."
 			if card.Run.Destructive {
-				effect = "Nothing runs until you type " + target.Name + " and click Run: its failover is held first, the master stops last."
+				effect = "Nothing runs until you type " + target.Name + " and click Run."
 			}
 			return said(assistantwire.Answer{Text: label + ": " + card.Run.Effect + " " + effect, Actions: []assistantwire.Action{*card}})
 		}
@@ -228,6 +228,8 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 	switch act := assistantActionOf(question); act {
 	case assistantwire.FlowCreateApp, assistantwire.FlowAddServer, assistantwire.FlowCreateCluster:
 		return said(repman.assistantFormStart(r, user, act, cl, visible, now))
+	case "cluster-create-child", "cluster-create-staging":
+		return said(repman.assistantChildCreateAnswer(r, act, question, cl, seen()))
 	}
 	if (userLevel && cl == nil || !userLevel) && assistantIsClustersState(question, userLevel) {
 		return said(repman.assistantClustersStateAnswerFor(r, seen()))

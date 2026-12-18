@@ -255,7 +255,9 @@ func (repman *ReplicationManager) handlerMuxAssistantRun(w http.ResponseWriter, 
 		http.Error(w, body.Tool+" is destructive: type "+target+" to confirm", http.StatusBadRequest)
 		return
 	}
-	p, err := repman.AuthenticateMCP(r)
+	// the session's user, as the REST API takes it: the MCP's own client policy (mcp-server-auth)
+	// governs the MCP's clients, not the GUI (principalOf)
+	p, err := repman.principalOf(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
