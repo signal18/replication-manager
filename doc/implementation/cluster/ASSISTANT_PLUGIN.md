@@ -735,9 +735,51 @@ information from action before anything reaches the model (`server/assistant_sta
   - one server, proxy or app down because its service stopped, or down while its service runs;
   - a frozen service, a stop or start that failed on the orchestrator; a server in maintenance.
 
-  The suggestion under it is the cluster's page, labelled for what to do there ("Start the
-  services of X from its page", "Thaw the frozen services"). **Next:** the follow-up change makes
-  it a card that starts them through the MCP tool `cluster-start`, under the user's rights.
+  The suggestion under it: the card that starts the stopped services (the MCP tool
+  `cluster-start`, § Actions through MCP) when the user may launch it, else the cluster's page;
+  for services absent from the orchestrator, their provisioning (Provision Cluster, on the page);
+  for frozen ones, their page.
+
+### Actions through MCP
+
+Decided on 2026-12-18 ("it did not launch the actions"; "there is already MCP"). Vigie launches
+actions, and every action it launches is an MCP tool of this instance, run in process. The tools,
+their handlers, their ACL and their logging are the MCP server's own, so there is no map of
+actions of Vigie's own.
+
+- **The catalogue:** the MCP tools that act (not get-, list-, check-), the ones the user may call on
+  the cluster. That means the REST rule of the call each tool mirrors, checked as the MCP server
+  checks it.
+- **The card** (`wire.ActionRun`, `RunAction`) is built from the tool's own schema:
+  - what the tool does (the first sentence of its description);
+  - its arguments, prefilled by the program (the cluster, a server…);
+  - its MCP `destructiveHint`.
+
+  Nothing runs before the user clicks Run. For a destructive tool, the target's name must also be
+  typed: its app, proxy, server or cluster. The GUI checks the name, and the server checks it again.
+- **Missing arguments:** a card missing required arguments shows "Fill in". That sends
+  `run <tool> on <cluster>`, which asks the missing arguments in the chat with the form machinery.
+  The cluster's servers, proxies or apps are offered as buttons. The last answer gives the card to
+  run.
+- **Creations keep their windows:** a creation with a GUI window of its own (child or staging
+  cluster, app) stays the flow that opens it.
+- **Execution:** `POST /api/assistant/actions/run` calls `CallToolAs`:
+  - under the session's MCP identity (`AuthenticateMCP`, the MCP's own sign-in rules);
+  - through the tool's ACL, always checked;
+  - with its own handler;
+  - logged in the cluster's log as every acting tool call (F11).
+
+  The registry is the running MCP server's, or Vigie's own (the same tools, no transport) when the
+  MCP server is off.
+- **The result** is on the card: the tool's status, or its refusal. A cluster start is followed
+  (`Follow`: get-cluster-start every 3 s, two minutes at most), so the card shows each service's
+  outcome as it comes.
+- **Settings:** a cluster's setting is applied through `cluster-set-setting`, the settings API's
+  own set. A switch takes on or off there: the state is set, never toggled. An instance's setting
+  has no MCP tool and keeps the global settings API.
+- **Wire and plugins:** `Run` is a new optional field, so the wire version is unchanged. A plugin
+  built before the field drops it from its copy of an action; the runtime keeps the ask's own copy
+  (`KeepOffered`), so the card arrives whole.
 - **Questions read as a state question** also include "pourquoi dev3 est en échec ?", "why is dev3
   down?" (why + failed, down, stopped, red, panne…), unless the question holds an error number,
   which stays the documentation's. A different digit is never a typo of a cluster's name (dev3 is
