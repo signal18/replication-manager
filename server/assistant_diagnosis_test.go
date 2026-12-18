@@ -60,11 +60,15 @@ func TestAssistantDiagnose(t *testing.T) {
 		t.Errorf("nothing to start: %+v", acts)
 	}
 
-	// no instance at all: absent from the orchestrator
+	// no instance at all: absent from the orchestrator, the proxy's too
 	f.databases = []assistantUnit{db("db1:3306", "Failed", true), db("db2:3306", "Failed", true)}
-	if got = first(f); !strings.Contains(got, "absent from the orchestrator (not provisioned, or removed)") {
-		t.Errorf("absent: %s", got)
+	f.proxies = []assistantUnit{{name: "proxysql1:6032", state: "Failed", down: true, service: "dev3/svc/proxysql1", observed: true}}
+	d := assistantDiagnose(f)
+	if len(d) != 2 || !strings.Contains(d[0].text, "absent from the orchestrator (not provisioned, or removed)") ||
+		d[1].text != "proxysql1:6032 is Failed because its service is absent from the orchestrator: service dev3/svc/proxysql1: no instance on the orchestrator." {
+		t.Errorf("absent: %+v", d)
 	}
+	f.proxies = nil
 
 	// an orchestrator that does not tell: the monitor's view only, said
 	f.databases = []assistantUnit{db("db1:3306", "Failed", false), db("db2:3306", "Failed", false)}
@@ -90,7 +94,7 @@ func TestAssistantDiagnose(t *testing.T) {
 	// a frozen service: said, and its thaw suggested
 	frozen := cluster.ServiceInstance{Node: "n2", Avail: "up", Frozen: true}
 	f.databases = []assistantUnit{db("db1:3306", "Master", true, up), db("db2:3306", "Slave", true, frozen)}
-	d := assistantDiagnose(f)
+	d = assistantDiagnose(f)
 	if len(d) != 1 || !strings.Contains(d[0].text, "db2:3306: its service is frozen on n2") {
 		t.Errorf("frozen: %+v", d)
 	}

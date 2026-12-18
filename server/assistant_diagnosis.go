@@ -65,6 +65,18 @@ func (u assistantUnit) stoppedOnPurpose() bool {
 	return true
 }
 
+// stoppedWords says how its service is not running: absent from the orchestrator (no instance),
+// stopped on purpose, or stopped.
+func (u assistantUnit) stoppedWords() string {
+	switch {
+	case len(u.instances) == 0:
+		return "absent from the orchestrator"
+	case u.stoppedOnPurpose():
+		return "stopped on purpose on the orchestrator"
+	}
+	return "stopped on the orchestrator"
+}
+
 // serviceText is what the orchestrator observes of its service, in a few words per instance.
 func (u assistantUnit) serviceText() string {
 	if !u.observed {
@@ -295,7 +307,7 @@ func assistantDiagnose(f assistantFacts) []assistantDiagnosis {
 		add(0, "Every database server of %s is down.%s%s", f.cluster, assistantObservedOrNot(down), assistantConnErrors(f, down))
 	default:
 		for _, u := range downStopped {
-			add(1, "%s is %s because its service is stopped on the orchestrator: %s.", u.name, u.state, u.serviceText())
+			add(1, "%s is %s because its service is %s: %s.", u.name, u.state, u.stoppedWords(), u.serviceText())
 		}
 		for _, u := range downRunning {
 			add(1, "%s is %s while its service runs on the orchestrator: it does not answer. %s.%s", u.name, u.state,
@@ -305,7 +317,7 @@ func assistantDiagnose(f assistantFacts) []assistantDiagnosis {
 	for _, list := range [][]assistantUnit{f.proxies, f.apps} {
 		for _, u := range list {
 			if u.down && u.stoppedByOrchestrator() {
-				add(1, "%s is %s because its service is stopped on the orchestrator: %s.", u.name, assistantOr(u.state, "down"), u.serviceText())
+				add(1, "%s is %s because its service is %s: %s.", u.name, assistantOr(u.state, "down"), u.stoppedWords(), u.serviceText())
 			}
 		}
 	}
