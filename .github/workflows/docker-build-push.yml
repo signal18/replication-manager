@@ -114,9 +114,11 @@ jobs:
             signal18/replication-manager:${{ steps.tag.outputs.tag }}
             signal18/replication-manager:latest
           labels: ${{ steps.meta.outputs.labels }}
+          # build secrets, never build-args: build-args are recorded in the published provenance
+          secrets: |
+            plugin_signer_user=${{ secrets.PLUGIN_SIGNER_USER }}
+            plugin_signer_token=${{ secrets.PLUGIN_SIGNER_TOKEN }}
           build-args: |
-            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
-            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
             PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=osc
           cache-to: type=gha,mode=max,scope=osc
@@ -193,9 +195,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           # the official signer key and the enterprise .sig, as the root images (#2519): without
           # them the image signs with a throwaway local key and refuses every delivered plugin
+          # build secrets, never build-args: build-args are recorded in the published provenance
+          secrets: |
+            plugin_signer_user=${{ secrets.PLUGIN_SIGNER_USER }}
+            plugin_signer_token=${{ secrets.PLUGIN_SIGNER_TOKEN }}
           build-args: |
-            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
-            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
             PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=osc-rootless
           cache-to: type=gha,mode=max,scope=osc-rootless
@@ -267,9 +271,11 @@ jobs:
           push: true
           tags: signal18/replication-manager:${{ steps.tag.outputs.tag }}-pro
           labels: ${{ steps.meta.outputs.labels }}
+          # build secrets, never build-args: build-args are recorded in the published provenance
+          secrets: |
+            plugin_signer_user=${{ secrets.PLUGIN_SIGNER_USER }}
+            plugin_signer_token=${{ secrets.PLUGIN_SIGNER_TOKEN }}
           build-args: |
-            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
-            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
             PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=pro
           cache-to: type=gha,mode=max,scope=pro
@@ -343,9 +349,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           # the official signer key and the enterprise .sig, as the root images (#2519): without
           # them the image signs with a throwaway local key and refuses every delivered plugin
+          # build secrets, never build-args: build-args are recorded in the published provenance
+          secrets: |
+            plugin_signer_user=${{ secrets.PLUGIN_SIGNER_USER }}
+            plugin_signer_token=${{ secrets.PLUGIN_SIGNER_TOKEN }}
           build-args: |
-            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
-            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
             PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=pro-rootless
           cache-to: type=gha,mode=max,scope=pro-rootless
@@ -411,9 +419,11 @@ jobs:
           push: true
           tags: signal18/replication-manager:nightly
           labels: ${{ steps.meta.outputs.labels }}
+          # build secrets, never build-args: build-args are recorded in the published provenance
+          secrets: |
+            plugin_signer_user=${{ secrets.PLUGIN_SIGNER_USER }}
+            plugin_signer_token=${{ secrets.PLUGIN_SIGNER_TOKEN }}
           build-args: |
-            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
-            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
             PLUGIN_ENTERPRISE=ON
             PLUGIN_PUSH=ON
             PLUGIN_CHANNEL=nightly
@@ -479,9 +489,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           # the official signer key and the enterprise .sig, as the root images (#2519): without
           # them the image signs with a throwaway local key and refuses every delivered plugin
+          # build secrets, never build-args: build-args are recorded in the published provenance
+          secrets: |
+            plugin_signer_user=${{ secrets.PLUGIN_SIGNER_USER }}
+            plugin_signer_token=${{ secrets.PLUGIN_SIGNER_TOKEN }}
           build-args: |
-            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
-            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
             PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=nightly-rootless
           cache-to: type=gha,mode=max,scope=nightly-rootless
@@ -633,9 +645,11 @@ jobs:
           push: true
           tags: ${{ steps.tags.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # build secrets, never build-args: build-args are recorded in the published provenance
+          secrets: |
+            plugin_signer_user=${{ secrets.PLUGIN_SIGNER_USER }}
+            plugin_signer_token=${{ secrets.PLUGIN_SIGNER_TOKEN }}
           build-args: |
-            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
-            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
             PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=dev
           cache-to: type=gha,mode=max,scope=dev
@@ -921,9 +935,11 @@ jobs:
           push: true
           tags: signal18/replication-manager:${{ steps.tag.outputs.tag }}-slim
           labels: ${{ steps.meta.outputs.labels }}
+          # build secrets, never build-args: build-args are recorded in the published provenance
+          secrets: |
+            plugin_signer_user=${{ secrets.PLUGIN_SIGNER_USER }}
+            plugin_signer_token=${{ secrets.PLUGIN_SIGNER_TOKEN }}
           build-args: |
-            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
-            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
             PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=slim
           cache-to: type=gha,mode=max,scope=slim
@@ -997,9 +1013,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           # the official signer key and the enterprise .sig, as the root images (#2519): without
           # them the image signs with a throwaway local key and refuses every delivered plugin
+          # build secrets, never build-args: build-args are recorded in the published provenance
+          secrets: |
+            plugin_signer_user=${{ secrets.PLUGIN_SIGNER_USER }}
+            plugin_signer_token=${{ secrets.PLUGIN_SIGNER_TOKEN }}
           build-args: |
-            PLUGIN_SIGNER_USER=${{ secrets.PLUGIN_SIGNER_USER }}
-            PLUGIN_SIGNER_TOKEN=${{ secrets.PLUGIN_SIGNER_TOKEN }}
             PLUGIN_ENTERPRISE=ON
           cache-from: type=gha,scope=slim-rootless
           cache-to: type=gha,mode=max,scope=slim-rootless

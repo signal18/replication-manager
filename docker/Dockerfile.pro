@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM golang:1.26-bookworm AS builder
 
 RUN mkdir -p /go/src/github.com/signal18/replication-manager
@@ -8,13 +9,16 @@ RUN apt-get update && apt-get -y install curl ca-certificates cmake && \
     apt-get install -y nodejs && \
     rm -rf /var/lib/apt/lists/*
 COPY . .
-ARG PLUGIN_SIGNER_USER=""
-ARG PLUGIN_SIGNER_TOKEN=""
 # ON in the official builds (#2519): the enterprise plugins are built, their list checked below
 ARG PLUGIN_ENTERPRISE="OFF"
 ARG PLUGIN_PUSH="OFF"
 ARG PLUGIN_CHANNEL="release"
-RUN make pro cli PLUGIN_ENTERPRISE="$PLUGIN_ENTERPRISE" PLUGIN_SIGNER_USER="$PLUGIN_SIGNER_USER" PLUGIN_SIGNER_TOKEN="$PLUGIN_SIGNER_TOKEN" PLUGIN_PUSH="$PLUGIN_PUSH" PLUGIN_CHANNEL="$PLUGIN_CHANNEL"
+# The signer credentials are build secrets, never build arguments: an argument is recorded in
+# the image provenance published with the image, a secret is not. Without them the build
+# signs with a local key (public plugins only).
+RUN --mount=type=secret,id=plugin_signer_user,env=PLUGIN_SIGNER_USER \
+    --mount=type=secret,id=plugin_signer_token,env=PLUGIN_SIGNER_TOKEN \
+    make pro cli PLUGIN_ENTERPRISE="$PLUGIN_ENTERPRISE" PLUGIN_PUSH="$PLUGIN_PUSH" PLUGIN_CHANNEL="$PLUGIN_CHANNEL"
 RUN go install github.com/moul/gotty-client/cmd/gotty-client@v1.10.0
 
 # sysbench from upstream at a pinned commit: the Debian package cannot use TLS without a
