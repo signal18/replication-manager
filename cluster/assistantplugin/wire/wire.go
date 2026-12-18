@@ -177,11 +177,42 @@ const (
 	// ActionFlow: a GUI flow replication-manager offers the asking user (FlowCreateCluster), opened
 	// after a confirmation; what the flow does is checked by its own API call, as the user.
 	ActionFlow = "flow"
+	// ActionReply: a choice the program offers while it asks a question (a template, an
+	// orchestrator, a setting among several): the GUI sends Target as the user's next message.
+	ActionReply = "reply"
+	// ActionSetting: a setting change the program prepared (Setting), applied by the GUI through the
+	// settings API, as the user, only when the user clicks Apply; Undo sets the previous value back.
+	ActionSetting = "setting"
 )
 
-// FlowCreateCluster opens the GUI's New cluster window: offered to a user who sees no cluster and
-// may create one (for free, or paid with the credit of their session).
-const FlowCreateCluster = "create-cluster"
+// SettingChange is a setting change the program prepared for the user to apply: the setting, its
+// scope (a cluster's, or the instance's), its current and new values, its help line, and the
+// settings API calls (as the GUI makes them) that apply it and that set the previous value back.
+type SettingChange struct {
+	Key     string `json:"key"`
+	Scope   string `json:"scope"` // "cluster" or "instance"
+	Cluster string `json:"cluster,omitempty"`
+	Current string `json:"current"`
+	New     string `json:"new"`
+	Help    string `json:"help,omitempty"`
+}
+
+// The GUI flows replication-manager offers (ActionFlow, by Action.Name), each opened after a
+// confirmation; what it then does is checked by its own API call, as the user.
+const (
+	// FlowCreateCluster opens the GUI's New cluster window: offered to a user who may create one
+	// (for free, or paid with the credit of their session) and sees none or asks to.
+	FlowCreateCluster = "create-cluster"
+	// FlowCreateApp opens the New server window of the cluster Action.Target, its type set to app,
+	// with that cluster's template catalogue: offered to a user who may add an app there.
+	FlowCreateApp = "create-app"
+	// FlowAddServer opens the New server window of the cluster Action.Target: offered to a user who
+	// may add a server there.
+	FlowAddServer = "add-server"
+	// FlowOpenCluster opens the page of the cluster Action.Target, where the user acts on it (a
+	// backup, a switchover...): offered with an answer about such an action.
+	FlowOpenCluster = "open-cluster"
+)
 
 // The GUI pages a setting is shown on (Location.Page): a cluster's Setup, Maintenance or Configs
 // tab, or the instance's Setup tab (the global settings).
@@ -208,6 +239,15 @@ type Action struct {
 	Path   string `json:"path,omitempty"`   // ActionCall: /api/clusters/{cluster}/...
 	// Open: ActionOpen's location.
 	Open *Location `json:"open,omitempty"`
+	// Prefill: an ActionFlow's window opened with these values (field name: value), from the
+	// questions the program asked; the user still reviews and confirms in the window.
+	Prefill map[string]string `json:"prefill,omitempty"`
+	// Setting: an ActionSetting's change.
+	Setting *SettingChange `json:"setting,omitempty"`
+	// Auto: the GUI opens an ActionFlow at once, without a confirmation: the program sets it only on
+	// a flow that changes nothing (a cluster's page the user asked to open, a window opened
+	// prefilled after its questions, where the user still confirms), in answer to the user's request.
+	Auto bool `json:"auto,omitempty"`
 }
 
 // Location is where the GUI shows a setting, as the dashboard's source declares it: generated from
@@ -318,6 +358,9 @@ type Ask struct {
 	Pages []string `json:"pages,omitempty"`
 	// User: the asking user's context. Cluster is "" for a question asked without a cluster.
 	User *User `json:"user,omitempty"`
+	// Notes: what the program says with the answer whatever it is (a form in progress dropped by
+	// this question): the runtime adds them to the answer's notes.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // Cancel stops the ask of that id: the plugin answers it with Error "cancelled".

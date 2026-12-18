@@ -1,0 +1,42 @@
+{
+  "comment": "The fields of the GUI's creation windows, read by the windows (their labels, their checks, the lists they offer) and by Vigie (the questions it asks before it opens the window prefilled): one list (T2). A field is asked when it is required or has no default. kind port: a whole number from 1 to 65535. choices: a list the window offers (named, filled at run time) or monitorTypes below.",
+  "forms": {
+    "new-cluster": {
+      "window": "New cluster",
+      "fields": [
+        { "name": "clusterName", "label": "Cluster Name", "question": "What name for the new cluster?", "required": true, "requiredMessage": "ClusterName is required" },
+        { "name": "orchestrator", "label": "Orchestrator", "question": "Which orchestrator will run it?", "required": true, "requiredMessage": "Orchestrator is required", "choices": "orchestrators", "default": "default-orchestrator" },
+        { "name": "plan", "label": "Cluster Plan", "question": "Which plan?", "choices": "plans", "none": "No Plan" }
+      ]
+    },
+    "new-app": {
+      "window": "New server",
+      "type": "app",
+      "fields": [
+        { "name": "template", "label": "Template", "question": "Which app? Pick a template of the catalogue.", "required": true, "requiredMessage": "Docker image is required", "choices": "app-templates" },
+        { "name": "host", "label": "Host", "question": "What name (host) for the app?", "required": true, "requiredMessage": "Host is required" },
+        { "name": "port", "label": "Port", "question": "On which port does it listen?", "required": true, "kind": "port", "requiredMessage": "Port is required (1-65535)", "default": "template-port" }
+      ]
+    },
+    "new-server": {
+      "window": "New server",
+      "fields": [
+        { "name": "monitorType", "label": "Monitor type", "question": "Which kind of server?", "required": true, "requiredMessage": "Monitor type is required", "choices": "monitorTypes" },
+        { "name": "host", "label": "Host", "question": "What is its host?", "required": true, "requiredMessage": "Host is required" },
+        { "name": "port", "label": "Port", "question": "On which port?", "required": true, "kind": "port", "requiredMessage": "Port is required (1-65535)", "default": "type-port" }
+      ]
+    }
+  },
+  "monitorTypes": [
+    { "name": "MariaDB", "value": "mariadb" },
+    { "name": "MySQL", "value": "mysql" },
+    { "name": "Percona", "value": "percona" },
+    { "name": "ProxySQL", "value": "proxysql" },
+    { "name": "HaProxy", "value": "haproxy" },
+    { "name": "ShardProxy", "value": "shardproxy" },
+    { "name": "MaxScale", "value": "maxscale" },
+    { "name": "SphinxProxy", "value": "sphinx" },
+    { "name": "VIP", "value": "extvip" },
+    { "name": "Application", "value": "app" }
+  ]
+}

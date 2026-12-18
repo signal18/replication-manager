@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import Card from '../../../components/Card'
 import { Box, Flex, Text, Wrap } from '@chakra-ui/react'
 import TagPill from '../../../components/TagPill'
@@ -41,6 +41,7 @@ import CreateStagingModal from '../../../components/Modals/CreateStagingModal'
 import RMIconButton from '../../../components/RMIconButton'
 import { HiCog } from 'react-icons/hi'
 import { clusterService } from '../../../services/clusterService'
+import { clearClusterRequest } from '../../../redux/commonSlice'
 
 function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings }) {
   const dispatch = useDispatch()
@@ -52,9 +53,12 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
   const menuActionsLoading = useSelector((state) => state.cluster.loadingStates.menuActions)
   const rollingActionLoading = useSelector((state) => state.cluster.loadingStates.rollingAction)
   const baseURL = useSelector((state) => state?.auth?.baseURL)
+  const clusterRequest = useSelector((state) => state.common.clusterRequest)
 
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [isNewServerModalOpen, setIsNewServerModalOpen] = useState(false)
+  const [newServerType, setNewServerType] = useState('') // a type the opener set (Vigie: app)
+  const [newServerPrefill, setNewServerPrefill] = useState(null) // the values Vigie's chat asked
   const [isPeerAppImportModalOpen, setIsPeerAppImportModalOpen] = useState(false)
   const [isNewClusterModalOpen, setIsNewClusterModalOpen] = useState(false)
   const [childClusterKind, setChildClusterKind] = useState('')
@@ -66,6 +70,22 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
   const [confirmBody, setConfirmBody] = useState('')
   const [credentialType, setCredentialType] = useState('')
   const confirmBootrapMessage = 'Bootstrap operation will destroy your existing replication setup. \n Are you sure?'
+
+  // Vigie's "Create an app in <cluster>" and "Add a server to <cluster>": this cluster's New server
+  // window, its type set when asked (app), as the New Monitor menu opens it; the request is done then
+  useEffect(() => {
+    if (!clusterRequest?.dialog || !selectedCluster?.name || clusterRequest.cluster !== selectedCluster.name) return
+    if (clusterRequest.dialog === 'new-child' || clusterRequest.dialog === 'new-staging') {
+      // the New Child Cluster window (MCP tools cluster-create-child, cluster-create-staging)
+      setChildClusterKind(clusterRequest.dialog === 'new-child' ? 'child' : 'staging')
+    } else {
+      setNewServerType(clusterRequest.type || '')
+      setNewServerPrefill(clusterRequest.prefill || null)
+      setIsNewServerModalOpen(true)
+    }
+    dispatch(clearClusterRequest(clusterRequest.id))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clusterRequest?.id, selectedCluster?.name])
 
   const openConfirmModal = () => {
     setConfirmBody('')
@@ -614,7 +634,13 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
         <NewServerModal
           clusterName={selectedCluster?.name}
           isOpen={isNewServerModalOpen}
-          closeModal={() => setIsNewServerModalOpen(false)}
+          initialType={newServerType}
+          initialValues={newServerPrefill}
+          closeModal={() => {
+            setIsNewServerModalOpen(false)
+            setNewServerType('')
+            setNewServerPrefill(null)
+          }}
         />
       )}
       {isPeerAppImportModalOpen && (

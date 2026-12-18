@@ -171,6 +171,51 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/assistant/actions/new-conversation": {
+            "post": {
+                "description": "The GUI's \"New conversation\" button. Cancels the user's running question, removes their queued ones, forgets every answer kept for them and any form the chat was filling for them. Only the asking user's own conversation; nothing else changes.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "Start a new Vigie conversation: forget the user's questions, answers and form in progress",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "dropped: the requests forgotten",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "integer"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Not signed in",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "The assistant plugin is not installed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/assistant/requests/{requestId}": {
             "get": {
                 "description": "As GET /api/clusters/{clusterName}/assistant/requests/{requestId}, for a question asked with POST /api/assistant/actions/ask (and any question of the user). Only the user who asked reads it.",
@@ -42806,6 +42851,21 @@ const docTemplate = `{
                     "description": "ActionCall: /api/clusters/{cluster}/...",
                     "type": "string"
                 },
+                "prefill": {
+                    "description": "Prefill: an ActionFlow's window opened with these values (field name: value), from the\nquestions the program asked; the user still reviews and confirms in the window.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "setting": {
+                    "description": "Setting: an ActionSetting's change.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/wire.SettingChange"
+                        }
+                    ]
+                },
                 "target": {
                     "description": "the server or the cluster it acts on; the setting it opens",
                     "type": "string"
@@ -43010,6 +43070,30 @@ const docTemplate = `{
                     "items": {
                         "type": "string"
                     }
+                }
+            }
+        },
+        "wire.SettingChange": {
+            "type": "object",
+            "properties": {
+                "cluster": {
+                    "type": "string"
+                },
+                "current": {
+                    "type": "string"
+                },
+                "help": {
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "new": {
+                    "type": "string"
+                },
+                "scope": {
+                    "description": "\"cluster\" or \"instance\"",
+                    "type": "string"
                 }
             }
         },

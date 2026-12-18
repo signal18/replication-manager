@@ -47,10 +47,13 @@ const (
 	assistantMaxError    = 512
 )
 
-// assistantState holds the runtime, created at its first use.
+// assistantState holds the runtime, created at its first use, and the forms the chat is filling
+// for the users (assistant_forms.go).
 type assistantState struct {
-	once sync.Once
-	rt   *assistantplugin.Runtime
+	once      sync.Once
+	rt        *assistantplugin.Runtime
+	formsOnce sync.Once
+	forms     *assistantFormStore
 }
 
 // assistant is the instance's Vigie runtime.
@@ -146,6 +149,7 @@ type assistantAsk struct {
 	actions  []assistantwire.Action // the actions of the open states the user may run, the flows offered
 	pages    []string               // the GUI pages the user may open (assistantwire.Pages)
 	user     *assistantUserAsk      // a question asked without a selected cluster: the user's context
+	notes    []string               // what the program says with the answer (a form dropped by the question)
 }
 
 // Prepare builds the ask: the redacted live state of the cluster and its open states, as facts, and
@@ -153,7 +157,7 @@ type assistantAsk struct {
 // (F7), never a secret (F10).
 func (h assistantHost) Prepare(q *assistantplugin.Request) (assistantwire.Ask, error) {
 	a, _ := q.Host.(assistantAsk)
-	ask := assistantwire.Ask{Actions: a.actions, Pages: a.pages, User: h.repman.assistantUser(a.user)}
+	ask := assistantwire.Ask{Actions: a.actions, Pages: a.pages, User: h.repman.assistantUser(a.user), Notes: a.notes}
 	if q.Cluster == "" {
 		return ask, nil // the user's context only
 	}
@@ -168,16 +172,33 @@ func (h assistantHost) Prepare(q *assistantplugin.Request) (assistantwire.Ask, e
 // assistantStates are the open states of a cluster, every domain the MCP alerts tool reads (HA,
 // workload, security, schema), errors first, each in code order, at most assistantMaxStates.
 func assistantStates(cl *cluster.Cluster) []assistantwire.State {
+	out := assistantAllStates(cl)
+	if len(out) > assistantMaxStates {
+		out = out[:assistantMaxStates]
+	}
+	return out
+}
+
+// assistantAllStates are all the open states of a cluster, errors first, each in code order, each
+// message verbatim, each once (two domains' machines may hold the same state).
+func assistantAllStates(cl *cluster.Cluster) []assistantwire.State {
 	var out []assistantwire.State
+	seen := map[string]bool{}
+	add := func(s assistantwire.State) {
+		if key := s.Severity + "|" + s.Code + "|" + s.Message; !seen[key] {
+			seen[key] = true
+			out = append(out, s)
+		}
+	}
 	for _, sm := range []*state.StateMachine{cl.GetStateMachine(), cl.WorkloadStateMachine, cl.SecurityStateMachine, cl.SchemaStateMachine} {
 		if sm == nil {
 			continue
 		}
 		for _, s := range sm.GetOpenErrors() {
-			out = append(out, assistantwire.State{Code: s.ErrNumber, Severity: "ERROR", From: s.ErrFrom, Message: s.ErrDesc})
+			add(assistantwire.State{Code: s.ErrNumber, Severity: "ERROR", From: s.ErrFrom, Message: s.ErrDesc})
 		}
 		for _, s := range sm.GetOpenWarnings() {
-			out = append(out, assistantwire.State{Code: s.ErrNumber, Severity: "WARNING", From: s.ErrFrom, Message: s.ErrDesc})
+			add(assistantwire.State{Code: s.ErrNumber, Severity: "WARNING", From: s.ErrFrom, Message: s.ErrDesc})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -186,9 +207,6 @@ func assistantStates(cl *cluster.Cluster) []assistantwire.State {
 		}
 		return out[i].Code < out[j].Code
 	})
-	if len(out) > assistantMaxStates {
-		out = out[:assistantMaxStates]
-	}
 	return out
 }
 
@@ -214,26 +232,9 @@ func assistantLive(cl *cluster.Cluster, question string, settings bool) (*assist
 			srv.Version = s.DBVersion.ToString()
 		}
 		for _, ss := range s.GetAllSlavesStatus() {
-			errno := ss.LastIOErrno.String
-			if errno == "0" || errno == "" {
-				errno = ss.LastSQLErrno.String
-			}
-			healthy := ss.SlaveIORunning.String == "Yes" && ss.SlaveSQLRunning.String == "Yes" && (errno == "" || errno == "0") &&
-				(!ss.SecondsBehindMaster.Valid || ss.SecondsBehindMaster.Int64 == 0)
+			r, healthy := assistantReplication(ss)
 			if healthy || len(srv.Replication) >= assistantMaxChannels {
 				continue
-			}
-			r := assistantwire.Replication{ConnectionName: ss.ConnectionName.String, SlaveIORunning: ss.SlaveIORunning.String,
-				SlaveSQLRunning: ss.SlaveSQLRunning.String, GtidIOPos: ss.GtidIOPos.String}
-			if ss.SecondsBehindMaster.Valid {
-				d := ss.SecondsBehindMaster.Int64
-				r.SecondsBehindMaster = &d
-			}
-			if ss.LastIOErrno.String != "" && ss.LastIOErrno.String != "0" {
-				r.LastIOErrno, r.LastIOError = ss.LastIOErrno.String, assistantCut(ss.LastIOError.String)
-			}
-			if ss.LastSQLErrno.String != "" && ss.LastSQLErrno.String != "0" {
-				r.LastSQLErrno, r.LastSQLError = ss.LastSQLErrno.String, assistantCut(ss.LastSQLError.String)
 			}
 			srv.Replication = append(srv.Replication, r)
 		}

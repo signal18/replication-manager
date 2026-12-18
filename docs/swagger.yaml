@@ -8998,6 +8998,17 @@ definitions:
       path:
         description: 'ActionCall: /api/clusters/{cluster}/...'
         type: string
+      prefill:
+        additionalProperties:
+          type: string
+        description: |-
+          Prefill: an ActionFlow's window opened with these values (field name: value), from the
+          questions the program asked; the user still reviews and confirms in the window.
+        type: object
+      setting:
+        allOf:
+        - $ref: '#/definitions/wire.SettingChange'
+        description: 'Setting: an ActionSetting''s change.'
       target:
         description: the server or the cluster it acts on; the setting it opens
         type: string
@@ -9170,6 +9181,22 @@ definitions:
         items:
           type: string
         type: array
+    type: object
+  wire.SettingChange:
+    properties:
+      cluster:
+        type: string
+      current:
+        type: string
+      help:
+        type: string
+      key:
+        type: string
+      new:
+        type: string
+      scope:
+        description: '"cluster" or "instance"'
+        type: string
     type: object
   wire.Snapshot:
     properties:
@@ -9365,6 +9392,40 @@ paths:
           schema:
             type: string
       summary: Ask Vigie, the assistant, a question without a selected cluster
+      tags:
+      - Assistant
+  /api/assistant/actions/new-conversation:
+    post:
+      description: The GUI's "New conversation" button. Cancels the user's running
+        question, removes their queued ones, forgets every answer kept for them and
+        any form the chat was filling for them. Only the asking user's own conversation;
+        nothing else changes.
+      parameters:
+      - default: Bearer <Add access token here>
+        description: Insert your access token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 'dropped: the requests forgotten'
+          schema:
+            additionalProperties:
+              type: integer
+            type: object
+        "401":
+          description: Not signed in
+          schema:
+            type: string
+        "404":
+          description: The assistant plugin is not installed
+          schema:
+            type: string
+      summary: 'Start a new Vigie conversation: forget the user''s questions, answers
+        and form in progress'
       tags:
       - Assistant
   /api/assistant/requests/{requestId}:

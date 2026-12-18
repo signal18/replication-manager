@@ -26,10 +26,10 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/cluster/assistantplugin"
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
+	"github.com/signal18/replication-manager/utils/textdist"
 )
 
 // The bounds of a user's context (F4).
@@ -292,9 +292,10 @@ var assistantNotNames = map[string]bool{"the": true, "and": true, "how": true, "
 
 // assistantResolveCluster finds the cluster a question is about, among the clusters the user sees:
 // one it names (a word of the question is the cluster's name, else a word of three letters or more
-// starts the name of one and only one), or the only one when the question means one cluster ("my
-// cluster"). Several matching a question about one cluster: which is asked (the candidates). No
-// match: the question is the user's, answered from their context.
+// starts the name of one and only one, else a word of four letters or more is one edit away from
+// one and only one name, two from eight letters: "dve4"), or the only one when the question means
+// one cluster ("my cluster"). Several matching a question about one cluster: which is asked (the
+// candidates). No match: the question is the user's, answered from their context.
 func assistantResolveCluster(question string, visible []*cluster.Cluster) (target *cluster.Cluster, candidates []string) {
 	words := assistantWordRe.FindAllString(strings.ToLower(question), -1)
 	for i, w := range words {
@@ -324,6 +325,20 @@ func assistantResolveCluster(question string, visible []*cluster.Cluster) (targe
 	case len(prefix) > 1:
 		return nil, clusterNames(prefix)
 	}
+	var near []*cluster.Cluster
+	for _, cl := range visible {
+		name := strings.ToLower(cl.Name)
+		for _, w := range words {
+			if len(w) >= 4 && !assistantNotNames[w] && !assistantStateKeyword(w) && assistantSameDigits(w, name) &&
+				textdist.Within(w, name, max(1, textdist.Tolerance(w))) {
+				near = append(near, cl)
+				break
+			}
+		}
+	}
+	if len(near) == 1 { // one typo away from one name only; several: none (a word, not a name)
+		return near[0], nil
+	}
 	if assistantOneClusterRe.MatchString(question) {
 		switch len(visible) {
 		case 1:
@@ -335,6 +350,20 @@ func assistantResolveCluster(question string, visible []*cluster.Cluster) (targe
 		}
 	}
 	return nil, nil
+}
+
+// assistantSameDigits: two words hold the same digits in the same order. A typo is in the letters:
+// dev3 is another cluster than dev4, never dev4 misspelt (a live confusion, 2026-12-18).
+func assistantSameDigits(a, b string) bool {
+	digits := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if r >= '0' && r <= '9' {
+				return r
+			}
+			return -1
+		}, s)
+	}
+	return digits(a) == digits(b)
 }
 
 func clusterNames(cls []*cluster.Cluster) []string {
@@ -470,10 +499,10 @@ func plural(n int, noun string) string {
 	return fmt.Sprintf("%d %ss", n, noun)
 }
 
-// assistantClustersStateRequest answers a question about the live state of the user's clusters at
+// assistantClustersStateAnswerFor answers a question about the live state of the user's clusters at
 // once, from the program's facts: no model, no queue. The answer offers what the user's context
 // offers (Create a cluster for a user who sees none) with its notes.
-func (repman *ReplicationManager) assistantClustersStateRequest(r *http.Request, user, clusterName, question string, visible []*cluster.Cluster) (assistantplugin.Request, error) {
+func (repman *ReplicationManager) assistantClustersStateAnswerFor(r *http.Request, visible []*cluster.Cluster) assistantwire.Answer {
 	a := assistantwire.Answer{Text: assistantClustersStateAnswer(visible)}
 	if len(visible) == 0 {
 		u := repman.assistantUserContext(r, visible)
@@ -487,7 +516,7 @@ func (repman *ReplicationManager) assistantClustersStateRequest(r *http.Request,
 			a.Actions = append(a.Actions, assistantCreateAction)
 		}
 	}
-	return repman.assistant().Answered(user, clusterName, question, a)
+	return a
 }
 
 // assistantCreateAction is the Create a cluster flow.

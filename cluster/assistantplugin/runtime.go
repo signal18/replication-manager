@@ -382,6 +382,35 @@ func (r *Runtime) Cancel(user, id string) error {
 	return nil
 }
 
+// Forget is a new conversation for user: their queued questions are removed, the running one is
+// cancelled, and every request of theirs is forgotten (the answers kept for them included). It
+// returns how many requests it dropped.
+func (r *Runtime) Forget(user string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	queued := r.pending[:0:0]
+	for _, p := range r.pending {
+		if p.User != user {
+			queued = append(queued, p)
+		}
+	}
+	if len(queued) != len(r.pending) {
+		r.pending = queued
+		r.positionsLocked()
+	}
+	if q := r.running; q != nil && q.User == user && q.cancel != nil {
+		q.cancel(ErrCancelled)
+	}
+	for id, q := range r.byID {
+		if q.User == user {
+			delete(r.byID, id)
+			n++
+		}
+	}
+	return n
+}
+
 // dropOldLocked forgets answers past keepAnswers, then the oldest beyond perUser per user and
 // maxKept in all.
 func (r *Runtime) dropOldLocked(now time.Time) {
@@ -546,6 +575,7 @@ func (r *Runtime) serve(q *Request) {
 	}
 	r.mu.Unlock()
 	a.Actions = KeepOffered(a.Actions, ask)
+	a.Notes = append(a.Notes, ask.Notes...) // the program's, whatever the plugin wrote
 	finish(&a, nil)
 }
 

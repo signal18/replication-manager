@@ -57,6 +57,7 @@ import Billing from '../Billing'
 import NewClusterModal from '../../components/Modals/NewClusterModal'
 import { FaPlus } from 'react-icons/fa'
 import { setBaseURL } from '../../redux/authSlice'
+import { clearClusterRequest, requestNewCluster } from '../../redux/commonSlice'
 
 
 function Home() {
@@ -93,6 +94,7 @@ function Home() {
   // Vigie's "Create a cluster": the New cluster window, at the instance's level (the API decides
   // what the user may create, as for the window's own button)
   const newClusterRequest = useSelector((state) => state.common.newClusterRequest)
+  const clusterRequest = useSelector((state) => state.common.clusterRequest)
   const refreshInterval = useSelector((state) => state.cluster.refreshInterval)
   const clusterData = useSelector((state) => state.cluster.clusterData)
   const monitor = useSelector((state) => state.globalClusters.monitor)
@@ -403,6 +405,15 @@ function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newClusterRequest])
 
+  // Vigie's "Open <cluster>", "Create an app in <cluster>", "Add a server to <cluster>": the
+  // cluster's dashboard (its New server window is opened there, ClusterDetail)
+  useEffect(() => {
+    if (!clusterRequest?.cluster) return
+    setDashboardTab({ name: clusterRequest.cluster })
+    if (!clusterRequest.dialog) dispatch(clearClusterRequest(clusterRequest.id))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clusterRequest?.id])
+
   const openSchedulerSettings = openMaintenanceScheduler
   const openTopologySettings = () => openSettingsSection(['isGeneralOpen'])
   const openProxiesSettings = () => openSettingsSection(['isProxiesOpen'])
@@ -434,6 +445,7 @@ function Home() {
 
   const closeNewClusterModal = () => {
     setIsNewClusterModalOpen(false)
+    if (newClusterRequest) dispatch(requestNewCluster(null)) // a prefill is for the one opening it asked
     dispatch(pauseAutoReload({ isPaused: false }))
   }
 
@@ -539,7 +551,7 @@ function Home() {
             <>
               {/* the instance's name, asked to a sysops or extsysops while it is not complete */}
               {isNewClusterModalOpen && (
-                <NewClusterModal plans={monitor?.servicePlans} orchestrators={monitor?.serviceOrchestrators} defaultOrchestrator={monitor?.config.provOrchestrator} isOpen={isNewClusterModalOpen} closeModal={closeNewClusterModal} />
+                <NewClusterModal plans={monitor?.servicePlans} orchestrators={monitor?.serviceOrchestrators} defaultOrchestrator={monitor?.config.provOrchestrator} isOpen={isNewClusterModalOpen} closeModal={closeNewClusterModal} initialValues={newClusterRequest?.prefill || null} />
               )}
             </>
           )

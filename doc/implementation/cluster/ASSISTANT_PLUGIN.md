@@ -592,6 +592,216 @@ whether the user pays is decided by the rule of the cluster creation, not again 
 The program attaches the offered flow and its notes to an answer about the user's own context,
 whatever the model wrote.
 
+### The catalogue and the requests to do something
+
+Two live failures on a dev instance (2026-12-18) decided this part: "tu as quoi comme applications au
+catalogue" got "I don't know" from the model, and "tu m'aider a creer une nouvelle appllication" was
+gated on three words (two French words the domain list did not know, and a typo). Both are live data
+and requests, not documentation: the program answers them from facts (`server/assistant_catalogue.go`),
+asked with or without a selected cluster.
+
+- **The app catalogue** ("tu as quoi comme applications au catalogue", "which templates can I
+  deploy?"; a how-to about templates and a question with the words of a state are not catalogue
+  questions): the templates the GUI's New server window lists (`appTemplateCatalogue`, taken out of
+  the list handler `GET /api/clusters/{clusterName}/templates/apps`, which calls it too: one list),
+  of the cluster asked about, else of the first cluster the user sees whose catalogue they may read
+  (that GET's ACL). Each template is read with the GUI's reader in a read-only form
+  (`Cluster.ReadTemplateContent`: `GetTemplateContent` without rewriting a local copy in its
+  canonical form and without syncing the repository; a question never writes nor fetches), for its own fields, which decide its kind and its short
+  description: an application on the cluster's database (`app-db-auto-create`), a data service
+  (`app-stateful`, or a monitor: `app-monitor-mode`), else a web server, runtime or tool; its image
+  (`prov-app-docker-img`), port (`app-port`) and monitor. 100 templates at most; a template that does
+  not read is named. With the answer, **Create an app in <cluster>** when the user may add one there.
+  A question never clones nor syncs the template repository (a network wait inside the request): it
+  lists the repository from its cache only (`appTemplateCatalogue`'s `cachedOnly`; a repository
+  configured but never read, `Config.AppTemplateRepoNeedsClone`, is left out and the answer says so,
+  the GUI's New server window reads it), and reads each template with `ReadTemplateContent`, which
+  reads the repository's cache only (a template not in it is named, not fetched).
+- **A request to create an app, add a server or create a cluster** (`assistantActionOf`: a creation
+  verb, English or French, then its object within three words, "new" then its object at once; an
+  object misspelt by one edit still counts, never two: replication is two edits from application;
+  a dashed name such as `cluster-create` is never the verb): answered with the GUI's own window for
+  it, an ACTION flow opened after a confirmation, with the user's rights, the creation then checked by
+  the window's own API call:
+  - `create-app`: the New server window of the cluster `Action.Target`, its type set to app, offered
+    in each cluster asked about (else each the user sees, 3 at most) where the user may add one (the
+    right of `POST /api/clusters/{name}/actions/addserver`: `cluster-create-monitor` or
+    `app-deployment`), with the catalogue; without the right, the answer says which grant;
+  - `add-server`: the same window, its type left to the user;
+  - `create-cluster`: the New cluster window, by the rule of the cluster creation (above), also for a
+    user who has clusters and asks.
+- **A request to act on a cluster from its page** (a backup, a restore, a switchover, a failover, a
+  rejoin, a restart, a provisioning; English and French): answered from the documentation by the
+  model, never gated, with **Open <cluster>** (`open-cluster`: the cluster's dashboard) for the
+  cluster asked about or the only one the user sees. Nothing is executed from the chat: the user acts
+  on the cluster's page, with its own confirmations.
+
+In the plugin, the "I don't know" gate never fires on a request to do something
+(`Query.AboutAction`: a verb of an action and an object it acts on, a setting's dashed name aside),
+and it reads French and typos before it decides: the domain list knows aider, nouvelle/nouveau,
+application, appli, catalogue, disponible; a term neither the list nor the index knows is read as the
+list's French word one or two edits away (`glossNear`), else as the documentation's word
+(`Index.Correct`: the words of the chunks, 16,938 on the current index, read once in about 225 ms
+when the plugin opens the index; one edit up to 7 letters, two from 8, none under 5; the most used
+word among the nearest), and then serves the search as that word would. The edit distance is one
+implementation for the core and the plugin: `utils/textdist` (optimal string alignment, in runes).
+A question out of the domain is still gated.
+
+**Testing a plugin branch on a dev instance.** An instance that receives the enterprise plugins by
+delivery (the pull of its delivery repository, `syncPluginsFromPull`) replaces a locally built
+plugin with the delivered one whenever the two files differ, at start and at each pull: a plugin
+built from a signer branch at deploy time (`PLUGIN_SIGNER_SOURCE_BRANCH`) is replaced by the
+delivered nightly, built from the signer main, within seconds of the start (found on 2026-12-18:
+the running binary had none of the branch's functions). The core of a branch is tested there; its
+plugin part is tested on the index (the plugin's tests, and its reading of the instance's real
+index), and reaches the instance once merged and delivered.
+
+### The creation windows, asked in the chat
+
+Decided on 2026-12-18 ("why not ask what the forms ask?"): a request to create a cluster, an app or
+a server is not answered with an empty window. The program asks, in the chat, the questions the
+window asks, then opens the real window prefilled with the answers; the user still reviews and
+confirms there, and nothing is created from the chat (`server/assistant_forms.go`).
+
+- **One list of the fields** (T2): `share/assistant/forms.json`, read by the windows (the New
+  cluster window, the New server window in app mode and in server mode: their checks and messages,
+  their monitor types, through `src/utility/formSpec.js`) and by the program (embedded with the
+  share files). A field is asked when it is required or has no default.
+- **The program drives the steps**: one question at a time, the field's list as buttons (the
+  cluster's app catalogue, the orchestrators available, the plans, the monitor types; a default as
+  its own button: the instance's orchestrator, the template's port), each answer checked as the
+  window checks it (required, a port a whole number from 1 to 65535, a value of the list) and asked
+  again with the window's own message when it fails. Cancel (or "annuler", "stop") at any step; a form
+  is forgotten after 10 minutes without an answer, on a new conversation, and one per user is kept
+  (1,000 in all, F4). Only the last answer's choices can be clicked (an older answer's are shown
+  disabled), and a Cancel with no question waiting is answered by the program ("Nothing to cancel"),
+  never sent to the model. Every question shows a Cancel button.
+- **A step takes only an answer that fits it** (decided on 2026-12-18, after "enter dev4" was read as
+  a template): a choice of its list, read as written, by its last part ("wordpress" for
+  wordpress/wordpress), by the start of one choice only, else one edit away (two from eight
+  letters); or a value of its type (a port, one word for a name or a host). Anything else is never
+  forced into the form:
+  - a new request (a question, a request to open a cluster, to change a setting, to create
+    something, about a state or the catalogue; one word without a question mark is never one)
+    drops the form, said in one line ("Create app abandoned."), and is answered: by the program,
+    the line first; by the model, the line as a note of its answer (`Ask.Notes`, which the runtime
+    adds to the answer whatever the plugin wrote);
+  - a plausible answer the window refuses is asked again with the window's message and the
+    choices as buttons (only those it matches, when it matches several), without the catalogue
+    again.
+- **The window opens prefilled** as soon as the last answer arrives, from a flow (`create-cluster`,
+  `create-app`, `add-server`) whose `prefill` holds the answers, marked `Auto` (the GUI opens an
+  auto flow at once, without its confirmation; its button opens it again); the user's rights are
+  checked as for the window itself (the cluster creation rule, the right of
+  `POST .../actions/addserver`), and the creation is the window's own API call, as the user.
+
+### Information or action: the state of a cluster, opening a cluster
+
+Decided on 2026-12-18, after "quel est le status de dev4" got "I don't know": the program tells
+information from action before anything reaches the model (`server/assistant_state.go`,
+`assistantProgramAnswer`).
+
+- **Information: the state of a cluster.** "quel est le status de dev4", "status of dev4", "how is
+  dev4?", "comment va mon cluster", "what's wrong with dev4", "qu'est-ce qui ne va pas sur dev4",
+  "état / santé / health de dev4", a keyword misspelt ("statsu"): at most 12 words, never a how-to
+  nor what a word or a code means. The cluster is the one the question names (its name, the start of
+  one name only, else one typo away from one name only), else the selected one, else the user's
+  only one; none named among several: the state of all of them. The program answers at once from
+  the facts the cluster's page shows, to a user who may read its servers (a member read):
+  - its topology; its database servers, each with its role and state and every replication into it
+    (the native channels and the CDC feeds), running with its delay, or its threads and its errors;
+  - its child clusters, with the links from it into them and their indexes; its own indexes, with
+    their state and their error;
+  - its proxies and apps, up or down;
+  - its open states, errors then warnings, each code with its message verbatim;
+  - its last failover or switchover (`Cluster.LatestCrash`).
+
+  The cluster's page is only suggested under it (a button), never opened in its place.
+- **The diagnosis** (decided on 2026-12-18, after "why is dev3 failed?" got no reason;
+  `server/assistant_diagnosis.go`). Before the facts, the answer says why, from deterministic rules
+  applied to the monitor's state of each database server, proxy and app correlated with what the
+  cluster's orchestrator observes of its service (the `ServiceObserver` facet: on OpenSVC v3, each
+  instance's node, availability, monitor state, frozen, stopped on purpose, provisioned; other
+  orchestrators do not tell yet, and the answer says so). The reads run in parallel within 4 s; a
+  read not back in time is said, never waited for. The rules, the most severe first, each citing
+  the facts it used:
+  - every database server down and its service stopped on the orchestrator: "stopped on the
+    orchestrator (stopped on purpose / absent: not provisioned), not a database crash";
+  - every database server down while its service runs: "the databases do not answer: a network or
+    a credential problem", with the monitor's last connection error (WARN0171);
+  - the orchestrator does not answer;
+  - a failed master while replicas run: failover territory, with what failover-mode,
+    failover-limit and the failovers done mean;
+  - one server, proxy or app down because its service stopped, or down while its service runs;
+  - a frozen service, a stop or start that failed on the orchestrator; a server in maintenance.
+
+  The suggestion under it is the cluster's page, labelled for what to do there ("Start the
+  services of X from its page", "Thaw the frozen services"). **Next:** the follow-up change makes
+  it a card that starts them through the MCP tool `cluster-start`, under the user's rights.
+- **Questions read as a state question** also include "pourquoi dev3 est en échec ?", "why is dev3
+  down?" (why + failed, down, stopped, red, panne…), unless the question holds an error number,
+  which stays the documentation's. A different digit is never a typo of a cluster's name (dev3 is
+  not dev4).
+- **Action: opening a cluster.** "enter dev4", "open dev4", "va sur dev4", "ouvre le cluster dev4",
+  "show me dev4": the verb, then one word that names a cluster the user sees. Opening a page changes
+  nothing: the flow `open-cluster` is marked `Auto` and the page opens at once; several clusters
+  matching get a button each.
+- **Next, in the follow-up change:** the INFO part of such an answer built by the program (for each
+  open state and degraded element, the retrieval queries it writes: the state's own documentation,
+  the user documentation, the CDC documentation, the API, the GitHub issues, each entry labelled
+  with its source and linked), and three role prompts chosen by this routing (documentalist,
+  operator, assistant), each SystemV5 with a one-line role header, measured against SystemV5 on
+  the known failures before use. **The next retraining must train with the three role prompts.**
+
+### Changing a setting from the chat
+
+Decided on 2026-12-18: the chat may change a setting, never the model (`server/assistant_settings.go`).
+
+- **The program resolves it**: "set failover-limit to 3", "active le backup restic", "passe la
+  rétention à 7 jours". The setting is resolved from the instance's own definitions, the flags
+  (`AddFlags` on a flag set of its own: key, type, default, help line): a key as written, else the
+  keys whose parts hold every word (a French word by its English parts). The value is read as the
+  setting's type takes it (a switch, a whole number, a number, a text).
+- **It checks it** before any card: never a secret or a credential; an immutable key (set in the
+  configuration file, the command line or the environment, or owned by the cluster's orchestrator
+  block) refused with the existing message; the user's right (the cluster-settings grant of the
+  settings route; the local admin for an instance setting).
+- **A card**: the setting, its scope (the cluster, or the instance), its current and new values, its
+  help line (`wire.ActionSetting`, `wire.SettingChange`). Nothing changes until the user clicks
+  Apply, which the GUI makes through the settings page's own API call (`settingsService.setSetting`,
+  `globalClustersService.setGlobalSetting`; a switch set to its state, never toggled), as the user:
+  logged and recorded like any change (F11), an orchestrator's key refused by the API with its 409
+  and its pointer. After it, the result and Undo, which sets the previous value back the same way.
+- **Ambiguity**: several settings matching, or a value that does not read, are asked with buttons
+  (`wire.ActionReply`: the button sends the precise request), never guessed.
+- **Scope**: settings only. An action with effects on databases (a switchover, a backup, a reseed)
+  only opens its page.
+
+### The actions of a question (the v5 model)
+
+The v5 model answers in three parts, Action, State and Info, from three sections of its prompt
+(ACTION, STATE, INFO). With each question about a cluster, the core sends the MCP tools that change
+something that this user may run on it (`mcp.ClusterActionTools`, each checked against the REST rule
+of the call it mirrors, as the MCP server checks it), each as a flow named by the tool
+(`server/assistant_tools.go`). The plugin gives the model only these, and a tool the model names
+becomes a button (`CheckActionV5`), which opens its window (`cluster-create-child`,
+`cluster-create-staging`: the New child cluster window; `app-add`: the New server window) or else
+the cluster's page; nothing runs from the chat. The program's own flows (create-cluster,
+create-app, add-server, open-cluster) are attached by the program; a tool's flow only when the model
+names it. The model runs with a context of 2,048 tokens (the KV cache of Qwen3-0.6B costs 448 MiB at
+4,096); the plugin's `modelOverheadBytes` is 412 MiB, measured (725 MiB peak over 17 questions on the
+AVX build, the model file 378 MiB); a prompt over the context is shortened (a shorter answer, fewer
+documentation entries, fewer actions, the live state cut at a line), never refused.
+
+### A new conversation
+
+The popup's header has a "New conversation" button: the history shown, the forms and setting cards in
+progress and the running question are dropped, on the GUI's side and on the server's
+(`POST /api/assistant/actions/new-conversation`: `Runtime.Forget` cancels the user's running question,
+removes their queued ones and forgets the answers kept for them; the user's form in progress is
+dropped). The window keeps its place, its size and its cluster. A confirmation is asked only while a
+form is half filled.
+
 ## API (T6)
 
 Swagger annotations on every handler (tag `Assistant`), an ACL rule for each in
@@ -604,6 +814,7 @@ gateway keeps an idle request: asking is asynchronous, the GUI polls.
 | `GET /api/clusters/{clusterName}/assistant/requests/{requestId}` | the request's phase, position, tokens, detail of a start, and its answer once done | `cluster-analyze`, and the asking user only (404 for another) |
 | `POST /api/clusters/{clusterName}/assistant/requests/{requestId}/actions/cancel` | cancel a queued or running request | `cluster-analyze`, the asking user only |
 | `GET /api/assistant/status` | enabled, installed, available or why not, build, model and memory, data directory, writer, endpoint and model (whether a key is set, never the key), process, queue, the verification in progress | any signed-in user |
+| `POST /api/assistant/actions/new-conversation` | a new conversation: the user's running question cancelled, their queued ones removed, the answers kept for them and their form in progress forgotten | any signed-in user, their own conversation only |
 | `POST /api/assistant/actions/ask` | a question without a selected cluster: answered from the user's context (§ The user's context), a cluster it names resolved; 202 with the request, done at once for the program's "which cluster" | any signed-in user: the answer reads only what the user sees, under the user's rights |
 | `GET /api/assistant/requests/{requestId}` | a request of the user and its answer | the asking user only |
 | `POST /api/assistant/requests/{requestId}/actions/cancel` | cancel a request of the user | the asking user only |
@@ -640,6 +851,13 @@ tools.
   `POST /api/assistant/actions/ask`; the Action section shows "Create a cluster" when offered
   (a confirmation, then the instance's New cluster window, `state.common.newClusterRequest`) and the
   program's notes.
+- **The windows of a request** (`flow` actions, each after a confirmation naming the window and the
+  cluster): "Create an app in <cluster>" and "Add a server to <cluster>" open the cluster's dashboard
+  and its New server window (the window of the New Monitor menu), its type set to app for an app
+  (`NewServerModal`'s `initialType`, as if chosen in its list); "Open <cluster>" opens the cluster's
+  dashboard. The popup sets `state.common.clusterRequest` (`{ id, cluster, dialog, type }`): the
+  cluster page opens the cluster (`Pages/Home`), its dashboard opens the window once it shows that
+  cluster and clears the request (`ClusterDetail`).
 - **The header** is the GUI's dark-blue header in the theme's tokens (`--primary-color`, text and
   icons in `--white-color`, as the selected tabs; `components/Vigie/styles.module.scss`), readable in
   light and dark mode; the popup's body and notice use the theme's tokens too. The header drags the
@@ -686,7 +904,9 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   open); the GUI's places (`guimap`, on the checkout's dashboard: every key a setting, the places of
   each kind, the coverage); the user's context written (`TestUserText`), the questions about the
   user (`TestAboutUser`, never gated, a cluster's name never unknown), the notes and flows attached
-  to them only (`TestUserContextAsk`).
+  to them only (`TestUserContextAsk`); the typo tolerance (`TestCorrect`, `TestGlossNear`,
+  `TestCountWords`) and the live request "tu m'aider a creer une nouvelle appllication" read and
+  never gated, a question out of the domain still gated (`TestAnalyzeFrenchTypoAction`).
 - **Unit tests of the core**: the queue bound and the 429, the cancel of a waiting and of a running
   question, a stuck plugin killed after the cancel's grace, a real process killed above its memory
   cap (`VmRSS`), a plugin that answers and exits at once, a plugin flooding its stderr, late frames
@@ -706,7 +926,11 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   free, the registered owner in a Cloud18 session only (not a session of another OAuth provider), never
   through a token or a local account of that name; `TestAssistantResolveFalsePositives`:
   the question's words that start cluster names; `TestAssistantUserHandlers`: no session, no plugin,
-  the cancel of an unknown request; `TestAssistantVisibleClustersToken`: the cluster list's clusters
+  the cancel of an unknown request; `TestAssistantActionOf`: the requests to create (the live one,
+  French, a typo) and the questions that only use the words; `TestAssistantIsCatalogue`;
+  `TestAssistantCatalogue`: grouped by kind, read-only; `TestAssistantDialogAction`;
+  `TestAssistantMayAddServer`: the right of the New server window's call; `TestDistance`,
+  `TestTolerance` (utils/textdist); `TestAssistantVisibleClustersToken`: the cluster list's clusters
   for a session and for a narrowed API token; `TestCloud18Credit` and `TestCloud18Account`: the claims read,
   malformed ones absent; `TestAssistantSessionAccount`: the plan, credit and date of a sign-in through
   its session to Vigie; `TestAssistantSessionAccountRefreshed`: the realm's current token read

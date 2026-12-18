@@ -27,6 +27,8 @@ import RMIconButton from '../RMIconButton'
 import { HiRefresh } from 'react-icons/hi'
 import { refreshAppTemplateRepo } from '../../redux/globalClustersSlice'
 import PropTypes from 'prop-types'
+import formsSpec from '../../../../assistant/forms.json'
+import { checkField, formField, prefillValues } from '../../utility/formSpec'
 
 const parsePortValue = (value) => {
   if (value === undefined || value === null || value === '') return null
@@ -161,25 +163,16 @@ const formReducer = (state, action) => {
   }
 }
 
-const serviceTypes = [
-  { name: 'MariaDB', value: 'mariadb' },
-  { name: 'MySQL', value: 'mysql' },
-  { name: 'Percona', value: 'percona' },
-  { name: 'ProxySQL', value: 'proxysql' },
-  { name: 'HaProxy', value: 'haproxy' },
-  { name: 'ShardProxy', value: 'shardproxy' },
-  { name: 'MaxScale', value: 'maxscale' },
-  { name: 'SphinxProxy', value: 'sphinx' },
-  { name: 'VIP', value: 'extvip' },
-  { name: 'Application', value: 'app' },
-]
+// the monitor types, the fields and their checks: share/assistant/forms.json, the list Vigie's chat
+// asks from too (one list, T2)
+const serviceTypes = formsSpec.monitorTypes
 
 const authTypes = [
   { name: 'Password', value: 'password' },
   { name: 'Token', value: 'token' },
 ]
 
-function NewServerModal({ clusterName, isOpen, closeModal }) {
+function NewServerModal({ clusterName, isOpen, closeModal, initialType = '', initialValues = null }) {
   const dispatch = useDispatch()
   const { theme } = useTheme()
   const { globalClusters: { monitor, clusters, appTemplatesByCluster, pendingThunks } } = useSelector((state) => state)
@@ -246,21 +239,22 @@ function NewServerModal({ clusterName, isOpen, closeModal }) {
 
     formDispatch({ type: 'SET_TEMPLATE_OPTIONS', payload: [{ name: 'No Template', value: '' }, ...templates] })
 
-    if (template && !(appTemplateNames || []).includes(template)) {
+    // only against a loaded list: a template prefilled before the list arrives is kept
+    if (template && appTemplateNames.length > 0 && !appTemplateNames.includes(template)) {
       formDispatch({ type: 'SET_DOCKER_TEMPLATE', payload: '' })
     }
   }, [appTemplateNames, template])
 
   const handleCreateNewServer = () => {
-    const monitorTypeError = monitorType?.length > 0 ? '' : 'Monitor type is required'
-    const hostError = host?.trim().length > 0 ? '' : 'Host is required'
+    const monitorTypeError = checkField(formField(formsSpec, 'new-server', 'monitorType'), monitorType)
+    const hostError = checkField(formField(formsSpec, 'new-server', 'host'), host)
     const parsedPort = Number(port)
-    const hasValidPort = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535
-    const portError = hasValidPort
+    const portCheck = checkField(formField(formsSpec, 'new-server', 'port'), port)
+    const portError = portCheck === ''
       ? ''
       : (isPortReadOnly
         ? 'Port could not be resolved from cluster config for this monitor type'
-        : 'Port is required (1-65535)')
+        : portCheck)
 
     const nextErrors = {
       monitorType: monitorTypeError,
@@ -349,6 +343,24 @@ function NewServerModal({ clusterName, isOpen, closeModal }) {
       dispatch(refreshAppTemplateRepo({ clusterName, silent: true }))
     }
   }, [isOpen, clusterName, dispatch])
+
+  // a type the opener set (Vigie's "Create an app in <cluster>": app), as if chosen in the list, and
+  // the values Vigie's chat asked (the window's own fields only): the user reviews them here
+  useEffect(() => {
+    if (!isOpen) return
+    const pre = prefillValues(formsSpec, initialType === 'app' ? 'new-app' : 'new-server', initialValues)
+    const type = initialType || pre.monitorType
+    if (type) {
+      formDispatch({ type: 'FILL_VERSION_DROPDOWN', payload: { type, defaultPort: getDefaultPortForType(type) } })
+    }
+    if (pre.host || pre.port) {
+      formDispatch({ type: 'SET_FORM_DATA', payload: { ...(pre.host ? { host: pre.host } : {}), ...(pre.port ? { port: pre.port } : {}) } })
+    }
+    if (pre.template) {
+      formDispatch({ type: 'SET_DOCKER_TEMPLATE', payload: pre.template })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialType, initialValues])
 
   return (
     <Modal isOpen={isOpen} onClose={closeModal}>
@@ -576,4 +588,6 @@ NewServerModal.propTypes = {
   clusterName: PropTypes.string.isRequired,
   isOpen: PropTypes.bool.isRequired,
   closeModal: PropTypes.func.isRequired,
+  initialType: PropTypes.string,
+  initialValues: PropTypes.object
 }

@@ -2,12 +2,15 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { Box, Button, Flex, HStack, IconButton, Spinner, Text, Textarea, Tooltip, VStack } from '@chakra-ui/react'
 import { useDispatch, useSelector } from 'react-redux'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { HiOutlineChatAlt2, HiMinus, HiX } from 'react-icons/hi'
+import { HiOutlineChatAlt2, HiOutlinePencilAlt, HiMinus, HiX } from 'react-icons/hi'
 import TagPill from '../TagPill'
 import ConfirmModal from '../Modals/ConfirmModal'
 import { localApi } from '../../services/apiHelper'
-import { clearSettingFocus, focusSetting, requestNewCluster } from '../../redux/commonSlice'
+import { clearSettingFocus, focusSetting, requestCluster, requestNewCluster } from '../../redux/commonSlice'
 import { Answer, locationText, phaseText } from './VigieParts'
+import { formInProgress } from './conversation'
+import { settingsService } from '../../services/settingsService'
+import { globalClustersService } from '../../services/globalClustersService'
 import styles from './styles.module.scss'
 
 // Vigie, the assistant (server/api_assistant.go, ASSISTANT_PLUGIN.md): a button at the bottom right
@@ -90,6 +93,37 @@ const save = (key, value) => {
   }
 }
 
+// flowQuestion is the confirmation a flow asks before it opens its window: Vigie's flows and the MCP
+// tools of an answer's Action part (each opens its window, else the cluster's page, never runs).
+const flowQuestion = (f) => {
+  const prefilled = f?.prefill && Object.keys(f.prefill).length > 0 ? ', prefilled with your answers' : ''
+  switch (f?.name) {
+    case 'create-app':
+    case 'app-add':
+      return `Open the New server window of ${f.target}, type app${prefilled}?`
+    case 'add-server':
+      return `Open the New server window of ${f.target}${prefilled}?`
+    case 'cluster-create-child':
+      return `Open the New child cluster window of ${f.target}?`
+    case 'cluster-create-staging':
+      return `Open the New staging cluster window of ${f.target}?`
+    case 'create-cluster':
+      return `Open the New cluster window${prefilled}?`
+    default:
+      return f?.target ? `Open ${f.target}?` : 'Open the New cluster window?'
+  }
+}
+
+// flowDialogs: the window of the cluster page each flow opens (none: the cluster's dashboard), and the
+// New server window's type
+const flowDialogs = {
+  'create-app': ['new-server', 'app'],
+  'app-add': ['new-server', 'app'],
+  'add-server': ['new-server', ''],
+  'cluster-create-child': ['new-child', ''],
+  'cluster-create-staging': ['new-staging', '']
+}
+
 function VigiePopup() {
   const dispatch = useDispatch()
   const navigate = useNavigate()
@@ -108,6 +142,8 @@ function VigiePopup() {
   const [question, setQuestion] = useState('')
   const [error, setError] = useState('')
   const [action, setAction] = useState(null)
+  const [settingResults, setSettingResults] = useState({}) // the setting cards applied: by request id, then key
+  const [confirmNew, setConfirmNew] = useState(false) // a new conversation while a form is half filled
   const [results, setResults] = useState({}) // the result of each call run, by its path
   const [note, setNote] = useState('')
   const [flow, setFlow] = useState(null) // a flow to open, its confirmation asked
@@ -115,6 +151,7 @@ function VigiePopup() {
   const boxRef = useRef(null)
   const drag = useRef(null)
   const polls = useRef({})
+  const openAutoRef = useRef(null) // the latest openAuto, for the poll callback
   // the view now, read by the search of a setting's row: it waits for the page asked for
   const viewRef = useRef({})
   viewRef.current = { cluster: isClusterView ? clusterData?.name : '', clusterView: !!isClusterView }
@@ -156,7 +193,10 @@ function VigiePopup() {
           if (code !== 200 || !data) return
           setConversation((c) => c.map((q) => (q.id === id ? { ...data, cluster: data.cluster || q.cluster, scope: q.scope } : q)))
           if (data.phase !== 'done') polls.current[id] = setTimeout(() => poll(req), POLL_MS)
-          else loadStatus()
+          else {
+            loadStatus()
+            openAutoRef.current?.(data)
+          }
         })
         .catch(() => {
           polls.current[id] = setTimeout(() => poll(req), POLL_MS * 3)
@@ -247,8 +287,10 @@ function VigiePopup() {
 
   const running = conversation.find((q) => q.phase !== 'done')
 
-  const ask = () => {
-    const text = question.trim()
+  // ask sends the question typed, or the text of a choice the program offered (a reply button)
+  const ask = (given) => {
+    const typed = given === undefined
+    const text = (typed ? question : given).trim()
     if (!text || running) return
     setError('')
     // about the cluster selected, else the user's: the API resolves a cluster the question names
@@ -259,8 +301,9 @@ function VigiePopup() {
         if (code === 202 && data?.id) {
           const req = { ...data, cluster: data.cluster || clusterName, scope }
           setConversation((c) => [...c, req].slice(-MAX_CONVERSATION))
-          setQuestion('')
+          if (typed) setQuestion('')
           if (data.phase !== 'done') poll(req)
+          else openAuto(data)
         } else {
           setError(typeof data === 'string' ? data : code === 429 ? 'Vigie is busy: ask again in a moment' : `Refused (${code})`)
         }
@@ -272,13 +315,85 @@ function VigiePopup() {
     localApi.post(`${base(q)}/requests/${q.id}/actions/cancel`).catch(() => {})
   }
 
-  // "Create a cluster": the New cluster window of the instance's page, after a confirmation
-  const runFlow = () => {
-    if (!flow) return
+  // a flow, after a confirmation: "Create a cluster": the New cluster window of the instance's page;
+  // "Create an app in <cluster>", "Add a server to <cluster>": the New server window of the
+  // cluster's dashboard (its type set to app for an app); an MCP tool: its window, else the cluster's
+  // dashboard. A window opens prefilled with the answers of the chat's questions (prefill)
+  const openFlow = (f) => {
     const onHome = pathname === '/' || /^\/clusters\/[^/]+\/?$/.test(pathname)
-    if (!onHome) navigate('/')
-    dispatch(requestNewCluster(`${Date.now()}`))
+    if (f.name === 'create-cluster') {
+      if (!onHome) navigate('/')
+      dispatch(requestNewCluster({ id: `${Date.now()}`, prefill: f.prefill || null }))
+    } else if (f.target) {
+      if (!onHome) navigate(`/clusters/${encodeURIComponent(f.target)}`)
+      const [dialog, type] = flowDialogs[f.name] || ['', '']
+      dispatch(requestCluster({ id: `${Date.now()}`, cluster: f.target, dialog, type, prefill: f.prefill || null }))
+    }
+  }
+  const runFlow = () => {
+    if (flow) openFlow(flow)
     setFlow(null)
+  }
+
+  // a flow the program marks auto opens at once, without a confirmation: the cluster the user asked to
+  // open, the window prefilled after its questions (the user reviews and confirms there, nothing is
+  // created from the chat); its button opens it again
+  const openAuto = (data) => {
+    const f = data?.answer?.actions?.find((a) => a.kind === 'flow' && a.auto)
+    if (f) openFlow(f)
+  }
+  openAutoRef.current = openAuto
+
+  // a setting card: Apply (or Undo: the previous value) through the settings page's own API call,
+  // as the user; a switch is set to its state, never toggled
+  const applySetting = (q, act, undo) => {
+    const c = act.setting
+    if (!c) return
+    const value = undo ? c.current : c.new
+    const isSwitch = (value === 'true' || value === 'false') && (c.current === 'true' || c.current === 'false')
+    const state = value === 'true' ? 'on' : 'off'
+    const set = (r) => setSettingResults((all) => ({ ...all, [q.id]: { ...(all[q.id] || {}), [c.key]: r } }))
+    set({ ok: true, text: undo ? 'restoring…' : 'applying…', done: false, undone: undo })
+    const call =
+      c.scope === 'instance'
+        ? isSwitch
+          ? globalClustersService.switchGlobalSettingState(c.key, state)
+          : globalClustersService.setGlobalSetting(c.key, value)
+        : isSwitch
+          ? settingsService.switchSettingState(c.cluster, c.key, state, baseURL)
+          : settingsService.setSetting(c.cluster, c.key, value, baseURL)
+    call
+      .then(({ status: code, data }) =>
+        set(
+          code >= 200 && code < 300
+            ? { ok: true, done: true, undone: undo, text: undo ? `Back to ${value === '' ? '(empty)' : value}` : `Applied: ${c.key} is ${value === '' ? '(empty)' : value}` }
+            : { ok: false, text: `Refused (${code})${typeof data === 'string' && data ? `: ${data}` : ''}` }
+        )
+      )
+      .catch((e) => {
+        const data = e?.response?.data
+        set({ ok: false, text: `Refused${e?.response?.status ? ` (${e.response.status})` : ''}: ${typeof data === 'string' && data ? data : String(e?.message || e)}` })
+      })
+  }
+
+  // a new conversation: the history, the forms and cards in progress and the running question are
+  // dropped here and on the server; the window keeps its place, its size and its cluster
+  const newConversation = (confirmed) => {
+    if (!confirmed && formInProgress(conversation)) {
+      setConfirmNew(true)
+      return
+    }
+    setConfirmNew(false)
+    localApi.post('assistant/actions/new-conversation').catch(() => {})
+    Object.values(polls.current).forEach(clearTimeout)
+    polls.current = {}
+    setConversation([])
+    setResults({})
+    setSettingResults({})
+    setFlow(null)
+    setAction(null)
+    setNote('')
+    setError('')
   }
 
   const runAction = () => {
@@ -425,6 +540,9 @@ function VigiePopup() {
         </Box>
         {!status.available && <TagPill size='sm' colorScheme='orange' text='cannot answer' />}
         {running && ui.minimised && <Spinner size='xs' />}
+        <Tooltip label='New conversation' openDelay={400}>
+          <IconButton aria-label='New conversation' icon={<HiOutlinePencilAlt />} size='xs' variant='ghost' onClick={() => newConversation(false)} />
+        </Tooltip>
         <IconButton
           aria-label={ui.minimised ? 'Open Vigie' : 'Minimise Vigie'}
           icon={<HiMinus />}
@@ -457,7 +575,7 @@ function VigiePopup() {
               </Text>
             )}
             <VStack align='stretch' spacing='10px'>
-              {conversation.map((q) => (
+              {conversation.map((q, i) => (
                 <Box key={q.id} p='8px' borderRadius='6px' borderWidth='1px'>
                   <Flex justify='space-between' gap='6px' mb='4px'>
                     <Text fontSize='sm' fontWeight='600' whiteSpace='pre-wrap'>
@@ -474,7 +592,16 @@ function VigiePopup() {
                       </Button>
                     </HStack>
                   ) : (
-                    <Answer q={q} onAction={setAction} onOpen={openSetting} onFlow={setFlow} results={results} />
+                    <Answer
+                      q={q}
+                      onAction={setAction}
+                      onOpen={openSetting}
+                      onFlow={setFlow}
+                      results={results}
+                      onReply={i === conversation.length - 1 ? (act) => ask(act.target) : null}
+                      settingResults={settingResults}
+                      onApplySetting={applySetting}
+                    />
                   )}
                 </Box>
               ))}
@@ -495,7 +622,7 @@ function VigiePopup() {
                 maxLength={2000}
                 isDisabled={!status.available}
               />
-              <Button size='sm' colorScheme='blue' onClick={ask} isDisabled={!question.trim() || !!running || !status.available}>
+              <Button size='sm' colorScheme='blue' onClick={() => ask()} isDisabled={!question.trim() || !!running || !status.available}>
                 Ask
               </Button>
             </Flex>
@@ -520,7 +647,15 @@ function VigiePopup() {
         <ConfirmModal isOpen={!!action} closeModal={() => setAction(null)} title={`${action.label}?`} onConfirmClick={runAction} />
       )}
       {flow && (
-        <ConfirmModal isOpen={!!flow} closeModal={() => setFlow(null)} title='Open the New cluster window?' onConfirmClick={runFlow} />
+        <ConfirmModal isOpen={!!flow} closeModal={() => setFlow(null)} title={flowQuestion(flow)} onConfirmClick={runFlow} />
+      )}
+      {confirmNew && (
+        <ConfirmModal
+          isOpen={confirmNew}
+          closeModal={() => setConfirmNew(false)}
+          title='A form is half filled: start a new conversation and drop it?'
+          onConfirmClick={() => newConversation(true)}
+        />
       )}
     </Box>
   )

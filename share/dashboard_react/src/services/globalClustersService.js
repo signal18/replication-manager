@@ -18,6 +18,7 @@ export const globalClustersService = {
   getGlobalAccessLogs,
   getGlobalJobs,
   switchGlobalSetting,
+  switchGlobalSettingState,
   setGlobalSetting,
   clearGlobalSetting,
   addCluster,
@@ -124,6 +125,11 @@ function getClusterPeerNodes() {
 
 function switchGlobalSetting(setting) {
   return getApi().get(`clusters/settings/actions/switch/${setting}`)
+}
+
+// switchGlobalSettingState sets a global switch to on or off (Vigie's setting card)
+function switchGlobalSettingState(setting, state) {
+  return getApi().get(`clusters/settings/actions/switch/${setting}/${state}`)
 }
 
 function setGlobalSetting(setting, value) {

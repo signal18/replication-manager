@@ -584,6 +584,11 @@ type InstanceStateV3 struct {
 	// Provisioned: true, false, mixed (some resources only: a volume added to a provisioned
 	// service's definition), undef or n/a
 	Provisioned string
+	// Frozen: the operator froze the instance (status.frozen_at): the daemon neither starts nor
+	// stops it on its own. Stopped: the instance was stopped on purpose (status.stopped_at), a
+	// stop and not a crash, which the daemon does not start back on its own.
+	Frozen  bool
+	Stopped bool
 }
 
 // GetInstanceStatesV3 reads the instances of namespace/kind/name from the daemon: what the
@@ -612,6 +617,8 @@ func (collector *Collector) GetInstanceStatesV3(svc string) ([]InstanceStateV3, 
 		if it.Data.Status != nil {
 			st.Avail = it.Data.Status.Avail.String()
 			st.Provisioned = it.Data.Status.Provisioned.String()
+			st.Frozen = !it.Data.Status.FrozenAt.IsZero()
+			st.Stopped = !it.Data.Status.StoppedAt.IsZero()
 		}
 		if it.Data.Monitor != nil {
 			st.MonitorState = it.Data.Monitor.State.String()
