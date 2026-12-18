@@ -70,10 +70,10 @@ func (f *monitorExtraPortFallback) start(now time.Time, reason string) {
 // monitorExtraPort is the port repman's own SQL connections use: db-servers-monitor-extra-port
 // (MariaDB extra_port) when it is set, else the service port of db-servers-hosts. Only repman's
 // connection moves: proxies, replication (CHANGE MASTER) and the backup tools keep server.Port,
-// the port applications use. Not for PostgreSQL, nor through an SSH tunnel (#2150).
+// the port applications use. Not for PostgreSQL (#2150).
 func (server *ServerMonitor) monitorExtraPort() string {
 	cluster := server.ClusterGroup
-	if cluster == nil || cluster.Conf.DbServersMonitorExtraPort <= 0 || cluster.Conf.TunnelHost != "" || server.IsPostgreSQLHost() {
+	if cluster == nil || cluster.Conf.DbServersMonitorExtraPort <= 0 || server.IsPostgreSQLHost() {
 		return server.Port
 	}
 	return strconv.Itoa(cluster.Conf.DbServersMonitorExtraPort)

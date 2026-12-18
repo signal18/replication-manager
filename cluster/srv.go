@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"hash/crc64"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -90,7 +89,6 @@ type ServerMonitor struct {
 	Host                        string                   `json:"host" groups:"apps"`
 	HostCnf                     string                   `json:"hostCnf"` // the entry of db-servers-hosts this server was made from (the GUI tells a system config server by it)
 	Port                        string                   `json:"port" groups:"apps"`
-	TunnelPort                  string                   `json:"tunnelPort"`
 	IP                          string                   `json:"ip"`
 	Strict                      string                   `json:"strict"`
 	ServerID                    uint64                   `json:"serverId"`
@@ -375,7 +373,6 @@ type ServerMonitor struct {
 	binlogCopies                binlogCopyQueue                    // the binlogs to copy into the backup directory, one worker (#2091)
 	logTailersMu                sync.Mutex                         // guards the four log tailers while they are swapped or stopped
 	released                    atomic.Bool                        // Release ran: the monitor left its cluster, its goroutines are stopped
-	tunnelListener              net.Listener                       // the local end of the SSH tunnel, closed by Release
 	rejoinInProgress            atomic.Bool                        // guards RejoinMaster re-entrancy so it runs async (a reseed can take hours/days; it must never block the monitor loop)
 	reseedFromRejoin            atomic.Bool                        // set when a rejoin armed an ASYNC reseed; reconcileDeferredRejoinReseeds records finishRejoin from observed health once the reseed completes (IsReseeding clears), and RejoinMaster holds the one-shot while it is set
 	rejoinReseedStart           atomic.Int64                       // unix-nanos when the rejoin armed its reseed; drives the generic "rejoin reseed in progress, started T" state (WARN0189) for methods without byte instrumentation
@@ -552,10 +549,6 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 	// server.Id (just computed above) is deterministic and stable across the
 	// recreation, so a pending resize tracked under it can be restored here.
 	cluster.restorePendingK8sMemoryResize(server)
-
-	if cluster.Conf.TunnelHost != "" {
-		go server.Tunnel()
-	}
 
 	server.SetCredential(url, user, pass)
 	server.ReplicationSourceName = cluster.Conf.MasterConn

@@ -36,7 +36,7 @@ func (cluster *Cluster) newServerList() error {
 		defer cluster.Unlock()
 		// The old monitors are dropped: release what they hold on the primaries (the event
 		// scanner's replica stream and its pool lease, #1886) and the goroutines they run
-		// (log tailers and watchers, tunnel), or every rebuild -- config reload, host list
+		// (log tailers and watchers), or every rebuild -- config reload, host list
 		// change, add server -- leaks one Binlog Dump thread, one id and eight goroutines
 		// per server.
 		// The new list is built aside and swapped in whole: a reader that does not take the
