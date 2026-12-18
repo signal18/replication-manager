@@ -4,6 +4,7 @@ import { getClusterPeers, getClusterForSale, getClusterPeerNodes, getTermsData, 
 import { Badge, Box, Flex, HStack, VStack, Link, Text, Wrap, IconButton, useColorModeValue, Collapse, Divider, Tooltip, ButtonGroup, Button } from '@chakra-ui/react'
 import { FaCloud } from 'react-icons/fa'
 import NotFound from '../../components/NotFound'
+import ListLoadBody from '../../components/ListLoadBody'
 import { AiOutlineCluster } from 'react-icons/ai'
 import Card from '../../components/Card'
 import TableType2 from '../../components/TableType2'
@@ -164,7 +165,7 @@ function PeerClusterList({ onLogin, mode }) {
   const { domain, subdomain, zone, plan, search, domainOptions, subdomainOptions, zoneOptions, planOptions, sortBy, sortOrder } = filter
 
   const {
-    globalClusters: { loading, clusterPeers, clusterForSale, peerNodes, monitor, terms },
+    globalClusters: { clusterPeers, clusterForSale, clusterPeersLoaded, clusterForSaleLoaded, peerNodes, monitor, terms },
     auth: {
       user
     },
@@ -828,7 +829,13 @@ function PeerClusterList({ onLogin, mode }) {
         className={styles.mainContent}
         onMouseEnter={handleMouseEnterClusterList}
       >
-        {!loading && clusters?.length === 0 ? (
+        {/* a spinner before the first answer only, then the empty message or the rows,
+            never the spinner again at a poll (the same body as Clusters Local) */}
+        <ListLoadBody
+          loaded={mode === 'shared' ? clusterForSaleLoaded : clusterPeersLoaded}
+          items={mode === 'shared' ? clusterForSale : clusterPeers}
+          empty={<NotFound text={mode === 'shared' ? 'No shared peer cluster found!' : 'No peer cluster found!'} />}>
+        {clusters?.length === 0 ? (
           <NotFound text={mode === 'shared' ? 'No shared peer cluster found!' : 'No peer cluster found!'} />
         ) : (
           saleSections.map((section, si) => (
@@ -1037,6 +1044,7 @@ function PeerClusterList({ onLogin, mode }) {
           </Box>
           ))
         )}
+        </ListLoadBody>
       </Box>
       {isTermsModalOpen && <TermsModal cluster={item} terms={finalTerms} isOpen={isTermsModalOpen} closeModal={closeTermsModal} onAgreeTerms={handleSubscribeModal} />}
     </Flex>
