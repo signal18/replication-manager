@@ -17,9 +17,9 @@ const MaxActions = 4
 // maxLocationText bounds each text of a location the GUI shows.
 const maxLocationText = 200
 
-// KeepOffered keeps, of the actions an answer offers, those its ask allowed: an API call only when
-// it is one the ask offered, exactly (the ask's own copy is kept: its label, its path), and a GUI
-// location only on a page the ask lets the user open, for the setting it names. The plugin's
+// KeepOffered keeps, of the actions an answer offers, those its ask allowed: an API call or a GUI
+// flow only when it is one the ask offered, exactly (the ask's own copy is kept: its label, its
+// path), and a GUI location only on a page the ask lets the user open, for the setting it names. The plugin's
 // checks are not trusted for this: what the GUI renders as a button comes from here.
 func KeepOffered(actions []wire.Action, ask wire.Ask) []wire.Action {
 	var out []wire.Action
@@ -36,9 +36,9 @@ func KeepOffered(actions []wire.Action, ask wire.Ask) []wire.Action {
 			break
 		}
 		switch a.Kind {
-		case wire.ActionCall:
+		case wire.ActionCall, wire.ActionFlow:
 			for _, o := range ask.Actions {
-				if o.Kind == wire.ActionCall && o.Name == a.Name && o.Target == a.Target && o.Method == a.Method && o.Path == a.Path {
+				if o.Kind == a.Kind && o.Name == a.Name && o.Target == a.Target && o.Method == a.Method && o.Path == a.Path {
 					keep(o)
 					break
 				}

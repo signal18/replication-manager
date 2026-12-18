@@ -90,6 +90,9 @@ function Home() {
   // a setting to show (Vigie's "Open"): its cluster opened here, its Setup section as the settings
   // links open one; the tab bars then select its tabs (TabItems), the popup highlights its row
   const settingFocus = useSelector((state) => state.common.settingFocus)
+  // Vigie's "Create a cluster": the New cluster window, at the instance's level (the API decides
+  // what the user may create, as for the window's own button)
+  const newClusterRequest = useSelector((state) => state.common.newClusterRequest)
   const refreshInterval = useSelector((state) => state.cluster.refreshInterval)
   const clusterData = useSelector((state) => state.cluster.clusterData)
   const monitor = useSelector((state) => state.globalClusters.monitor)
@@ -391,6 +394,14 @@ function Home() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settingFocus?.id])
+
+  useEffect(() => {
+    if (!newClusterRequest) return
+    if (isClusterOpenRef.current) handleTabChange(0)
+    setIsNewClusterModalOpen(true)
+    dispatch(pauseAutoReload({ isPaused: true }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newClusterRequest])
 
   const openSchedulerSettings = openMaintenanceScheduler
   const openTopologySettings = () => openSettingsSection(['isGeneralOpen'])

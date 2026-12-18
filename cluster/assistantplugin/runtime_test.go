@@ -262,6 +262,31 @@ func TestKeepOffered(t *testing.T) {
 	}
 }
 
+// TestAnswered: an answer of the program (which cluster) is a done request its user reads, and
+// only its user; a flow is kept only when the ask offered it.
+func TestAnswered(t *testing.T) {
+	h := setup(t, 0, 1<<20)
+	rt := New(h)
+	defer rt.Close()
+	q, err := rt.Answered("alice", "", "Why is dev red?", wire.Answer{Text: "Which cluster do you mean: dev3, dev4?"})
+	if err != nil || q.Phase != wire.PhaseDone || q.Answer == nil || q.Answer.Writer != wire.WriterProgram || q.Answer.ID != q.ID {
+		t.Fatalf("%+v %v", q, err)
+	}
+	if got, err := rt.Get("alice", q.ID); err != nil || got.Answer.Text != "Which cluster do you mean: dev3, dev4?" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := rt.Get("bob", q.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatal("another user must not read it")
+	}
+	flow := wire.Action{Kind: wire.ActionFlow, Name: wire.FlowCreateCluster, Label: "Create a cluster"}
+	if got := KeepOffered([]wire.Action{flow}, wire.Ask{Actions: []wire.Action{flow}}); len(got) != 1 {
+		t.Fatalf("an offered flow is kept: %+v", got)
+	}
+	if got := KeepOffered([]wire.Action{flow}, wire.Ask{}); len(got) != 0 {
+		t.Fatalf("a flow not offered is dropped: %+v", got)
+	}
+}
+
 // TestAnswerThenExit: a plugin that writes its answer and exits at once: the answer is read, never
 // "the assistant process ended" (the pipes are read to their end before Wait closes them), and the
 // next question starts a fresh process. A plugin that floods its stderr (a line far over the bound

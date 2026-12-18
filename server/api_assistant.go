@@ -11,6 +11,7 @@ import (
 
 	"github.com/codegangsta/negroni"
 	"github.com/gorilla/mux"
+	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/cluster/assistantplugin"
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 )
@@ -36,12 +37,26 @@ func (repman *ReplicationManager) apiAssistantHandler(router *mux.Router) {
 	)).Methods(http.MethodPost)
 }
 
-// apiAssistantStatusHandler registers the instance's status route (both API listeners).
+// apiAssistantStatusHandler registers the instance's routes (both API listeners): the status, and
+// the questions asked without a selected cluster (any signed-in user: answered from what the user
+// sees, under the user's rights).
 func (repman *ReplicationManager) apiAssistantStatusHandler(router *mux.Router) {
 	router.Handle("/api/assistant/status", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAssistantStatus)),
 	)).Methods(http.MethodGet)
+	router.Handle("/api/assistant/actions/ask", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAssistantUserAsk)),
+	)).Methods(http.MethodPost)
+	router.Handle("/api/assistant/requests/{requestId}", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAssistantUserRequest)),
+	)).Methods(http.MethodGet)
+	router.Handle("/api/assistant/requests/{requestId}/actions/cancel", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAssistantUserCancel)),
+	)).Methods(http.MethodPost)
 }
 
 // AssistantAskRequest is the body of an ask.
@@ -92,29 +107,23 @@ func (repman *ReplicationManager) handlerMuxAssistantAsk(w http.ResponseWriter, 
 		http.Error(w, assistantplugin.ErrNotInstalled.Error(), http.StatusNotFound)
 		return
 	}
-	// the user's rights now: the settings (the REST settings rule) and the actions an answer may
-	// propose, each checked as its own REST call would be (a narrowed API token included)
-	// can checks a call this user may make as the call itself would be checked: the same token
-	// and session (a narrowed API token stays narrowed), its own method and path
-	can := func(method, path string) bool {
-		r2 := r.Clone(r.Context())
-		r2.Method = method
-		r2.URL.Path = path
-		r2.URL.RawPath = ""
-		ok, _ := repman.IsValidClusterACL(r2, cl)
-		return ok
-	}
 	user := repman.GetUserFromRequest(r)
-	// the cluster's settings as its page reads them (GET /api/clusters/{name}, secrets masked: what
-	// the Setup tab shows any user of the cluster, read-only without the settings grant)
-	host := assistantAsk{settings: can(http.MethodGet, "/api/clusters/"+cl.Name)}
-	for _, a := range repman.assistantActions(cl, user) {
-		if can(a.Method, a.Path) {
-			host.actions = append(host.actions, a)
+	// the state of the user's clusters (all of them, not this one): the program's facts at once
+	if assistantIsClustersState(body.Question, false) {
+		if !repman.Conf.AssistantEnabled {
+			http.Error(w, assistantplugin.ErrDisabled.Error(), http.StatusConflict)
+			return
 		}
+		q, err := repman.assistantClustersStateRequest(r, user, cl.Name, body.Question, repman.assistantVisibleClusters(r))
+		assistantAsked(w, q, err)
+		return
 	}
-	host.pages = assistantPages(host.settings, can(http.MethodGet, "/api/clusters/"+cl.Name+"/backups"), user)
-	q, err := rt.Ask(user, cl.Name, body.Question, host)
+	q, err := rt.Ask(user, cl.Name, body.Question, repman.assistantClusterAsk(r, cl, user))
+	assistantAsked(w, q, err)
+}
+
+// assistantAsked answers an ask: the request queued (202), or why it was not.
+func assistantAsked(w http.ResponseWriter, q assistantplugin.Request, err error) {
 	switch {
 	case errors.Is(err, assistantplugin.ErrQueueFull):
 		http.Error(w, err.Error(), http.StatusTooManyRequests)
@@ -127,6 +136,151 @@ func (repman *ReplicationManager) handlerMuxAssistantAsk(w http.ResponseWriter, 
 		return
 	}
 	assistantJSON(w, http.StatusAccepted, q)
+}
+
+// assistantCan checks a call the request's user may make on the cluster as the call itself would
+// be checked: the same token and session (a narrowed API token stays narrowed), its own method and
+// path.
+func (repman *ReplicationManager) assistantCan(r *http.Request, cl *cluster.Cluster, method, path string) bool {
+	r2 := r.Clone(r.Context())
+	r2.Method = method
+	r2.URL.Path = path
+	r2.URL.RawPath = ""
+	ok, _ := repman.IsValidClusterACL(r2, cl)
+	return ok
+}
+
+// assistantClusterAsk is what a question about the cluster gets from the user's rights there, now:
+// the settings, the calls an answer may propose and the GUI pages it may open, each checked as its
+// own REST call would be.
+func (repman *ReplicationManager) assistantClusterAsk(r *http.Request, cl *cluster.Cluster, user string) assistantAsk {
+	// the cluster's settings as its page reads them (GET /api/clusters/{name}, secrets masked: what
+	// the Setup tab shows any user of the cluster, read-only without the settings grant)
+	host := assistantAsk{settings: repman.assistantCan(r, cl, http.MethodGet, "/api/clusters/"+cl.Name)}
+	for _, a := range repman.assistantActions(cl, user) {
+		if repman.assistantCan(r, cl, a.Method, a.Path) {
+			host.actions = append(host.actions, a)
+		}
+	}
+	host.pages = assistantPages(host.settings, repman.assistantCan(r, cl, http.MethodGet, "/api/clusters/"+cl.Name+"/backups"), user)
+	return host
+}
+
+// handlerMuxAssistantUserAsk queues a question asked without a selected cluster.
+// @Summary Ask Vigie, the assistant, a question without a selected cluster
+// @Description Queues a question to Vigie answered from the asking user's context, gathered by the program: the clusters the user sees (as the cluster list shows them), each with its topology, its servers by state, its open states counted and its errors named, the user's rights there, and the Cloud18 credit the user's session carries (a claim of the Cloud18 sign-in, never asked to anyone). A question that names one of the user's clusters is answered about it (when the user may ask about it: cluster-analyze); one about a single cluster that several match is answered at once by asking which (writer "program"). Documentation questions need no cluster. A user who sees no cluster and may create one is offered the New cluster window: for free (the instance's admin, the person who registered it with Cloud18, a holder of cluster-create), or on the self-service path, paid, only with credit; without credit the answer says so and where credit is added. Poll GET /api/assistant/requests/{requestId}. Any signed-in user: the answer reads only what the user sees.
+// @Tags Assistant
+// @Accept json
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param body body AssistantAskRequest true "The question (2 KB at most)"
+// @Success 202 {object} assistantplugin.Request "The request, its id and its position in the queue (or done: the program's answer)"
+// @Failure 400 {string} string "No question, or a question over 2 KB"
+// @Failure 401 {string} string "Not signed in"
+// @Failure 404 {string} string "Vigie is not installed"
+// @Failure 409 {string} string "Vigie is disabled (assistant-enabled)"
+// @Failure 429 {string} string "Vigie is busy: the queue is full"
+// @Router /api/assistant/actions/ask [post]
+func (repman *ReplicationManager) handlerMuxAssistantUserAsk(w http.ResponseWriter, r *http.Request) {
+	user := repman.GetUserFromRequest(r)
+	if user == "" {
+		http.Error(w, "Not signed in", http.StatusUnauthorized)
+		return
+	}
+	var body AssistantAskRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+		http.Error(w, "Body does not decode: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	rt := repman.assistant()
+	if !rt.Installed() {
+		http.Error(w, assistantplugin.ErrNotInstalled.Error(), http.StatusNotFound)
+		return
+	}
+	if !repman.Conf.AssistantEnabled {
+		http.Error(w, assistantplugin.ErrDisabled.Error(), http.StatusConflict)
+		return
+	}
+	visible := repman.assistantVisibleClusters(r)
+	target, candidates := assistantResolveCluster(body.Question, visible)
+	if len(candidates) > 0 {
+		q, err := rt.Answered(user, "", body.Question, assistantWhichCluster(candidates))
+		assistantAsked(w, q, err)
+		return
+	}
+	// the live state of the user's clusters ("which of my clusters has errors?", "what's wrong?"):
+	// the program's facts at once, never the documentation nor the model
+	if target == nil && assistantIsClustersState(body.Question, true) {
+		q, err := repman.assistantClustersStateRequest(r, user, "", body.Question, visible)
+		assistantAsked(w, q, err)
+		return
+	}
+	host := assistantAsk{pages: assistantPages(false, false, user)}
+	clusterName := ""
+	if target != nil && repman.assistantCan(r, target, http.MethodPost, "/api/clusters/"+target.Name+"/assistant/actions/ask") {
+		host = repman.assistantClusterAsk(r, target, user)
+		clusterName = target.Name
+	}
+	host.user = repman.assistantUserContext(r, visible)
+	if target != nil && clusterName == "" {
+		// a cluster the user sees but may not ask about: answered from the summaries, and said so
+		host.user.notes = append(host.user.notes, "You may not ask about "+target.Name+
+			" in detail (that needs the cluster-analyze grant on it): this answer reads only your clusters' summaries.")
+	}
+	if host.user.create {
+		host.actions = append(host.actions, assistantCreateAction)
+	}
+	q, err := rt.Ask(user, clusterName, body.Question, host)
+	assistantAsked(w, q, err)
+}
+
+// handlerMuxAssistantUserRequest returns a question of the user and its answer.
+// @Summary A question asked to Vigie without a selected cluster: its progress, then its answer
+// @Description As GET /api/clusters/{clusterName}/assistant/requests/{requestId}, for a question asked with POST /api/assistant/actions/ask (and any question of the user). Only the user who asked reads it.
+// @Tags Assistant
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param requestId path string true "The request id the ask returned"
+// @Success 200 {object} assistantplugin.Request "The request"
+// @Failure 401 {string} string "Not signed in"
+// @Failure 404 {string} string "No such request for this user"
+// @Router /api/assistant/requests/{requestId} [get]
+func (repman *ReplicationManager) handlerMuxAssistantUserRequest(w http.ResponseWriter, r *http.Request) {
+	user := repman.GetUserFromRequest(r)
+	if user == "" {
+		http.Error(w, "Not signed in", http.StatusUnauthorized)
+		return
+	}
+	q, err := repman.assistant().Get(user, mux.Vars(r)["requestId"])
+	if err != nil {
+		http.Error(w, assistantplugin.ErrNotFound.Error(), http.StatusNotFound)
+		return
+	}
+	assistantJSON(w, http.StatusOK, q)
+}
+
+// handlerMuxAssistantUserCancel cancels a question of the user.
+// @Summary Cancel a question asked to Vigie without a selected cluster
+// @Description As POST /api/clusters/{clusterName}/assistant/requests/{requestId}/actions/cancel, for a question of the user. Only the user who asked cancels it.
+// @Tags Assistant
+// @Produce json
+// @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
+// @Param requestId path string true "The request id the ask returned"
+// @Success 200 {string} string "Cancelled"
+// @Failure 401 {string} string "Not signed in"
+// @Failure 404 {string} string "No such request for this user"
+// @Router /api/assistant/requests/{requestId}/actions/cancel [post]
+func (repman *ReplicationManager) handlerMuxAssistantUserCancel(w http.ResponseWriter, r *http.Request) {
+	user := repman.GetUserFromRequest(r)
+	if user == "" {
+		http.Error(w, "Not signed in", http.StatusUnauthorized)
+		return
+	}
+	if err := repman.assistant().Cancel(user, mux.Vars(r)["requestId"]); err != nil {
+		http.Error(w, assistantplugin.ErrNotFound.Error(), http.StatusNotFound)
+		return
+	}
+	assistantJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
 }
 
 // handlerMuxAssistantRequest returns a question of the user and its answer.
@@ -198,7 +352,7 @@ func (repman *ReplicationManager) handlerMuxAssistantCancel(w http.ResponseWrite
 
 // handlerMuxAssistantStatus is the instance's Vigie.
 // @Summary Vigie on this instance: installed, able to answer, its writer, its memory
-// @Description Whether Vigie is enabled (assistant-enabled), installed (its commercial plugin delivered: on an instance without it the GUI shows nothing), and able to answer; when it cannot, the reason, in the words of the state GWARN034 the instance holds (the licence, the plugin's build for this processor, its data delivered and matching the sha256 of the signed plugin, the memory: the variant of the model that needs the least and the memory available). Also the processor's build, the variant chosen by memory, the writer (local or the external provider, its endpoint and model; never the key, only whether one is set), the process (running, resident memory, cap), the queue and the first verification of a model in progress. Any signed-in user.
+// @Description Whether Vigie is enabled (assistant-enabled), installed (its commercial plugin delivered: on an instance without it the GUI shows nothing), and able to answer; when it cannot, the reason, in the words of the state GWARN034 the instance holds (the licence, the plugin's build for this processor, its data delivered (the model and the index its -pull repository links) and loadable, the memory the model needs and the memory available). Also the processor's build, the model run, the writer (local or the external provider, its endpoint and model; never the key, only whether one is set), the process (running, resident memory, cap), the queue and the first verification of a model in progress. Any signed-in user.
 // @Tags Assistant
 // @Produce json
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)

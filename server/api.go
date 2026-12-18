@@ -1177,7 +1177,8 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 			Profile     string `json:"profile"`
 			MeetUserID  string `json:"meet_user_id"`
 			Cloud18     string `json:"cloud18,omitempty"`
-		}{user.Username, displayName, "Member", repman.Conf.GetEncryptedString(user.Password), email, repman.Conf.OAuthProvider, meetUserID, sso.cloud18Claim(repman.Conf)}
+			cloud18Account
+		}{user.Username, displayName, "Member", repman.Conf.GetEncryptedString(user.Password), email, repman.Conf.OAuthProvider, meetUserID, sso.cloud18Claim(repman.Conf), sso.cloud18Account(repman.Conf)}
 	} else {
 		ssoUserInfo = struct {
 			Name        string

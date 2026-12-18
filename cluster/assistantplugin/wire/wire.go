@@ -69,8 +69,10 @@ const (
 	FrameAnswer   = "answer"   // plugin → core, the end of an ask
 )
 
-// The writers: the local model, or an external provider an API key opens.
+// The writers: the local model, or an external provider an API key opens; WriterProgram marks an
+// answer replication-manager wrote itself, no model involved (which cluster a question means).
 const (
+	WriterProgram            = "program"
 	WriterLocal              = "local"
 	ProviderAnthropic        = "anthropic"
 	ProviderMistral          = "mistral"
@@ -172,7 +174,14 @@ const (
 	// ActionOpen: a GUI location, where a setting the answer's context cites is shown; the GUI
 	// opens it (its tabs, its section) and highlights the setting. Nothing changes.
 	ActionOpen = "open"
+	// ActionFlow: a GUI flow replication-manager offers the asking user (FlowCreateCluster), opened
+	// after a confirmation; what the flow does is checked by its own API call, as the user.
+	ActionFlow = "flow"
 )
+
+// FlowCreateCluster opens the GUI's New cluster window: offered to a user who sees no cluster and
+// may create one (for free, or paid with the credit of their session).
+const FlowCreateCluster = "create-cluster"
 
 // The GUI pages a setting is shown on (Location.Page): a cluster's Setup, Maintenance or Configs
 // tab, or the instance's Setup tab (the global settings).
@@ -257,6 +266,41 @@ type Replication struct {
 	GtidIOPos           string `json:"gtidIOPos,omitempty"`
 }
 
+// User is the asking user's context, for a question asked without a selected cluster (and with
+// one): who asks, the clusters they see with their rights there, their credit, as facts read and
+// bounded by replication-manager under the user's own rights.
+type User struct {
+	Name     string           `json:"name"`
+	Clusters []ClusterSummary `json:"clusters,omitempty"`
+	// More: how many more clusters the user sees than Clusters lists (the bound).
+	More int `json:"more,omitempty"`
+	// Plan, Credit, CreditAt, DebitAllowed and DebitLimit: the Cloud18 account of the user's
+	// session (its plan, its credit balance in credits, 1 credit = 1 EUR, and when it was written,
+	// RFC 3339, whether the contract allows going into debit and its limit in EUR); a nil Credit:
+	// the session does not carry it, nothing is said about credit then.
+	Plan         string   `json:"plan,omitempty"`
+	Credit       *float64 `json:"credit,omitempty"`
+	CreditAt     string   `json:"creditAt,omitempty"`
+	DebitAllowed bool     `json:"debitAllowed,omitempty"`
+	DebitLimit   *float64 `json:"debitLimit,omitempty"`
+	// Notes are what the program says to this user whatever the model writes (no credit left for a
+	// paid cluster, and where to add some).
+	Notes []string `json:"notes,omitempty"`
+}
+
+// ClusterSummary is a cluster the user sees, summarized.
+type ClusterSummary struct {
+	Name     string `json:"name"`
+	Topology string `json:"topology"`
+	// Servers counts its database servers by state ("1 Master, 2 Slave").
+	Servers string `json:"servers,omitempty"`
+	// OpenStates counts its open states (every domain); Critical names its open errors.
+	OpenStates int     `json:"openStates"`
+	Critical   []State `json:"critical,omitempty"`
+	// Rights: what the user may do there beyond reading it (empty: read only).
+	Rights []string `json:"rights,omitempty"`
+}
+
 // Ask is one question.
 type Ask struct {
 	ID       string `json:"id"`
@@ -272,6 +316,8 @@ type Ask struct {
 	// Pages: the GUI pages (Pages) the asking user may open on this cluster: a setting's location
 	// is offered there only.
 	Pages []string `json:"pages,omitempty"`
+	// User: the asking user's context. Cluster is "" for a question asked without a cluster.
+	User *User `json:"user,omitempty"`
 }
 
 // Cancel stops the ask of that id: the plugin answers it with Error "cancelled".
@@ -336,6 +382,8 @@ type Answer struct {
 	// it names one of them exactly, and the GUI locations of the settings its context cites, on
 	// the pages of the ask. replication-manager keeps only those (assistantplugin.KeepOffered).
 	Actions []Action `json:"actions,omitempty"`
+	// Notes the program adds whatever the model wrote (User.Notes when the question is the user's).
+	Notes []string `json:"notes,omitempty"`
 	// Error: the ask failed (cancelled, engine error, provider error without a local model).
 	Error string `json:"error,omitempty"`
 	Stats Stats  `json:"stats"`

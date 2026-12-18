@@ -460,6 +460,138 @@ and the parse of the answer's ACTION section (the line `Action:` today). The cha
 Qwen3 must open the answer with the empty thinking block of its non-thinking mode: llama.cpp's
 `llama_chat_apply_template` reads Qwen3's template as ChatML and does not add it (`engine/llama.go`).
 
+## The user's context: questions without a selected cluster
+
+Decided 2026-12-18: Vigie never needs a selected cluster. Without one, a question is answered from
+the asking user's context, gathered by the program (`server/assistant_user.go`), never chosen by the
+model:
+
+- **The clusters the user sees**, as the cluster list shows them (the ACL of `GET /api/clusters` on
+  each cluster), at most 50, each summarized: its topology, its database servers counted by state,
+  its open states counted (every domain) and its errors named (at most 5, their messages cut), and
+  **the user's rights there**: the roles, then what the grants let the user do beyond reading
+  (change its settings, switchover, failover, back up, restore, provision, manage its accounts,
+  delete it), "read only" otherwise.
+- **The credit** the user's session carries (below), when it carries it.
+- **A cluster the question names** is resolved among the user's clusters: a word of the question
+  that is a cluster's name, else a word of three letters or more that starts the name of one and only
+  one ("why is dev3 red?"); the question is then about that cluster, as if it were selected (when the
+  user may ask about it: `cluster-analyze`), with the user's context too; a cluster the user sees
+  but may not ask about is answered from the summaries, with a note saying so. A question about one
+  cluster that several match ("why is dev red?", or "my cluster" for a user who sees several) is
+  answered at once by the program, which asks which one (writer `program`, no model). A question that
+  names several is the user's, answered from the summaries. Documentation and how-to questions need
+  no cluster: their context is the documentation, as before.
+- **The state of the user's clusters is the program's answer**, never the documentation's nor the
+  model's (decided after a live test, where "Which of my clusters has errors?" got "I don't know"):
+  a question about the live state of the user's clusters ("Which of my clusters has errors?",
+  "Lesquels de mes clusters sont en erreur ?", "état de mes clusters", "what's wrong?" with no
+  cluster selected; a how-to is never one) is answered at once from the facts
+  (`assistantClustersStateAnswer`): each cluster the user sees that has open errors, with each
+  error's code and message quoted verbatim (5 at most, then their count) and its count of warnings,
+  then one line for the clusters with warnings only and one for those with nothing open; a user who
+  sees no cluster is told so, with the Create a cluster offer when it applies. Asked with a cluster
+  selected, the same question about "my clusters" gets the same answer. In the plugin, a question
+  about a live state (about the cluster or the user, with the words of a state: error, wrong, red,
+  down, état…) is never gated by the documentation.
+
+The facts travel in `wire.Ask.User`; the plugin writes them as lines of the live state (`UserText`,
+`rag/prompt.go`: "User …: N clusters", one line per cluster, "Plan: …", "Credit: … credits (as of …)", "Debit allowed (limit … EUR)") for a question
+about the user's own context (`Query.AboutUser`: their clusters, their credit or plan, creating a
+cluster, in English or French) or about a cluster; a question about the user's context is never
+gated, and the names of the user's clusters never make a question "not covered by the
+documentation". In the structured context to come, these lines are the STATE part.
+
+**What leaves the instance with an external provider.** The user's context follows the rule of the
+cluster's live state: no secret is ever in it (no credential field exists in it; the states'
+messages are the ones the GUI shows, which never hold a secret, F10). When the writer is the external
+provider (`assistant-llm-provider`), the lines the plugin writes for a question about the user's
+context or about a cluster are part of what is sent to it: the names, topologies and server counts of
+the clusters the user sees, their open errors with their messages, the user's rights there, and the
+plan, credit and debit of the session. A documentation question sends none of them, and a question the
+program answers (the state of the user's clusters, "which cluster?") sends nothing at all. The
+popup's notice says "the redacted state of your clusters" when no cluster is selected.
+
+### The plan, the credit and the debit: claims of the Cloud18 sign-in, never a call to the CRM
+
+replication-manager never calls the CRM (Stéphane's rule). The user's Cloud18 account reaches it
+through the session the user signs in with, as claims of the realm's token (names decided on
+2026-12-18; the CRM writes them to the realm and a mapper puts them in the token, § Open points 8):
+
+| Claim | As the CRM writes it | `config` constant | What |
+|---|---|---|---|
+| `cloud18_plan` | string | `Cloud18PlanClaim` | the person's Cloud18 plan |
+| `cloud18_credit` | string with two decimals (`"1000.00"`) | `Cloud18CreditClaim` | the credit balance in credits, 1 credit = 1 EUR |
+| `cloud18_credit_at` | string, RFC 3339 | `Cloud18CreditAtClaim` | when the CRM wrote that balance |
+| `cloud18_debit_allowed` | `"true"` or `"false"` | `Cloud18DebitAllowedClaim` | the person's contract allows going into debit |
+| `cloud18_debit_limit` | string with two decimals, optional | `Cloud18DebitLimitClaim` | the debit limit, in EUR |
+
+`VerifyCloud18Token` reads them (`config.Cloud18User.Plan`, `Credit`, `CreditAt`, `DebitAllowed`,
+`DebitLimit`; a number is read too for an amount, and the JSON `true` for the debit; a plan longer
+than 64 characters, an amount that is not a finite number or a date that is not RFC 3339 is read
+as absent, and debit is allowed by `"true"` only) at every point a session is made from a realm
+token: a Sign in with Cloud18
+(`cloud18SSOSessionInfo`), a request carrying a realm token (`cloud18TokenSession`, one session per
+token), a password login made with a Cloud18 login (`ssoLogin.cloud18Account`) and the resume of a
+session after a restart (`cloud18ResumeSession`, which asks the realm for a new token). Each session
+carries them in its user info (`cloud18Account`, under the same names, an amount as a number and the
+debit as a boolean, left out when absent).
+
+At a question, Vigie reads them (`assistantSessionAccount`) from the realm's **current** token when
+the session carries a Cloud18 login (`cloud18CurrentAccount`): the session's login goes through
+`Cloud18LoginAccess`, which keeps the realm token until it ends and refreshes it then (one call to
+the realm per token lifetime), and the token is verified and must be the session's person's. So a
+balance the CRM wrote after the sign-in reaches Vigie at the next renewal of the token, without a new
+sign-in. The realm's current token is the truth: a claim it no longer carries is absent, even if
+the sign-in's token carried it (the mappers put the claims in every token of the client scope,
+refreshed ones included, so a missing claim means the account no longer has it). The wait is
+bounded (2 s), and one read of a login runs at a time: a question asked while it runs waits for its
+result (so two questions around a refresh read the same account, and the offer cannot flip between
+them). A realm slow, out of reach or refusing the login never holds an answer: the claims the
+session was issued with are read then, and a failed read is kept 30 s
+(`cloud18AccountRetryWait`), so the questions meanwhile read them at once rather than waiting on the
+realm each time (a refused login is not asked again for longer: `Cloud18LoginAccess` keeps the
+refusal), as for a session without a login (a request carrying a realm
+token, whose session is that token's). The balance's date travels with it, and the note about a
+balance says when a new one is read.
+
+Until the realm carries them, nothing is said about credit or plan, and nothing paid is proposed;
+the creation stays free, and offered, for the instance's admin and the person who registered it
+(below).
+
+### "Create a cluster": an ACTION entry, by the rule of the cluster creation
+
+A user who sees no cluster and may create one is offered the flow `create-cluster`
+(`wire.ActionFlow`): an Action entry "Create a cluster" that opens the GUI's New cluster window after
+a confirmation, the creation itself checked by its own API call as the user. Whether the user may and
+whether the user pays is decided by the rule of the cluster creation, not again by Vigie:
+`clusterCreatePathOf` (`server/server_selfservice.go`), the rule `clusterAddAuthorize` applies to
+`POST /api/clusters/actions/add`:
+
+- **free**: a holder of `cluster-create` (or of `prov-cluster` outside a sponsorship), and, decided on
+  2026-12-18, **the instance's admin** (`global-admin-show`, or the admin login on an instance with no
+  cluster yet) and **the person who registered the instance** (`cloud18-gitlab-user`), in a session
+  they signed in to (never through an API token, whose narrowed grants decide alone), the registered
+  person in a session of the Cloud18 realm only (`isCloud18LoginSession`: the session carries the
+  realm token or login whose identity the realm proved, with a verified email; a session of another
+  OAuth provider, whose email may not be verified, or a local account of that name never matches):
+  offered whatever the credit;
+- **self-service** (an SSO identity without them: the creator sponsors the cluster on the default
+  unit plan and pays it): offered only when the instance takes self-service clusters
+  (`selfServiceStatusFor`, cached, no script run for a question) and the session's account pays
+  (decided 2026-12-18): a positive credit, **or** a contract that allows going into debit
+  (`cloud18_debit_allowed` `"true"`, whatever the balance, with or without a credit claim; the
+  debit limit is not read for the offer, as the rule was given, and the creation path reads
+  neither the credit nor the limit);
+  otherwise, with a credit of zero or less, the program's note says so, with the balance's date,
+  where credit is added (`https://www.signal18.io/members`) and when the new balance is read (at the
+  renewal of the Cloud18 sign-in, or a new sign-in; at zero it says "no credit left", below zero the
+  balance); without a credit claim and without debit, nothing is offered or said;
+- **refused**: nothing is offered.
+
+The program attaches the offered flow and its notes to an answer about the user's own context,
+whatever the model wrote.
+
 ## API (T6)
 
 Swagger annotations on every handler (tag `Assistant`), an ACL rule for each in
@@ -472,6 +604,9 @@ gateway keeps an idle request: asking is asynchronous, the GUI polls.
 | `GET /api/clusters/{clusterName}/assistant/requests/{requestId}` | the request's phase, position, tokens, detail of a start, and its answer once done | `cluster-analyze`, and the asking user only (404 for another) |
 | `POST /api/clusters/{clusterName}/assistant/requests/{requestId}/actions/cancel` | cancel a queued or running request | `cluster-analyze`, the asking user only |
 | `GET /api/assistant/status` | enabled, installed, available or why not, build, model and memory, data directory, writer, endpoint and model (whether a key is set, never the key), process, queue, the verification in progress | any signed-in user |
+| `POST /api/assistant/actions/ask` | a question without a selected cluster: answered from the user's context (§ The user's context), a cluster it names resolved; 202 with the request, done at once for the program's "which cluster" | any signed-in user: the answer reads only what the user sees, under the user's rights |
+| `GET /api/assistant/requests/{requestId}` | a request of the user and its answer | the asking user only |
+| `POST /api/assistant/requests/{requestId}/actions/cancel` | cancel a request of the user | the asking user only |
 | global settings `assistant-*` | the existing global settings endpoints | `global-settings` |
 
 An MCP tool for the assistant is not planned: an MCP client is itself a model, and it has the MCP
@@ -501,6 +636,16 @@ tools.
   level only: `focusScope`); the Maintenance page shows the panel, the proxies their type's tab; the
   popup then finds the row (`TableType2`'s `data-setting`, else its `data-setting-label`), scrolls to
   it and highlights it for a few seconds, or says the setting is not shown there on this instance.
+- **Without a selected cluster** the header reads "your clusters" and the question goes to
+  `POST /api/assistant/actions/ask`; the Action section shows "Create a cluster" when offered
+  (a confirmation, then the instance's New cluster window, `state.common.newClusterRequest`) and the
+  program's notes.
+- **The header** is the GUI's dark-blue header in the theme's tokens (`--primary-color`, text and
+  icons in `--white-color`, as the selected tabs; `components/Vigie/styles.module.scss`), readable in
+  light and dark mode; the popup's body and notice use the theme's tokens too. The header drags the
+  popup (kept inside the window, also when the window shrinks), its corner resizes it; both are
+  remembered by the browser (localStorage `vigie-popup-geometry`, read and written in a try/catch);
+  a double-click on the header docks it back at the bottom right at its own size.
 - **The external notice** above the conversation whenever the writer is an external provider: the
   question and the redacted state of the cluster are sent to `<provider>` (`<endpoint>`), never a
   password or a key.
@@ -539,7 +684,9 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   state's lines written from the facts (`TestLiveText`, bounded); the settings to open
   (`TestOpenActions`: a setting entry, a setting a document names, none on a page the user may not
   open); the GUI's places (`guimap`, on the checkout's dashboard: every key a setting, the places of
-  each kind, the coverage).
+  each kind, the coverage); the user's context written (`TestUserText`), the questions about the
+  user (`TestAboutUser`, never gated, a cluster's name never unknown), the notes and flows attached
+  to them only (`TestUserContextAsk`).
 - **Unit tests of the core**: the queue bound and the 429, the cancel of a waiting and of a running
   question, a stuck plugin killed after the cancel's grace, a real process killed above its memory
   cap (`VmRSS`), a plugin that answers and exits at once, a plugin flooding its stderr, late frames
@@ -550,7 +697,23 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   without its `.git`, nothing again while the link stays, a moved link cloned again and swapped, a
   link not at the data repository's tip refused with the data in place kept, no submodule: nothing),
   the redaction of the live context (a secret setting named in the question never reaches it), the
-  actions kept (`TestActionsKeptOffered`, `TestKeepOffered`: the offered call kept as the core wrote
+  user's context (`TestAssistantUserContext`: the clusters a user sees with the rights there, the
+  credit of the session, a paid creation offered with a positive credit or a contract allowing debit, the creation offered free to the registered owner and paid only with
+  credit, said so without; `TestAssistantResolveCluster`: a name, the start of one name, several
+  matching asks which, "my cluster"; `TestAssistantClustersStateQuestion` and
+  `TestAssistantClustersStateAnswer`: the questions about the clusters' state in English and French,
+  the facts answer quoting each error; `TestClusterCreatePathFree`: the admin and the registered owner
+  free, the registered owner in a Cloud18 session only (not a session of another OAuth provider), never
+  through a token or a local account of that name; `TestAssistantResolveFalsePositives`:
+  the question's words that start cluster names; `TestAssistantUserHandlers`: no session, no plugin,
+  the cancel of an unknown request; `TestAssistantVisibleClustersToken`: the cluster list's clusters
+  for a session and for a narrowed API token; `TestCloud18Credit` and `TestCloud18Account`: the claims read,
+  malformed ones absent; `TestAssistantSessionAccount`: the plan, credit and date of a sign-in through
+  its session to Vigie; `TestAssistantSessionAccountRefreshed`: the realm's current token read
+  through the session's login, the session's claims when the realm refuses it;
+  `TestCloud18CurrentAccountShared`: a question asked during a read waits for its account, another
+  person's session never gets it, a read past the wait answers false; `TestAnswered`: the program's
+  answer), the actions kept (`TestActionsKeptOffered`, `TestKeepOffered`: the offered call kept as the core wrote
   it, a forged call and a location on a page the user may not open dropped, the bound), the
   status of an instance without the plugin, the ACL rules.
 - **Unit tests of the plugin**: the providers against mock servers (Anthropic's thinking blocks and
@@ -672,3 +835,21 @@ paraphrasing a state. The Sources lines were right in every answer: the program 
    darwin/arm64 build is made on a Mac.
 7. **The ACL grant of `ask`**: `cluster-analyze` (the closest existing grant: an analysis, no change),
    as proposed.
+8. **The plan and credit claims, to be added to the Cloud18 realm (CRM and Keycloak work, not in
+   this repository, another session's).** Today the realm's token carries the person's email, name
+   and authentication level only; no plan or credit (confirmed on 2026-12-18). The claim names are
+   decided: `cloud18_plan`, `cloud18_credit` (credits, 1 credit = 1 EUR, two decimals),
+   `cloud18_credit_at` (RFC 3339), `cloud18_debit_allowed` (`"true"`/`"false"`) and the optional
+   `cloud18_debit_limit` (EUR, two decimals), all strings (§ The plan, the credit and the debit). What the realm needs for replication-manager to read them:
+   - **User attributes** of the same names on the person's account in the realm, written by the CRM
+     through the realm's admin API at each change (sign-up, purchase, settlement), with an account
+     of the realm limited to managing users; the realm's user profile declares them editable and
+     viewable by admins only, so that a person never sets their own credit.
+   - **Protocol mappers**: one "User Attribute" mapper (`oidc-usermodel-attribute-mapper`) per
+     claim, user attribute and token claim name equal, JSON type String, added to the ID token, the
+     access token and userinfo, in a client scope given as a default scope to the clients whose
+     tokens carry the audience `replication-manager-api` (the login client among them). A mapper
+     applies to every token of the scope, refreshed ones included: replication-manager reads the
+     refreshed token as the truth.
+   - **replication-manager** reads them already (§ The plan and the credit), at every sign-in, realm
+     token and resume.

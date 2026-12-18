@@ -99,9 +99,179 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/assistant/actions/ask": {
+            "post": {
+                "description": "Queues a question to Vigie answered from the asking user's context, gathered by the program: the clusters the user sees (as the cluster list shows them), each with its topology, its servers by state, its open states counted and its errors named, the user's rights there, and the Cloud18 credit the user's session carries (a claim of the Cloud18 sign-in, never asked to anyone). A question that names one of the user's clusters is answered about it (when the user may ask about it: cluster-analyze); one about a single cluster that several match is answered at once by asking which (writer \"program\"). Documentation questions need no cluster. A user who sees no cluster and may create one is offered the New cluster window: for free (the instance's admin, the person who registered it with Cloud18, a holder of cluster-create), or on the self-service path, paid, only with credit; without credit the answer says so and where credit is added. Poll GET /api/assistant/requests/{requestId}. Any signed-in user: the answer reads only what the user sees.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "Ask Vigie, the assistant, a question without a selected cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "The question (2 KB at most)",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.AssistantAskRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "The request, its id and its position in the queue (or done: the program's answer)",
+                        "schema": {
+                            "$ref": "#/definitions/assistantplugin.Request"
+                        }
+                    },
+                    "400": {
+                        "description": "No question, or a question over 2 KB",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "401": {
+                        "description": "Not signed in",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "Vigie is not installed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "Vigie is disabled (assistant-enabled)",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "429": {
+                        "description": "Vigie is busy: the queue is full",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/assistant/requests/{requestId}": {
+            "get": {
+                "description": "As GET /api/clusters/{clusterName}/assistant/requests/{requestId}, for a question asked with POST /api/assistant/actions/ask (and any question of the user). Only the user who asked reads it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "A question asked to Vigie without a selected cluster: its progress, then its answer",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "The request id the ask returned",
+                        "name": "requestId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request",
+                        "schema": {
+                            "$ref": "#/definitions/assistantplugin.Request"
+                        }
+                    },
+                    "401": {
+                        "description": "Not signed in",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such request for this user",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/assistant/requests/{requestId}/actions/cancel": {
+            "post": {
+                "description": "As POST /api/clusters/{clusterName}/assistant/requests/{requestId}/actions/cancel, for a question of the user. Only the user who asked cancels it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "Cancel a question asked to Vigie without a selected cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "The request id the ask returned",
+                        "name": "requestId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Cancelled",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "401": {
+                        "description": "Not signed in",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such request for this user",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/assistant/status": {
             "get": {
-                "description": "Whether Vigie is enabled (assistant-enabled), installed (its commercial plugin delivered: on an instance without it the GUI shows nothing), and able to answer; when it cannot, the reason, in the words of the state GWARN034 the instance holds (the licence, the plugin's build for this processor, its data delivered and matching the sha256 of the signed plugin, the memory: the variant of the model that needs the least and the memory available). Also the processor's build, the variant chosen by memory, the writer (local or the external provider, its endpoint and model; never the key, only whether one is set), the process (running, resident memory, cap), the queue and the first verification of a model in progress. Any signed-in user.",
+                "description": "Whether Vigie is enabled (assistant-enabled), installed (its commercial plugin delivered: on an instance without it the GUI shows nothing), and able to answer; when it cannot, the reason, in the words of the state GWARN034 the instance holds (the licence, the plugin's build for this processor, its data delivered (the model and the index its -pull repository links) and loadable, the memory the model needs and the memory available). Also the processor's build, the model run, the writer (local or the external provider, its endpoint and model; never the key, only whether one is set), the process (running, resident memory, cap), the queue and the first verification of a model in progress. Any signed-in user.",
                 "produces": [
                     "application/json"
                 ],
@@ -42600,6 +42770,13 @@ const docTemplate = `{
                 },
                 "id": {
                     "type": "string"
+                },
+                "notes": {
+                    "description": "Notes the program adds whatever the model wrote (User.Notes when the question is the user's).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "providerError": {
                     "description": "ProviderError: the external provider failed (the core keeps the fallback state open until a\nprovider answer succeeds); empty when it answered or was not asked.",

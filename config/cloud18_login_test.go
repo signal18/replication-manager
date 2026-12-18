@@ -250,3 +250,48 @@ func TestCloud18InstanceLoginWaits(t *testing.T) {
 		t.Fatalf("a refusal is kept past the outage's wait, no new login: %v", err)
 	}
 }
+
+// TestCloud18Credit: the credit claim of a realm token, a decimal as a string or a number; anything
+// else is no credit known.
+func TestCloud18Credit(t *testing.T) {
+	for _, c := range []struct {
+		v    any
+		want *float64
+	}{
+		{"1000.00", ptrFloat(1000)}, {" 12.5 ", ptrFloat(12.5)}, {float64(3), ptrFloat(3)}, {"0", ptrFloat(0)},
+		{nil, nil}, {"", nil}, {"ten", nil}, {true, nil}, {"NaN", nil}, {"+Inf", nil},
+	} {
+		got := cloud18Credit(c.v)
+		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
+			t.Errorf("%#v: %v, want %v", c.v, got, c.want)
+		}
+	}
+}
+
+func ptrFloat(f float64) *float64 { return &f }
+
+// TestCloud18Account: the account claims of a realm token, as the CRM writes them (amounts as strings
+// with two decimals), each read as absent when malformed; debit allowed by "true" only.
+func TestCloud18Account(t *testing.T) {
+	var u Cloud18User
+	cloud18AccountClaims{Plan: "pro", Credit: "42.50", CreditAt: "2026-12-18T10:00:00Z", DebitAllowed: "true", DebitLimit: "500.00"}.fill(&u)
+	if u.Plan != "pro" || u.Credit == nil || *u.Credit != 42.5 || !u.CreditAt.Equal(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)) ||
+		!u.DebitAllowed || u.DebitLimit == nil || *u.DebitLimit != 500 {
+		t.Fatalf("%+v", u)
+	}
+	u = Cloud18User{}
+	cloud18AccountClaims{Credit: 7.0, DebitAllowed: true}.fill(&u)
+	if u.Credit == nil || *u.Credit != 7 || !u.DebitAllowed || u.DebitLimit != nil {
+		t.Fatalf("numbers and a JSON true: %+v", u)
+	}
+	u = Cloud18User{}
+	cloud18AccountClaims{}.fill(&u)
+	if u.Plan != "" || u.Credit != nil || !u.CreditAt.IsZero() || u.DebitAllowed || u.DebitLimit != nil {
+		t.Fatalf("absent: %+v", u)
+	}
+	u = Cloud18User{}
+	cloud18AccountClaims{Plan: strings.Repeat("x", 65), Credit: "lots", CreditAt: "yesterday", DebitAllowed: "yes", DebitLimit: "NaN"}.fill(&u)
+	if u.Plan != "" || u.Credit != nil || !u.CreditAt.IsZero() || u.DebitAllowed || u.DebitLimit != nil {
+		t.Fatalf("malformed: %+v", u)
+	}
+}

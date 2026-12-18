@@ -530,7 +530,8 @@ func (repman *ReplicationManager) runAsyncSSOUpgrade(
 			Profile    string `json:"profile"`
 			MeetUserID string `json:"meet_user_id"`
 			Cloud18    string `json:"cloud18,omitempty"`
-		}{username, "Member", repman.Conf.GetEncryptedString(password), email, repman.Conf.OAuthProvider, meetUserID, sso.cloud18Claim(repman.Conf)}
+			cloud18Account
+		}{username, "Member", repman.Conf.GetEncryptedString(password), email, repman.Conf.OAuthProvider, meetUserID, sso.cloud18Claim(repman.Conf), sso.cloud18Account(repman.Conf)}
 	} else {
 		userInfo = struct {
 			Name       string
