@@ -34,6 +34,12 @@ var (
 	// assistantWrongRe: what is wrong with a cluster, whether it is fine (folded).
 	assistantWrongRe = regexp.MustCompile(`\bwhat'?s\s+(wrong|up)\s+with\b|\bwhat\s+is\s+wrong\b|\bqu'?est[- ]ce\s+qui\s+(ne\s+)?va\s+pas\b|` +
 		`\bqu'?est[- ]ce\s+qui\s+cloche\b|\bca\s+va\b|\bva\s+bien\b|\bis\s+\S+\s+(ok|okay|fine|healthy)\b`)
+	// assistantWhyDownRe: why a cluster is failed, down, stopped, red (folded): "pourquoi dev3 est en
+	// échec ?", "why is dev3 down?". A question that holds an error number ("why is my replica in
+	// error 1236?") stays the documentation's (assistantErrnoRe).
+	assistantWhyDownRe = regexp.MustCompile(`\b(why|pourquoi)\b.*\b(echec|echoue|echouee|failed|failing|fails|down|panne|rouge|red|broken|` +
+		`casse|ko|hs|stopped|arrete|arretes|errors?|erreurs?|crashed|crash|plante)\b`)
+	assistantErrnoRe = regexp.MustCompile(`\b\d{3,5}\b`)
 	// assistantMeaningRe: a question about what a word or a code means is the documentation's.
 	assistantMeaningRe = regexp.MustCompile(`\bmeans?\b|\bmeaning\b|\bsignifie\b|\bveut\s+dire\b|\bdefinition\b|` +
 		`\bc'?est\s+quoi\s+(un|une)\b|\bwhat\s+(is|are)\s+(a|an)\b|\b(err|warn)\d{3,5}\b`)
@@ -77,7 +83,7 @@ func assistantIsClusterState(question string) bool {
 	if len(words) > assistantStateMaxWords {
 		return false
 	}
-	if assistantWrongRe.MatchString(q) {
+	if assistantWrongRe.MatchString(q) || assistantWhyDownRe.MatchString(q) && !assistantErrnoRe.MatchString(q) {
 		return true
 	}
 	for _, w := range words {
@@ -96,12 +102,34 @@ func assistantIsClusterState(question string) bool {
 // verbatim; its last failover or switchover. An action is only a suggestion under it: the
 // cluster's page.
 func assistantClusterStateAnswer(cl *cluster.Cluster) assistantwire.Answer {
+	all := assistantAllStates(cl)
+	return assistantClusterStateText(cl, assistantReadFacts(cl, all), all)
+}
+
+// assistantClusterStateText writes the state answer from the facts read: the diagnosis first (the
+// rules that fired, the most severe first), then the facts, each unit with what the orchestrator
+// observes of its service.
+func assistantClusterStateText(cl *cluster.Cluster, f assistantFacts, all []assistantwire.State) assistantwire.Answer {
 	var b strings.Builder
 	topology := cl.GetTopology()
 	if topology == "" {
 		topology = "topology not known yet"
 	}
 	fmt.Fprintf(&b, "%s: %s.", cl.Name, topology)
+	if diag := assistantDiagnose(f); len(diag) > 0 {
+		b.WriteString("\nDiagnosis:")
+		for _, d := range diag {
+			b.WriteString("\n- " + d.text)
+		}
+	}
+	observed := map[string]string{} // what the orchestrator observes, by unit
+	for _, list := range [][]assistantUnit{f.databases, f.proxies, f.apps} {
+		for _, u := range list {
+			if t := u.serviceText(); t != "" {
+				observed[u.name] = t
+			}
+		}
+	}
 	servers := cl.GetServers()
 	if len(servers) == 0 {
 		b.WriteString("\nNo database server is monitored.")
@@ -118,6 +146,9 @@ func assistantClusterStateAnswer(cl *cluster.Cluster) assistantwire.Answer {
 			line := "\n- " + s.URL + ": " + s.State
 			if s.IsMaintenance && !strings.Contains(strings.ToLower(s.State), "maint") {
 				line += " (maintenance)"
+			}
+			if t := observed[s.URL]; t != "" {
+				line += "; " + t
 			}
 			reps := s.Replications // read once: the monitor replaces the list whole
 			for j, rep := range reps {
@@ -145,6 +176,9 @@ func assistantClusterStateAnswer(cl *cluster.Cluster) assistantwire.Answer {
 			}
 			if p != nil {
 				fmt.Fprintf(&b, "\n- %s (%s): %s", p.GetURL(), p.GetType(), assistantOr(p.GetState(), "state not known"))
+				if t := observed[p.GetURL()]; t != "" {
+					b.WriteString("; " + t)
+				}
 			}
 		}
 	}
@@ -157,10 +191,12 @@ func assistantClusterStateAnswer(cl *cluster.Cluster) assistantwire.Answer {
 			}
 			if app != nil {
 				fmt.Fprintf(&b, "\n- %s (%s:%s): %s", app.Name, app.Host, app.Port, assistantOr(app.State, "state not known"))
+				if t := observed[app.Name]; t != "" {
+					b.WriteString("; " + t)
+				}
 			}
 		}
 	}
-	all := assistantAllStates(cl)
 	if len(all) == 0 {
 		b.WriteString("\nNo open error or warning.")
 	} else {
@@ -194,7 +230,13 @@ func assistantClusterStateAnswer(cl *cluster.Cluster) assistantwire.Answer {
 		}
 		b.WriteString(".")
 	}
-	return assistantwire.Answer{Text: b.String(), Actions: []assistantwire.Action{assistantDialogAction(assistantwire.FlowOpenCluster, cl.Name)}}
+	// the actions are suggestions under the facts: the page where the services are started or
+	// thawed when the diagnosis says so, else the cluster's page
+	actions := assistantDiagnosisActions(f)
+	if len(actions) == 0 {
+		actions = []assistantwire.Action{assistantDialogAction(assistantwire.FlowOpenCluster, cl.Name)}
+	}
+	return assistantwire.Answer{Text: b.String(), Actions: actions}
 }
 
 // assistantStateMessage is a state's message as the answer quotes it: verbatim, its first line only

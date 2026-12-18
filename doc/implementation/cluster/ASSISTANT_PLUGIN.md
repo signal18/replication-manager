@@ -717,6 +717,31 @@ information from action before anything reaches the model (`server/assistant_sta
   - its last failover or switchover (`Cluster.LatestCrash`).
 
   The cluster's page is only suggested under it (a button), never opened in its place.
+- **The diagnosis** (decided on 2026-12-18, after "why is dev3 failed?" got no reason;
+  `server/assistant_diagnosis.go`). Before the facts, the answer says why, from deterministic rules
+  applied to the monitor's state of each database server, proxy and app correlated with what the
+  cluster's orchestrator observes of its service (the `ServiceObserver` facet: on OpenSVC v3, each
+  instance's node, availability, monitor state, frozen, stopped on purpose, provisioned; other
+  orchestrators do not tell yet, and the answer says so). The reads run in parallel within 4 s; a
+  read not back in time is said, never waited for. The rules, the most severe first, each citing
+  the facts it used:
+  - every database server down and its service stopped on the orchestrator: "stopped on the
+    orchestrator (stopped on purpose / absent: not provisioned), not a database crash";
+  - every database server down while its service runs: "the databases do not answer: a network or
+    a credential problem", with the monitor's last connection error (WARN0171);
+  - the orchestrator does not answer;
+  - a failed master while replicas run: failover territory, with what failover-mode,
+    failover-limit and the failovers done mean;
+  - one server, proxy or app down because its service stopped, or down while its service runs;
+  - a frozen service, a stop or start that failed on the orchestrator; a server in maintenance.
+
+  The suggestion under it is the cluster's page, labelled for what to do there ("Start the
+  services of X from its page", "Thaw the frozen services"). **Next:** the follow-up change makes
+  it a card that starts them through the MCP tool `cluster-start`, under the user's rights.
+- **Questions read as a state question** also include "pourquoi dev3 est en échec ?", "why is dev3
+  down?" (why + failed, down, stopped, red, panne…), unless the question holds an error number,
+  which stays the documentation's. A different digit is never a typo of a cluster's name (dev3 is
+  not dev4).
 - **Action: opening a cluster.** "enter dev4", "open dev4", "va sur dev4", "ouvre le cluster dev4",
   "show me dev4": the verb, then one word that names a cluster the user sees. Opening a page changes
   nothing: the flow `open-cluster` is marked `Auto` and the page opens at once; several clusters

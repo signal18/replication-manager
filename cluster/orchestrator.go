@@ -9,6 +9,7 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/signal18/replication-manager/config/credstore"
@@ -35,6 +36,32 @@ type Orchestrator interface {
 	SecretOrchestrator
 	TerminalOrchestrator
 	HostOrchestrator
+	ServiceObserver
+}
+
+// ServiceObserver reads what the orchestrator observes of a service, without acting on it.
+type ServiceObserver interface {
+	// ServiceInstances is each instance of the service named serviceName (a database server's, a
+	// proxy's or an app's GetServiceName) as the orchestrator observes it now: its node, its
+	// availability, its monitor state, frozen, stopped on purpose, provisioned. None: the
+	// service does not exist there. ErrOrchestratorNotSupported: the orchestrator does not tell
+	// (the monitor's own state of the service is then all there is).
+	ServiceInstances(serviceName string) ([]ServiceInstance, error)
+}
+
+// ServiceInstance is one instance of a service as its orchestrator observes it.
+type ServiceInstance struct {
+	Node         string `json:"node"`
+	Avail        string `json:"avail"`        // up, down, warn, stdby up, stdby down, n/a
+	MonitorState string `json:"monitorState"` // idle, starting, stopping, stop failed...
+	Frozen       bool   `json:"frozen"`       // the operator froze it: never started nor stopped on its own
+	Stopped      bool   `json:"stopped"`      // stopped on purpose: a stop, never a crash
+	Provisioned  string `json:"provisioned"`  // true, false, mixed, n/a
+}
+
+// Running: the instance runs, or is on its way up.
+func (i ServiceInstance) Running() bool {
+	return i.Avail == "up" || i.Avail == "warn" || i.Avail == "stdby up" || strings.HasPrefix(i.MonitorState, "start")
 }
 
 // OrchestratorInfo identifies an orchestrator and states what it can do.

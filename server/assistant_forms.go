@@ -368,8 +368,8 @@ func assistantMatchChoice(answer string, choices []assistantChoice) (assistantCh
 			case len(v) >= 4:
 				tol = 1
 			}
-			return tol > 0 && (textdist.Within(v, strings.ToLower(c.Value), tol) || textdist.Within(v, strings.ToLower(c.Name), tol) ||
-				textdist.Within(v, strings.ToLower(last(c.Value)), tol))
+			near := func(s string) bool { return assistantSameDigits(v, s) && textdist.Within(v, s, tol) }
+			return tol > 0 && (near(strings.ToLower(c.Value)) || near(strings.ToLower(c.Name)) || near(strings.ToLower(last(c.Value))))
 		},
 	}
 	for _, match := range steps {

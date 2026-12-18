@@ -301,6 +301,12 @@ type AppOrchestrator interface {
 	AppServiceStopped(app *App, node string) (bool, string, error) // the orchestrator observes the app (or its instance on node) stopped: the stop step of a restart / apply-config waits on it before the start
 }
 
+// ServiceObserver (added for Vigie's state of a cluster, ASSISTANT_PLUGIN.md): what the
+// orchestrator observes of any service, read only, never an action.
+type ServiceObserver interface {
+	ServiceInstances(serviceName string) ([]ServiceInstance, error) // each instance: node, avail, monitor state, frozen, stopped on purpose, provisioned
+}
+
 type SecretOrchestrator interface {
 	SecretStore() orchestratorStore // the existing interface of store_orchestrator.go; nil never: a backend without a secret returns a writer whose every method returns ErrOrchestratorNotSupported
 	ServerSecretStore(namespace string) (credstore.StoreWriter, error)
@@ -474,6 +480,7 @@ terminal, 6 the configuration model (section 5).
 | `AbortAppService`, `ClearAppInstanceState` | today (v3) | step 3 | step 3 | step 3 | step 3 | hook |
 | `AppInstanceNodes` (added with the cluster action workflow) | today (v3 daemon state; v2: not supported, the service acted on as a whole) | not supported | not supported | not supported | not supported | hook |
 | `AppServiceStopped` (the stop step waits on the orchestrator, not on the app's check) | today (v3 daemon instances: avail and monitor state; v2: not supported, the app's monitor state decides) | not supported | not supported | not supported | not supported | hook |
+| `ServiceInstances` (Vigie's state of a cluster: what the orchestrator observes of a database, proxy or app service) | today (v3 daemon instances: avail, monitor state, `frozen_at`, `stopped_at`, provisioned; v2: not supported) | not supported (next: the pods' phase) | not supported (next: systemd's unit state when known) | not supported | not supported | hook |
 | `SecretStore` | today (`openSVCStore`) | today (`k8sStore`) | step 2: `hostCredentialStore`, the credentials directory on each database host (11.2) | step 2: `localCredentialStore` (11.3) | step 2: the host store over the SlapOS channel (11.3) | hook `secret-write`, value on fd 3 (11.3) |
 | `ServerSecretStore` | today | today | step 2: the same directory, prefixed keys | step 2 | step 2 | hook `secret-write` with the server prefix |
 | `InitCredentials` | today | today | step 2: `REPLICATION_MANAGER_PASSWORD`, `JOBS_API_KEY` in the directory | step 2 | step 2 | hook `init-credentials` |

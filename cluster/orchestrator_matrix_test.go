@@ -91,6 +91,9 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"AppInstanceNodes":            openSVCOnly(),
 	"AppServiceStopped":           openSVCOnly(),
 	"ReloadAppService":            openSVCOnly(),
+
+	// ServiceObserver: the v3 daemon's observed state (Vigie's state of a cluster)
+	"ServiceInstances": openSVCOnly(),
 	// SecretOrchestrator
 	"SecretStore":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"ServerSecretStore":      backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),

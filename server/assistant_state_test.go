@@ -23,7 +23,8 @@ func TestAssistantIsClusterState(t *testing.T) {
 	for _, q := range []string{"quel est le status de dev4", "Quel est le statut de dev4 ?", "status of dev4", "What's the state of dev4?",
 		"how is dev4?", "How's my cluster doing?", "comment va dev4", "Comment va mon cluster ?", "what's wrong with dev4",
 		"qu'est-ce qui ne va pas sur dev4", "Qu’est-ce qui ne va pas sur dev4 ?", "état de dev4", "santé de mon cluster", "health of dev4",
-		"is dev4 ok?", "statsu de dev4", "helth of dev4", "quel est le status", "dev4 status"} {
+		"is dev4 ok?", "statsu de dev4", "helth of dev4", "quel est le status", "dev4 status", "pourquoi dev3 est en échec ?",
+		"why is dev3 down?", "Pourquoi mon cluster est en panne ?"} {
 		if !assistantIsClusterState(q) {
 			t.Errorf("%q is a question about a cluster's state", q)
 		}
@@ -163,5 +164,9 @@ func TestAssistantResolveClusterTypo(t *testing.T) {
 	}
 	if got, _ := assistantResolveCluster("status of dev5", namedClusters("dev4", "dev6")); got != nil {
 		t.Errorf("two names one typo away: none, got %s", got.Name)
+	}
+	// a different digit is another cluster, never a typo (the live confusion: dev3 read as dev4)
+	if got, _ := assistantResolveCluster("pourquoi dev3 est en échec ?", namedClusters("dev4", "dev4-dwh", "dev4-tpcc")); got != nil {
+		t.Errorf("dev3 is not dev4: got %s", got.Name)
 	}
 }

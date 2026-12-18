@@ -329,7 +329,8 @@ func assistantResolveCluster(question string, visible []*cluster.Cluster) (targe
 	for _, cl := range visible {
 		name := strings.ToLower(cl.Name)
 		for _, w := range words {
-			if len(w) >= 4 && !assistantNotNames[w] && !assistantStateKeyword(w) && textdist.Within(w, name, max(1, textdist.Tolerance(w))) {
+			if len(w) >= 4 && !assistantNotNames[w] && !assistantStateKeyword(w) && assistantSameDigits(w, name) &&
+				textdist.Within(w, name, max(1, textdist.Tolerance(w))) {
 				near = append(near, cl)
 				break
 			}
@@ -349,6 +350,20 @@ func assistantResolveCluster(question string, visible []*cluster.Cluster) (targe
 		}
 	}
 	return nil, nil
+}
+
+// assistantSameDigits: two words hold the same digits in the same order. A typo is in the letters:
+// dev3 is another cluster than dev4, never dev4 misspelt (a live confusion, 2026-12-18).
+func assistantSameDigits(a, b string) bool {
+	digits := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if r >= '0' && r <= '9' {
+				return r
+			}
+			return -1
+		}, s)
+	}
+	return digits(a) == digits(b)
 }
 
 func clusterNames(cls []*cluster.Cluster) []string {
