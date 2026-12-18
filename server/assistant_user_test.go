@@ -345,3 +345,30 @@ func TestAssistantSessionAccount(t *testing.T) {
 		t.Fatalf("no claims, nothing read: %q %v %q", plan, got, when)
 	}
 }
+
+// TestAssistantVisibleClustersToken: Vigie's clusters are the cluster list's, for an API token too:
+// the session of the token's owner sees all of the owner's clusters; a token narrowed to some
+// clusters never sees another, and lists none, as GET /api/clusters lists none for it (the list's
+// URL is outside a cluster's scope, tokenURLInScope): it asks about its clusters by name.
+func TestAssistantVisibleClustersToken(t *testing.T) {
+	repman, cl := newTokenTestManager(t)
+	repman.Conf.TokenTimeout = 1
+	repman.initKeys()
+	c2 := &cluster.Cluster{Name: "c2", Conf: &config.Config{Secrets: config.NewSecrets(map[string]config.Secret{})}, APIUsers: map[string]cluster.APIUser{},
+		Grants: config.GetGrantType(), Roles: config.GetRoleType(), SecurityLogrus: cl.SecurityLogrus}
+	alice := cluster.APIUser{User: "alice", Password: "x", Roles: map[string]bool{}}
+	c2.SetUserGrants(&alice, "db-show cluster-switchover grant-show token")
+	c2.APIUsers["alice"] = alice
+	repman.Clusters[c2.Name] = c2
+	repman.ClusterList = append(repman.ClusterList, c2.Name)
+	if got := clusterNames(repman.assistantVisibleClusters(sessionRequest(t, repman, "alice", "x", false, nil))); !slices.Equal(got, []string{"c1", "c2"}) {
+		t.Fatalf("alice's session sees both: %v", got)
+	}
+	tok, err := repman.createAPIToken("alice", APITokenForm{Label: "ci", Grants: "db-show", Clusters: []string{"c1"}}, "10.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := clusterNames(repman.assistantVisibleClusters(bearerRequest(tok.Token, "/api/assistant/actions/ask"))); len(got) != 0 {
+		t.Fatalf("a token narrowed to c1 lists what the cluster list gives it, none: %v", got)
+	}
+}

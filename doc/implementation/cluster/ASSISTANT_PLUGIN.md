@@ -676,7 +676,8 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   the facts answer quoting each error; `TestClusterCreatePathFree`: the admin and the registered owner
   free, never through a token or a local account of that name; `TestAssistantResolveFalsePositives`:
   the question's words that start cluster names; `TestAssistantUserHandlers`: no session, no plugin,
-  the cancel of an unknown request; `TestCloud18Credit` and `TestCloud18Account`: the claims read,
+  the cancel of an unknown request; `TestAssistantVisibleClustersToken`: the cluster list's clusters
+  for a session and for a narrowed API token; `TestCloud18Credit` and `TestCloud18Account`: the claims read,
   malformed ones absent; `TestAssistantSessionAccount`: the plan, credit and date of a sign-in through
   its session to Vigie; `TestAnswered`: the program's
   answer), the actions kept (`TestActionsKeptOffered`, `TestKeepOffered`: the offered call kept as the core wrote
