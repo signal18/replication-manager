@@ -2068,37 +2068,16 @@ metadata item): Nova keeps the launch time across a reboot, and the rolling host
 uptime before and after.
 
 
-### 14.4 Open point: the network path to a remote orchestrator (VPN), for Stéphane to decide
+### 14.4 The network path to a remote orchestrator (VPN)
 
-**Not implemented. This is a design question.**
+**Not implemented in the orchestrator GUI change (#2657).** An extra instance of a type (`onpremise-bis`, `opensvc-bis`) usually means a remote site. repman needs a network path to its API and to every host, for SSH, SQL and the proxies' admin ports. Today repman assumes these are routable.
 
-An extra instance of a type (`opensvc-bis`, `proxmox-dc2`) usually means a remote infrastructure. To reach it, replication-manager needs a network path to:
-- the orchestrator's API (the OpenSVC collector or agents, the Proxmox, OpenStack or Kubernetes API);
-- every host it creates, at the SSH level, and at the database and proxy ports for the monitoring.
+In Setup → Orchestrators, the form that adds an extra instance only shows a notice: "a remote orchestrator needs a network path (VPN) from this replication-manager to its hosts".
 
-Today repman assumes these are routable. In Setup → Orchestrators, the form that adds an extra instance only shows a notice: "a remote orchestrator needs a network path (VPN) from this replication-manager to its hosts".
+The design is `doc/implementation/cluster/ONPREMISE_REMOTE_TUNNEL.md`. The maintainer decided on 2026-12-18:
+- the tunnel is WireGuard, embedded in pure Go, managed by repman;
+- one tunnel per extra instance;
+- it works in both directions;
+- it is enterprise by default.
 
-**Options**
-
-1. **A VPN the operator provides.** The operator sets up the VPN outside repman; repman only checks reachability.
-   - No new code beyond a state.
-   - A block could carry an optional reachability check (the API endpoint plus a sample host) and raise a WARNING state when the path is down.
-   - This fits F1 and F6 (the client's network, the client's tools).
-2. **WireGuard managed by repman.**
-   - A block carries a WireGuard peer: the endpoint, the peer's public key, the allowed IPs, and repman's private key as a secret encrypted with the local key (F9, F10).
-   - repman brings the interface up (`wg-quick`, or a userspace WireGuard such as wireguard-go, which avoids root and a kernel module) and tracks its state: a handshake age above a threshold is a WARNING state.
-   - The remote side runs the peer, installed by the operator or by the block's executable.
-3. **A jump host / SSH bastion per block.** A block carries a bastion (`ProxyJump`) for the SSH path only. The database and proxy monitoring ports would then need SSH forwarding, so this alone does not cover monitoring.
-
-**What repman would need in every option**
-- A per-block network state (reachable or not, since when) in the orchestrator's state machine domain, not the HA view (T3, T4).
-- A check before provisioning on a block whose path is down: provisioning is refused with a clear error, never half-done.
-- The arbitration and DR peer: a second instance needs its own path. Does the peer get the same WireGuard identity, or its own?
-- Secrets: a WireGuard private key is a secret like the others. It is encrypted at rest and never logged (F9, F10), and it is versioned to allow rotation (T16 exception).
-
-**Open questions**
-- Who owns the tunnel: repman (option 2) or the operator (option 1)? Can a client switch between the two?
-- Is it per block or per instance (one VPN for several blocks of the same site)?
-- Is the remote side a Cloud18 partner's infrastructure (the marketplace), or a paying client's site? The trust boundary differs: a partner VPN reaches our monitor.
-- Is root needed? A kernel WireGuard needs `CAP_NET_ADMIN` in the repman container; a userspace one does not.
-- What is the licence status: commercial by default, as every new interface implementation?
+Its new keys and open questions wait for his approval there.
