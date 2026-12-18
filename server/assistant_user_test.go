@@ -149,8 +149,13 @@ func TestAssistantUserContext(t *testing.T) {
 	none := 0.0
 	u = repman.assistantUserContext(sessionRequest(t, repman, "carol@example.com", "", true, &none), nil)
 	if u.create || len(u.notes) != 2 || !strings.Contains(u.notes[1], assistantCreditPage) ||
-		!strings.Contains(u.notes[1], "balance: 0.00 credits as of 2026-12-18T10:00:00Z") || !strings.Contains(u.notes[1], "next sign-in") {
-		t.Fatalf("carol without credit (the balance, its date, when a new one is read): %+v", u)
+		!strings.Contains(u.notes[1], "no Cloud18 credit left (as of 2026-12-18T10:00:00Z)") || !strings.Contains(u.notes[1], "next sign-in") {
+		t.Fatalf("carol without credit (its date, when a new balance is read): %+v", u)
+	}
+	owed := -5.0
+	if u := repman.assistantUserContext(accountRequest(t, repman, "carol@example.com", config.Cloud18User{Credit: &owed}), nil); u.create ||
+		len(u.notes) != 2 || !strings.Contains(u.notes[1], "Your Cloud18 balance is -5.00 credits") {
+		t.Fatalf("carol in debit without a contract allowing it: the balance said: %+v", u)
 	}
 	// a contract that allows going into debit: offered without credit, nothing said about the balance
 	if u := repman.assistantUserContext(accountRequest(t, repman, "carol@example.com", config.Cloud18User{Credit: &none, DebitAllowed: true}), nil); !u.create || len(u.notes) != 1 {
@@ -422,6 +427,7 @@ func TestAssistantSessionAccountRefreshed(t *testing.T) {
 		t.Fatalf("the realm's current token: %+v", a)
 	}
 	// the login ended at the realm (a logout elsewhere): the session's own claims
+	t.Cleanup(func() { cloud18AccountReads.Delete(refresh) }) // the failed read is kept a while
 	config.ForgetCloud18Logins()
 	f.ended = map[string]bool{refresh: true}
 	a = repman.assistantSessionAccount(ask())
@@ -476,5 +482,13 @@ func TestCloud18CurrentAccountShared(t *testing.T) {
 	cloud18AccountReads.Store(refresh, stuck)
 	if _, ok := repman.cloud18CurrentAccount(login, resumePerson, 30*time.Millisecond); ok {
 		t.Fatal("a read that does not end within the wait answers false")
+	}
+	// a failed read is kept a while: a question meanwhile answers false at once, without waiting
+	failed := &cloud18AccountRead{done: make(chan struct{})}
+	close(failed.done)
+	cloud18AccountReads.Store(refresh, failed)
+	start := time.Now()
+	if _, ok := repman.cloud18CurrentAccount(login, resumePerson, 5*time.Second); ok || time.Since(start) > time.Second {
+		t.Fatalf("a failed read kept: false at once, got %v after %v", ok, time.Since(start))
 	}
 }

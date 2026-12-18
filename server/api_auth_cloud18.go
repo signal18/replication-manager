@@ -363,7 +363,10 @@ func (repman *ReplicationManager) cloud18SSOSessionInfo(u config.Cloud18User, lo
 
 // cloud18Account is the Cloud18 account a session carries from the realm token it was opened or
 // resumed with (the plan, the credit balance in credits, 1 credit = 1 EUR, and its date, whether
-// the person may go into debit and its limit in EUR): Vigie reads it. Absent claims are left out.
+// the person may go into debit and its limit in EUR): Vigie reads it. Absent claims are left out,
+// and so is a debit the contract does not allow: in a session, "debit not allowed" and "the realm
+// says nothing about debit" read the same, both "not allowed" (a rule that needs them apart reads
+// the realm's current token, cloud18CurrentAccount, or keeps the flag as a string).
 type cloud18Account struct {
 	Cloud18Plan         string   `json:"cloud18_plan,omitempty"`
 	Cloud18Credit       *float64 `json:"cloud18_credit,omitempty"`
@@ -390,10 +393,18 @@ type cloud18AccountRead struct {
 	ok    bool
 }
 
-// cloud18AccountReads are the reads of the Cloud18 logins' current accounts in flight, by login: a
-// question asked while one runs waits for its result rather than starting another (two questions
-// around a refresh read the same account), and a realm slow or out of reach never piles them up.
+// cloud18AccountReads are the reads of the Cloud18 logins' current accounts, by login: a question
+// asked while one runs waits for its result rather than starting another (two questions around a
+// refresh read the same account), and a realm slow or out of reach never piles them up. A read
+// that succeeded is forgotten at once (the next question reads the token Cloud18LoginAccess keeps);
+// a read that failed is kept cloud18AccountRetryWait, so the questions meanwhile read the session's
+// own claims at once rather than waiting on a realm out of reach each time. An entry lives that long
+// at most: the map holds one per login asked in the last cloud18AccountRetryWait.
 var cloud18AccountReads sync.Map
+
+// cloud18AccountRetryWait is how long a failed read of a login's account is kept before the realm
+// is asked again.
+const cloud18AccountRetryWait = 30 * time.Second
 
 // cloud18CurrentAccount is the Cloud18 account of a session's Cloud18 login (the encrypted refresh
 // token of its "cloud18" claim) as the realm's current token carries it, verified and of the
@@ -428,19 +439,20 @@ func (repman *ReplicationManager) cloud18CurrentAccount(loginClaim, email string
 }
 
 // cloud18ReadAccount is the read itself: the realm's current token of the login, verified; the read
-// is set, then done closed, then the login's read forgotten.
+// is set, then done closed; then a read that succeeded is forgotten, and one that failed is kept
+// cloud18AccountRetryWait (cloud18AccountReads).
 func (repman *ReplicationManager) cloud18ReadAccount(refresh string, read *cloud18AccountRead) {
-	defer cloud18AccountReads.Delete(refresh)
-	defer close(read.done)
-	access, err := repman.Conf.Cloud18LoginAccess(refresh)
-	if err != nil {
+	if access, err := repman.Conf.Cloud18LoginAccess(refresh); err == nil {
+		if u, err := repman.Conf.VerifyCloud18Token(access); err == nil {
+			read.a, read.email, read.ok = cloud18AccountOf(u), u.Email, true
+		}
+	}
+	close(read.done)
+	if read.ok {
+		cloud18AccountReads.CompareAndDelete(refresh, read)
 		return
 	}
-	u, err := repman.Conf.VerifyCloud18Token(access)
-	if err != nil {
-		return
-	}
-	read.a, read.email, read.ok = cloud18AccountOf(u), u.Email, true
+	time.AfterFunc(cloud18AccountRetryWait, func() { cloud18AccountReads.CompareAndDelete(refresh, read) })
 }
 
 // cloud18LogoutSession is the session of a logout's bearer, an expired one included: a tab left open

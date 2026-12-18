@@ -156,9 +156,10 @@ func (repman *ReplicationManager) assistantSessionAccount(r *http.Request) cloud
 // POST /api/clusters/actions/add): offered for free to whoever creates for free; on the
 // self-service path, where the creator pays the default unit plan, only when the instance takes
 // self-service clusters and the session's account pays: a positive credit, or a contract that
-// allows going into debit (decided 2026-12-18). Nothing is said without a credit claim. A note about
-// a balance says its date (when the CRM wrote it) and when a new one is read: at the next renewal
-// of the Cloud18 sign-in (assistantSessionAccount), or at a new sign-in.
+// allows going into debit, with or without a credit claim (decided 2026-12-18; the debit limit is
+// not read for the offer). Without a credit claim and without debit, nothing is offered or said. A
+// note about a balance says its date (when the CRM wrote it) and when a new one is read: at the
+// next renewal of the Cloud18 sign-in (assistantSessionAccount), or at a new sign-in.
 func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, a cloud18Account) (offer bool, note string) {
 	identity, _, path, _, _ := repman.clusterCreatePathOf(r)
 	switch path {
@@ -176,10 +177,14 @@ func (repman *ReplicationManager) assistantCreateOffer(r *http.Request, a cloud1
 		default:
 			asOf := ""
 			if a.Cloud18CreditAt != "" {
-				asOf = " as of " + a.Cloud18CreditAt
+				asOf = " (as of " + a.Cloud18CreditAt + ")"
 			}
-			return false, fmt.Sprintf("You have no Cloud18 credit left (balance: %s credits%s), and a cluster here is paid: credit is added on %s. Vigie reads the new balance when your Cloud18 sign-in renews, or at your next sign-in.",
-				strconv.FormatFloat(*a.Cloud18Credit, 'f', 2, 64), asOf, assistantCreditPage)
+			left := "You have no Cloud18 credit left" + asOf
+			if *a.Cloud18Credit < 0 {
+				left = "Your Cloud18 balance is " + strconv.FormatFloat(*a.Cloud18Credit, 'f', 2, 64) + " credits" + asOf
+			}
+			return false, left + ", and a cluster here is paid: credit is added on " + assistantCreditPage +
+				". Vigie reads the new balance when your Cloud18 sign-in renews, or at your next sign-in."
 		}
 	}
 	return false, ""

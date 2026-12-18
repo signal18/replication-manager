@@ -548,7 +548,10 @@ refreshed ones included, so a missing claim means the account no longer has it).
 bounded (2 s), and one read of a login runs at a time: a question asked while it runs waits for its
 result (so two questions around a refresh read the same account, and the offer cannot flip between
 them). A realm slow, out of reach or refusing the login never holds an answer: the claims the
-session was issued with are read then, as for a session without a login (a request carrying a realm
+session was issued with are read then, and a failed read is kept 30 s
+(`cloud18AccountRetryWait`), so the questions meanwhile read them at once rather than waiting on the
+realm each time (a refused login is not asked again for longer: `Cloud18LoginAccess` keeps the
+refusal), as for a session without a login (a request carrying a realm
 token, whose session is that token's). The balance's date travels with it, and the note about a
 balance says when a new one is read.
 
@@ -577,10 +580,13 @@ whether the user pays is decided by the rule of the cluster creation, not again 
   unit plan and pays it): offered only when the instance takes self-service clusters
   (`selfServiceStatusFor`, cached, no script run for a question) and the session's account pays
   (decided 2026-12-18): a positive credit, **or** a contract that allows going into debit
-  (`cloud18_debit_allowed` `"true"`, whatever the balance; the debit limit is not read for the
-  offer, the creation path decides); with a credit of zero or less, the program's note says so, with the balance and its date,
+  (`cloud18_debit_allowed` `"true"`, whatever the balance, with or without a credit claim; the
+  debit limit is not read for the offer, as the rule was given, and the creation path reads
+  neither the credit nor the limit);
+  otherwise, with a credit of zero or less, the program's note says so, with the balance's date,
   where credit is added (`https://www.signal18.io/members`) and when the new balance is read (at the
-  renewal of the Cloud18 sign-in, or a new sign-in); without the claim, nothing is offered or said;
+  renewal of the Cloud18 sign-in, or a new sign-in; at zero it says "no credit left", below zero the
+  balance); without a credit claim and without debit, nothing is offered or said;
 - **refused**: nothing is offered.
 
 The program attaches the offered flow and its notes to an answer about the user's own context,
