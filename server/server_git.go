@@ -7,6 +7,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -23,6 +24,7 @@ import (
 	git_https "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/cluster/pluginsig"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
@@ -856,6 +858,29 @@ func pulledPluginIsBuiltin(file string) bool {
 	return logplugin.GlobalRegistry.Has(strings.TrimPrefix(file, "plugin-"))
 }
 
+// pulledPluginFamilyUnknown says whether a pulled binary belongs to a plugin family this
+// replication-manager does not know (pluginsig.FamilyOf): a family added after this build, that
+// the back office delivers to every instance of a plan. This binary has no loader for it, so the
+// file is skipped quietly: one INFO line the first time per plugin name in this process, no state
+// (it is no operator problem, the plugin is newer than this binary), never a WARN at each pull.
+func (repman *ReplicationManager) pulledPluginFamilyUnknown(file string) bool {
+	if filepath.Ext(file) != "" {
+		return false
+	}
+	if _, _, err := pluginsig.FamilyOf(file); !errors.Is(err, pluginsig.ErrUnknownFamily) {
+		return false
+	}
+	if !repman.pullPluginUnknownFamilyLogged[file] {
+		if repman.pullPluginUnknownFamilyLogged == nil {
+			repman.pullPluginUnknownFamilyLogged = make(map[string]bool)
+		}
+		repman.pullPluginUnknownFamilyLogged[file] = true
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlInfo,
+			"[logplugin] pull plugin %s skipped: its plugin family is newer than this replication-manager", file)
+	}
+	return true
+}
+
 // applyPullDir runs what follows a pull of the -pull repo into pullDir: cloud18.toml, the
 // peer, partner and marketplace files, the plugins and their data. The git pull and
 // license-pull (#2309) share it. withCloud18Config applies cloud18.toml even when cloud18 is
@@ -943,6 +968,11 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 				}
 				if pulledPluginIsBuiltin(e.Name()) {
 					// never loaded (LoadPluginsFromDir skips it): not verified, copied or refused
+					delete(repman.pullPluginRefused, e.Name())
+					continue
+				}
+				if repman.pulledPluginFamilyUnknown(e.Name()) {
+					// newer than this binary: never loaded, so neither verified, copied nor refused
 					delete(repman.pullPluginRefused, e.Name())
 					continue
 				}
