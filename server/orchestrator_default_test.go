@@ -286,3 +286,38 @@ func sortedBlockNames(m map[string]*config.OrchestratorConfig) []string {
 	sort.Strings(out)
 	return out
 }
+
+// review of #2658: a cluster with values of its own whose extra instance cannot be created (here:
+// a secret and no local key to encrypt it, F9) holds its type's entry: no entry is created, the
+// cluster with the instance's values stays flat, nothing a cluster runs with changes; the next
+// start, the key present, completes the migration.
+func TestRunOrchestratorMigrationHoldsType(t *testing.T) {
+	repman := newDefaultOrchestratorTestRepman(t)
+	repman.Conf.ConfRewrite = true
+	repman.Conf.ProvOrchestratorEnable = "proxmox"
+	repman.Conf.ProvOrchestrator = config.ConstOrchestratorProxmox
+	same := newOnPremiseSSHTestCluster(t)
+	same.Name = "p1"
+	same.Conf.ProvOrchestrator = config.ConstOrchestratorProxmox
+	own := newOnPremiseSSHTestCluster(t)
+	own.Name = "p2"
+	own.Conf.ProvOrchestrator = config.ConstOrchestratorProxmox
+	own.Conf.ProxmoxAPIURL = "https://other-pve.example:8006"
+	own.Conf.Secrets = config.NewSecrets(nil)
+	own.Conf.Secrets.Set("proxmox-api-token", config.Secret{Value: "root@pam!x=its-own-token"})
+	repman.Clusters = map[string]*cluster.Cluster{"p1": same, "p2": own}
+
+	repman.runOrchestratorMigration() // no local key: the extra instance of p2 is refused
+	if b := repman.Conf.OrchestratorBlocks(); len(b) != 0 {
+		t.Fatalf("a held type created blocks: %v", sortedBlockNames(b))
+	}
+	if same.Conf.ProvOrchestratorName != "" || own.Conf.ProvOrchestratorName != "" || own.Conf.ProxmoxAPIURL != "https://other-pve.example:8006" {
+		t.Fatalf("a cluster changed under a held type: %q %q %q", same.Conf.ProvOrchestratorName, own.Conf.ProvOrchestratorName, own.Conf.ProxmoxAPIURL)
+	}
+
+	repman.Conf.SecretKey = []byte("0123456789abcdef") // the next start
+	repman.runOrchestratorMigration()
+	if same.Conf.ProvOrchestratorName != "proxmox" || own.Conf.ProvOrchestratorName != "proxmox-p2" || own.Conf.ProxmoxAPIURL != "https://other-pve.example:8006" {
+		t.Fatalf("the next start: p1 on %q, p2 on %q with %q", same.Conf.ProvOrchestratorName, own.Conf.ProvOrchestratorName, own.Conf.ProxmoxAPIURL)
+	}
+}

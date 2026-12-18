@@ -177,6 +177,7 @@ func (conf *Config) PlanOrchestratorMigration(clusters map[string]*Config, exist
 		plan.Entries[t] = values
 		entries[t] = e
 	}
+	claimed := map[string]bool{} // the extra names given in this plan, new or resumed
 	for _, name := range sortedKeys(clusters) {
 		cl := clusters[name]
 		if cl == nil || cl.ProvOrchestratorName != "" {
@@ -201,7 +202,7 @@ func (conf *Config) PlanOrchestratorMigration(clusters map[string]*Config, exist
 			if i > 1 {
 				candidate = fmt.Sprintf("%s-%d", base, i)
 			}
-			if _, planned := plan.Extras[candidate]; planned {
+			if claimed[candidate] {
 				continue // two clusters whose names give the same extra name
 			}
 			if b, taken := existing[candidate]; taken {
@@ -217,10 +218,16 @@ func (conf *Config) PlanOrchestratorMigration(clusters map[string]*Config, exist
 		if extra == "" || ValidateOrchestratorIdentity(&OrchestratorConfig{Name: extra, Type: entry.Type}) != nil {
 			reason := "no valid free name for its extra instance (" + base + ")"
 			plan.Skipped[name] = reason
-			plan.Held[entry.Type] = "cluster " + name + " has values of its own and " + reason
+			if prev := plan.Held[entry.Type]; prev != "" {
+				reason = prev + "; cluster " + name + " too"
+			} else {
+				reason = "cluster " + name + " has values of its own and " + reason
+			}
+			plan.Held[entry.Type] = reason
 			continue
 		}
 		plan.Attach[name] = extra
+		claimed[extra] = true
 		if resume {
 			continue
 		}
