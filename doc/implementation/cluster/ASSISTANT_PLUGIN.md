@@ -673,9 +673,11 @@ confirms there, and nothing is created from the chat (`server/assistant_forms.go
   window checks it (required, a port a whole number from 1 to 65535, a value of the list) and asked
   again with the window's own message when it fails. Cancel (or "annuler", "stop") at any step; a form
   is forgotten after 10 minutes without an answer, on a new conversation, and one per user is kept
-  (1,000 in all, F4).
-- **The window opens prefilled** after the last answer, from a flow (`create-cluster`, `create-app`,
-  `add-server`) whose `prefill` holds the answers; the user's rights are checked as for the window
+  (1,000 in all, F4). Only the last answer's choices can be clicked (an older answer's are shown
+  disabled), and a Cancel with no question waiting is answered by the program ("Nothing to cancel"),
+  never sent to the model.
+- **The window opens prefilled** as soon as the last answer arrives, from a flow (`create-cluster`,
+  `create-app`, `add-server`) whose `prefill` holds the answers (its button opens it again); the user's rights are checked as for the window
   itself (the cluster creation rule, the right of `POST .../actions/addserver`), and the creation is
   the window's own API call, as the user.
 

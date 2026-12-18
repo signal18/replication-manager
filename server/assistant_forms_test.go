@@ -130,6 +130,10 @@ func TestAssistantFormCancelIdleForget(t *testing.T) {
 	if _, ok := repman.assistantForms().get("carl", now); ok {
 		t.Fatal("a new conversation forgets the form")
 	}
+	// a Cancel clicked once the questions were dropped is answered by the program, not the model
+	if a, ok := repman.assistantProgramAnswer(carl, "carl", "cancel", cl, nil, false); !ok || !strings.HasPrefix(a.Text, "Nothing to cancel") {
+		t.Fatalf("%v %q", ok, a.Text)
+	}
 	alice := sessionRequest(t, repman, "alice", "x", false, nil)
 	if a := repman.assistantFormStart(alice, "alice", assistantwire.FlowCreateApp, cl, nil, now); !strings.Contains(a.Text, "You may not add an app to c1") {
 		t.Fatalf("alice may not: %s", a.Text)

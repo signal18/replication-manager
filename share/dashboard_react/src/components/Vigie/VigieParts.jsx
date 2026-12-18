@@ -124,7 +124,8 @@ export function SettingCard({ act, result, onApply, onUndo }) {
 
 // the actions of an answer: a call runs after a confirmation, as the user (the API checks the
 // user's rights again), its result shown; a setting opens where the GUI shows it; a choice the program
-// offers while it asks a question sends it as the user's answer; a setting change is a card
+// offers while it asks a question sends it as the user's answer (the last answer's only: onReply is
+// null on the older ones, whose choices stay shown, disabled); a setting change is a card
 export function ActionList({ actions, unknown, results, onCall, onOpen, onFlow, onReply, settingResults, onApplySetting, onUndoSetting }) {
   if (!Array.isArray(actions) || actions.length === 0) return null
   const choices = actions.filter((a) => a.kind === 'reply')
@@ -142,7 +143,13 @@ export function ActionList({ actions, unknown, results, onCall, onOpen, onFlow, 
           <Wrap spacing='4px' mt='6px'>
             {choices.map((act, i) => (
               <WrapItem key={`${act.target}-${i}`}>
-                <Button size='xs' variant={act.target === 'cancel' ? 'ghost' : 'outline'} colorScheme='blue' onClick={() => onReply(act)}>
+                <Button
+                  size='xs'
+                  variant={act.target === 'cancel' ? 'ghost' : 'outline'}
+                  colorScheme='blue'
+                  isDisabled={!onReply}
+                  onClick={() => onReply?.(act)}
+                >
                   {act.label}
                 </Button>
               </WrapItem>

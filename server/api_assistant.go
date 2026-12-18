@@ -151,6 +151,10 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 	if f, ok := repman.assistantForms().get(user, now); ok {
 		return repman.assistantFormReply(r, user, f, question, now), true
 	}
+	if assistantIsCancel(question) {
+		// a Cancel clicked after its questions were dropped: said, never sent to the model
+		return assistantwire.Answer{Text: "Nothing to cancel: no question is waiting for your answer (the questions are dropped after 10 minutes without an answer, and by a new conversation)."}, true
+	}
 	if (userLevel && cl == nil || !userLevel) && assistantIsClustersState(question, userLevel) {
 		if visible == nil {
 			visible = repman.assistantVisibleClusters(r)

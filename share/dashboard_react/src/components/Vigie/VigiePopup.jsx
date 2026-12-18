@@ -151,6 +151,7 @@ function VigiePopup() {
   const boxRef = useRef(null)
   const drag = useRef(null)
   const polls = useRef({})
+  const openPrefilledRef = useRef(null) // the latest openPrefilled, for the poll callback
   // the view now, read by the search of a setting's row: it waits for the page asked for
   const viewRef = useRef({})
   viewRef.current = { cluster: isClusterView ? clusterData?.name : '', clusterView: !!isClusterView }
@@ -192,7 +193,10 @@ function VigiePopup() {
           if (code !== 200 || !data) return
           setConversation((c) => c.map((q) => (q.id === id ? { ...data, cluster: data.cluster || q.cluster, scope: q.scope } : q)))
           if (data.phase !== 'done') polls.current[id] = setTimeout(() => poll(req), POLL_MS)
-          else loadStatus()
+          else {
+            loadStatus()
+            openPrefilledRef.current?.(data)
+          }
         })
         .catch(() => {
           polls.current[id] = setTimeout(() => poll(req), POLL_MS * 3)
@@ -299,6 +303,7 @@ function VigiePopup() {
           setConversation((c) => [...c, req].slice(-MAX_CONVERSATION))
           if (typed) setQuestion('')
           if (data.phase !== 'done') poll(req)
+          else openPrefilled(data)
         } else {
           setError(typeof data === 'string' ? data : code === 429 ? 'Vigie is busy: ask again in a moment' : `Refused (${code})`)
         }
@@ -314,19 +319,29 @@ function VigiePopup() {
   // "Create an app in <cluster>", "Add a server to <cluster>": the New server window of the
   // cluster's dashboard (its type set to app for an app); an MCP tool: its window, else the cluster's
   // dashboard. A window opens prefilled with the answers of the chat's questions (prefill)
-  const runFlow = () => {
-    if (!flow) return
+  const openFlow = (f) => {
     const onHome = pathname === '/' || /^\/clusters\/[^/]+\/?$/.test(pathname)
-    if (flow.name === 'create-cluster') {
+    if (f.name === 'create-cluster') {
       if (!onHome) navigate('/')
-      dispatch(requestNewCluster({ id: `${Date.now()}`, prefill: flow.prefill || null }))
-    } else if (flow.target) {
-      if (!onHome) navigate(`/clusters/${encodeURIComponent(flow.target)}`)
-      const [dialog, type] = flowDialogs[flow.name] || ['', '']
-      dispatch(requestCluster({ id: `${Date.now()}`, cluster: flow.target, dialog, type, prefill: flow.prefill || null }))
+      dispatch(requestNewCluster({ id: `${Date.now()}`, prefill: f.prefill || null }))
+    } else if (f.target) {
+      if (!onHome) navigate(`/clusters/${encodeURIComponent(f.target)}`)
+      const [dialog, type] = flowDialogs[f.name] || ['', '']
+      dispatch(requestCluster({ id: `${Date.now()}`, cluster: f.target, dialog, type, prefill: f.prefill || null }))
     }
+  }
+  const runFlow = () => {
+    if (flow) openFlow(flow)
     setFlow(null)
   }
+
+  // the answer to the last of a creation window's questions opens that window prefilled at once: the
+  // user reviews and confirms there (nothing is created from the chat); its button opens it again
+  const openPrefilled = (data) => {
+    const f = data?.answer?.actions?.find((a) => a.kind === 'flow' && a.prefill && Object.keys(a.prefill).length > 0)
+    if (f) openFlow(f)
+  }
+  openPrefilledRef.current = openPrefilled
 
   // a setting card: Apply (or Undo: the previous value) through the settings page's own API call,
   // as the user; a switch is set to its state, never toggled
@@ -559,7 +574,7 @@ function VigiePopup() {
               </Text>
             )}
             <VStack align='stretch' spacing='10px'>
-              {conversation.map((q) => (
+              {conversation.map((q, i) => (
                 <Box key={q.id} p='8px' borderRadius='6px' borderWidth='1px'>
                   <Flex justify='space-between' gap='6px' mb='4px'>
                     <Text fontSize='sm' fontWeight='600' whiteSpace='pre-wrap'>
@@ -582,7 +597,7 @@ function VigiePopup() {
                       onOpen={openSetting}
                       onFlow={setFlow}
                       results={results}
-                      onReply={(act) => ask(act.target)}
+                      onReply={i === conversation.length - 1 ? (act) => ask(act.target) : null}
                       settingResults={settingResults}
                       onApplySetting={applySetting}
                     />

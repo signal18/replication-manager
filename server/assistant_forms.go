@@ -185,6 +185,11 @@ func (s *assistantFormStore) forget(user string) {
 var assistantCancelWords = map[string]bool{"cancel": true, "stop": true, "abort": true, "quit": true, "annuler": true,
 	"annule": true, "arreter": true, "arrete": true, "laisse tomber": true, "non merci": true}
 
+// assistantIsCancel: the message is a cancel word alone ("Annuler", "stop.").
+func assistantIsCancel(message string) bool {
+	return assistantCancelWords[strings.Trim(assistantFold.Replace(strings.ToLower(strings.TrimSpace(message))), " .!")]
+}
+
 // assistantFormStart starts the form of a request to create something: its first question, or why
 // the user may not. visible are the clusters the user sees, target the one the question names.
 func (repman *ReplicationManager) assistantFormStart(r *http.Request, user, flow string, target *cluster.Cluster,
@@ -237,7 +242,7 @@ func (repman *ReplicationManager) assistantFormStart(r *http.Request, user, flow
 // message, the last answer opens the window prefilled.
 func (repman *ReplicationManager) assistantFormReply(r *http.Request, user string, f *assistantForm, message string, now time.Time) assistantwire.Answer {
 	m := strings.TrimSpace(message)
-	if assistantCancelWords[strings.Trim(assistantFold.Replace(strings.ToLower(m)), " .!")] {
+	if assistantIsCancel(m) {
 		repman.assistantForms().forget(user)
 		return assistantwire.Answer{Text: "Cancelled: nothing was created."}
 	}
