@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/cluster/assistantplugin"
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
@@ -316,3 +317,135 @@ func assistantWhichCluster(candidates []string) assistantwire.Answer {
 	}
 	return assistantwire.Answer{Text: text + "? Open it, or name it in your question."}
 }
+
+// assistantFold lowers a question and folds its French accents, for the patterns below.
+var assistantFold = strings.NewReplacer("é", "e", "è", "e", "ê", "e", "ë", "e", "à", "a", "â", "a", "ô", "o", "î", "i", "ï", "i",
+	"û", "u", "ù", "u", "ç", "c", "’", "'")
+
+// The words of a question about the live state of clusters (English and French, folded).
+const assistantStateWords = `(errors?|erreurs?|wrong|red|rouges?|down|failed|failing|failures?|issues?|problems?|problemes?|states?|etats?|status|statut|health|healthy|unhealthy|sante|alerts?|alertes?|warnings?|panne|broken)`
+
+var (
+	// assistantClustersStateRe: a question about the state of the user's clusters ("Which of my
+	// clusters has errors?", "Lesquels de mes clusters sont en erreur ?", "état de mes clusters").
+	assistantClustersStateRe = regexp.MustCompile(`\bclusters\b.*\b` + assistantStateWords + `\b|\b` + assistantStateWords + `\b.*\bclusters\b|\b(which|lesquels|lequel|quels|quel)\b.*\bcluster\b.*\b` + assistantStateWords + `\b`)
+	// assistantWhatsWrongRe: what is wrong, said without a subject.
+	assistantWhatsWrongRe = regexp.MustCompile(`\bwhat'?s wrong\b|\bwhat is wrong\b|\bqu'?est[- ]ce qui ne va pas\b|\bqu'?est[- ]ce qui va pas\b`)
+	// assistantHowToRe: a how-to is a documentation question, whatever words it holds.
+	assistantHowToRe = regexp.MustCompile(`^\s*(how (do|to|can|should|would)|comment)\b`)
+)
+
+// assistantIsClustersState: the question asks the live state of the user's clusters, answered from
+// the program's facts, never from the documentation. whatsWrong also counts it when the question
+// names no cluster ("what's wrong?" with none selected).
+func assistantIsClustersState(question string, whatsWrong bool) bool {
+	q := assistantFold.Replace(strings.ToLower(question))
+	if assistantHowToRe.MatchString(q) {
+		return false
+	}
+	return assistantClustersStateRe.MatchString(q) || whatsWrong && assistantWhatsWrongRe.MatchString(q)
+}
+
+// The bounds of the facts answer: the clusters listed, the errors quoted for each.
+const (
+	assistantStateMaxClusters = 50
+	assistantStateMaxErrors   = 5
+)
+
+// assistantClustersStateAnswer is the program's answer to a question about the live state of the
+// user's clusters, from the facts only: each cluster the user sees that has open errors, with each
+// error's code and message quoted verbatim and its count of warnings, then in one line each the
+// clusters with warnings only and those with nothing open.
+func assistantClustersStateAnswer(visible []*cluster.Cluster) string {
+	if len(visible) == 0 {
+		return assistantNoClusterNote + "."
+	}
+	var withErrors, warningsOnly, nothing []string
+	for i, cl := range visible {
+		if i >= assistantStateMaxClusters {
+			nothing = append(nothing, fmt.Sprintf("(and %d more clusters not read)", len(visible)-assistantStateMaxClusters))
+			break
+		}
+		var errs []state.StateHttp
+		warnings := 0
+		for _, sm := range []*state.StateMachine{cl.GetStateMachine(), cl.WorkloadStateMachine, cl.SecurityStateMachine, cl.SchemaStateMachine} {
+			if sm == nil {
+				continue
+			}
+			errs = append(errs, sm.GetOpenErrors()...)
+			warnings += len(sm.GetOpenWarnings())
+		}
+		sort.Slice(errs, func(a, b int) bool { return errs[a].ErrNumber < errs[b].ErrNumber })
+		switch {
+		case len(errs) > 0:
+			var quoted []string
+			for j, e := range errs {
+				if j >= assistantStateMaxErrors {
+					quoted = append(quoted, fmt.Sprintf("and %d more", len(errs)-assistantStateMaxErrors))
+					break
+				}
+				code, on, _ := strings.Cut(e.ErrNumber, "@")
+				where := ""
+				if on != "" {
+					where = " on " + on
+				}
+				quoted = append(quoted, fmt.Sprintf("%s%s \"%s\"", code, where, assistantCut(e.ErrDesc)))
+			}
+			line := fmt.Sprintf("- %s: %s", cl.Name, plural(len(errs), "open error"))
+			line += ": " + strings.Join(quoted, "; ")
+			if warnings > 0 {
+				line += "; " + plural(warnings, "warning")
+			}
+			withErrors = append(withErrors, line+".")
+		case warnings > 0:
+			warningsOnly = append(warningsOnly, fmt.Sprintf("%s (%s)", cl.Name, plural(warnings, "warning")))
+		default:
+			nothing = append(nothing, cl.Name)
+		}
+	}
+	var b strings.Builder
+	if len(withErrors) > 0 {
+		fmt.Fprintf(&b, "%d of your %s %s open errors:\n%s", len(withErrors), plural(len(visible), "cluster"),
+			map[bool]string{true: "has", false: "have"}[len(withErrors) == 1], strings.Join(withErrors, "\n"))
+	} else {
+		fmt.Fprintf(&b, "None of your %s has an open error.", plural(len(visible), "cluster"))
+	}
+	if len(warningsOnly) > 0 {
+		b.WriteString("\nWarnings only: " + strings.Join(warningsOnly, ", ") + ".")
+	}
+	if len(nothing) > 0 {
+		b.WriteString("\nNothing open: " + strings.Join(nothing, ", ") + ".")
+	}
+	return b.String()
+}
+
+// plural writes a count and its noun.
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// assistantClustersStateRequest answers a question about the live state of the user's clusters at
+// once, from the program's facts: no model, no queue. The answer offers what the user's context
+// offers (Create a cluster for a user who sees none) with its notes.
+func (repman *ReplicationManager) assistantClustersStateRequest(r *http.Request, user, clusterName, question string, visible []*cluster.Cluster) (assistantplugin.Request, error) {
+	a := assistantwire.Answer{Text: assistantClustersStateAnswer(visible)}
+	if len(visible) == 0 {
+		u := repman.assistantUserContext(r, visible)
+		for _, n := range u.notes {
+			if !strings.HasPrefix(n, assistantNoClusterNote) { // the answer says it
+				a.Notes = append(a.Notes, n)
+			}
+		}
+		if u.create {
+			a.Text = assistantNoClusterNote + " yet."
+			a.Actions = append(a.Actions, assistantCreateAction)
+		}
+	}
+	return repman.assistant().Answered(user, clusterName, question, a)
+}
+
+// assistantCreateAction is the Create a cluster flow.
+var assistantCreateAction = assistantwire.Action{Kind: assistantwire.ActionFlow, Name: assistantwire.FlowCreateCluster, Label: "Create a cluster"}

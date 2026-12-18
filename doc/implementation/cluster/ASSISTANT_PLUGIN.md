@@ -481,6 +481,18 @@ model:
   answered at once by the program, which asks which one (writer `program`, no model). A question that
   names several is the user's, answered from the summaries. Documentation and how-to questions need
   no cluster: their context is the documentation, as before.
+- **The state of the user's clusters is the program's answer**, never the documentation's nor the
+  model's (decided after a live test, where "Which of my clusters has errors?" got "I don't know"):
+  a question about the live state of the user's clusters ("Which of my clusters has errors?",
+  "Lesquels de mes clusters sont en erreur ?", "état de mes clusters", "what's wrong?" with no
+  cluster selected; a how-to is never one) is answered at once from the facts
+  (`assistantClustersStateAnswer`): each cluster the user sees that has open errors, with each
+  error's code and message quoted verbatim (5 at most, then their count) and its count of warnings,
+  then one line for the clusters with warnings only and one for those with nothing open; a user who
+  sees no cluster is told so, with the Create a cluster offer when it applies. Asked with a cluster
+  selected, the same question about "my clusters" gets the same answer. In the plugin, a question
+  about a live state (about the cluster or the user, with the words of a state: error, wrong, red,
+  down, état…) is never gated by the documentation.
 
 The facts travel in `wire.Ask.User`; the plugin writes them as lines of the live state (`UserText`,
 `rag/prompt.go`: "User …: N clusters", one line per cluster, "Credit: … credits") for a question
@@ -630,7 +642,9 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   user's context (`TestAssistantUserContext`: the clusters a user sees with the rights there, the
   credit of the session, the creation offered free to the registered owner and paid only with
   credit, said so without; `TestAssistantResolveCluster`: a name, the start of one name, several
-  matching asks which, "my cluster"; `TestClusterCreatePathFree`: the admin and the registered owner
+  matching asks which, "my cluster"; `TestAssistantClustersStateQuestion` and
+  `TestAssistantClustersStateAnswer`: the questions about the clusters' state in English and French,
+  the facts answer quoting each error; `TestClusterCreatePathFree`: the admin and the registered owner
   free, never through a token; `TestCloud18Credit`: the claim read; `TestAnswered`: the program's
   answer), the actions kept (`TestActionsKeptOffered`, `TestKeepOffered`: the offered call kept as the core wrote
   it, a forged call and a location on a page the user may not open dropped, the bound), the

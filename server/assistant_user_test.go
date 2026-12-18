@@ -13,6 +13,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 func namedClusters(names ...string) []*cluster.Cluster {
@@ -172,5 +173,60 @@ func TestClusterCreatePathFree(t *testing.T) {
 	}
 	if _, _, path, _, _ := repman.clusterCreatePathOf(localRequest(t, repman, "bob")); path != clusterCreateRefused {
 		t.Errorf("a local account without grant: %d", path)
+	}
+}
+
+// TestAssistantClustersStateQuestion: the questions about the live state of the user's clusters,
+// English and French, go to the program's facts; a how-to or a documentation question does not.
+func TestAssistantClustersStateQuestion(t *testing.T) {
+	for _, q := range []string{"Which of my clusters has errors?", "Lesquels de mes clusters sont en erreur ?", "état de mes clusters",
+		"Are my clusters healthy?", "Quels clusters ont des alertes ?", "Which cluster is red?"} {
+		if !assistantIsClustersState(q, false) {
+			t.Errorf("%q is a question about the state of the clusters", q)
+		}
+	}
+	if !assistantIsClustersState("What's wrong?", true) || assistantIsClustersState("What's wrong?", false) {
+		t.Error("what's wrong: the clusters' state only without a cluster")
+	}
+	for _, q := range []string{"How do I set the backup retention?", "How do I create a cluster?", "How do I fix errors on my clusters?",
+		"What does failover-limit do?", "Comment changer la rétention des sauvegardes ?"} {
+		if assistantIsClustersState(q, true) {
+			t.Errorf("%q is not a question about the state of the clusters", q)
+		}
+	}
+}
+
+// stateCluster is a cluster with these open states (code -> ERROR or WARNING).
+func stateCluster(t *testing.T, name string, states map[string]string) *cluster.Cluster {
+	t.Helper()
+	sm := new(state.StateMachine)
+	sm.Init()
+	for code, sev := range states {
+		sm.AddState(code, state.State{ErrType: sev, ErrDesc: "message of " + code, ErrFrom: "TOPO"})
+	}
+	return &cluster.Cluster{Name: name, StateMachine: sm}
+}
+
+// TestAssistantClustersStateAnswer: the facts answer quotes each open error of each cluster with
+// its message, counts the warnings, and sums up the clusters with warnings only or nothing open.
+func TestAssistantClustersStateAnswer(t *testing.T) {
+	visible := []*cluster.Cluster{
+		stateCluster(t, "dev3", map[string]string{"ERR00010": "ERROR", "ERR00012": "ERROR", "WARN0084": "WARNING"}),
+		stateCluster(t, "dev4", map[string]string{"WARN0139": "WARNING", "WARN0070": "WARNING"}),
+		stateCluster(t, "prod", nil),
+	}
+	got := assistantClustersStateAnswer(visible)
+	want := "1 of your 3 clusters has open errors:\n" +
+		"- dev3: 2 open errors: ERR00010 \"message of ERR00010\"; ERR00012 \"message of ERR00012\"; 1 warning.\n" +
+		"Warnings only: dev4 (2 warnings).\n" +
+		"Nothing open: prod."
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+	if got := assistantClustersStateAnswer(visible[2:]); got != "None of your 1 cluster has an open error.\nNothing open: prod." {
+		t.Fatalf("%q", got)
+	}
+	if got := assistantClustersStateAnswer(nil); got != assistantNoClusterNote+"." {
+		t.Fatalf("%q", got)
 	}
 }

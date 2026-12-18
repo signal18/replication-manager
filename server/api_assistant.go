@@ -108,6 +108,16 @@ func (repman *ReplicationManager) handlerMuxAssistantAsk(w http.ResponseWriter, 
 		return
 	}
 	user := repman.GetUserFromRequest(r)
+	// the state of the user's clusters (all of them, not this one): the program's facts at once
+	if assistantIsClustersState(body.Question, false) {
+		if !repman.Conf.AssistantEnabled {
+			http.Error(w, assistantplugin.ErrDisabled.Error(), http.StatusConflict)
+			return
+		}
+		q, err := repman.assistantClustersStateRequest(r, user, cl.Name, body.Question, repman.assistantVisibleClusters(r))
+		assistantAsked(w, q, err)
+		return
+	}
 	q, err := rt.Ask(user, cl.Name, body.Question, repman.assistantClusterAsk(r, cl, user))
 	assistantAsked(w, q, err)
 }
@@ -198,6 +208,13 @@ func (repman *ReplicationManager) handlerMuxAssistantUserAsk(w http.ResponseWrit
 		assistantAsked(w, q, err)
 		return
 	}
+	// the live state of the user's clusters ("which of my clusters has errors?", "what's wrong?"):
+	// the program's facts at once, never the documentation nor the model
+	if target == nil && assistantIsClustersState(body.Question, true) {
+		q, err := repman.assistantClustersStateRequest(r, user, "", body.Question, visible)
+		assistantAsked(w, q, err)
+		return
+	}
 	host := assistantAsk{pages: assistantPages(false, false, user)}
 	clusterName := ""
 	if target != nil && repman.assistantCan(r, target, http.MethodPost, "/api/clusters/"+target.Name+"/assistant/actions/ask") {
@@ -206,8 +223,7 @@ func (repman *ReplicationManager) handlerMuxAssistantUserAsk(w http.ResponseWrit
 	}
 	host.user = repman.assistantUserContext(r, visible)
 	if host.user.create {
-		host.actions = append(host.actions, assistantwire.Action{Kind: assistantwire.ActionFlow, Name: assistantwire.FlowCreateCluster,
-			Label: "Create a cluster"})
+		host.actions = append(host.actions, assistantCreateAction)
 	}
 	q, err := rt.Ask(user, clusterName, body.Question, host)
 	assistantAsked(w, q, err)
