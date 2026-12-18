@@ -127,9 +127,10 @@ func (s *VersionStore) CanSet(key string) error {
 	return nil
 }
 
-// ErrNoEncryptionKeyConfig refuses a change the cluster config could not keep encrypted, when
-// the config is the store (#2269): the config goes to the config repo (F9).
-var ErrNoEncryptionKeyConfig = errors.New("no encryption key: the new value goes to the cluster config, pushed to the config repo encrypted only; create the key (monitoring-key-path)")
+// ErrNoEncryptionKeyConfig refuses a change the saved config could not keep encrypted: when the
+// config is the store (#2269), and in the config stores themselves (DynamicConfig, ArchiveStore).
+// The saved config goes to the config repo (F9).
+var ErrNoEncryptionKeyConfig = errors.New("no encryption key: the new value goes to the saved config, pushed to the config repo encrypted only; create the key (monitoring-key-path)")
 
 // configKeeps is how many values a key keeps in memory when the config is the store: the
 // current one and the previous one, until the next change (#2269).

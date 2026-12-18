@@ -81,6 +81,9 @@ func (repman *ReplicationManager) Cloud18Status() map[string]any {
 		"registrationMsg":   message,
 		"peersDisabled":     repman.Conf.Cloud18DisablePeers,
 		"forSaleDisabled":   repman.Conf.Cloud18DisableForSale,
+		// the partners whose offers this instance does not show (partner plan only)
+		"hiddenPartners":  repman.hiddenPartnersInForce(),
+		"hideNewPartners": repman.Conf.Cloud18HideNewPartners,
 	}
 }
 

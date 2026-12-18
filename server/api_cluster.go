@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -4562,12 +4563,20 @@ var base64LogValueSettings = map[string]struct{}{
 	"prov-db-host-upgrade-script":         {},
 	"prov-db-host-vmids":                  {},
 	"prov-db-host-template":               {},
+	"prov-proxy-host-template":            {},
+	"prov-db-host-image-url":              {},
+	"prov-db-host-image-checksum":         {},
 	"proxmox-api-url":                     {},
 	"topology-staging-post-detach-script": {},
 	"topology-staging-refresh-script":     {},
 }
 
 func GetApiChangeLogFormat(name, value string) (string, []interface{}) {
+	if slices.Contains(config.SecretKeys, name) {
+		// every setting tagged secret, read from the tag (one list, T2): the API and the replay
+		// of a peer's event log log the change, never the value (F10)
+		return "API receive set setting %s to ****", []interface{}{name}
+	}
 	switch name {
 	case "replication-credential", "db-servers-credential", "proxysql-servers-credential", "proxy-servers-backend-max-connections", "proxy-servers-backend-max-replication-lag", "maxscale-servers-credential", "shardproxy-servers-credential", "mail-smtp-password", "mail-smtp-user", "mail-to", "mail-from", "cloud18-gitlab-user", "cloud18-gitlab-password", "cloud18-domain-secret", "backup-restic-aws-access-key-id", "backup-restic-aws-access-secret", "backup-restic-password", "cloud18-dba-user-credentials", "cloud18-sponsor-user-credentials", "haproxy-password", "backup-verification-credential", "alert-slack-url", "cloud18-alert-slack-url", "alert-teams-url", "alert-teams-proxy-url", "proxmox-api-token", "alert-alertmanager-password", "alert-alertmanager-bearer-token", "alert-telegram-bot-token", "onpremise-ssh-credential", "onpremise-ssh-private-key", "replication-plugin-feed-cloud18-password", "replication-plugin-publish-cloud18-password":
 		return "API receive set setting %s to ****", []interface{}{name}
@@ -5302,7 +5311,7 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.SetProvDbDiskFS(value)
 	case "prov-db-disk-pool":
 		mycluster.SetProvDbDiskPool(value)
-	case "proxmox-api-url", "prov-db-host-vmids", "prov-db-host-template", "prov-db-host-upgrade-script":
+	case "proxmox-api-url", "prov-db-host-vmids", "prov-db-host-template", "prov-proxy-host-template", "prov-db-host-image-url", "prov-db-host-image-checksum", "prov-db-host-upgrade-script":
 		// base64 like every value that may hold a slash (a URL, node/vmid, a path)
 		val, err := base64.StdEncoding.DecodeString(value)
 		if err != nil {

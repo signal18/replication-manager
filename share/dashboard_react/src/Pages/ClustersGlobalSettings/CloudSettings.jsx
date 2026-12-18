@@ -1,5 +1,5 @@
 import {
-  Box, Flex, FormControl, FormErrorMessage, FormLabel,
+  Box, Checkbox, Flex, FormControl, FormErrorMessage, FormLabel,
   HStack, Input, InputGroup, InputRightElement, Link, Radio, RadioGroup,
   Spinner, Text, VStack
 } from '@chakra-ui/react'
@@ -465,6 +465,10 @@ Start create an account in https://gitlab.signal18.io
   // register again with the same URI, which reconnects to its repositories. A connected instance
   // shows Disconnect/Unregister only, so Register is offered next to them while the state is open.
   const globalAlerts = useSelector((state) => state?.globalClusters?.globalAlerts)
+  // the other partners of the catalogue (their cloud18-domain) and whether the partner plan,
+  // which cloud18-hidden-partners and cloud18-hide-new-partners need, is active
+  const catalogPartners = useSelector((state) => state?.globalClusters?.monitor?.catalogPartners) || []
+  const partnerPlanActive = useSelector((state) => !!state?.globalClusters?.monitor?.partnerPlanActive)
   const mustRegisterAgain = (globalAlerts?.warnings || []).some((w) => (w?.number || '').split('@')[0] === 'GWARN022')
   const hLicensePull = `**Load licence package**\n\nFor a replication-manager without internet access: copy the package (tar.gz) you received into the datadir and give its path, relative to the datadir or absolute. The package is loaded as a git pull of the -pull repo would load it: its plugins are verified with the Signal18 key and loaded, its settings applied. The same package loaded again changes nothing. A refused package raises the GWARN023 warning.\n\nNot available when this replication-manager pulls its -pull repo (\`git-url-pull\`): the package comes through it.`
 
@@ -631,6 +635,30 @@ Start create an account in https://gitlab.signal18.io
       )
     }] : []),
     ...(config?.cloud18 ? [{
+      globalSetting: 'cloud18-login-idp',
+      key: 'Partner Identity Provider',
+      help: h(`**Partner Identity Provider**\n\nThe alias of your identity provider in the Cloud18 realm. When set, and Sign in with Cloud18 is on, the login page adds a button (**Partner Sign-In Button**) that sends the browser straight to your identity provider: your customers sign in with the account they already have with you, and Cloud18 creates their Cloud18 account at the first login, with no form.\n\n- The identity provider is declared in the Cloud18 realm by Signal18 with this alias (see the documentation: Cloud18, partner identity provider).\n- Letters, digits, dot, underscore and hyphen only.\n- Sign in with Cloud18 and Sign up stay as they are.\n- Takes effect at once, no restart. Admin only; the back office may set it for your instance.\n\nEmpty: no such button.\n\nConfig: \`cloud18-login-idp\``, 'Partner Identity Provider'),
+      value: (
+        <TextForm
+          value={String(config?.cloud18LoginIdp ?? '')}
+          confirmTitle='Confirm partner identity provider alias to '
+          onSave={(v) => dispatch(setGlobalSetting({ setting: 'cloud18-login-idp', value: v }))}
+        />
+      )
+    }] : []),
+    ...(config?.cloud18 ? [{
+      globalSetting: 'cloud18-login-idp-label',
+      key: 'Partner Sign-In Button',
+      help: h(`**Partner Sign-In Button**\n\nThe text of the login page button that sends the browser to your identity provider (**Partner Identity Provider**), e.g. *Sign up with* and your company name. 64 characters at most.\n\nEmpty: *Sign in with your organization account*.\n\nConfig: \`cloud18-login-idp-label\``, 'Partner Sign-In Button'),
+      value: (
+        <TextForm
+          value={String(config?.cloud18LoginIdpLabel ?? '')}
+          confirmTitle='Confirm partner sign-in button text to '
+          onSave={(v) => dispatch(setGlobalSetting({ setting: 'cloud18-login-idp-label', value: v }))}
+        />
+      )
+    }] : []),
+    ...(config?.cloud18 ? [{
       globalSetting: 'cloud18-auto-reregister',
       key: 'Register Again By Itself',
       help: h(`**Register Again By Itself**\n\nWhen GitLab refuses this instance's git token, it registers again by itself through Cloud18, under the same URI, with the user and password kept by Register (encrypted with this instance's key): the same path as the Register button, new project tokens on the same repositories.\n\n- One attempt at a time; while Cloud18 or GitLab does not answer, tried again at the next refused push, at most every 5 minutes.\n- When Cloud18 refuses the password (changed, account disabled), no new attempt for 24 hours, and the instance asks to register again.\n- Unregister erases the kept user and password.\n\nOff: a person registers again when GitLab refuses the token.\n\nConfig: \`cloud18-auto-reregister\``, 'Register Again By Itself'),
@@ -711,7 +739,62 @@ Start create an account in https://gitlab.signal18.io
   // only (#2268): a Developer, Support or Support and Services plan, or a licence. The server's rule
   // is the same (Config.Cloud18ForSaleOptOutAllowed): the free and partner plans see the sale.
   const forSaleOptOutAllowed = ['developer', 'support', 'support-services'].includes(config?.cloud18SubscriptionPlan) || !!config?.cloud18LicenseFile
+  const splitPartners = (v) => (v || '').split(',').map((d) => d.trim().toLowerCase()).filter(Boolean)
+  const hiddenPartners = splitPartners(config?.cloud18HiddenPartners)
+  // a hidden identifier no longer in the catalogue stays listed, so it can be unticked
+  const partnerChoices = [...new Set([...catalogPartners, ...hiddenPartners])].sort()
+  const toggleHiddenPartner = (domain, hide) => {
+    const next = hide ? [...hiddenPartners, domain] : hiddenPartners.filter((d) => d !== domain)
+    dispatch(setGlobalSetting({ setting: 'cloud18-hidden-partners', value: [...new Set(next)].join(',') }))
+  }
+  const partnerPlanLock = !partnerPlanActive && (
+    <PlanLockButton
+      title='Partner plan only'
+      text={'Hiding partners is for marketplace partners.\n\nThe **Partner** plan, active (Cloud18 > Registration > Subscription), lets this instance hide the offers of chosen partners. On another plan every partner is shown and the saved choices are kept.'}
+    />
+  )
   const marketplaceData = isConnected ? [
+    {
+      globalSetting: 'cloud18-hidden-partners',
+      key: 'Hidden Partners',
+      help: h(`**Hidden Partners**\n\nThe partners whose offers this instance does not show: their clusters leave the peer view, the clusters for sale, the infrastructures and the quotes, here only. Your offers stay visible on their instances, and theirs on every other instance.\n\nA partner is named by its Cloud18 domain. Partner plan only: on another plan every partner is shown and the list is kept.\n\nConfig: \`cloud18-hidden-partners\``, 'Hidden Partners'),
+      value: (
+        <HStack spacing={2} align='flex-start'>
+          {partnerChoices.length === 0 ? (
+            <Text fontSize='sm'>No other partner in the catalogue</Text>
+          ) : (
+            <Flex wrap='wrap' gap={3}>
+              {partnerChoices.map((domain) => (
+                <Checkbox
+                  key={domain}
+                  isChecked={hiddenPartners.includes(domain)}
+                  isDisabled={!partnerPlanActive}
+                  onChange={(e) => toggleHiddenPartner(domain, e.target.checked)}>
+                  {domain}
+                </Checkbox>
+              ))}
+            </Flex>
+          )}
+          {partnerPlanLock}
+        </HStack>
+      )
+    },
+    {
+      globalSetting: 'cloud18-hide-new-partners',
+      key: 'Hide New Partners',
+      help: h(`**Hide New Partners**\n\nWhen on, each partner that joins the catalogue afterwards is added to the hidden partners at once; untick it there to show it. The partners already known when you switch it on stay as they are.\n\nPartner plan only.\n\nConfig: \`cloud18-hide-new-partners\``, 'Hide New Partners'),
+      value: (
+        <HStack spacing={2}>
+          <RMSwitch
+            confirmTitle='Confirm switch settings for cloud18-hide-new-partners?'
+            onChange={() => dispatch(switchGlobalSetting({ setting: 'cloud18-hide-new-partners' }))}
+            isChecked={partnerPlanActive && config?.cloud18HideNewPartners}
+            isDisabled={!partnerPlanActive}
+          />
+          {partnerPlanLock}
+        </HStack>
+      )
+    },
     {
       globalSetting: 'cloud18-disable-for-sale',
       key: 'Not Interested in Clusters For Sale',

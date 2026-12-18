@@ -180,6 +180,26 @@ is a FAIL. Targets: OpenSVC and Kubernetes, the orchestrators that run a jobs co
 on the database. Outside a regtest, the same failure is the state WARN0324 (a server whose
 jobs have not reached replication-manager for 10 minutes, `CheckJobsSilent`).
 
+## The Galera bootstrap option tests (#2636)
+
+Three tests of the ALL list, in this order, each on a Galera cluster (topology `multi-master-wsrep`, MariaDB,
+3 nodes): `testGaleraProvisionEndsBootstrap` unprovisions and provisions the cluster (Bootstrap) and checks
+that no OpenSVC service holds `--wsrep_new_cluster` once the cluster is Synced, nothing restarted;
+`testGaleraBootstrapNodeRestartOutside` restarts the node that provision bootstrapped through the orchestrator
+alone (an instance restart, as `om <service> instance restart` does) and checks it joins the running cluster;
+`testGaleraFullRestartOneBootstrap` stops and starts the whole cluster through replication-manager and checks
+one node bootstraps (#2191). The first two read OpenSVC v3 service definitions and use its restart: target
+orchestrator `opensvc`, and a SKIP on OpenSVC v2. The third is functional: any orchestrator. The second finds the
+bootstrapped node by its runtime `wsrep_cluster_address` (`gcomm://`): run alone on a cluster whose bootstrap
+node restarted since its provision, it is a SKIP with that reason. Design: `doc/implementation/cluster/GALERA_BOOTSTRAP.md`.
+
+`testGaleraProvisionAfterUnprovision` (#2643), after them in the ALL list, same targets as the third (functional;
+a SKIP on an orchestrator that does not provision): it unprovisions the cluster, waits until the orchestrator no
+longer knows its services, restarts each node's failure count as the unprovision does, so that every node is
+Suspect when the provision starts (the window of #2643, whatever the purge took), then provisions it: the
+provision must succeed, the cluster be whole within 300 s, exactly one node run with the empty member list, and
+no node be in a Primary component of another cluster.
+
 ## Tests
 
 `regtest/regtest_targets_test.go`: `TestSkipReason` covers each condition, matched and missed, the unknown
@@ -237,3 +257,133 @@ FAIL stays a FAIL. The branch is read from the general-log ring, which can lose 
 `regtest/test_failover_rejoin_tagged_gtid_divergence_test.go` covers it without a cluster: the registration (not in ALL, no targets, dispatched),
 the branch classification, the boundary and tail checks, the GTID intervals, the declaration (exact names, no wildcard), the log capture, the
 verdict of an unfinished run and the cleanup refusal.
+
+## A provisioning whose database never answers (`testProvisionNodeNeverAnswers`, #2642)
+
+In the ALL list; targets: a MariaDB or MySQL master and a replica (`masterSlaveMySQL`: the end checks they replicate). It
+runs on the orchestrators that provision (OpenSVC, Kubernetes, localhost) and is a SKIP on the others. It unprovisions
+the cluster, then provisions it with its last server unreachable for replication-manager: the split-brain simulator's
+per-server cut (`SimulateServerFailure`: its checks fail, its service is provisioned and runs) and no monitoring pool to
+it, as for a server that never answered since the monitor started (`WaitDatabaseCanConn` waits for that pool; an
+unprovision keeps the pool of the previous life, so the test drops it). The provisioning must fail with an error naming
+the server, leave no failover state, and within a few ticks the cluster must be monitored again (ERR00001 closed,
+WARN0391 open naming the server). It then unprovisions the cluster while the cut holds, lifts the cut and provisions it
+again: the provisioning reaches its end, WARN0391 closes, the replica replicates. Design:
+`doc/implementation/cluster/PROVISION_FAILOVER_STATE.md`.
+
+## Former primary refused a restore, run by name (`testRejoinOldMasterWithDataRefusedAutoseedOn` / `...Off`)
+
+Issue #2579. Two tests, the same scenario with `autoseed` on and off. Not in ALL, no targets, dispatched in `server/regtest.go`: they check their own
+applicability, because on a build without the guard they can dispatch a restore that **overwrites the former primary** of the cluster (whether the
+dump then completes depends on the run). Run them on a disposable cluster only. A cluster that does not fit is a SKIP with the reason in
+`skip-reason`, before the test changes any scenario setting, any data or the topology.
+
+### Run it
+
+1. Declare the cluster disposable in the environment of the replication-manager **server** process, with its exact name:
+   `REPMAN_REGTEST_DISPOSABLE_CLUSTERS=<cluster>` (comma-separated for several, no wildcard). It belongs to the server process, not to the client:
+   it is read from that process's environment when the test runs, so a running server cannot be given a new name. Add the cluster to the variable in
+   the service's own configuration (a systemd `Environment=` line or drop-in, the container's `-e`, the launcher's environment) and **restart the
+   replication-manager service**; that restarts the monitoring of every cluster the process manages. The declaration records that an operator said
+   the cluster is disposable, the test cannot verify it, and there is no per-request override: that is the safeguard.
+2. Run one test, then the other, never both at once and not alongside other work on the cluster:
+
+```
+replication-manager-cli test --cluster=<cluster> --run-tests=testRejoinOldMasterWithDataRefusedAutoseedOn \
+    --test-provision-cluster=false --test-unprovision-cluster=false
+curl -sk -X POST -H "Authorization: Bearer $TOKEN" https://<host>:<api-port>/api/clusters/<cluster>/tests/actions/run/testRejoinOldMasterWithDataRefusedAutoseedOff
+```
+
+The CLI's two flags default to true. A single named test on a live cluster does not read them (only the SUITE path does); they are set to false here
+so that nothing depends on that. The request is synchronous: about 75 seconds in the OpenSVC runs, and every wait is bounded (the longest is 4
+minutes), so a failing run can take on the order of ten minutes.
+
+3. Read the result (below): `result` PASS, FAIL or SKIP in the answer, the reason of a FAIL in the server log.
+
+### Prerequisites (each one missed is a SKIP)
+
+- the declaration above;
+- orchestrator OpenSVC or Kubernetes (the test stops and starts a database service; the On-Premise and Localhost orchestrators start a database
+  through a script the test does not configure);
+- a healthy master-slave cluster of exactly three MariaDB servers: a master with no replication channel, two replicas each with the one managed
+  channel and no other, nothing failing over, no pending crash record, no server marked preferred backup (the elected master must be the dump donor),
+  no relay (`maxscale-binlog`, `replication-multi-tier-slave`), no `arbitration-external`, no `replication-active-passive`;
+- the dump and SQL client programs of the direct restore, on the replication-manager host: the paths the rejoin itself uses (`backup-mysqldump-path`
+  and `backup-mysqlclient-path`, or, when empty, the installed `mariadb-dump`/`mysqldump` and `mariadb`/`mysql`, else the ones embedded under the
+  share directory). The test applies the rejoin's own first test to the same string (a stat relative to the server's working directory, so a bare
+  name that is only on `PATH` is refused, as the rejoin refuses it), then requires a regular file (a directory is refused) that the server process
+  may execute (resolved as `exec` resolves it). The SKIP names the setting and the path. This establishes that the paths are usable as programs
+  by this process now; it does not establish that they are the right programs, compatible with the servers, that their libraries load, that no
+  `noexec` mount or security policy blocks them, or that they are still there when a restore would run;
+- the monitoring account (`db-servers-credential`) of the other regtests: it creates and drops a schema, changes `sql_log_bin` for its own session,
+  reads `SHOW GLOBAL STATUS` and the replication state, and removes and re-creates a replication channel. Its global `SELECT` is checked: a refusal
+  that the account could not attribute to data is a setup failure, not a PASS.
+
+MariaDB only: the restart counters the test reads are MariaDB's; MySQL and Percona count them differently and need their own validation.
+
+### What is written
+
+A SKIP changes no scenario setting, no data and no topology of the cluster. The runner around the test is not write-free, for a SKIP or a run:
+`SaveTestConf` takes an in-memory copy of the configuration; when the test returns, whatever the outcome, `RestoreConf` puts that copy back in memory
+and calls `Save()`, which only requests a save: the config-sync gate writes the cluster's saved configuration and its runtime JSON files in the
+working directory when it next runs (what is written depends on `monitoring-save-config`), so the saved file can lag behind the restored memory; and `<working directory>/<cluster>/tests.json` is rewritten with the result of the request
+(for a named run on a live cluster its `config-init` and `config-test` are empty structures). The result is sent to the Cloud18 CRM only when the
+cluster is in `test` mode on a registered instance, and never for a SKIP.
+
+### What the test does itself
+
+It sets `autorejoin`, `autorejoin-mysqldump` and `autoseed` in memory only (it never saves them; the runner's `RestoreConf` puts the copy back),
+creates a uniquely named probe schema (`regtest_old_master_refuse_<suffix>`) with a row common to the servers, makes the former primary by a real
+switchover, removes its replication channel and gives it and the donor different data, stops it through the orchestrator, waits until the monitor has
+declared it failed, starts it again and reads what the rejoin did. On a build with the guard the rejoin records `restore-refused` and sends the node
+no restore. It asserts, on the node after the rejoin:
+
+- the history record says `restore-refused`, names the donor as the elected master, and no working crash record of the node exists;
+- the freshness read of the node says not fresh because of user tables;
+- the counters `Com_reset`, `Com_drop_table`, `Com_drop_db`, `Com_change_master`, `Com_start_slave` and `Com_start_all_slaves` are all 0, and the
+  server's `Uptime` is consistent with the restart this test made (so the counters are those of that restart);
+- no replication channel; its own shared row and its own table keep their contents; the donor is unchanged;
+- `@@global.gtid_binlog_pos` is the value it had before the stop, and the newest binary log that existed before the stop is still listed and no
+  smaller. A restart can rotate to a new binary log file, which these two checks allow; they detect a `RESET MASTER` or a purge, not a rotation;
+- at least three completed monitor collections of the node after the result show no sign of a restore job.
+
+Then it attaches the node again and drops the probe schema (cleanup below).
+
+### Reading the result
+
+The API returns `result` PASS, FAIL or SKIP (and `skip-reason` for a SKIP). The reason for a FAIL is not in the API answer (`cluster.Test` has no
+field for it): it is in the replication-manager log, module `general`, type `test`, on the lines that begin
+`RejoinOldMasterWithDataRefused(autoseed=true|false):`. The last of them is `CLASS <class> | <stages>`, and a FAIL adds `FAIL ...: <reasons>`:
+
+| Class | Meaning |
+|---|---|
+| `PASS` | refused, nothing dispatched, data kept, cleanup done |
+| `SETUP_INVALID` | the scenario could not be established or was lost before the trigger (a switchover that did not move the master, a premise lost, too few monitor collections observed): not a finding |
+| `ASSERTION_FAILED` | the scenario ran and the node is not as a refusal leaves it |
+| `UNSAFE_RESTORE_DISPATCHED` | a restore step reached a server: a finding, permanent whatever follows; the stages say what it did, read only |
+| `CLEANUP_FAILED` | the cleanup did not finish; the result is FAIL even when the assertions held |
+
+### Cleanup and recovery
+
+Cleanup is automatic and decided by what was proven. Before the former primary was changed, only the probe schema is dropped. After it, the node is
+attached again and the probe dropped only when the refusal, the absence of any restore step and the data were all proven and no restore is active on
+any server; otherwise nothing is written and the log lists what is retained (`NOT RUN: ... Retained ...`, with the state of the three members).
+Manual recovery is needed then, or when the server process dies during the run:
+
+- a probe schema left behind: `DROP DATABASE IF EXISTS` on the master, by the name in the log (never a schema this run did not create);
+- the former primary left stopped (the process died between the stop and the start): start its database service through the orchestrator;
+- the former primary left detached (no channel, rows of its own) or restored by an unguarded build: reattach it with the product's own reseed or
+  rejoin, or rebuild it; on a disposable cluster, unprovision and provision again;
+- the three settings of the test are set in memory only. At the end of a run the runner's `RestoreConf` restores them in memory and requests a
+  configuration save; the saved file is written when the config-sync gate completes, so until then it can still show the test's settings, and after a
+  process death mid-run it may keep them. Check `autorejoin`, `autorejoin-mysqldump` and `autoseed` in the cluster's saved configuration.
+
+### Where it has run
+
+On OpenSVC with MariaDB 11.8, on a build without the guard (`UNSAFE_RESTORE_DISPATCHED`) and on the build with it (`PASS`). The Kubernetes path (a
+scale-to-zero stop and start of the database Deployment) has not been run.
+
+`regtest/test_rejoin_old_master_refused_test.go` covers it without a cluster: the registration (named-only, dispatched, no target), the SKIP reasons
+(declaration first, orchestrator, shape, topology, relay, arbitration, MariaDB, the dump and client programs: missing, directory, not executable,
+symlinks, device, bare name) and that a SKIP touches no setting, the cleanup mode and the verdict (a failed cleanup fails the test), the history-record
+and fail-threshold checks, the session `sql_log_bin` restore, the bounded SQL operations, and the classification, lifecycle and data-stage readers.

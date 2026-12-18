@@ -191,6 +191,17 @@ func (o *openSVCOrchestrator) ClearDatabaseInstanceState(server *ServerMonitor, 
 	return openSVCNotSupported(o.cluster.OpenSVCClearDatabaseInstanceState(server, node))
 }
 
+// RemoveDatabaseBootstrapOption is the v3 patch of container#db.command, the one a start that
+// joins applies (galeraCommandPatch). v2 keeps the option in a per-pod section, not covered, as
+// at a start (#2350); the collector API has no such call.
+func (o *openSVCOrchestrator) RemoveDatabaseBootstrapOption(server *ServerMonitor) error {
+	svc := o.cluster.OpenSVCConnect()
+	if o.cluster.Conf.ProvOpensvcUseCollectorAPI || !svc.IsV3() {
+		return notSupported("RemoveDatabaseBootstrapOption", o)
+	}
+	return o.cluster.openSVCRemoveGaleraBootstrapCommandV3(svc, server)
+}
+
 func (o *openSVCOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
 	return o.cluster.OpenSVCProvisionProxyService(prx)
 }

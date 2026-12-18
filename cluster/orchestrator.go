@@ -142,6 +142,14 @@ type DatabaseOrchestrator interface {
 	DatabaseWorkingNode(server *ServerMonitor) (string, error)
 	AbortDatabaseService(server *ServerMonitor) error
 	ClearDatabaseInstanceState(server *ServerMonitor, node string) error
+	// RemoveDatabaseBootstrapOption removes from the server's service definition the start
+	// option that bootstraps a new cluster (Galera's --wsrep_new_cluster), once the cluster runs
+	// without it (#2636): the next start of the service, whoever runs it, joins. Nothing
+	// restarts. No such option in the definition: nothing is written.
+	// ErrOrchestratorNotSupported: the backend writes no bootstrap option in a definition (the
+	// empty member list of the rendered configuration is the bootstrap, rendered again at each
+	// start), or not where this version of its API is covered (OpenSVC v2: a per-pod section).
+	RemoveDatabaseBootstrapOption(server *ServerMonitor) error
 }
 
 // ProxyOrchestrator drives one proxy service.
@@ -241,11 +249,13 @@ type TerminalCommand struct {
 	Key      string
 }
 
-// HostOrchestrator is the host under a database server (its VM), for a backend that drives a
-// hypervisor (design section 10.4). The other backends answer ErrOrchestratorNotSupported. The
-// service on the host stays the DatabaseOrchestrator's: a host backend owns the machine and
-// nothing inside it. Each method returns once the hypervisor reports the action done, bounded
-// by prov-db-host-reboot-timeout.
+// HostOrchestrator is the host under a database server or a proxy (its VM), for a backend that
+// drives a hypervisor (design section 10.4). The other backends answer
+// ErrOrchestratorNotSupported. The service on the host stays the DatabaseOrchestrator's (the
+// ProxyOrchestrator's): a host backend owns the machine and nothing inside it. Each method
+// returns once the hypervisor reports the action done, bounded by prov-db-host-reboot-timeout.
+// The power and status methods act on database servers (the rolling upgrade's host step); the
+// creation and destruction on both kinds (HostTarget).
 type HostOrchestrator interface {
 	// StopHost shuts the VM down cleanly (never a hard power-off: the guest holds a database).
 	StopHost(server *ServerMonitor) error
@@ -253,13 +263,14 @@ type HostOrchestrator interface {
 	// RebootHost reboots the VM: a clean shutdown, then a start.
 	RebootHost(server *ServerMonitor) error
 	HostStatus(server *ServerMonitor) (HostStatus, error)
-	// ProvisionHost creates the VM of a server that has none, from the backend's template,
-	// before the database service is provisioned in it; nil when there is nothing to create
-	// (no template set, the server already has a VM).
-	ProvisionHost(server *ServerMonitor) error
-	// UnprovisionHost destroys the VM of a server after its database service is
+	// ProvisionHost creates the VM of a database server or a proxy that has none, from the
+	// backend's template (prov-db-host-template, prov-proxy-host-template), before its service
+	// is provisioned in it; nil when there is nothing to create (no template set, the service
+	// already has a VM).
+	ProvisionHost(target HostTarget) error
+	// UnprovisionHost destroys the VM of a database server or a proxy after its service is
 	// unprovisioned, only when the backend created it; a VM it did not create is kept.
-	UnprovisionHost(server *ServerMonitor) error
+	UnprovisionHost(target HostTarget) error
 }
 
 // HostStatus is what the hypervisor says of the VM under a server.

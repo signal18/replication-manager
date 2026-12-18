@@ -184,6 +184,16 @@ var tests = []string{
 	// repair. For a dedicated test cluster only. It checks its own targets (master-slave from 2 nodes):
 	// SKIP, before anything is changed. Run it by name:
 	// /api/clusters/<cluster>/tests/actions/run/testFailoverSemisyncReplicasOutOfSyncBlocked
+	// testRejoinOldMasterWithDataRefusedAutoseedOn and testRejoinOldMasterWithDataRefusedAutoseedOff are not in
+	// this list either (#2579): on a build without the guard they can dispatch a restore that OVERWRITES the former
+	// primary of the cluster (a node that then needs an operator, or the teardown of the cluster). They run only on a cluster the
+	// operator declared disposable (REPMAN_REGTEST_DISPOSABLE_CLUSTERS, in the environment of the replication-manager
+	// server process), on MariaDB, through OpenSVC or Kubernetes, with the dump and SQL client binaries on the
+	// replication-manager host; any other cluster is SKIP, before anything is changed.
+	// They check their own applicability (testTargets is tied to this list) and set their own settings in memory: the
+	// runner restores the configuration (RestoreConf). Run by name:
+	// /api/clusters/<cluster>/tests/actions/run/testRejoinOldMasterWithDataRefusedAutoseedOn
+	// /api/clusters/<cluster>/tests/actions/run/testRejoinOldMasterWithDataRefusedAutoseedOff
 	"testRunSysbenchTPCPerMinuteIncreaseThreads",
 	"testConfigPersistBackupOption",
 	"testCredentialPersistTagReload",
@@ -227,6 +237,13 @@ var tests = []string{
 	"testGaleraSwitchover",
 	"testGaleraMasterLoss",
 	"testGaleraFullRestartNotLastFirst",
+	// #2636, in this order: the provision from scratch ends its bootstrap, then the node it
+	// bootstrapped is restarted outside replication-manager, then the whole cluster restarts
+	"testGaleraProvisionEndsBootstrap",
+	"testGaleraBootstrapNodeRestartOutside",
+	"testGaleraFullRestartOneBootstrap",
+	// #2643: a provision right after an unprovision, the old nodes still Suspect
+	"testGaleraProvisionAfterUnprovision",
 	"testK8SProvisionSchedulerVolumeBinding",
 	"testK8SStopStartDatabaseService",
 	"testSchemaPlugin",
@@ -265,6 +282,8 @@ var tests = []string{
 	"testAnalyticChildTableMode",
 	"testAnalyticChildIndexFollowsMaster",
 	"testProvisionReplicationUser",
+	// #2642: a provisioning whose database never answers fails without freezing the monitor
+	"testProvisionNodeNeverAnswers",
 }
 
 // TestTarget is the setup a test applies to. An empty target means any: a test without
@@ -443,8 +462,15 @@ var testTargets = map[string][]TestTarget{
 	// the Primary component keeps a majority after losing the write node only from 3 nodes
 	"testGaleraMasterLoss":              {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
 	"testGaleraFullRestartNotLastFirst": {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
-	"testGroupReplicationBootstrap":     {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
-	"testGroupReplicationSwitchover":    {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
+	// #2636: the bootstrap option of an OpenSVC service, and a restart by the orchestrator itself
+	"testGaleraProvisionEndsBootstrap":      {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}, OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC}}},
+	"testGaleraBootstrapNodeRestartOutside": {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}, OrchestratorTarget: []string{config.ConstOrchestratorOpenSVC}}},
+	// functional: any orchestrator
+	"testGaleraFullRestartOneBootstrap": {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
+	// #2643: functional, any orchestrator that provisions (the test skips the others)
+	"testGaleraProvisionAfterUnprovision": {{TopologyTarget: []string{config.TopoMultiMasterWsrep}, NumberNodesTarget: 3, FlavorTarget: []string{"mariadb"}}},
+	"testGroupReplicationBootstrap":       {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
+	"testGroupReplicationSwitchover":      {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 2, FlavorTarget: []string{"mysql", "percona"}}},
 	// the group keeps a majority after losing its PRIMARY only from 3 members
 	"testGroupReplicationPrimaryLoss":        {{TopologyTarget: []string{config.TopoMultiMasterGrouprep}, NumberNodesTarget: 3, FlavorTarget: []string{"mysql", "percona"}}},
 	"testK8SProvisionSchedulerVolumeBinding": {{OrchestratorTarget: []string{config.ConstOrchestratorKubernetes}}},
@@ -504,6 +530,9 @@ var testTargets = map[string][]TestTarget{
 	"testCredentialConfigRotationScheduled": {{FlavorTarget: []string{"mariadb", "mysql"}, ConfigVariableMustSet: map[string]string{"monitoring-secret-versioning": "false", "monitoring-scheduler": "true"}}},
 	// #2295: replication-manager owns the ProxySQL rows only with bootstrap on
 	"testProxySQLStaleOfflineRowRecovery": {{ConfigVariableMustHave: map[string]string{"proxysql": "true", "proxysql-bootstrap": "true"}}},
+	// #2642: functional, any orchestrator that provisions (the test skips the others); a master
+	// and a replica checked replicating once the cluster is provisioned whole again
+	"testProvisionNodeNeverAnswers": masterSlaveMySQL,
 }
 
 // TestResultSkip is the result of a test whose targets the cluster does not match: it did

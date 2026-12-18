@@ -47,6 +47,15 @@ func (cluster *Cluster) OnPremiseProvisionBootsrapProxy(server DatabaseProxy, cl
 	return nil
 }
 
+// onPremiseConnectProxyToProvision opens the SSH connection a proxy's provisioning installs it
+// through. Without OnPremiseConnectProxy's failover check: the cluster's provisioning holds the
+// failover state for its whole run (ProvisionServices), proxies included, so that check refused
+// every on-premise proxy of a cluster provisioning ("cancel during connect", seen on the lab); the
+// database path dropped the same check before (OnPremiseConnect).
+func (cluster *Cluster) onPremiseConnectProxyToProvision(prx DatabaseProxy) (*sshclient.Client, error) {
+	return cluster.onPremiseDial(prx.GetHost())
+}
+
 func (cluster *Cluster) OnPremiseConnectProxy(server DatabaseProxy) (*sshclient.Client, error) {
 
 	if cluster.IsInFailover() {
@@ -55,7 +64,16 @@ func (cluster *Cluster) OnPremiseConnectProxy(server DatabaseProxy) (*sshclient.
 	return cluster.onPremiseDial(server.GetHost())
 }
 
+// OnPremiseProvisionProxyService provisions a proxy over SSH. On a backend that drives the hosts
+// with prov-proxy-host-template set, the VM of a ProxySQL proxy is created first
+// (provisionHostFirst, as for a database server; proxyGetsHost); a sharding proxy's database
+// server takes the database path below.
 func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error {
+	if proxyGetsHost(pri) {
+		if err := cluster.provisionHostFirst(ProxyHost(pri)); err != nil {
+			return err
+		}
+	}
 	pri.GetProxyConfig()
 
 	if prx, ok := pri.(*MariadbShardProxy); ok {
@@ -102,6 +120,9 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 	return nil
 }
 
+// OnPremiseUnprovisionProxyService unprovisions a proxy; on a backend that drives the hosts, the
+// VM it created for the proxy is destroyed after (unprovisionHostAfter, as for a database
+// server: only a VM carrying the cluster's tag).
 func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) error {
 	// a shard proxy's database server: an on-premise host keeps its database, nothing to remove
 	// (OnPremiseUnprovisionDatabaseService only reports, and the result is the one send below)
@@ -114,7 +135,10 @@ func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) erro
 		cluster.OnPremiseUnprovisionProxySQLService(prx)
 	}
 
-	return nil
+	if !proxyGetsHost(pri) {
+		return nil
+	}
+	return cluster.unprovisionHostAfter(ProxyHost(pri))
 }
 
 func (cluster *Cluster) OnPremiseStartProxyService(pri DatabaseProxy) error {

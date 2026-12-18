@@ -374,6 +374,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testProvisionReplicationUser" {
 				res = regtest.TestProvisionReplicationUser(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testProvisionNodeNeverAnswers" {
+				res = regtest.TestProvisionNodeNeverAnswers(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testStagingRecoverNoReadOnly" {
 				res = regtest.TestStagingRecoverNoReadOnly(cl, test.ConfigFile, &test)
 			}
@@ -475,6 +478,18 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testGaleraFullRestartNotLastFirst" {
 				res = regtest.TestGaleraFullRestartNotLastFirst(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testGaleraProvisionEndsBootstrap" {
+				res = regtest.TestGaleraProvisionEndsBootstrap(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testGaleraBootstrapNodeRestartOutside" {
+				res = regtest.TestGaleraBootstrapNodeRestartOutside(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testGaleraFullRestartOneBootstrap" {
+				res = regtest.TestGaleraFullRestartOneBootstrap(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testGaleraProvisionAfterUnprovision" {
+				res = regtest.TestGaleraProvisionAfterUnprovision(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testReplicationTLSAutoCertificate" {
 				res = regtest.TestReplicationTLSAutoCertificate(cl, test.ConfigFile, &test)
 			}
@@ -492,6 +507,12 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			}
 			if test.Name == "testRejoinRefusesNodeWithData" {
 				res = regtest.TestRejoinRefusesNodeWithData(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testRejoinOldMasterWithDataRefusedAutoseedOn" {
+				res = regtest.TestRejoinOldMasterWithDataRefusedAutoseedOn(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testRejoinOldMasterWithDataRefusedAutoseedOff" {
+				res = regtest.TestRejoinOldMasterWithDataRefusedAutoseedOff(cl, test.ConfigFile, &test)
 			}
 			if test.Name == "testCreateStaging" {
 				res = regtest.TestCreateStaging(cl, test.ConfigFile, &test)

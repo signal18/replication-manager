@@ -100,6 +100,93 @@ The client `replication-manager-login` lists, for each such repman, the redirect
 `https://<public address>/api/auth/cloud18/callback` and the post-logout redirect URI
 `https://<public address>/login`. Signal18 adds them when the repman is registered.
 
+## A partner's identity provider (`cloud18-login-idp`, `cloud18-login-idp-label`)
+
+### Why
+
+A partner's customers already have an account with the partner (its own SSO). They should not create a
+Cloud18 account by hand: on the partner's repman, one more login page button sends the browser through
+the Cloud18 realm straight to the partner's identity provider (Keycloak identity brokering), the customer
+signs in there, and the realm creates the Cloud18 account at the first login, with no form. GitLab then
+creates the git account at its first login (the realm is its sign-in), and the back office fills the
+realm user's `gitlab_id`, as for any Cloud18 account. Nothing else in repman changes: the token that
+comes back is a realm token like any other, verified the same way (#2182).
+
+### Settings
+
+Two `scope:"server"` keys (the instance's, global settings, `SaveDynamic`, immutable only when set in
+`/etc`):
+- `cloud18-login-idp`: the alias of the partner's identity provider in realm `cloud18`. Empty (default):
+  no button, the login page as before. Letters, digits, dot, underscore, hyphen, 255 at most
+  (`config.ValidCloud18LoginIdp`): the global settings API refuses anything else, and a value that came
+  another way (the pull) is checked at each use (`Cloud18LoginIdpAlias`: an invalid one is no alias).
+- `cloud18-login-idp-label`: the button's text, 64 characters at most; empty: "Sign in with your
+  organization account".
+
+The back office can deliver both per instance in the instance's pull repository `cloud18.toml`: that file
+is merged into the configuration after each pull (`CheckCloud18Config` → `Config.ReadCloud18Config`),
+any key of it, as `cloud18-subscription-*` are (`TestCloud18LoginIdpFromPullConfig`).
+
+### Flow
+
+- `GET /api/auth/cloud18` answers `idpLabel` (the button text) when Sign in with Cloud18 is offered and
+  the alias is valid; nothing otherwise. The login page shows the button only then
+  (`utility/cloud18PartnerLogin.js`), above Sign in with Cloud18, on the usual page and on the Cloud18-only
+  one. On a Cloud18-only instance with the button, the page no longer goes straight to the realm's
+  sign-in: it runs the silent check (an open realm session still comes straight back) and then shows the
+  partner button beside Sign in with Cloud18.
+- `GET /api/auth/cloud18/start?idp=1`: the same start (state, PKCE, cookie), and the authorization request
+  carries `kc_idp_hint=<cloud18-login-idp>`. The alias is the instance's, never one from the address; with
+  no valid alias the start is the realm's own sign-in. `silent=1` and `signup=1` never carry it; Sign in
+  with Cloud18 and the silent check are unchanged.
+- The realm skips its own page and redirects to the partner's provider; back from it, the realm runs the
+  identity provider's first login flow (first time) and answers the callback with a code, as for any
+  sign-in.
+
+### Realm configuration (Keycloak, by Signal18; not repman code)
+
+What the partner gives:
+- OpenID Connect: the issuer (or its discovery document `/.well-known/openid-configuration`), a client id
+  and a client secret of a confidential client created for Cloud18, scopes `openid email profile`; its
+  tokens must carry `email` and `email_verified`.
+- or SAML 2.0: its IdP metadata (URL or XML), NameID in the email format or an email attribute, and the
+  first and last name attributes.
+
+What we give the partner (`<realm>` = `https://identity.cloud18.io/realms/cloud18`, `<alias>` the alias
+chosen for it):
+- OpenID Connect: the redirect URI `<realm>/broker/<alias>/endpoint`.
+- SAML: our SP metadata `<realm>/broker/<alias>/endpoint/descriptor` (entity id and ACS
+  `<realm>/broker/<alias>/endpoint`).
+
+In realm `cloud18`:
+1. Identity provider (OpenID Connect v1.0 or SAML v2.0) with that alias; client authentication "client
+   secret sent as post" (OIDC), PKCE on when the partner supports it; **Hide on login page** on (the realm
+   is shared by every partner: a partner's provider is reached through its own repman's button only);
+   **Trust email** on only when the partner confirms its provider verifies emails (repman refuses a realm
+   token without a verified email; with Trust email off the customer gets the realm's verify-email step
+   once); sync mode `import`.
+2. First login flow: a copy of `first broker login` named `first broker login partner`, bound to that
+   provider, with **Review Profile** set to `off` (no form when the provider gives email, first and last
+   name) and **no automatic linking by email**: keep "Confirm link existing account" and "Verify existing
+   account by re-authentication" (an existing Cloud18 account with the same email is linked only after
+   its owner proves it), never the "Automatically set existing user" authenticator. Brokered accounts do
+   not go through `registration-cloud18`, so they are active at once (the partner's provider is trusted).
+3. Mappers: OIDC: attribute importer `email` → `email`, `given_name` → `firstName`, `family_name` →
+   `lastName`, username template `${CLAIM.email}`; SAML: the same from the email / first name / last name
+   attributes.
+4. Nothing on the client `replication-manager-login`: the partner's repman callback is already listed.
+
+Then set `cloud18-login-idp` (the alias) and `cloud18-login-idp-label` on the partner's repman (global
+settings, or the back office's `cloud18.toml`).
+
+### Tests
+
+`server/api_auth_cloud18_idp_test.go`: the start URL with and without an alias (`kc_idp_hint` for
+`idp=1` only, never for Sign in, silent, sign-up, never from the address, never an invalid alias); the
+alias charset; `idpLabel` of the status (no alias, generic text, label, invalid alias, Sign in with
+Cloud18 off); the global settings API (set, refuse, clear); the keys read from the pull `cloud18.toml`.
+`share/dashboard_react/src/utility/__tests__/cloud18PartnerLogin.test.js`: the button shown or hidden.
+
 ## Support chat of a Sign in with Cloud18 session
 
 The chat (meet) signs people in through GitLab, and a Sign in with Cloud18 session gives repman neither

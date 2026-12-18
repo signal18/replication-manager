@@ -526,11 +526,23 @@ func (o *scriptOrchestrator) StopProxyService(prx DatabaseProxy) error {
 	return o.orGeneric(o.proxyCall("stop", prx), func() error { return o.onPremiseOrchestrator.StopProxyService(prx) })
 }
 
-// hostAction runs a host action of the contract and reads its answer.
+// hostAction runs a host action of the contract on a database server and reads its answer.
 func (o *scriptOrchestrator) hostAction(action string, server *ServerMonitor, long bool, env ...string) (HostAnswer, error) {
-	c := o.dbCall(action, server, env...)
+	return o.hostActionOn(action, DatabaseHost(server), long, env...)
+}
+
+// hostActionOn runs a host action of the contract on a database server (kind database) or a
+// proxy (kind proxy) and reads its answer.
+func (o *scriptOrchestrator) hostActionOn(action string, t HostTarget, long bool, env ...string) (HostAnswer, error) {
+	var c scriptCall
+	if t.Kind() == hostKindProxy {
+		c = o.proxyCall(action, t.Proxy)
+		c.env = env
+	} else {
+		c = o.dbCall(action, t.Server, env...)
+	}
 	c.long = long
-	if vm, ok, err := o.cluster.hostVM(server); err == nil && ok {
+	if vm, ok, err := o.cluster.hostVMOf(t); err == nil && ok {
 		c.env = append(c.env, "REPLICATION_MANAGER_HOST_NODE="+vm.Node, "REPLICATION_MANAGER_HOST_VMID="+vm.VMID)
 	}
 	out, err := o.run(c)
@@ -539,7 +551,7 @@ func (o *scriptOrchestrator) hostAction(action string, server *ServerMonitor, lo
 		return ans, err
 	}
 	if perr != nil {
-		return ans, fmt.Errorf("orchestrator %s: %s of %s: %w", o.name, action, server.URL, perr)
+		return ans, fmt.Errorf("orchestrator %s: %s of %s: %w", o.name, action, t.URL(), perr)
 	}
 	return ans, nil
 }
@@ -588,33 +600,44 @@ func (o *scriptOrchestrator) HostStatus(server *ServerMonitor) (HostStatus, erro
 	return HostStatus{Node: ans.Node, VMID: ans.VMID, State: state, Uptime: time.Duration(ans.Uptime) * time.Second}, nil
 }
 
-// ProvisionHost asks the executable for the server's VM (provision-host) and waits for it to be
-// ready for the on-premise provisioning (provisionHostThroughContract, prov_host_guest.go); an
-// exit 3 is nothing to create.
-func (o *scriptOrchestrator) ProvisionHost(server *ServerMonitor) error {
-	if strings.TrimSpace(o.cluster.Conf.ProvDbHostTemplate) != "" {
+// ProvisionHost asks the executable for the VM of a database server or a proxy (provision-host,
+// kind database or proxy) and waits for it to be ready for the on-premise provisioning
+// (provisionHostThroughContract, prov_host_guest.go); an exit 3 is nothing to create.
+func (o *scriptOrchestrator) ProvisionHost(t HostTarget) error {
+	if o.cluster.hostTemplate(t) != "" {
 		// a VM asked (a template set) and no executable to create it: the provisioning stops and
 		// says why, never an SSH bootstrap against a host that does not exist (as on Proxmox)
 		if _, err := o.executable(); err != nil {
-			return fmt.Errorf("no VM created for %s from prov-db-host-template: %w", server.URL, err)
+			return fmt.Errorf("no VM created for %s from %s: %w", t.URL(), hostTemplateSetting(t), err)
 		}
+	} else if t.Kind() == hostKindProxy {
+		// no proxy VM asked: the proxy runs on a host the operator provides (T14)
+		return nil
 	}
-	return o.cluster.provisionHostThroughContract(o, server)
+	return o.cluster.provisionHostThroughContract(o, t)
 }
 
-// UnprovisionHost asks the executable to destroy the server's VM (unprovision-host), which it
-// does only for a VM it created (its tag); an exit 3 is nothing to destroy.
-func (o *scriptOrchestrator) UnprovisionHost(server *ServerMonitor) error {
-	return o.cluster.unprovisionHostThroughContract(o, server)
+// UnprovisionHost asks the executable to destroy the VM of a database server or a proxy
+// (unprovision-host), which it does only for a VM it created (its tag); an exit 3 is nothing to
+// destroy.
+func (o *scriptOrchestrator) UnprovisionHost(t HostTarget) error {
+	return o.cluster.unprovisionHostThroughContract(o, t)
 }
 
-// scriptHostEnv is the guest the executable creates for server: its name, size, access, the
-// tag that marks it repman's, its DNS domain, the template or image to start from, and its data
-// volume (type, filesystem, mount point: a cloud whose guest formats it at the first boot).
-func (cluster *Cluster) scriptHostEnv(server *ServerMonitor, spec hostGuestSpec) []string {
-	datadir := cluster.databaseLayout(server).Datadir
-	if datadir == "" {
-		datadir = "/var/lib/mysql"
+// scriptHostEnv is the guest the executable creates for a database server or a proxy: its name,
+// size, access, the tag that marks it repman's, its DNS domain, the template to clone and the
+// image a missing template is built from (its SHA-512 with it), and its data volume (type,
+// filesystem, mount point: a cloud whose guest formats it at the first boot; the proxy's data
+// directory for a proxy).
+func (cluster *Cluster) scriptHostEnv(t HostTarget, spec hostGuestSpec) []string {
+	var datadir string
+	if t.Kind() == hostKindProxy {
+		datadir = cluster.proxyLayout(t.Proxy).Datadir
+	} else {
+		datadir = cluster.databaseLayout(t.Server).Datadir
+		if datadir == "" {
+			datadir = "/var/lib/mysql"
+		}
 	}
 	return []string{
 		"REPLICATION_MANAGER_HOST_NAME=" + spec.Name,
@@ -625,10 +648,12 @@ func (cluster *Cluster) scriptHostEnv(server *ServerMonitor, spec hostGuestSpec)
 		"REPLICATION_MANAGER_HOST_USER=" + spec.User,
 		"REPLICATION_MANAGER_HOST_PUBLIC_KEY=" + spec.PublicKey,
 		"REPLICATION_MANAGER_HOST_TAG=" + cluster.hostVMTag(),
-		"REPLICATION_MANAGER_HOST_DOMAIN=" + cluster.hostNetworkDomain(),
-		"REPLICATION_MANAGER_HOST_TEMPLATE=" + strings.TrimSpace(cluster.Conf.ProvDbHostTemplate),
+		"REPLICATION_MANAGER_HOST_DOMAIN=" + cluster.hostNetworkDomainOf(t),
+		"REPLICATION_MANAGER_HOST_TEMPLATE=" + cluster.hostTemplate(t),
+		"REPLICATION_MANAGER_HOST_IMAGE_URL=" + strings.TrimSpace(cluster.Conf.ProvDbHostImageURL),
+		"REPLICATION_MANAGER_HOST_IMAGE_CHECKSUM=" + strings.ToLower(strings.TrimSpace(cluster.Conf.ProvDbHostImageChecksum)),
 		"REPLICATION_MANAGER_HOST_NETWORK=" + cluster.Conf.ProvNetCNICluster,
-		"REPLICATION_MANAGER_HOST_ADDRESS=" + misc.Unbracket(server.Host),
+		"REPLICATION_MANAGER_HOST_ADDRESS=" + misc.Unbracket(t.Host()),
 		"REPLICATION_MANAGER_HOST_DATA_FS=" + cluster.Conf.ProvDiskFS,
 		"REPLICATION_MANAGER_HOST_DATA_DIR=" + datadir,
 		"REPLICATION_MANAGER_HOST_SSH_PORT=" + strconv.Itoa(cluster.Conf.OnPremiseSSHPort),

@@ -59,16 +59,16 @@ func hostContractCluster(t *testing.T, typ string) (*Cluster, *ServerMonitor) {
 func TestProxmoxVMCreationNeedsDeliveredExecutable(t *testing.T) {
 	cl, server := hostContractCluster(t, config.ConstOrchestratorProxmox)
 	o := cl.Orchestrator().(*proxmoxOrchestrator)
-	err := o.ProvisionHost(server)
+	err := o.ProvisionHost(DatabaseHost(server))
 	if err == nil || !strings.Contains(err.Error(), "orchestrator-proxmox") {
 		t.Fatalf("no executable: %v", err)
 	}
 	cl.Conf.ProvDbHostTemplate = ""
-	if err := o.ProvisionHost(server); err != nil {
+	if err := o.ProvisionHost(DatabaseHost(server)); err != nil {
 		t.Fatalf("no template, nothing to create: %v", err)
 	}
 	cl.Conf.ProvDbHostVmids = server.URL + "=pve1/101"
-	if err := o.UnprovisionHost(server); err != nil || cl.Conf.ProvDbHostVmids == "" {
+	if err := o.UnprovisionHost(DatabaseHost(server)); err != nil || cl.Conf.ProvDbHostVmids == "" {
 		t.Fatalf("kept without its executable: %v %q", err, cl.Conf.ProvDbHostVmids)
 	}
 }
@@ -86,23 +86,23 @@ exit 0`)
 	o := cl.Orchestrator().(*scriptOrchestrator)
 	// the spec needs the on-premise SSH key: give the guest spec a key file
 	cl.Conf.OnPremiseSSHPrivateKey = writeTestSSHKey(t)
-	err := cl.provisionHostThroughContract(o, server)
+	err := cl.provisionHostThroughContract(o, DatabaseHost(server))
 	if err == nil || !strings.Contains(err.Error(), "quota exceeded") || !strings.Contains(err.Error(), "left for the unprovisioning") {
 		t.Fatalf("failed creation: %v", err)
 	}
 	if cl.Conf.ProvDbHostVmids != server.URL+"=region1/205" {
 		t.Fatalf("not recorded: %q", cl.Conf.ProvDbHostVmids)
 	}
-	if err := cl.unprovisionHostThroughContract(o, server); err != nil || cl.Conf.ProvDbHostVmids == "" {
+	if err := cl.unprovisionHostThroughContract(o, DatabaseHost(server)); err != nil || cl.Conf.ProvDbHostVmids == "" {
 		t.Fatalf("a kept VM keeps its entry: %v %q", err, cl.Conf.ProvDbHostVmids)
 	}
 	cl.Conf.ProvOrchestratorScript = fakeOrchestratorScript(t, dir, `[ "$1" = unprovision-host ] && echo '{"state":"destroyed"}'; exit 0`)
-	if err := cl.unprovisionHostThroughContract(o, server); err != nil || cl.Conf.ProvDbHostVmids != "" {
+	if err := cl.unprovisionHostThroughContract(o, DatabaseHost(server)); err != nil || cl.Conf.ProvDbHostVmids != "" {
 		t.Fatalf("a destroyed VM loses its entry: %v %q", err, cl.Conf.ProvDbHostVmids)
 	}
 	// /etc pins prov-db-host-vmids: no VM created
 	cl.Conf.ImmuableFlagMap = map[string]interface{}{"prov-db-host-vmids": ""}
-	if err := cl.provisionHostThroughContract(o, server); err == nil || errors.Is(err, ErrOrchestratorNotSupported) {
+	if err := cl.provisionHostThroughContract(o, DatabaseHost(server)); err == nil || errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatalf("immutable entry: %v", err)
 	}
 }
@@ -131,7 +131,7 @@ func writeTestSSHKey(t *testing.T) string {
 func TestScriptHostEnvDataVolume(t *testing.T) {
 	cl, server := hostContractCluster(t, config.ConstOrchestratorScript)
 	cl.Conf.ProvDiskFS, cl.Conf.OnPremiseSSHPort = "xfs", 2222
-	env := strings.Join(cl.scriptHostEnv(server, hostGuestSpec{Name: "db1.c1"}), "\n")
+	env := strings.Join(cl.scriptHostEnv(DatabaseHost(server), hostGuestSpec{Name: "db1.c1"}), "\n")
 	for _, want := range []string{"REPLICATION_MANAGER_HOST_DATA_FS=xfs", "REPLICATION_MANAGER_HOST_DATA_DIR=/", "REPLICATION_MANAGER_HOST_SSH_PORT=2222", "REPLICATION_MANAGER_HOST_ADDRESS=10.0.0.9"} {
 		if !strings.Contains(env, want) {
 			t.Errorf("no %s in\n%s", want, env)
@@ -164,11 +164,11 @@ func TestDeliveredVMCreationNeedsExecutable(t *testing.T) {
 		t.Fatalf("openstack built %T", cl.Orchestrator())
 	}
 	cl.Conf.ProvDbHostTemplate = "debian-12-generic"
-	if err := o.ProvisionHost(server); err == nil || !strings.Contains(err.Error(), "orchestrator-openstack") {
+	if err := o.ProvisionHost(DatabaseHost(server)); err == nil || !strings.Contains(err.Error(), "orchestrator-openstack") {
 		t.Fatalf("no executable: %v", err)
 	}
 	cl.Conf.ProvDbHostTemplate = ""
-	if err := o.ProvisionHost(server); err != nil {
+	if err := o.ProvisionHost(DatabaseHost(server)); err != nil {
 		t.Fatalf("no template: %v", err)
 	}
 }
@@ -181,12 +181,12 @@ func TestHostGuestSpecAddressNamedServer(t *testing.T) {
 	cl.Conf.OnPremiseSSHPrivateKey = writeTestSSHKey(t)
 	cl.Conf.Secrets.Set("onpremise-ssh-credential", config.Secret{Value: "root:"})
 	server.Name, server.Host = "10.0.1.21", "10.0.1.21"
-	spec, err := cl.hostGuestSpecFor(server)
+	spec, err := cl.hostGuestSpecFor(DatabaseHost(server))
 	if err != nil || spec.Name != "10-0-1-21.c1" {
 		t.Fatalf("address-named server: %q %v", spec.Name, err)
 	}
 	server.Name, server.Host = "db_1", "db_1"
-	if _, err := cl.hostGuestSpecFor(server); err == nil {
+	if _, err := cl.hostGuestSpecFor(DatabaseHost(server)); err == nil {
 		t.Fatal("a name that is no DNS label is accepted")
 	}
 }

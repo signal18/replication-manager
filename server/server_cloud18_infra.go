@@ -691,7 +691,8 @@ func (repman *ReplicationManager) peerLoginAs(p *repmanmcp.Principal, infra stri
 		}
 		return &peerSession{base: self, callBase: repman.loopbackAPI(), token: p.Bearer}, p.User, nil
 	}
-	if repman.PeerManager == nil || !repman.PeerManager.HasPeerURL(base) {
+	// an infrastructure of a partner hidden on this instance (cloud18-hidden-partners) is not a choice here
+	if repman.PeerManager == nil || !repman.PeerManager.HasPeerURL(base) || repman.PeerManager.IsHiddenURL(base) {
 		return nil, "", fmt.Errorf("%s is not a known Cloud18 infrastructure: pick one from list-cloud18-infrastructures", base)
 	}
 	cloud18 := ""

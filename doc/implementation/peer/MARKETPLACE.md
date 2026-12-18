@@ -452,6 +452,57 @@ radius; Fix 1 removes the fan-out and Fix 2 removes the leak.
 
 ---
 
+## 6.1 Hidden partners (`cloud18-hidden-partners`, `cloud18-hide-new-partners`)
+
+A partner instance can hide the offers of chosen other partners **on its own instance only**:
+its own offers stay visible on their instances, and theirs on every other instance. Before,
+only all or nothing existed (`cloud18-disable-peers`, `cloud18-disable-for-sale`).
+
+**Identifier.** A partner is its Cloud18 domain: the `cloud18-domain` every catalogue cluster
+carries (`PeerCluster.Cloud18Domain`), the key a partner is known by in the catalogue, and
+the value the quotes already show as `partner`.
+`partners.json` carries no domain (Id, Name, mails only), so the GUI choices come from the
+catalogue: the distinct domains of `peer.json` minus the instance's own
+(`ReplicationManager.CatalogPartners`, sent as `catalogPartners` in `/api/monitor`). Compared
+trimmed and lower case (`peer.NormalizePartnerDomain`).
+
+**One place (T2).** The filter is in the `PeerManager` getters every consumer reads the
+catalogue through (`peer/peer_hidden.go`, predicate `isHidden`): `GetUserClusters` (peer view),
+`GetSaleClustersJSON` (for-sale REST and MCP), `GetMarketplaceClusters` (infrastructures and
+quotes), `GetCluster` (a cluster by name: subscribe, delegated actions), `relevantPeerURLs` (a
+hidden cluster is not polled). `IsHiddenURL` refuses an infrastructure that only runs hidden
+partners' clusters in `peerLoginAs` (MCP quote and creation by URL). A URL that also runs a visible
+partner's clusters stays reachable (the domain is per cluster, not per URL). The catalogue maps are
+kept whole: a change of the list or of the plan applies at once, without a reload of
+`peer.json`.
+
+**Partner plan only.** Both settings work only when the back office delivered the partner plan,
+active (`cloud18PartnerPlanActive`: the pull `cloud18.toml` `cloud18-subscription-plan-active =
+partner`, state `active`, read by `readCloud18PullState`). On another plan
+`applyHiddenPartners` hands the peer manager an empty list (every partner shown), the global
+settings API refuses both keys (`errHiddenPartnersNeedPartnerPlan`), the GUI shows them disabled
+("Partner plan only"), and the saved values are kept for when the plan comes back. The own
+domain is never hidden.
+
+**New partners.** `cloud18-hide-new-partners` adds each partner that joins the catalogue to the
+hidden list. `cloud18-known-partners` records the partners the instance has already seen
+(`recordCatalogPartners`), so a restart never hides again a partner the admin unticked. The
+first record (no partner known yet) is the baseline and hides nothing. Switching the setting on
+records the catalogue first, so only the partners that appear afterwards are hidden. Nothing is
+recorded off the partner plan. A list set in `/etc` (immutable) is never extended. Each
+automatic hide is logged at INFO. The values are saved through `ConfigManager.SaveConfig` (the
+config save path, T25); a new partner is a rare event (T17).
+
+**Concurrency.** The three keys are read and written under `hiddenPartnersMu` by the pull
+goroutine and the global settings API (`setHiddenPartnersSetting`); the lock is never held
+across a save or a peer manager call.
+
+**When it runs.** `reconcileHiddenPartners` runs at start (after the pull files and the plan are
+read) and at the end of each `PullCloud18Configs` (after `readCloud18PullState`); the API cases
+apply the list at once.
+
+---
+
 ## 7. Configuration reference
 
 | Flag | Default | Effect |
@@ -462,6 +513,9 @@ radius; Fix 1 removes the fan-out and Fix 2 removes the leak.
 | `cloud18-health-refresh-interval` | `30` (s) | per-node staleness gate: a peer isn't re-polled within a dispatch unless its last check is older than this |
 | `monitoring-ticker` | `2` (s) | main loop period; peer-health dispatch is gated `counter%60`, so the periodic backstop fires every ~2 min |
 | `cloud18-disable-peers` | false | disables the peer-health dispatch entirely (`server.go:3006`) |
+| `cloud18-hidden-partners` | — | partner plan only: the partners (`cloud18-domain`, comma-separated) whose clusters this instance does not show nor quote (§6.1) |
+| `cloud18-hide-new-partners` | false | partner plan only: each partner that joins the catalogue is added to `cloud18-hidden-partners` |
+| `cloud18-known-partners` | — | kept by repman: the partners already seen, so a restart never hides again one the admin showed |
 | `api-credentials-acl-allow-external` | — | **share a user email onto a cluster** = delegate it; the email lands in that user's `PeerUserClusters` |
 
 ---

@@ -90,23 +90,19 @@ func (regtest *RegTest) TestResticReseedXtrabackup(cl *clusterpkg.Cluster, conf 
 	cl.Conf.CompressBackups = true
 
 	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Trigger compressed xtrabackup backup to restic")
+	prev := master.LastBackupMeta.Physical
 	if err := master.JobBackupPhysical(); err != nil {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "JobBackupPhysical failed: %s", err)
 		return false
 	}
+	compressedRun := master.LastBackupMeta.Physical
+	if compressedRun == nil || compressedRun == prev {
+		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "No new physical backup was started")
+		return false
+	}
 
 	// Wait for compressed snapshot ID
-	compressedSnapshotID := ""
-	deadline := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
-		if master.LastBackupMeta.Physical != nil {
-			compressedSnapshotID = master.LastBackupMeta.Physical.ResticSnapshotID
-			if compressedSnapshotID != "" {
-				break
-			}
-		}
-		time.Sleep(2 * time.Second)
-	}
+	compressedSnapshotID := waitResticSnapshot(cl, master, compressedRun, 2*time.Minute)
 	if compressedSnapshotID == "" {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Compressed snapshot ID not available after backup")
 		return false
@@ -114,7 +110,7 @@ func (regtest *RegTest) TestResticReseedXtrabackup(cl *clusterpkg.Cluster, conf 
 
 	// Wait for compressed snapshot metadata
 	metaReady := false
-	deadline = time.Now().Add(2 * time.Minute)
+	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
 		if err := cl.RequireSnapshotMetadataReady(compressedSnapshotID); err == nil {
 			metaReady = true
@@ -134,26 +130,25 @@ func (regtest *RegTest) TestResticReseedXtrabackup(cl *clusterpkg.Cluster, conf 
 	cl.Conf.CompressBackups = false
 
 	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Trigger uncompressed xtrabackup backup to restic")
+	prev = master.LastBackupMeta.Physical
 	if err := master.JobBackupPhysical(); err != nil {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "JobBackupPhysical failed: %s", err)
 		return false
 	}
+	uncompressedRun := master.LastBackupMeta.Physical
+	if uncompressedRun == nil || uncompressedRun == prev {
+		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "No new physical backup was started")
+		return false
+	}
 
 	// Wait for uncompressed snapshot ID
-	uncompressedSnapshotID := ""
-	deadline = time.Now().Add(2 * time.Minute)
-	for time.Now().Before(deadline) {
-		if master.LastBackupMeta.Physical != nil {
-			sid := master.LastBackupMeta.Physical.ResticSnapshotID
-			if sid != "" && sid != compressedSnapshotID {
-				uncompressedSnapshotID = sid
-				break
-			}
-		}
-		time.Sleep(2 * time.Second)
-	}
+	uncompressedSnapshotID := waitResticSnapshot(cl, master, uncompressedRun, 2*time.Minute)
 	if uncompressedSnapshotID == "" {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Uncompressed snapshot ID not available after backup")
+		return false
+	}
+	if uncompressedSnapshotID == compressedSnapshotID {
+		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Uncompressed backup recorded the compressed backup's snapshot %s", compressedSnapshotID)
 		return false
 	}
 
@@ -183,7 +178,7 @@ func (regtest *RegTest) TestResticReseedXtrabackup(cl *clusterpkg.Cluster, conf 
 	// Test 3: Auto strategy selection (should prefer restore for xtrabackup)
 	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "=== Test 3: Auto strategy selection ===")
 	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Corrupting replica data on %s", slave.URL)
-	if err := slave.ExecQueryNoBinLog("DELETE FROM test.sbtest LIMIT 10", 10*time.Second); err != nil {
+	if err := corruptReplicaBenchTable(cl, slave); err != nil {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Failed to corrupt replica data: %s", err)
 		return false
 	}
@@ -212,7 +207,7 @@ func (regtest *RegTest) TestResticReseedXtrabackup(cl *clusterpkg.Cluster, conf 
 	// Test 4: Explicit restore strategy (TYPICAL for physical backups)
 	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "=== Test 4: Explicit restore strategy (TYPICAL for physical) ===")
 	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Corrupting replica data on %s", slave.URL)
-	if err := slave.ExecQueryNoBinLog("DELETE FROM test.sbtest LIMIT 10", 10*time.Second); err != nil {
+	if err := corruptReplicaBenchTable(cl, slave); err != nil {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Failed to corrupt replica data: %s", err)
 		return false
 	}
@@ -241,7 +236,7 @@ func (regtest *RegTest) TestResticReseedXtrabackup(cl *clusterpkg.Cluster, conf 
 	if cl.ResticManager != nil && !cl.ResticManager.IsMountDisabled() {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "=== Test 5: Explicit mount strategy (ALTERNATIVE for physical) ===")
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Corrupting replica data on %s", slave.URL)
-		if err := slave.ExecQueryNoBinLog("DELETE FROM test.sbtest LIMIT 10", 10*time.Second); err != nil {
+		if err := corruptReplicaBenchTable(cl, slave); err != nil {
 			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Failed to corrupt replica data: %s", err)
 			return false
 		}
@@ -272,7 +267,7 @@ func (regtest *RegTest) TestResticReseedXtrabackup(cl *clusterpkg.Cluster, conf 
 	// Test 6: Dump strategy should fail for xtrabackup (binary files, not streamable)
 	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "=== Test 6: Dump strategy (should fail for physical backups) ===")
 	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Corrupting replica data on %s", slave.URL)
-	if err := slave.ExecQueryNoBinLog("DELETE FROM test.sbtest LIMIT 10", 10*time.Second); err != nil {
+	if err := corruptReplicaBenchTable(cl, slave); err != nil {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Failed to corrupt replica data: %s", err)
 		return false
 	}
@@ -307,7 +302,7 @@ func (regtest *RegTest) TestResticReseedXtrabackup(cl *clusterpkg.Cluster, conf 
 	// Test 7: Uncompressed xtrabackup with restore strategy
 	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "=== Test 7: Uncompressed xtrabackup with restore strategy ===")
 	cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Corrupting replica data on %s", slave.URL)
-	if err := slave.ExecQueryNoBinLog("DELETE FROM test.sbtest LIMIT 10", 10*time.Second); err != nil {
+	if err := corruptReplicaBenchTable(cl, slave); err != nil {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Failed to corrupt replica data: %s", err)
 		return false
 	}
@@ -336,7 +331,7 @@ func (regtest *RegTest) TestResticReseedXtrabackup(cl *clusterpkg.Cluster, conf 
 	if cl.ResticManager != nil && !cl.ResticManager.IsMountDisabled() {
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "=== Test 8: Uncompressed xtrabackup with mount strategy ===")
 		cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, "TEST", "Corrupting replica data on %s", slave.URL)
-		if err := slave.ExecQueryNoBinLog("DELETE FROM test.sbtest LIMIT 10", 10*time.Second); err != nil {
+		if err := corruptReplicaBenchTable(cl, slave); err != nil {
 			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Failed to corrupt replica data: %s", err)
 			return false
 		}

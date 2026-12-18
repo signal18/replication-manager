@@ -5,6 +5,7 @@
 package config
 
 import (
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -162,9 +163,12 @@ func TestOrchestratorBlockSecretsEncrypted(t *testing.T) {
 		if err := ValidateOrchestratorBlock(x); err != nil {
 			t.Fatal(err)
 		}
-		conf.EncryptOrchestratorBlockSecrets(x)
+		if err := conf.EncryptOrchestratorBlockSecrets(x); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if !strings.HasPrefix(b.ProxmoxAPIToken, "hash_") || !strings.HasPrefix(os.OpenStackApplicationCredential, "hash_") {
+	// a user:password value keeps its user readable, its password encrypted (the flat form)
+	if !strings.HasPrefix(b.ProxmoxAPIToken, "hash_") || !strings.HasPrefix(os.OpenStackApplicationCredential, "appcred-id:hash_") {
 		t.Fatal("secrets must be held encrypted")
 	}
 	// a masked value from a view keeps the secret
@@ -173,9 +177,9 @@ func TestOrchestratorBlockSecretsEncrypted(t *testing.T) {
 	}
 	conf.SetOrchestratorBlocks(map[string]*OrchestratorConfig{"pve": b, "osk": os})
 
-	text, err := conf.OrchestratorBlocksToml()
-	if err != nil {
-		t.Fatal(err)
+	text, withheld, err := conf.OrchestratorBlocksToml()
+	if err != nil || len(withheld) != 0 {
+		t.Fatal(err, withheld)
 	}
 	if strings.Contains(text, "plain-token") || strings.Contains(text, "plain-secret") {
 		t.Fatalf("a secret in clear in the saved text:\n%s", text)
@@ -224,8 +228,57 @@ func TestOrchestratorBlockSecretsEncrypted(t *testing.T) {
 	b2 := b.Clone()
 	b2.Immutable = true
 	conf.SetOrchestratorBlocks(map[string]*OrchestratorConfig{"pve": b2})
-	if text, _ := conf.OrchestratorBlocksToml(); text != "" {
+	if text, _, _ := conf.OrchestratorBlocksToml(); text != "" {
 		t.Fatalf("an immutable block written:\n%s", text)
+	}
+}
+
+// TestOrchestratorBlockSecretsNoKey: without the local key a block's secret is never written in
+// clear (F9): the change is refused (ErrOrchestratorSecretNoKey), and a secret held in clear in
+// memory (a file written before) is left out of the saved text, named in withheld.
+func TestOrchestratorBlockSecretsNoKey(t *testing.T) {
+	const token = "root@pam!repman=nokey-plain-token"
+	conf := &Config{DefaultFlagMap: testDefaults} // no SecretKey, no key file (monitoring-key-path empty)
+	b := conf.NewOrchestratorConfig("pve", ConstOrchestratorProxmox)
+	if err := ApplyOrchestratorSettings(b, map[string]string{"proxmox-api-url": "https://pve.example:8006", "proxmox-api-token": token}); err != nil {
+		t.Fatal(err)
+	}
+	err := conf.EncryptOrchestratorBlockSecrets(b)
+	if !errors.Is(err, ErrOrchestratorSecretNoKey) {
+		t.Fatalf("no key must refuse, got %v", err)
+	}
+	if strings.Contains(err.Error(), "plain-token") || !strings.Contains(err.Error(), "proxmox-api-token") {
+		t.Fatalf("the error names the key, never the value: %v", err)
+	}
+	conf.SetOrchestratorBlocks(map[string]*OrchestratorConfig{"pve": b})
+	text, withheld, err := conf.OrchestratorBlocksToml()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "plain-token") {
+		t.Fatalf("a secret in clear in the saved text:\n%s", text)
+	}
+	if len(withheld) != 1 || withheld[0] != "pve.proxmox-api-token" {
+		t.Fatalf("withheld %v", withheld)
+	}
+	if !strings.Contains(text, "[orchestrator.pve]") || !strings.Contains(text, `proxmox-api-token = ""`) || !strings.Contains(text, "pve.example") {
+		t.Fatalf("the block is saved without its secret:\n%s", text)
+	}
+	if b.ProxmoxAPIToken != token {
+		t.Fatal("the block in memory keeps its secret for the backend")
+	}
+	// a user name with an empty password holds no secret: never refused
+	op := conf.NewOrchestratorConfig("op", ConstOrchestratorOnPremise)
+	if err := ApplyOrchestratorSettings(op, map[string]string{"onpremise-ssh-credential": "root:"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conf.EncryptOrchestratorBlockSecrets(op); err != nil {
+		t.Fatalf("an empty password refused: %v", err)
+	}
+	// a ciphertext (from a peer, or saved before) is kept as it is without a key
+	op.OnPremiseSSHCredential = "root:hash_00ff"
+	if err := conf.EncryptOrchestratorBlockSecrets(op); err != nil || op.OnPremiseSSHCredential != "root:hash_00ff" {
+		t.Fatalf("a ciphertext changed or refused: %v %q", err, op.OnPremiseSSHCredential)
 	}
 }
 

@@ -54,7 +54,7 @@ func TestCreateReplicationUserOnRetries(t *testing.T) {
 	late, never, refused, ok := &ServerMonitor{URL: "late"}, &ServerMonitor{URL: "never"}, &ServerMonitor{URL: "refused"}, &ServerMonitor{URL: "ok"}
 	calls := map[string]int{}
 	lastSeen := map[string]bool{}
-	left := createReplicationUserOn([]*ServerMonitor{late, nil, never, refused, ok}, func(s *ServerMonitor, last bool) bool {
+	left := retryProvisionStep([]*ServerMonitor{late, nil, never, refused, ok}, func(s *ServerMonitor, last bool) bool {
 		calls[s.URL]++
 		if last {
 			lastSeen[s.URL] = true
@@ -135,9 +135,9 @@ func expectReplicationUser(mock sqlmock.Sqlmock, grantErr error) {
 // replication user is created on, and restores the real opener at the end of the test.
 func mockReplicationUserDB(t *testing.T, dbs map[*ServerMonitor]*sqlx.DB) {
 	t.Helper()
-	saved := newReplicationUserDB
-	t.Cleanup(func() { newReplicationUserDB = saved })
-	newReplicationUserDB = func(s *ServerMonitor) (*sqlx.DB, error) {
+	saved := newProvisionStepDB
+	t.Cleanup(func() { newProvisionStepDB = saved })
+	newProvisionStepDB = func(s *ServerMonitor) (*sqlx.DB, error) {
 		db, ok := dbs[s]
 		if !ok {
 			t.Fatalf("connection to %s, which the provisioning did not bring up", s.URL)
@@ -244,9 +244,9 @@ func TestCreateReplicationUserFailureIsAServerState(t *testing.T) {
 // A server that does not answer within the budget gets WARN0390 with the connection error.
 func TestCreateReplicationUserUnreachable(t *testing.T) {
 	cl, servers := replicationUserTestCluster(t)
-	saved := newReplicationUserDB
-	t.Cleanup(func() { newReplicationUserDB = saved })
-	newReplicationUserDB = func(s *ServerMonitor) (*sqlx.DB, error) {
+	saved := newProvisionStepDB
+	t.Cleanup(func() { newProvisionStepDB = saved })
+	newProvisionStepDB = func(s *ServerMonitor) (*sqlx.DB, error) {
 		return nil, errors.New("dial tcp: lookup " + s.Host + ": no such host")
 	}
 	cl.createReplicationUser(servers[:1])
@@ -259,9 +259,9 @@ func TestCreateReplicationUserUnreachable(t *testing.T) {
 // One server, or an active-passive cluster: no replication, so no replication user (the gate of
 // the replication bootstrap), and no server is connected to.
 func TestAfterDatabasesProvisionedGate(t *testing.T) {
-	saved := newReplicationUserDB
-	t.Cleanup(func() { newReplicationUserDB = saved })
-	newReplicationUserDB = func(s *ServerMonitor) (*sqlx.DB, error) {
+	saved := newProvisionStepDB
+	t.Cleanup(func() { newProvisionStepDB = saved })
+	newProvisionStepDB = func(s *ServerMonitor) (*sqlx.DB, error) {
 		t.Fatalf("connection to %s", s.URL)
 		return nil, nil
 	}

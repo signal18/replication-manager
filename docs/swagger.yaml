@@ -4970,6 +4970,15 @@ definitions:
         type: string
       cloud18HealthRefreshInterval:
         type: integer
+      cloud18HiddenPartners:
+        description: |-
+          Cloud18HiddenPartners: the partners (their cloud18-domain, comma-separated) whose clusters a
+          partner-plan instance does not show nor quote; empty shows every partner. Cloud18HideNewPartners
+          adds each partner that appears in the catalogue to it; Cloud18KnownPartners is the partners
+          the instance has already seen, kept so a restart never hides again one the admin showed.
+        type: string
+      cloud18HideNewPartners:
+        type: boolean
       cloud18IdentityUrl:
         type: string
       cloud18InfraCertifications:
@@ -4986,6 +4995,8 @@ definitions:
         type: string
       cloud18InfraPublicBandwidth:
         type: number
+      cloud18KnownPartners:
+        type: string
       cloud18LicenseFile:
         description: |-
           Cloud18LicenseFile, when set, is the single switch for offline-license mode:
@@ -6082,6 +6093,10 @@ definitions:
         type: string
       provDbExpireLogDays:
         type: integer
+      provDbHostImageChecksum:
+        type: string
+      provDbHostImageUrl:
+        type: string
       provDbHostRebootTimeout:
         type: integer
       provDbHostTemplate:
@@ -6274,6 +6289,8 @@ definitions:
       provProxyDockerRunArgs:
         type: string
       provProxyDockerShardproxyImg:
+        type: string
+      provProxyHostTemplate:
         type: string
       provProxyMemory:
         type: string
@@ -8990,7 +9007,8 @@ paths:
       responses:
         "200":
           description: enabled, cloud18Only (the user and password form only in the
-            admin zone), and the reason when it is not enabled
+            admin zone), idpLabel (the text of the partner's identity provider button,
+            cloud18-login-idp, when set), and the reason when it is not enabled
           schema:
             additionalProperties: true
             type: object
@@ -9121,9 +9139,10 @@ paths:
       - Auth
   /api/auth/cloud18/start:
     get:
-      description: Redirects the browser to the Cloud18 realm's sign-in (login_hint),
-        silent check (silent=1) or sign-up (signup=1), back to /api/auth/cloud18/callback
-        (#2185). Public.
+      description: 'Redirects the browser to the Cloud18 realm''s sign-in (login_hint),
+        silent check (silent=1), sign-up (signup=1) or straight to the partner''s identity
+        provider (idp=1: kc_idp_hint, the cloud18-login-idp alias; the realm''s own sign-in
+        when the instance has none), back to /api/auth/cloud18/callback (#2185). Public.'
       parameters:
       - description: the email typed on the login page, prefilled on the realm's page
         in: query
@@ -9136,6 +9155,11 @@ paths:
       - description: '1: the realm''s sign-up form'
         in: query
         name: signup
+        type: string
+      - description: '1: straight to the partner''s identity provider of this instance
+          (cloud18-login-idp)'
+        in: query
+        name: idp
         type: string
       responses:
         "302":
@@ -28574,6 +28598,9 @@ paths:
           description: 'Replication manager runtime state (dynamic); immutableSettings:
             the global settings set in the configuration file, the command line or
             the environment, with their value there, secrets masked (logged-in callers
+            only); catalogPartners: the other partners of the Cloud18 catalogue (their
+            cloud18-domain), the choices of cloud18-hidden-partners, and partnerPlanActive:
+            the partner plan is active, which those settings need (logged-in callers
             only)'
           schema:
             additionalProperties: true
@@ -28805,6 +28832,10 @@ paths:
             type: string
         "409":
           description: Set in a configuration file
+          schema:
+            type: string
+        "500":
+          description: 'No encryption key: a secret is never stored in clear'
           schema:
             type: string
       summary: Create or change a named orchestrator
