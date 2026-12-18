@@ -1896,8 +1896,7 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   cluster on a block holds the type in `ProvOrchestrator` (every comparison is on the type) and
   the name in `ProvOrchestratorName`; `ResolveOrchestrator` copies the block's keys onto the
   cluster's config and its secrets into the secret cache (`RebuildSecrets` overlays them);
-  leaving the block gives the keys their own value back. The cluster's save writes the name and
-  never a key of the block; the cluster settings API refuses one (409).
+  leaving the block gives the keys their own value back. The cluster's save writes the name and a copy of the keys the block sets (#2657, for the BO's per-cluster reload); the block stays the source of truth and the cluster settings API refuses one (409).
 - Blocks of a configuration file are read-only. Blocks set through the API are written by the
   global save into `default.toml` as top-level `[orchestrator.<name>]` tables, every secret
   encrypted with the local key (F9). `DiscoverClusters` skips the table; a cluster named
@@ -1966,6 +1965,24 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   - Which orchestrator a cluster deploys on (`/settings/actions/set/prov-orchestrator/`) is allowed to the cluster settings grant (the generic rule) and to the provisioning settings grant (`GrantProvSettings`, a specific rule; the trailing slash keeps `prov-orchestrator-cluster` and `-script` out).
   - The choice lists names and types only: the monitor's `serviceOrchestrators`.
   - A change is refused (409, `ErrOrchestratorChangeWithServices`) while a database, proxy or app of the cluster carries a provision cookie, when the type changes or the backend drives the hosts. Attaching a block of the same type on a backend without hosts (onpremise) stays allowed.
+- **One entry per type, inherited by its clusters (#2657, the maintainer's model A).**
+  - Each type has an entry, a block named after the type (`[orchestrator.opensvc]`, allowed only for its own type).
+  - Extra instances of a type stay named blocks, named `<type>-<suffix>` in the GUI, usually a remote site (14.4).
+  - A cluster attached to an entry inherits its values. A flat cluster with `prov-orchestrator = "opensvc"` resolves to the `opensvc` entry once it exists: the attachment is the name, and the inheritance is `ResolveOrchestrator`. A value the entry leaves empty (a fallback key) keeps the cluster's own.
+  - The source of truth is the entry. **The cluster stores a copy of its orchestrator's values, written at each change of the entry** (`setOrchestratorBlocks` saves every cluster through the save callback, T25), for the BO's per-cluster reload. The cluster never changes an inherited key (409, "change it in Setup → Orchestrators").
+  - A key set in the instance's `/etc`, command line or environment wins over the type entry (overlaid at load, `loadOrchestratorBlocks`). It is shown locked (`lockedKeys`) and refused by the block API unless unchanged.
+  - A type's entry is never removed.
+  - The SSH identity and the sizes stay per cluster.
+- **The upgrade migration (#2657)** runs at start, after the clusters are loaded and before they run (`runOrchestratorMigration`, planned by `config.PlanOrchestratorMigration`).
+  - For each type enabled or in use without an entry, it creates the entry from the instance's values: `[Default]` with the `/etc` and runtime layers, secrets decrypted then encrypted again by the block API (F9).
+  - Each flat cluster of that type is compared to the entry key by key, secrets decrypted. A fallback key the entry leaves unset is skipped.
+  - When the values are equal, the cluster is attached to the type entry: its values were inherited.
+  - When they differ, an extra instance `<type>-<cluster>` is created from the cluster's values, and the cluster is attached to it. So the first edit of a type entry never overwrites a cluster that ran with another collector or another API.
+  - The extra instances are created before the type entries, so no cluster file ever holds the entry's values on its way to its own instance.
+  - Nothing a cluster runs with changes; only its attachment (`prov-orchestrator`) does.
+  - It is logged step by step (F11: names and keys, never a value) and idempotent: a type whose entry exists is never migrated again.
+  - It needs `conf-rewrite`, because the entries are saved by the global save.
+  - The extra instance's name taken by a block of the configuration file: the cluster is left as it is, said in the log.
 - **A cluster's orchestrator is its own (#2657).** A `prov-orchestrator` set in the `[Default]` section of a configuration file is the instance's default, immutable for the instance (T16: the default can't be marked through the API), never a pin of each cluster.
   - At load, `GetClusterConfig` copies the instance's immutable map into the cluster's without that key (`config.ClusterImmutableFromDefault`, `IsInstanceDefaultKey`), so the cluster's saved value wins.
   - `AddCluster` does the same for a new cluster.
@@ -1974,7 +1991,7 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   - Before this, the `[Default]` value replaced the cluster's saved value at every restart, and the save never wrote it, so a block chosen through the API or the GUI was lost at restart. This is related to #2635 (a cluster added through the API lost at restart) but is a different bug: there the save and load directories disagree.
 - **The default orchestrator (#2657)** is the instance's `prov-orchestrator`, the key of the default section new clusters inherit. No new key.
   - The admin marks it in Setup → Orchestrators. That writes the key through the global settings API: local admin only, validated against the blocks and the enabled types, and never fanned out to the clusters, so a change of default never moves a cluster.
-  - While the admin never set it (no `/etc`, no runtime value, the flag default) and a single block exists, that block is the default.
+  - While the admin never set it (no `/etc`, no runtime value, the flag default) and a single extra instance exists, that instance is the default (a type's entry is the type itself).
   - A cluster created without a choice deploys on it (`newClusterOrchestrator`): the add-cluster API without `orchestrator`, the Cloud18 self-service path, a child cluster without one. The new cluster dialog preselects it (`monitor.defaultOrchestrator`).
   - The marked default block cannot be removed.
   - The mark is recorded as a runtime value of the key (`SetDynamicFlag`) and saved even when it equals the setting's default (`SaveDynamic`), so marking that type with a single block present is kept across restarts.
