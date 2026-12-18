@@ -123,6 +123,21 @@ func ResultText(res *mcp.CallToolResult) string {
 	return strings.Join(parts, "\n")
 }
 
+// secretArgumentWords: an argument whose name holds one of them carries a secret (F10), whatever
+// its case or spelling (password, Password, passwd, api_key, apiKey, credential, private_key).
+var secretArgumentWords = []string{"password", "passwd", "secret", "token", "credential", "apikey", "api_key", "privatekey", "private_key"}
+
+// secretArgument: the tool argument named k carries a secret: masked in the call's log line.
+func secretArgument(k string) bool {
+	k = strings.ToLower(k)
+	for _, w := range secretArgumentWords {
+		if strings.Contains(k, w) {
+			return true
+		}
+	}
+	return false
+}
+
 // logCall writes an acting tool's call in its cluster's log (F11: what, on which target, by whom,
 // with which arguments; a secret setting's value masked, F10); a read tool's is not logged.
 func (s *MCPServer) logCall(ctx context.Context, name string, req mcp.CallToolRequest) {
@@ -138,8 +153,7 @@ func (s *MCPServer) logCall(ctx context.Context, name string, req mcp.CallToolRe
 	var parts []string
 	for _, k := range keys {
 		v := fmt.Sprint(args[k])
-		if k == "setting_value" && secretSettingName(req.GetString("setting_name", "")) || strings.Contains(k, "password") ||
-			strings.Contains(k, "secret") || strings.Contains(k, "token") {
+		if k == "setting_value" && secretSettingName(req.GetString("setting_name", "")) || secretArgument(k) {
 			v = "****"
 		}
 		parts = append(parts, k+"="+v)

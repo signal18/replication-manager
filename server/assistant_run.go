@@ -223,16 +223,16 @@ type AssistantRunResult struct {
 
 // handlerMuxAssistantRun launches an MCP tool for the signed-in user (Vigie's Run button).
 // @Summary Run an MCP tool as the signed-in user (Vigie's cards)
-// @Description Runs an MCP tool of this instance in process, as an MCP client's call: the caller's MCP identity (the same rules as the MCP server's sign-in), the tool's own ACL (the REST rule of the call it mirrors, always checked), its own handler, the call logged in the cluster's log. A tool whose MCP destructiveHint is true needs confirm, the name of its target (its app, proxy, server or cluster). Nothing else runs.
+// @Description Runs an MCP tool of this instance in process, as the signed-in user the way the REST API takes the session (its login, or its API token with the token's scope): mcp-server-auth, the MCP server's policy for its own clients, does not apply. The tool's own ACL (the REST rule of the call it mirrors) is always checked, the tool runs its own handler, and the call is logged in the cluster's log. A tool whose MCP destructiveHint is true needs confirm, the name of its target (its app, proxy, server or cluster); one that names no target is refused. Nothing else runs.
 // @Tags Assistant
 // @Accept json
 // @Produce json
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param body body AssistantRunRequest true "The tool and its arguments"
 // @Success 200 {object} AssistantRunResult "The tool's result, ok false when it refused or failed"
-// @Failure 400 {string} string "A destructive tool without its target's name typed, or a body that does not decode"
+// @Failure 400 {string} string "A destructive tool without its target's name typed or with no target, or a body that does not decode"
 // @Failure 401 {string} string "Not signed in"
-// @Failure 403 {string} string "The MCP sign-in refuses this session"
+// @Failure 403 {string} string "An API token invalid, revoked or expired, or a session that names no user"
 // @Failure 404 {string} string "No such tool"
 // @Router /api/assistant/actions/run [post]
 func (repman *ReplicationManager) handlerMuxAssistantRun(w http.ResponseWriter, r *http.Request) {
@@ -251,7 +251,12 @@ func (repman *ReplicationManager) handlerMuxAssistantRun(w http.ResponseWriter, 
 		http.Error(w, "No tool "+body.Tool, http.StatusNotFound)
 		return
 	}
-	if target := assistantRunTarget(body.Arguments); info.Destructive && strings.TrimSpace(body.Confirm) != target {
+	if target := assistantRunTarget(body.Arguments); info.Destructive && target == "" {
+		// the typed name is the safeguard of a destructive tool: one that names no target is run
+		// from its page, never from a card
+		http.Error(w, body.Tool+" is destructive and names no target to confirm: run it from its page", http.StatusBadRequest)
+		return
+	} else if info.Destructive && strings.TrimSpace(body.Confirm) != target {
 		http.Error(w, body.Tool+" is destructive: type "+target+" to confirm", http.StatusBadRequest)
 		return
 	}

@@ -207,7 +207,7 @@
         },
         "/api/assistant/actions/run": {
             "post": {
-                "description": "Runs an MCP tool of this instance in process, as an MCP client's call: the caller's MCP identity (the same rules as the MCP server's sign-in), the tool's own ACL (the REST rule of the call it mirrors, always checked), its own handler, the call logged in the cluster's log. A tool whose MCP destructiveHint is true needs confirm, the name of its target (its app, proxy, server or cluster). Nothing else runs.",
+                "description": "Runs an MCP tool of this instance in process, as the signed-in user the way the REST API takes the session (its login, or its API token with the token's scope): mcp-server-auth, the MCP server's policy for its own clients, does not apply. The tool's own ACL (the REST rule of the call it mirrors) is always checked, the tool runs its own handler, and the call is logged in the cluster's log. A tool whose MCP destructiveHint is true needs confirm, the name of its target (its app, proxy, server or cluster); one that names no target is refused. Nothing else runs.",
                 "consumes": [
                     "application/json"
                 ],
@@ -245,7 +245,7 @@
                         }
                     },
                     "400": {
-                        "description": "A destructive tool without its target's name typed, or a body that does not decode",
+                        "description": "A destructive tool without its target's name typed or with no target, or a body that does not decode",
                         "schema": {
                             "type": "string"
                         }
@@ -257,7 +257,7 @@
                         }
                     },
                     "403": {
-                        "description": "The MCP sign-in refuses this session",
+                        "description": "An API token invalid, revoked or expired, or a session that names no user",
                         "schema": {
                             "type": "string"
                         }

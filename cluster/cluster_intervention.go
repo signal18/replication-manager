@@ -143,7 +143,10 @@ func (cluster *Cluster) CheckInterventionSchedule() {
 
 	// Check active → auto-end
 	if cluster.IsIntervention && cluster.InterventionCurrent != nil {
-		if !cluster.InterventionCurrent.AutoEndAt.IsZero() && time.Now().After(cluster.InterventionCurrent.AutoEndAt) {
+		// an intervention carrying the hold of a stop of the services ends with that hold: its
+		// scheduled end waits for the start that lifts it (cluster_services_stop.go)
+		if !cluster.InterventionCurrent.AutoEndAt.IsZero() && time.Now().After(cluster.InterventionCurrent.AutoEndAt) &&
+			cluster.InterventionCurrent.ServicesHold == nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
 				"Intervention auto-unmute triggered (scheduled end: %s)", cluster.InterventionCurrent.AutoEndAt.Format(time.RFC3339))
 			cluster.EndIntervention("auto-unmute")

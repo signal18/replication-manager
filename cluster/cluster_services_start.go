@@ -30,10 +30,11 @@ type ServicesRun struct {
 	Services []ServiceRun `json:"services"`
 }
 
-// ServiceRun is one service of a start and its outcome. Status: pending (waits its turn),
-// starting, started (its start returned without error: the monitor sees it come up), failed (the
-// start returned an error: Detail), skipped (not started: Detail says why), running (it already
-// runs, nothing to do).
+// ServiceRun is one service of a start or a stop and its outcome. Status: pending (waits its turn),
+// starting or stopping, started or stopped (its call returned without error: the monitor sees it
+// change), failed (the call returned an error: Detail), skipped (not started or stopped: Detail
+// says why), running (a start's service that already runs, nothing to do), not_stopped (a stop's
+// service after an earlier failure: it still runs).
 type ServiceRun struct {
 	Kind   string `json:"kind"` // database, proxy, app
 	Name   string `json:"name"` // the server's or proxy's URL, the app's name
@@ -137,6 +138,7 @@ func (cluster *Cluster) StartServices(by string, may func(path string) bool) (Se
 
 // runServicesStart runs the pending starts of run, one after the other.
 func (cluster *Cluster) runServicesStart(run *ServicesRun) {
+	defer cluster.endServicesRunOnPanic(run)
 	for i := range run.Services {
 		cluster.servicesMu.Lock()
 		s := run.Services[i]
@@ -184,6 +186,34 @@ func (cluster *Cluster) runServicesStart(run *ServicesRun) {
 	summary := servicesRunSummary(run.Services)
 	cluster.servicesMu.Unlock()
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Start of the cluster's services asked by %s done: %s", run.By, summary)
+}
+
+// endServicesRunOnPanic ends a start or a stop whose service call panicked: that service failed
+// with the panic, the ones after it never called (a stop's still run, a start's not started), the
+// run finished and logged. A panic of one orchestrator call is that service's failure, never the
+// process's (F2); a stop's hold stays.
+func (cluster *Cluster) endServicesRunOnPanic(run *ServicesRun) {
+	r := recover()
+	if r == nil {
+		return
+	}
+	cluster.servicesMu.Lock()
+	for i := range run.Services {
+		switch run.Services[i].Status {
+		case "starting", "stopping":
+			run.Services[i].Status, run.Services[i].Detail = "failed", fmt.Sprintf("its call panicked: %v", r)
+		case "pending":
+			if run.Action == "stop" {
+				run.Services[i].Status, run.Services[i].Detail = "not_stopped", "still runs: the stop ended at an earlier panic"
+			} else {
+				run.Services[i].Status, run.Services[i].Detail = "skipped", "not started: the start ended at an earlier panic"
+			}
+		}
+	}
+	run.Finished = time.Now()
+	cluster.servicesMu.Unlock()
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
+		"The %s of the cluster's services asked by %s ended on a panic: %v", run.Action, run.By, r)
 }
 
 // DatabaseDown: the monitor's failure detection holds the server down: Failed, or its checks failing

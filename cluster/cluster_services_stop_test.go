@@ -18,9 +18,10 @@ import (
 // servicesOrch is an orchestrator whose database starts and stops succeed, except a stop of failStop.
 type servicesOrch struct {
 	*nullOrchestrator
-	mu       sync.Mutex
-	calls    []string
-	failStop string
+	mu        sync.Mutex
+	calls     []string
+	failStop  string
+	panicStop string
 }
 
 func (o *servicesOrch) StopDatabaseService(s *ServerMonitor) error {
@@ -29,6 +30,9 @@ func (o *servicesOrch) StopDatabaseService(s *ServerMonitor) error {
 	o.calls = append(o.calls, "stop "+s.URL)
 	if s.URL == o.failStop {
 		return errors.New("the orchestrator refused the stop")
+	}
+	if s.URL == o.panicStop {
+		panic("orchestrator client bug")
 	}
 	return nil
 }
@@ -145,7 +149,7 @@ func TestStopServicesFailsHalfWay(t *testing.T) {
 	if got := orch.called(); got != "stop db2:3306, stop db3:3306" {
 		t.Fatalf("the stop ends at the failure, the master never stopped: %s", got)
 	}
-	want := map[string]string{"db2:3306": "stopped", "db3:3306": "failed", "db1:3306": "running"}
+	want := map[string]string{"db2:3306": "stopped", "db3:3306": "failed", "db1:3306": "not_stopped"}
 	for _, s := range last.Services {
 		if s.Status != want[s.Name] {
 			t.Fatalf("exactly what is stopped: %+v", last.Services)
@@ -290,5 +294,105 @@ func TestServicesHoldNamedInOperatorIntervention(t *testing.T) {
 	cl.checkServicesHold()
 	if cl.ServicesHeld() != nil || !cl.IsIntervention || cl.InterventionCurrent.User != "olga" || cl.Conf.Interactive {
 		t.Fatalf("the hold lifted, the operator's intervention kept: %v %+v", cl.IsIntervention, cl.InterventionCurrent)
+	}
+}
+
+// TestServicesHoldSerialized: a lift a new stop withdrew is never applied, and ticks racing stops
+// never leave a hold with the failover gate open.
+func TestServicesHoldSerialized(t *testing.T) {
+	cl, _ := servicesCluster(t, "")
+	if _, err := cl.StopServices("carl", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitRun(t, cl)
+	cl.askServicesHoldLift("dana") // every database answers (their states untouched): the next tick would lift
+	if err := cl.holdServices("erin"); err != nil {
+		t.Fatal(err)
+	}
+	cl.checkServicesHold()
+	if h := cl.ServicesHeld(); h == nil || h.LiftAskedBy != "" || !cl.Conf.Interactive {
+		t.Fatalf("a new stop withdrew the lift: held: %+v", h)
+	}
+	cl.askServicesHoldLift("dana")
+	var wg sync.WaitGroup
+	for i := 0; i < 40; i++ {
+		wg.Add(2)
+		go func() { defer wg.Done(); cl.checkServicesHold() }()
+		go func() { defer wg.Done(); _ = cl.holdServices("erin") }()
+	}
+	wg.Wait()
+	cl.servicesHoldMu.Lock()
+	held, gate := cl.ServicesHeld(), cl.Conf.Interactive
+	cl.servicesHoldMu.Unlock()
+	if held != nil && !gate {
+		t.Fatal("a hold with failover-mode automatic")
+	}
+}
+
+// TestServicesSeenUpNoMaster: with no master known, every server of the cluster's own answers
+// (at least one), a child's server aside.
+func TestServicesSeenUpNoMaster(t *testing.T) {
+	cl, _ := servicesCluster(t, "")
+	cl.master = nil
+	if !cl.servicesSeenUp() {
+		t.Fatal("every server answers: up")
+	}
+	cl.Servers[2].State = stateFailed // the child's: not this cluster's
+	if !cl.servicesSeenUp() {
+		t.Fatal("a child's server down: still up")
+	}
+	cl.Servers[1].FailCount = 3
+	if cl.servicesSeenUp() {
+		t.Fatal("a server's last check failed: not up")
+	}
+	cl.Servers = serverList{cl.Servers[2]}
+	if cl.servicesSeenUp() {
+		t.Fatal("no server of its own: never up")
+	}
+}
+
+// TestInterventionEndWaitsForTheHold: an operator's intervention past its scheduled end is kept
+// while it carries a stop's hold, and ends at the first tick after the hold is lifted.
+func TestInterventionEndWaitsForTheHold(t *testing.T) {
+	cl, _ := servicesCluster(t, "")
+	if err := cl.StartInterventionAt("olga", "disk change", "cluster", time.Now(), time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cl.StopServices("carl", nil); err != nil {
+		t.Fatal(err)
+	}
+	waitRun(t, cl)
+	cl.InterventionCurrent.AutoEndAt = time.Now().Add(-time.Minute)
+	cl.CheckInterventionSchedule()
+	if !cl.IsIntervention || cl.ServicesHeld() == nil {
+		t.Fatal("the scheduled end waits for the hold")
+	}
+	cl.askServicesHoldLift("dana")
+	cl.checkServicesHold()
+	cl.CheckInterventionSchedule()
+	if cl.IsIntervention || cl.ServicesHeld() != nil {
+		t.Fatal("the hold lifted: the scheduled end applies")
+	}
+}
+
+// TestStopServicesSkipsMaintenanceAndPanics: a server in maintenance is left to its operator; a stop
+// that panics fails that service and ends the run, the process alive and the hold kept.
+func TestStopServicesSkipsMaintenanceAndPanics(t *testing.T) {
+	cl, orch := servicesCluster(t, "")
+	orch.panicStop = "db3:3306"
+	cl.Servers[1].IsMaintenance = true
+	plan, err := cl.StopServices("carl", nil)
+	if err != nil || plan.Services[0].Name != "db2:3306" || plan.Services[0].Status != "skipped" || !strings.Contains(plan.Services[0].Detail, "maintenance") {
+		t.Fatalf("maintenance skipped: %+v %v", plan, err)
+	}
+	last := waitRun(t, cl)
+	if got := orch.called(); got != "stop db3:3306" {
+		t.Fatalf("db2 never stopped, the run ended at db3's panic: %s", got)
+	}
+	if last.Services[1].Status != "failed" || !strings.Contains(last.Services[1].Detail, "panic") || last.Services[2].Status != "not_stopped" {
+		t.Fatalf("the panic is the service's failure: %+v", last.Services)
+	}
+	if cl.ServicesHeld() == nil || !cl.Conf.Interactive {
+		t.Fatal("the hold stays")
 	}
 }

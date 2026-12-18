@@ -61,6 +61,15 @@ func (cluster *Cluster) servicesStopPlan(may func(path string) bool) ([]ServiceR
 		}
 		out = append(out, s)
 	}
+	// a server in maintenance is the operator's: left as it is, as the start leaves it
+	addServer := func(s *ServerMonitor) {
+		if s.IsMaintenance {
+			out = append(out, ServiceRun{Kind: "database", Name: s.URL, Path: "/servers/" + s.Id + "/actions/stop", Status: "skipped",
+				Detail: "in maintenance: take it out of maintenance, or stop it alone"})
+			return
+		}
+		add("database", s.URL, "/servers/"+s.Id+"/actions/stop", !cluster.DatabaseDown(s))
+	}
 	for _, a := range cluster.GetAppsCopy() {
 		if a != nil {
 			add("app", a.Name, "/apps/"+a.Id+"/actions/stop", a.GetState() != stateFailed)
@@ -74,11 +83,11 @@ func (cluster *Cluster) servicesStopPlan(may func(path string) bool) ([]ServiceR
 	master := cluster.GetMaster()
 	for _, s := range cluster.GetServers() {
 		if s != nil && s != master && cluster.ownsServer(s) {
-			add("database", s.URL, "/servers/"+s.Id+"/actions/stop", !cluster.DatabaseDown(s))
+			addServer(s)
 		}
 	}
 	if master != nil && cluster.ownsServer(master) {
-		add("database", master.URL, "/servers/"+master.Id+"/actions/stop", !cluster.DatabaseDown(master))
+		addServer(master)
 	}
 	return out, refused
 }
@@ -121,8 +130,10 @@ func (cluster *Cluster) StopServices(by string, may func(path string) bool) (Ser
 	return copied, nil
 }
 
-// runServicesStop runs the stops of run, one after the other, until one fails.
+// runServicesStop runs the stops of run, one after the other, until one fails. A panic of a stop is
+// that service's failure, never the process's (F2): the run ends, the hold stays.
 func (cluster *Cluster) runServicesStop(run *ServicesRun) {
+	defer cluster.endServicesRunOnPanic(run)
 	var stopErr error
 	for i := range run.Services {
 		cluster.servicesMu.Lock()
@@ -132,7 +143,7 @@ func (cluster *Cluster) runServicesStop(run *ServicesRun) {
 			continue
 		}
 		if stopErr != nil {
-			run.Services[i].Status, run.Services[i].Detail = "running", "not stopped: the stop ended at an earlier failure"
+			run.Services[i].Status, run.Services[i].Detail = "not_stopped", "still runs: the stop ended at an earlier failure"
 			cluster.servicesMu.Unlock()
 			continue
 		}
@@ -195,6 +206,13 @@ func (cluster *Cluster) stopService(s ServiceRun) error {
 	return fmt.Errorf("unknown kind of service %q", s.Kind)
 }
 
+// The hold's changes (holdServices, askServicesHoldLift, checkServicesHold and its release) run
+// under the cluster's servicesHoldMu, each from its check to its last write: a lift decided on a
+// view a new stop has changed since would give failover-mode back while that stop stops the
+// services. Lock order: servicesMu (a start or a stop being set up), then servicesHoldMu, then the
+// package's interventionMu; nothing takes servicesMu or servicesHoldMu while holding
+// interventionMu, nor servicesMu while holding servicesHoldMu.
+
 // holdServices holds the cluster's failover for a stop: failover-mode manual (the existing gate of
 // failure detection, saved and synced to the peers), inside an intervention naming the stop and
 // who asked (opened for it, or the one running), the mode before kept to give it back.
@@ -202,42 +220,51 @@ func (cluster *Cluster) holdServices(by string) error {
 	if cluster.Conf == nil {
 		return errors.New("no configuration")
 	}
+	cluster.servicesHoldMu.Lock()
+	defer cluster.servicesHoldMu.Unlock()
 	interventionMu.Lock()
+	held := false
 	if cur := cluster.InterventionCurrent; cluster.IsIntervention && cur != nil && cur.ServicesHold != nil {
 		// held already (a stop after a stop that ended half-way, or after a start the monitor has
 		// not seen through yet): a lift asked is withdrawn
 		cur.ServicesHold.LiftAskedBy, cur.ServicesHold.LiftAskedAt = "", time.Time{}
 		cluster.SaveInterventionHistory()
-		interventionMu.Unlock()
-		return nil
+		held = true
 	}
 	interventionMu.Unlock()
 	hold := &ServicesHold{By: by, At: time.Now(), FailoverModeBefore: cluster.Conf.FailMode}
-	if !cluster.IsIntervention {
-		reason := fmt.Sprintf("cluster services stopped by %s: failover held (failover-mode manual) until a start", by)
-		if err := cluster.StartIntervention(by, reason, "cluster"); err != nil {
-			return err
+	if !held {
+		if !cluster.IsIntervention {
+			reason := fmt.Sprintf("cluster services stopped by %s: failover held (failover-mode manual) until a start", by)
+			if err := cluster.StartIntervention(by, reason, "cluster"); err != nil {
+				return err
+			}
+			hold.OpenedIntervention = true
 		}
-		hold.OpenedIntervention = true
+		interventionMu.Lock()
+		if cluster.InterventionCurrent != nil {
+			cluster.InterventionCurrent.ServicesHold = hold
+		}
+		cluster.SaveInterventionHistory()
+		interventionMu.Unlock()
 	}
-	interventionMu.Lock()
-	if cluster.InterventionCurrent != nil {
-		cluster.InterventionCurrent.ServicesHold = hold
-	}
-	cluster.SaveInterventionHistory()
-	interventionMu.Unlock()
+	// held or not, the gate closes now, never at the next tick
 	if !cluster.Conf.Interactive {
 		cluster.SetInteractive(true)
 		cluster.Save()
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
-		"Failover held by %s for the stop of the cluster's services (failover-mode was %q)", by, hold.FailoverModeBefore)
+	if !held {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
+			"Failover held by %s for the stop of the cluster's services (failover-mode was %q)", by, hold.FailoverModeBefore)
+	}
 	return nil
 }
 
 // askServicesHoldLift records that a start asks to lift the stop's hold; the monitor lifts it once
 // it sees every database server up (checkServicesHold). No hold: nothing done.
 func (cluster *Cluster) askServicesHoldLift(by string) {
+	cluster.servicesHoldMu.Lock()
+	defer cluster.servicesHoldMu.Unlock()
 	interventionMu.Lock()
 	cur := cluster.InterventionCurrent
 	asked := cluster.IsIntervention && cur != nil && cur.ServicesHold != nil
@@ -252,31 +279,63 @@ func (cluster *Cluster) askServicesHoldLift(by string) {
 	}
 }
 
-// servicesSeenUp: the monitor's last check of the master, and of every other database server of the
-// cluster's own, succeeded (databaseAnswers). Never the displayed state alone: a stopped master
-// can read Master while its replicas are down (DatabaseDown), and lifting on that view let the
-// failover elect a replica the moment the master read Failed (dev4-tpcc, 2026-12-18).
+// servicesSeenUp: the monitor's last check of every database server of the cluster's own succeeded
+// (databaseAnswers), the master's included when one is known; with no master known (none elected
+// while the mode was manual), every one of them, at least one. Never the displayed state alone: a
+// stopped master can read Master while its replicas are down (DatabaseDown), and lifting on that
+// view let the failover elect a replica the moment the master read Failed (dev4-tpcc, 2026-12-18).
 func (cluster *Cluster) servicesSeenUp() bool {
-	master := cluster.GetMaster()
-	if master == nil || !databaseAnswers(master) {
+	if master := cluster.GetMaster(); master != nil && !databaseAnswers(master) {
 		return false
 	}
+	own := 0
 	for _, s := range cluster.GetServers() {
-		if s != nil && cluster.ownsServer(s) && !databaseAnswers(s) {
+		if s == nil || !cluster.ownsServer(s) {
+			continue
+		}
+		if !databaseAnswers(s) {
 			return false
 		}
+		own++
 	}
-	return true
+	return own > 0
 }
 
-// releaseServicesHold lifts a stop's hold, the start that asked it seen through by the monitor:
-// failover-mode given back as it was, the intervention ended when the stop opened it. Nothing to
-// lift: nothing done.
-func (cluster *Cluster) releaseServicesHold(by string) {
+// checkServicesHold keeps or lifts a stop's hold, once a tick, after the topology's refresh and
+// before the failure check. A start asked the lift and the monitor sees every database server up:
+// lifted (failover-mode given back as it was, the intervention ended when the stop opened it).
+// Else failover-mode back to automatic while the services are stopped on purpose (a restart
+// reading an /etc value, a reload, a setting) is set manual again, said. Ending the intervention
+// drops the hold. All of it under servicesHoldMu, the hold read again there: a new stop that
+// withdrew the lift in between keeps it.
+func (cluster *Cluster) checkServicesHold() {
+	cluster.servicesHoldMu.Lock()
+	defer cluster.servicesHoldMu.Unlock()
+	hold := cluster.ServicesHeld()
+	if hold == nil {
+		return
+	}
+	if hold.LiftAskedBy != "" && cluster.servicesSeenUp() {
+		cluster.releaseServicesHoldLocked(hold.LiftAskedBy)
+		return
+	}
+	if cluster.Conf.Interactive {
+		return
+	}
+	cluster.SetInteractive(true)
+	cluster.Save()
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
+		"failover-mode was set back to automatic while the services stopped by %s are held: manual again until a start of the services (or end the intervention to drop the hold)", hold.By)
+}
+
+// releaseServicesHoldLocked lifts a stop's hold, under servicesHoldMu: failover-mode given back as
+// it was, the intervention ended when the stop opened it. The hold is taken under interventionMu
+// only while its lift is still asked; nothing to lift: nothing done.
+func (cluster *Cluster) releaseServicesHoldLocked(by string) {
 	interventionMu.Lock()
 	cur := cluster.InterventionCurrent
 	var hold *ServicesHold
-	if cluster.IsIntervention && cur != nil {
+	if cluster.IsIntervention && cur != nil && cur.ServicesHold != nil && cur.ServicesHold.LiftAskedBy != "" {
 		hold = cur.ServicesHold
 		cur.ServicesHold = nil
 	}
@@ -299,29 +358,6 @@ func (cluster *Cluster) releaseServicesHold(by string) {
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
 		"Failover hold of the stop by %s lifted: the start of %s done and every database server seen up (failover-mode %q)", hold.By, by, cluster.Conf.FailMode)
-}
-
-// checkServicesHold keeps or lifts a stop's hold, once a tick, after the topology's refresh and
-// before the failure check. A start asked the lift and the monitor sees every database server up:
-// lifted. Else failover-mode back to automatic while the services are stopped on purpose (a restart
-// reading an /etc value, a reload, a setting) is set manual again, said. Ending the intervention
-// drops the hold.
-func (cluster *Cluster) checkServicesHold() {
-	hold := cluster.ServicesHeld()
-	if hold == nil {
-		return
-	}
-	if hold.LiftAskedBy != "" && cluster.servicesSeenUp() {
-		cluster.releaseServicesHold(hold.LiftAskedBy)
-		return
-	}
-	if cluster.Conf.Interactive {
-		return
-	}
-	cluster.SetInteractive(true)
-	cluster.Save()
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
-		"failover-mode was set back to automatic while the services stopped by %s are held: manual again until a start of the services (or end the intervention to drop the hold)", hold.By)
 }
 
 // ServicesHeld is the hold of a stop on the cluster's failover, nil when there is none.

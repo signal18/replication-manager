@@ -769,11 +769,16 @@ actions of Vigie's own.
     cluster where the user may create one (`assistantChildCreateAnswer`). It never opens the New
     cluster form.
 - **Execution:** `POST /api/assistant/actions/run` calls `CallToolAs`:
-  - as the session's user, the way the REST API takes it (`principalOf`: the login JWT or the API
-    token). `mcp-server-auth`, the MCP server's policy for its own clients, does not apply: on an
-    instance registered to Cloud18 it refused a password login's run, although the same user may
-    run the same action from the menus. This is a security-relevant choice, for the maintainer to
-    confirm;
+  - as the session's user, the way the REST API takes it (`principalOf`: the login JWT, or the API
+    token with its scope). `mcp-server-auth`, the MCP server's policy for its own clients, does not
+    apply. On an instance registered to Cloud18 it refused a password login's run, although the
+    same user may run the same action from the menus.
+    - The consequence: an instance that restricts its MCP (`mcp-server-auth = cloud18`) still lets
+      its password logins run, from Vigie, the tools they may run.
+    - Each tool's reach is its `toolACLPaths` rule, as on the MCP server.
+    - This is a security-relevant choice, for the maintainer to confirm;
+  - a destructive tool needs its target's name typed. One that names no target is refused: it runs
+    from its page, never from a card;
   - through the tool's ACL, always checked;
   - with its own handler;
   - logged in the cluster's log as every acting tool call (F11).

@@ -90,6 +90,11 @@ func TestAssistantRunDestructive(t *testing.T) {
 	if code, res, raw := runAs(t, repman, carl, stop); code != http.StatusOK || !res.OK || !strings.Contains(res.Text, "server stop initiated") {
 		t.Fatalf("with the name typed: %d %s", code, raw)
 	}
+	// a destructive tool that names no target: never from a card, an empty confirm included
+	if code, _, raw := runAs(t, repman, carl, AssistantRunRequest{Tool: "database-stop", Arguments: map[string]string{}}); code != http.StatusBadRequest ||
+		!strings.Contains(raw, "names no target") {
+		t.Fatalf("no target: %d %s", code, raw)
+	}
 }
 
 // TestAssistantRunNoRight: a user without the tool's right gets its refusal, nothing runs.

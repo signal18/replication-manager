@@ -73,3 +73,13 @@ func TestToolURL(t *testing.T) {
 		t.Error("a global tool has no cluster URL")
 	}
 }
+
+// TestSecretArgument: an argument named for a secret is masked whatever its case or spelling.
+func TestSecretArgument(t *testing.T) {
+	for k, want := range map[string]bool{"password": true, "Password": true, "db_passwd": true, "api_key": true, "apiKey": true,
+		"credential": true, "private_key": true, "TOKEN": true, "cluster_name": false, "setting_name": false, "server_name": false} {
+		if got := secretArgument(k); got != want {
+			t.Errorf("%s: %v, want %v", k, got, want)
+		}
+	}
+}

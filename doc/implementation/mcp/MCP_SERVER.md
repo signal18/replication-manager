@@ -494,6 +494,9 @@ carry it.
 - **Every acting tool call is logged** (`logCall`, F11): in the cluster's log, the tool, the
   principal and the arguments. A secret setting's value, and any argument named password, secret
   or token, is masked (F10). Read tools are not logged.
+- **The call log** masks an argument named for a secret whatever its case or spelling (password,
+  passwd, secret, token, credential, api_key, apiKey, private_key: `secretArgument`), and a secret
+  setting's value (F10).
 - **`cluster-start`, `cluster-stop` and `get-cluster-services`** (`/services/actions/start` and
   `stop`): the start of a cluster's failed services, and the stop of its running services with the
   failover held (CLUSTER_SERVICES_START.md). `cluster-start` is not destructive, and `cluster-stop`

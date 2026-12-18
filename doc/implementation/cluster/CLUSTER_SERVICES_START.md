@@ -108,18 +108,38 @@ else: the monitor's own shutdown of a cluster's monitoring, which stops no servi
     never what was asked.
   - a start or a stop is already running (409).
 - **A stop that fails half-way ends the run there.** The services after it stay as they are, and
-  each service's outcome says exactly what is stopped (stopped / failed / running "not stopped:
-  the stop ended at an earlier failure"). The hold stays. This is "leave it as found, or stopped
-  at worst".
+  each service's outcome says exactly what is stopped: `stopped`, `failed`, or `not_stopped` ("still
+  runs: the stop ended at an earlier failure"). The hold stays. This is "leave it as found, or
+  stopped at worst".
+  - A panic of one orchestrator call is that service's failure (`endServicesRunOnPanic`), never the
+    process's (F2). The services after it are `not_stopped`, or `skipped` for a start.
+- **A server in maintenance** is the operator's: the stop skips it, as the start does ("take it out
+  of maintenance, or stop it alone").
+- **A server whose sign-in fails** (ErrorAuth) may run: the start leaves it, the stop stops it, and
+  the lift waits until its sign-in works.
 - **No replication link is changed (T27):** STOP is not DROP. A server's links stop with it and
   resume from their positions when it starts. A CDC feed into the cluster, or from it into a child,
   pauses while its end is down and resumes after the start.
+- **The hold's changes are serialized** under the cluster's `servicesHoldMu`, each from its check
+  to its last write: the hold (`holdServices`), the start's request for the lift, and the tick's
+  check with its release (`checkServicesHold`). The release takes the hold only while its lift is
+  still asked.
+  - Without it, a lift decided on a view that a new stop changed in between would give
+    failover-mode back while that stop stops the services.
+  - Lock order: `servicesMu`, then `servicesHoldMu`, then the package's `interventionMu`, never the
+    reverse. The monitor takes the last two only.
+- **An operator's intervention reused by a stop** keeps its scheduled end on hold while it carries
+  the stop's hold. It ends at the first tick after the lift, so the hold and the intervention end
+  together.
 - **Lifting the hold takes two steps.**
   1. A start in which every database server's start went through (started, or already running)
      asks for the lift (`ServicesHold.LiftAskedBy`).
   2. The monitor lifts the hold at the first tick where its last check of the master, and of every
-     other database server of the cluster, succeeded (the fail count reset, `servicesSeenUp`). That
-     check runs after the topology's refresh and before the failure check (`checkServicesHold`).
+     other database server of the cluster, succeeded (the fail count reset, `servicesSeenUp`).
+     - With no master known (none elected while the mode was manual), every server of the
+       cluster's own must answer, and there must be at least one.
+     - That check runs after the topology's refresh and before the failure check
+       (`checkServicesHold`).
 
   The start's word alone is never enough (F5), and neither is the displayed state. On the dev
   instance, a first build lifted the hold as soon as the replica answered, because the stopped
