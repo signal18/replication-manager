@@ -32480,24 +32480,19 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bau": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "bku": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "dbu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "gwu": {
-                    "type": "number",
-                    "format": "float64"
+                    "type": "number"
                 },
                 "overPct": {
                     "type": "integer"
@@ -33008,8 +33003,7 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number",
-                            "format": "float64"
+                            "type": "number"
                         }
                     }
                 },
@@ -40235,8 +40229,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "extension": {
                     "type": "string"
@@ -40271,8 +40264,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer",
-                    "format": "int64"
+                    "type": "integer"
                 },
                 "fileIds": {
                     "type": "array",
