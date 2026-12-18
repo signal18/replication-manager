@@ -379,6 +379,10 @@ var clusterACLRules = []ACLRule{
 	{"/configurator/compliance-diff", nil, []string{config.GrantDBConfigGet}},
 	{"/settings/actions/switch", nil, []string{config.GrantClusterSettings, config.GrantGlobalSettings}},
 	{"/settings/actions/set", nil, []string{config.GrantClusterSettings, config.GrantGlobalSettings}},
+	// which orchestrator (block or type) the cluster deploys on (#2657): also the provisioning
+	// settings grant. The blocks themselves are the instance admin's (/api/orchestrators); the
+	// trailing slash keeps prov-orchestrator-cluster and prov-orchestrator-script out of the rule
+	{"/settings/actions/set/prov-orchestrator/", nil, []string{config.GrantProvSettings}},
 	{"/settings/actions/change-plan-units", nil, []string{config.GrantClusterSettings, config.GrantGlobalSettings}},
 	{"/settings/actions/clear", nil, []string{config.GrantClusterSettings, config.GrantGlobalSettings}},
 	{"/settings/actions/discover", nil, []string{config.GrantClusterSettings}},

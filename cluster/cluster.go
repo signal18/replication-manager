@@ -2655,16 +2655,15 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 	var withheld []string
 
 	// a cluster on an [orchestrator.<name>] block: prov-orchestrator is saved as the block's
-	// name (in memory it holds the type), and the keys the block sets are never saved here
+	// name (in memory it holds the type). The keys the block sets are saved too, as they are in
+	// memory (the block's values, ResolveOrchestrator): the cluster's file holds a copy of its
+	// orchestrator's values, written at each change of the block, for the BO's per-cluster
+	// reload (#2657). The block stays the source of truth: the cluster never changes one (409).
 	if cluster.Conf.ProvOrchestratorName != "" {
 		s.Set("prov-orchestrator", cluster.Conf.ProvOrchestratorName)
 	}
 
 	for _, key := range keys {
-		if cluster.Conf.OrchestratorBlockOwns(key) {
-			s.Delete(key)
-			continue
-		}
 		_, ok := cluster.Conf.GetImmuableFlag(key)
 		if ok && isDynamicResourceKey(key) {
 			// a resource set in /etc is saved too: the start keeps the /etc value while it is
@@ -2673,6 +2672,12 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 		}
 		_, dynamic := cluster.Conf.GetDynamicFlag(key)
 		_, secret := cluster.Conf.Secrets.Lookup(key)
+		if !ok && config.IsInstanceDefaultKey(key) {
+			// the cluster's orchestrator is always saved, also at the setting's default: inherited
+			// at creation or chosen, it is the cluster's, and a later change of the instance
+			// default never moves it (#2657)
+			continue
+		}
 		if ok || config.IsArchiveLegacyKey(key) || cluster.Conf.ArchiveHoldsSecret(key) || cluster.Conf.SecretKvHoldsLegacyKey(key) {
 			// a legacy archive key is carried by the archive list (#2077), a secret the
 			// connected archive holds by its entry (#2088), a vault-* key by the primary

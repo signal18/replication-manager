@@ -51,10 +51,9 @@ function ProxyTable({
   clusterName,
   showGridView,
   user,
-  isMenuOptionsVisible,
   showTerminal,
   topoStaging,
-  orchestrator
+  cluster
 }) {
   const tableData = useMemo(() => {
     const data = []
@@ -107,10 +106,9 @@ function ProxyTable({
               isDesktop={isDesktop}
               clusterName={clusterName}
               user={user}
-              isMenuOptionsVisible={isMenuOptionsVisible}
               showTerminal={showTerminal}
               topoStaging={topoStaging}
-              orchestrator={orchestrator}
+              cluster={cluster}
             />
           ),
         {
@@ -181,7 +179,7 @@ function ProxyTable({
         header: 'ID Group'
       })
     ],
-    [clusterName, isDesktop, isMenuOptionsVisible, orchestrator, showGridView, showTerminal, topoStaging, user]
+    [clusterName, isDesktop, cluster, showGridView, showTerminal, topoStaging, user]
   )
 
   return (

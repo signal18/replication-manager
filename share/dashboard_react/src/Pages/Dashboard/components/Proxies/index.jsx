@@ -23,10 +23,9 @@ function Proxies({ selectedCluster, user }) {
         isDesktop={isDesktop}
         clusterName={selectedCluster?.name}
         showGridView={showGridView}
-        isMenuOptionsVisible={!['onpremise', 'proxmox'].includes(selectedCluster?.config?.provOrchestrator)}
         showTerminal={selectedCluster?.config?.terminalSessionEnabled}
         topoStaging={selectedCluster?.config?.topologyStaging}
-        orchestrator={selectedCluster?.config?.provOrchestrator}
+        cluster={selectedCluster}
         user={user}
       />
     ) : (
@@ -35,10 +34,9 @@ function Proxies({ selectedCluster, user }) {
         isDesktop={isDesktop}
         clusterName={selectedCluster?.name}
         showTableView={showTableView}
-        isMenuOptionsVisible={!['onpremise', 'proxmox'].includes(selectedCluster?.config?.provOrchestrator)}
         showTerminal={selectedCluster?.config?.terminalSessionEnabled}
         topoStaging={selectedCluster?.config?.topologyStaging}
-        orchestrator={selectedCluster?.config?.provOrchestrator}
+        cluster={selectedCluster}
         user={user}
       />
     )

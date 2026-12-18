@@ -13,6 +13,7 @@ import modalStyles from '../../../components/Modals/styles.module.scss'
 import { HiQuestionMarkCircle } from 'react-icons/hi'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { orchestratorType } from '../../../utility/orchestrator'
 
 // the configurator's Databases / Proxies tabs (#2268): scope 'proxy' keeps the proxy rows, 'db' the
 // others (the database rows and those both share); no scope keeps every row
@@ -49,7 +50,7 @@ function OrchestratorDisks({ selectedCluster, user, scope }) {
   const [serviceDisks, setServiceDisks] = useState([])
   const [serviceFS, setServiceFS] = useState([])
   const [servicePool, setServicePool] = useState([])
-  const orchestrator = selectedCluster?.config?.provOrchestrator
+  const orchestrator = orchestratorType(selectedCluster)
   const showRunAs = orchestrator === 'opensvc' || orchestrator === 'kube'
   // Empty owner = legacy 999:999, except Percona Server images: 1001. Empty run as = legacy.
   const chownPlaceholder = (selectedCluster?.config?.provDbDockerImg || '').toLowerCase().includes('percona') ? '1001 (Percona image)' : 'legacy (999:999)'

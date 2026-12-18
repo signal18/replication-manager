@@ -1896,15 +1896,14 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   cluster on a block holds the type in `ProvOrchestrator` (every comparison is on the type) and
   the name in `ProvOrchestratorName`; `ResolveOrchestrator` copies the block's keys onto the
   cluster's config and its secrets into the secret cache (`RebuildSecrets` overlays them);
-  leaving the block gives the keys their own value back. The cluster's save writes the name and
-  never a key of the block; the cluster settings API refuses one (409).
+  leaving the block gives the keys their own value back. The cluster's save writes the name and a copy of the keys the block sets (#2657, for the BO's per-cluster reload); the block stays the source of truth and the cluster settings API refuses one (409).
 - Blocks of a configuration file are read-only. Blocks set through the API are written by the
   global save into `default.toml` as top-level `[orchestrator.<name>]` tables, every secret
   encrypted with the local key (F9). `DiscoverClusters` skips the table; a cluster named
   `orchestrator` is refused.
 - API: `GET /api/orchestrators`, `GET/POST/DELETE /api/orchestrators/{name}` (Swagger, the ACL
   rule `GrantGlobalSettings`, the local admin for a change, secrets masked); a block a cluster
-  uses or from a file is not removed. GUI: Global settings, Orchestrators.
+  uses or from a file is not removed. GUI: Setup → Orchestrators.
 - ERR00148 (config, cluster, ERROR) while `prov-orchestrator` names neither a block nor a
   type: the cluster loads without provisioning, the monitor never stops for it (F2).
 - The peer (arbitration standby, DR) gets the blocks set at runtime as every other global
@@ -1932,6 +1931,91 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   (`Config.OrchestratorTypeOf`), never the raw string: the terminal sessions' default at load
   (off unless OpenSVC) is decided once the blocks are read, so a cluster on a block of type
   `opensvc` keeps them, and a value saved at runtime stays the operator's.
+- **Infrastructure in the block, the cluster attaches it (#2657).** A block carries the infrastructure the services run on:
+  - its access (the API URL and credentials of its type);
+  - the SSH port and scripts of its hosts;
+  - on the backends that drive the hosts (`proxmox`, `script`, `openstack`: the `HasHost` trait), the VM templates (`prov-db-host-template`, `prov-proxy-host-template`), the image (`prov-db-host-image-url`, `-checksum`), the network (`prov-net-cni-cluster`), the DNS zone (`prov-orchestrator-cluster`), the host upgrade script and reboot timeout (`prov-db-host-upgrade-script`, `prov-db-host-reboot-timeout`).
+
+  These are the same keys as the flat form (T16/T19), and the one mechanism of `ResolveOrchestrator` applies. These moved keys are tagged `orchestrator-fallback`:
+  - Only a value the block **sets** (neither empty nor the setting's default, `orchestratorBlockHolds`) overrides the cluster's, is owned, and is refused per cluster with its own 409 (`errOrchestratorBlockSetting`).
+  - A key the block leaves unset keeps the cluster's own value, and the cluster may still change it.
+  - So a cluster that set a template, image, network, DNS zone or host upgrade key on itself before #2657 keeps working at the upgrade (F8). Setting the key in the block takes it over.
+  - The keys a block owned before #2657 keep their rule: every key of the type is the block's.
+  - **Limit:** a block value equal to the setting's default counts as unset, so a block cannot impose the default on a cluster that holds another value. A block created through the API starts with every key at its default, and the same test that lets those keys leave the cluster's values tells "set" from "created". To impose the default value, leave the key out of the clusters' own settings.
+  - When an edit of the block a cluster stays on moves a key between the block and the cluster, the cluster log says so at INFO (`logOrchestratorKeysTaken`), with the key only, never the value. The network and DNS keys reach a script executable through `REPLICATION_MANAGER_HOST_*`, so they are tagged for `script` too.
+
+  The cluster keeps:
+  - which block it uses (`prov-orchestrator`);
+  - the sizes of its services;
+  - the VM under each of its servers (`prov-db-host-vmids`);
+  - its rolling-upgrade switch (`prov-db-rolling-upgrade-host`);
+  - its SSH identity;
+  - the settings of its own services in the Orchestrator panel (start timeouts, service types, the docker, kube PVC layout, ColumnStore and engines bundle switches).
+
+  A cluster without a block (the flat form) is unchanged.
+- **The SSH identity is the cluster's (#2657).** `onpremise-ssh`, `onpremise-ssh-private-key` (the cluster's own key file, `GetOnPremiseSSHKeyFile`) and `onpremise-ssh-credential` (the credential chain) are tagged `orchestrator-legacy`: a block no longer lists, owns or locks them, and the block API refuses a value for one (`orchestratorSpecRefusal`), though it may clear one.
+  - A block written before that still holds one is read without error, and is saved with it, encrypted (F9).
+  - Its value is only the default of a cluster that has none of its own: for a non-secret key, the field still at the setting's default with no `/etc` or runtime value (`orchestratorOwnIsDefault`); for the credential, an empty value from the cluster's chain (`RebuildSecrets` overlays `orchestratorDefaultSecrets` only then).
+  - Leaving the block gives the defaulted keys back.
+  - **Corner case:** a cluster whose own value equals the setting's default (`onpremise-ssh` off, an empty key path) counts as having none, so it takes the block's legacy value. It cannot opt out while the block holds one; clearing the legacy value from the block (unset) ends it.
+  - This fallback was chosen over a migration: a migration would write a credential into each cluster's file and could not run on an `/etc` block.
+- **Rights (#2657).**
+  - A block is created, changed and removed by the instance administrator only: `isGlobalSettingsAdmin`, checked before anything else in the PUT and DELETE handlers.
+  - Reading blocks needs the global settings grant (`/api/orchestrators` ACL rule), with secrets masked.
+  - Which orchestrator a cluster deploys on (`/settings/actions/set/prov-orchestrator/`) is allowed to the cluster settings grant (the generic rule) and to the provisioning settings grant (`GrantProvSettings`, a specific rule; the trailing slash keeps `prov-orchestrator-cluster` and `-script` out).
+  - The choice lists names and types only: the monitor's `serviceOrchestrators`.
+  - A change is refused (409, `ErrOrchestratorChangeWithServices`) while a database, proxy or app of the cluster carries a provision cookie, when the type changes or the backend drives the hosts. Attaching a block of the same type on a backend without hosts (onpremise) stays allowed.
+- **One entry per type, inherited by its clusters (#2657, the maintainer's model A).**
+  - Each type has an entry, a block named after the type (`[orchestrator.opensvc]`, allowed only for its own type).
+  - Extra instances of a type stay named blocks, named `<type>-<suffix>` in the GUI, usually a remote site (14.4).
+  - A cluster attached to an entry inherits its values. A flat cluster with `prov-orchestrator = "opensvc"` resolves to the `opensvc` entry once it exists: the attachment is the name, and the inheritance is `ResolveOrchestrator`. A value the entry leaves empty (a fallback key) keeps the cluster's own.
+  - The source of truth is the entry. **The cluster stores a copy of its orchestrator's values, written at each change of the entry** (`setOrchestratorBlocks` saves every cluster through the save callback, T25), for the BO's per-cluster reload. The cluster never changes an inherited key (409, "change it in Setup → Orchestrators").
+  - A key set in the instance's `/etc`, command line or environment wins over the type entry (overlaid at load, `loadOrchestratorBlocks`). It is shown locked (`lockedKeys`) and refused by the block API unless unchanged.
+  - A type's entry is never removed.
+  - The SSH identity and the sizes stay per cluster.
+- **The upgrade migration (#2657)** runs at start, after the clusters are loaded and before they run (`runOrchestratorMigration`, planned by `config.PlanOrchestratorMigration`).
+  - For each type enabled or in use without an entry, it creates the entry from the instance's values: `[Default]` with the `/etc` and runtime layers, secrets decrypted then encrypted again by the block API (F9).
+  - Each flat cluster of that type is compared to the entry key by key, secrets decrypted. A fallback key the entry leaves unset is skipped.
+  - When the values are equal, the cluster is attached to the type entry: its values were inherited.
+  - When they differ, an extra instance `<type>-<cluster>` is created from the cluster's values, and the cluster is attached to it. So the first edit of a type entry never overwrites a cluster that ran with another collector or another API.
+  - The extra instances are created before the type entries, so no cluster file ever holds the entry's values on its way to its own instance.
+  - Nothing a cluster runs with changes; only its attachment (`prov-orchestrator`) does.
+  - It is logged step by step (F11: names and keys, never a value) and idempotent: a type whose entry exists is never migrated again.
+  - It needs `conf-rewrite`, because the entries are saved by the global save.
+  - **Never a change of what a cluster runs with (review of #2658):**
+    - The extra instance names are unique: a numeric suffix is added when two cluster names give the same name, or when another block holds it.
+    - An extra instance a stopped migration already created (same type, exactly the cluster's values) is reused.
+    - A type's entry is **held**, not created, while a cluster of the type with values of its own can't get its instance: no valid free name, or its creation or attachment failed. A flat cluster resolves to its type's entry by name and would otherwise run with its values. The next start tries again, and the log says why at ERROR. A type held for good (a cluster name that never gives a valid block name) is released by renaming the cluster, or by the admin creating the type's entry by hand.
+  - **Cost:** each block creation re-resolves and saves every cluster. The migration does about one save per cluster and per block it creates, once, before the clusters run.
+  - **With `conf-rewrite` off,** the migration is skipped and the clusters stay flat. An admin who later creates a type's entry by hand moves every flat cluster of that type onto it at once: that is the model.
+- **A cluster's orchestrator is its own (#2657).** A `prov-orchestrator` set in the `[Default]` section of a configuration file is the instance's default, immutable for the instance (T16: the default can't be marked through the API), never a pin of each cluster.
+  - At load, `GetClusterConfig` copies the instance's immutable map into the cluster's without that key (`config.ClusterImmutableFromDefault`, `IsInstanceDefaultKey`), so the cluster's saved value wins.
+  - `AddCluster` does the same for a new cluster.
+  - The cluster save always writes `prov-orchestrator`, also at the setting's default, so the orchestrator a cluster was created with or chose is kept, and a later change of the default never moves it.
+  - The cluster's own section of a configuration file, the command line and the environment still pin it.
+  - Before this, the `[Default]` value replaced the cluster's saved value at every restart, and the save never wrote it, so a block chosen through the API or the GUI was lost at restart. This is related to #2635 (a cluster added through the API lost at restart) but is a different bug: there the save and load directories disagree.
+- **The default orchestrator (#2657)** is the instance's `prov-orchestrator`, the key of the default section new clusters inherit. No new key.
+  - The admin marks it in Setup → Orchestrators. That writes the key through the global settings API: local admin only, validated against the blocks and the enabled types, and never fanned out to the clusters, so a change of default never moves a cluster.
+  - While the admin never set it (no `/etc`, no runtime value, the flag default) and a single extra instance exists, that instance is the default (a type's entry is the type itself).
+  - A cluster created without a choice deploys on it (`newClusterOrchestrator`): the add-cluster API without `orchestrator`, the Cloud18 self-service path, a child cluster without one. The new cluster dialog preselects it (`monitor.defaultOrchestrator`).
+  - The marked default block cannot be removed.
+  - The mark is recorded as a runtime value of the key (`SetDynamicFlag`) and saved even when it equals the setting's default (`SaveDynamic`), so marking that type with a single block present is kept across restarts.
+  - The instance-level checks compare a TYPE, never a block name. Self-service, and the veto script that receives the type, use the default's type (`defaultOrchestratorType`).
+  - The instance's own OpenSVC stats and agents use `OrchestratorTypeOf` of the instance's `prov-orchestrator`, not the implicit single-block default. They connect with the instance's flat OpenSVC settings (`opensvc-host`, the admin user, the p12): they run on an OpenSVC instance, also once an OpenSVC block is marked as the default, and never against a host the instance does not configure. An OpenSVC block's own collector is reached through its clusters.
+- **The GUI reads the orchestrator in one place, `share/dashboard_react/src/utility/orchestrator.js`,** never from a list of types of its own. The cluster API (`GET /api/clusters/{cluster}`, `buildClusterAPIPayload`) sends:
+  - `config.provOrchestrator`: the resolved type;
+  - `config.provOrchestratorName`: the block;
+  - `orchestratorTraits`: the backend's `OrchestratorTraits`;
+  - `orchestratorBlockSettings`: the keys the block sets.
+
+  `hasHost` shows the host actions and host settings; `hostBySsh` shows the SSH settings.
+
+  On a block, the Configs page shows a read-only summary of what the block provides (each key, its value from the cluster's masked config) and the cluster's own rows; without a block, every row stays editable. The block editor groups its keys: Access, SSH, VM templates and image, Network and DNS, Upgrade, Storage.
+
+  Proxy Provision / Unprovision is offered where `ProvisionProxyService` does something:
+  - every proxy on a container backend;
+  - ProxySQL, HAProxy and the shard proxy on an SSH host backend;
+  - none on SlapOS.
 
 ### 14.2 The script contract (section 4) and its host actions
 
@@ -1998,3 +2082,17 @@ counts from the later of Nova's launch time and the boot it last asked (a `repma
 metadata item): Nova keeps the launch time across a reboot, and the rolling host step compares the
 uptime before and after.
 
+
+### 14.4 The network path to a remote orchestrator (VPN)
+
+**Not implemented in the orchestrator GUI change (#2657).** An extra instance of a type (`onpremise-bis`, `opensvc-bis`) usually means a remote site. repman needs a network path to its API and to every host, for SSH, SQL and the proxies' admin ports. Today repman assumes these are routable.
+
+In Setup → Orchestrators, the form that adds an extra instance only shows a notice: "a remote orchestrator needs a network path (VPN) from this replication-manager to its hosts".
+
+The design is `doc/implementation/cluster/ONPREMISE_REMOTE_TUNNEL.md`. The maintainer decided on 2026-12-18:
+- the tunnel is WireGuard, embedded in pure Go, managed by repman;
+- one tunnel per extra instance;
+- it works in both directions;
+- it is enterprise by default.
+
+Its new keys and open questions wait for his approval there.

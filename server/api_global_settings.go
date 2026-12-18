@@ -165,7 +165,7 @@ func (repman *ReplicationManager) handlerMuxSetGlobalSettings(w http.ResponseWri
 	vars := mux.Vars(r)
 	setting := vars["settingName"]
 	serverScope := config.IsScope(setting, "server")
-	if !serverScope && !isProvAppTemplateRepoSetting(setting) {
+	if !serverScope && !isNewClusterDefaultSetting(setting) {
 		http.Error(w, "Setting Not Found", http.StatusNotImplemented)
 		return
 	}
@@ -848,6 +848,20 @@ func (repman *ReplicationManager) setRepmanSetting(name string, value string) er
 		if repman.resourceManager != nil {
 			repman.resourceManager.SetConsumeForSale(isactive) // the ledger's gates follow at once
 		}
+	case "prov-orchestrator":
+		// the default orchestrator of the clusters created without a choice (#2657): a block or an
+		// enabled type, marked by the admin in Setup → Orchestrators. Never fanned out to
+		// the clusters (setServerSetting): a cluster keeps the orchestrator it has
+		if err := repman.validOrchestratorChoice(value); err != nil {
+			return err
+		}
+		repman.Conf.ProvOrchestrator = strings.TrimSpace(value)
+		// marked: explicit from now on, also when it equals the setting's default (a single
+		// block is then no longer the default), and saved so (SaveDynamic keeps it)
+		repman.Conf.SetDynamicFlag("prov-orchestrator", repman.Conf.ProvOrchestrator)
+		repman.Lock()
+		repman.DefaultOrchestrator = repman.defaultOrchestrator()
+		repman.Unlock()
 	case "cloud18-self-service-max-clusters-per-user":
 		n, err := strconv.Atoi(strings.TrimSpace(value))
 		if err != nil || n < 0 {
@@ -1159,9 +1173,10 @@ func (repman *ReplicationManager) setServerSetting(user string, URL string, name
 	if err != nil {
 		return err
 	}
-	if isProvAppTemplateRepoSetting(name) {
+	if isNewClusterDefaultSetting(name) {
 		// Intentionally do not fan out to clusters: these are global defaults
-		// that clusters may inherit/override independently.
+		// that clusters may inherit/override independently (the default orchestrator:
+		// a change of default never moves a cluster, #2657).
 		return nil
 	}
 	if name == "api-credentials-acl-allow" || name == "api-credentials-acl-discard" {

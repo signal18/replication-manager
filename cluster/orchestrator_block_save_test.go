@@ -13,8 +13,9 @@ import (
 
 // A cluster on an [orchestrator.<name>] block: in memory prov-orchestrator is the block's type,
 // the block's keys and secret reach the configuration and the credential chain; the cluster's
-// save writes the block's NAME as prov-orchestrator and none of the block's keys (they belong
-// to the block, design 3.1); switching back to a type gives the keys their own value.
+// save writes the block's NAME as prov-orchestrator and a copy of the block's values (#2657: the
+// block is the source of truth, the copy is for the BO's per-cluster reload), a secret never in
+// clear; switching back to a type gives the keys their own value.
 func TestClusterOnOrchestratorBlockSave(t *testing.T) {
 	const token = "root@pam!repman=plain-token-value"
 	cl, _ := newTestClusterServer(t)
@@ -66,10 +67,13 @@ func TestClusterOnOrchestratorBlockSave(t *testing.T) {
 	if !strings.Contains(text, `prov-orchestrator = "pve1"`) {
 		t.Fatalf("the block name is not saved:\n%s", text)
 	}
-	for _, k := range []string{"proxmox-api-url", "proxmox-api-token", "onpremise-ssh-port", "plain-token"} {
-		if strings.Contains(text, k) {
-			t.Fatalf("%s saved in the cluster file:\n%s", k, text)
+	for _, line := range []string{`proxmox-api-url = "https://pve.example:8006"`, `onpremise-ssh-port = 2222`} {
+		if !strings.Contains(text, line) {
+			t.Fatalf("the copy of the block's values is not in the cluster file (%s):\n%s", line, text)
 		}
+	}
+	if strings.Contains(text, "plain-token") {
+		t.Fatalf("a block secret in clear in the cluster file (F9):\n%s", text)
 	}
 
 	// back to a type: the keys take the cluster's own value again

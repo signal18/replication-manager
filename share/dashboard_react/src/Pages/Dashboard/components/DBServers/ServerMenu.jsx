@@ -1,4 +1,4 @@
-import { useDispatch } from 'react-redux'
+import { useDispatch, useSelector } from 'react-redux'
 import MenuOptions from '../../../../components/MenuOptions'
 import ConfirmModal from '../../../../components/Modals/ConfirmModal'
 import AdvancedReseedModal from '../../../../components/Modals/AdvancedReseedModal'
@@ -47,6 +47,7 @@ import { useClusterSettingLock } from '../../../../components/SettingLock'
 import { useHref } from 'react-router-dom'
 import { generateConfig } from '../../../../redux/configSlice'
 import { OpenSVCTerminalRID } from '../../../Terminal/ridUtils'
+import { isOrchestrator, orchestratorHasHost } from '../../../../utility/orchestrator'
 
 /**
  * ServerMenu - Context menu for database server operations
@@ -67,7 +68,6 @@ import { OpenSVCTerminalRID } from '../../../Terminal/ridUtils'
  * @param {string} props.backupPhysicalType - Physical backup type (e.g., 'xtrabackup', 'mariabackup')
  * @param {string} props.backupLogicalType - Logical backup type (e.g., 'mysqldump', 'mydumper')
  * @param {boolean} props.backupRestic - Whether restic backup is enabled
- * @param {string} props.orchestrator - Orchestrator type (e.g., 'opensvc', 'kubernetes')
  * @param {Object} props.row - Server data object
  * @param {string} props.row.id - Server ID
  * @param {string} props.row.host - Server hostname/IP
@@ -93,7 +93,6 @@ function ServerMenu({
   backupPhysicalType,
   backupLogicalType,
   backupRestic = false,
-  orchestrator,
   row,
   user,
   isDesktop,
@@ -105,6 +104,12 @@ function ServerMenu({
   showTerminal = false
 }) {
   const dispatch = useDispatch()
+  // the cluster's orchestrator (utility/orchestrator.js): OpenSVC's own actions, and the host (VM)
+  // actions of a backend that drives the hosts (Proxmox, script, OpenStack: the hasHost trait the
+  // host API checks), named blocks included
+  const cluster = useSelector((state) => state.cluster?.clusterData)
+  const isOpenSVC = isOrchestrator(cluster, 'opensvc')
+  const hasHost = orchestratorHasHost(cluster)
   // a server of the server list set in the system config (db-servers-hosts in /etc, the command
   // line or the environment): the API refuses its removal, it would come back at the next start
   const hostsLock = useClusterSettingLock('db-servers-hosts')
@@ -425,7 +430,7 @@ function ServerMenu({
                   setConfirmHandler(() => () => dispatch(stopDatabase({ clusterName, serverId: row.id })))
                 }
               },
-              ...(orchestrator === 'opensvc'
+              ...(isOpenSVC
                 ? [
                     {
                       name: 'Abort Orchestration',
@@ -465,7 +470,7 @@ function ServerMenu({
                   setConfirmHandler(() => () => dispatch(upgradeDatabase({ clusterName, serverId: row.id })))
                 }
               },
-              ...(orchestrator === 'proxmox'
+              ...(hasHost
                 ? [
                     {
                       name: 'Host (VM) Status',
@@ -511,7 +516,7 @@ function ServerMenu({
                     }
                   ]
                 : []),
-              ...(orchestrator === 'opensvc'
+              ...(isOpenSVC
                 ? [
                     {
                       name: 'Clear Instance State',

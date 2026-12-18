@@ -102,6 +102,7 @@ function Home() {
     }
   }, [])
 
+
   // The instance tabs, computed in the render (not in an effect writing a ref, which shows only
   // at the next re-render). While the monitor's config is not in, only Clusters Local, so the
   // tabs do not shift right under a click when Clusters Peer and For Sale arrive; if it is still
@@ -143,6 +144,16 @@ function Home() {
   }, [hasMonitorConfig, monitorWaitOver, monitor?.config?.cloud18, monitor?.config?.cloud18DisablePeers, monitor?.config?.cloud18DisableForSale, monitor?.config?.cloud18SubscriptionPlan, loggedUser?.User, isSSOUser])
   // the refresh ticker and the tab handlers read the list through the ref
   globalTabsRef.current = globalTabs
+
+  // /setup/<section> (#2657): the Setup tab, once it is in the list (the monitor's config read);
+  // ClustersGlobalSettings opens the section's own tab
+  const setupOpenedRef = useRef(false)
+  useEffect(() => {
+    if (params?.section && !setupOpenedRef.current && globalTabs.includes('Setup')) {
+      setupOpenedRef.current = true
+      openGlobalTab('Setup')
+    }
+  }, [params?.section, globalTabs])
 
   // A user with no local cluster stays on Clusters Local: the list says so and, when the
   // user has the Peer or For Sale tab, links to it; no automatic jump to another tab.
@@ -517,7 +528,7 @@ function Home() {
                   />,
                   <ResourceManager />,
                   ...(globalTabsRef.current.includes('Setup')
-                    ? [<ClustersGlobalSettings user={loggedUser} />]
+                    ? [<ClustersGlobalSettings user={loggedUser} section={params?.section} />]
                     : [])
                 ])
           ]}
@@ -527,7 +538,7 @@ function Home() {
             <>
               {/* the instance's name, asked to a sysops or extsysops while it is not complete */}
               {isNewClusterModalOpen && (
-                <NewClusterModal plans={monitor?.servicePlans} orchestrators={monitor?.serviceOrchestrators} defaultOrchestrator={monitor?.config.provOrchestrator} isOpen={isNewClusterModalOpen} closeModal={closeNewClusterModal} />
+                <NewClusterModal plans={monitor?.servicePlans} orchestrators={monitor?.serviceOrchestrators} defaultOrchestrator={monitor?.defaultOrchestrator || monitor?.config.provOrchestrator} isOpen={isNewClusterModalOpen} closeModal={closeNewClusterModal} />
               )}
             </>
           )

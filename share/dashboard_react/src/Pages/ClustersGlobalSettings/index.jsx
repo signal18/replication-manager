@@ -15,7 +15,12 @@ import { setGlobalSetting } from '../../redux/globalClustersSlice'
 import AppTemplateRepoSection from '../Settings/components/AppTemplateRepoSection'
 import StandbyBanner from '../../components/StandbyBanner'
 
-function ClustersGlobalSettings({ user }) {
+// the Setup tabs, by name: /setup/<name> opens one (#2657). Orchestrators is last so the tab
+// indexes saved before it keep pointing at the same tabs.
+export const SETUP_TABS = ['Cloud18', 'Monitoring Units', 'HTTP & API', 'Logs', 'Arbitration', 'AI Assistant', 'Orchestrators']
+export const setupTabPath = (name) => '/setup/' + encodeURIComponent(name.toLowerCase())
+
+function ClustersGlobalSettings({ user, section }) {
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [confirmHandler, setConfirmHandler] = useState(null)
   const [confirmTitle, setConfirmTitle] = useState('')
@@ -38,8 +43,10 @@ function ClustersGlobalSettings({ user }) {
     setConfirmTitle('')
   }
   // the global settings' tabs (#2268): Cloud18 (Registration / Support / Marketplace), Monitoring
-  // Units, HTTP & API, Logs, Arbitration, AI Assistant (Vigie, then the MCP server)
-  const [globalTab, setGlobalTab] = useState(() => parseInt(localStorage.getItem('globalSettingsTab'), 10) || 0)
+  // Units, HTTP & API, Logs, Arbitration, AI Assistant (Vigie, then the MCP server), Orchestrators
+  // (#2657); a section of the URL (/setup/orchestrators) opens its tab
+  const sectionTab = SETUP_TABS.findIndex((t) => t.toLowerCase() === String(section || '').toLowerCase())
+  const [globalTab, setGlobalTab] = useState(() => (sectionTab >= 0 ? sectionTab : parseInt(localStorage.getItem('globalSettingsTab'), 10) || 0))
   const changeGlobalTab = (index) => {
     setGlobalTab(index)
     localStorage.setItem('globalSettingsTab', String(index))
@@ -53,7 +60,7 @@ function ClustersGlobalSettings({ user }) {
       <StandbyBanner />
       <TabItems
         className={styles.fullWidthTabs}
-        options={['Cloud18', 'Monitoring Units', 'HTTP & API', 'Logs', 'Arbitration', 'AI Assistant']}
+        options={SETUP_TABS}
         tabIndex={globalTab}
         onChange={changeGlobalTab}
         tabContents={[
@@ -107,7 +114,8 @@ function ClustersGlobalSettings({ user }) {
           <SectionFrame key='arbitration' title='Arbitration'>
             <ArbitrationSettings config={monitor?.config} />
           </SectionFrame>,
-          <GlobalSettings key='assistant' config={monitor?.config} openConfirmModal={openConfirmModal} cards={['Vigie', 'AI Assistant (MCP)']} />
+          <GlobalSettings key='assistant' config={monitor?.config} openConfirmModal={openConfirmModal} cards={['Vigie', 'AI Assistant (MCP)']} />,
+          <GlobalSettings key='orchestrators' config={monitor?.config} openConfirmModal={openConfirmModal} cards={['Orchestrators']} />
         ]}
       />
 

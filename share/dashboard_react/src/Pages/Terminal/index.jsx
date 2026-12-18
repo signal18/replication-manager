@@ -19,6 +19,7 @@ import {
   resolveServiceContainerFromRID,
   setRIDSearchParam,
 } from './ridUtils';
+import { isOrchestrator } from '../../utility/orchestrator'
 
 const ChakraLink = chakra(Link);
 
@@ -54,7 +55,7 @@ const TerminalComponent = () => {
   const isOpenSVCServerShellTerminal = isTerminalContextKnown &&
     isServerTerminal &&
     isShellTerminal &&
-    clusterData?.config?.provOrchestrator === 'opensvc';
+    isOrchestrator(clusterData, 'opensvc');
   const ridParam = searchParams.get('rid');
 
   useEffect(() => {

@@ -727,6 +727,10 @@ type Config struct {
 	// orchestratorKeys and orchestratorSecrets are the keys, and the secrets, the block in use sets
 	orchestratorKeys    []string
 	orchestratorSecrets map[string]string
+	// orchestratorDefaultKeys and orchestratorDefaultSecrets are the cluster's own keys (the SSH
+	// identity) a block written before still holds: its value stands in for a cluster without one
+	orchestratorDefaultKeys    []string
+	orchestratorDefaultSecrets map[string]string
 	// the script contract (ORCHESTRATOR_INTERFACE.md section 4.1)
 	ProvOrchestratorScript        string `mapstructure:"prov-orchestrator-script" toml:"prov-orchestrator-script" json:"provOrchestratorScript"`
 	ProvOrchestratorScriptTimeout int    `mapstructure:"prov-orchestrator-script-timeout" toml:"prov-orchestrator-script-timeout" json:"provOrchestratorScriptTimeout"`
@@ -2523,6 +2527,13 @@ func (conf *Config) RebuildSecrets(source func(key string) (interface{}, bool)) 
 			secrets[k] = orchestratorSecret(conf, k, raw)
 		}
 	}
+	// a cluster's own secret a block written before still holds (the SSH credential, #2657): only
+	// when the cluster's chain has none, never over the cluster's own
+	for k, raw := range conf.orchestratorDefaultSecrets {
+		if cur, ok := secrets[k]; ok && cur.Value == "" {
+			secrets[k] = orchestratorSecret(conf, k, raw)
+		}
+	}
 	// a reload of this Config replaces its store under the lock (#2039). A copy (a
 	// cluster's Config is a copy of the server's, made after its decrypt) shares the
 	// pointer: it gets its own store, else every cluster would get the last one's secrets
@@ -3524,6 +3535,9 @@ func (conf *Config) GetOrchestratorsProv() []ConfigVariableType {
 	}
 	sort.Strings(names)
 	for i, name := range names {
+		if IsOrchestratorType(name) {
+			continue // a type's own entry (#2657): the type's row above is the choice
+		}
 		list = append(list, ConfigVariableType{Id: 100 + i, Name: name, Available: true, Label: blocks[name].Type})
 	}
 	return list

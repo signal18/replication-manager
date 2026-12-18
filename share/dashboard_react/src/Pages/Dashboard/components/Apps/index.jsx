@@ -3,6 +3,7 @@ import { useSelector } from 'react-redux'
 import AppTable from './AppTable'
 import AppGrid from './AppGrid'
 import DerivedApps from './DerivedApps'
+import { orchestratorType } from '../../../../utility/orchestrator'
 
 function Apps({ selectedCluster, user }) {
   const isDesktop = useSelector((state) => state.common.isDesktop)
@@ -19,7 +20,7 @@ function Apps({ selectedCluster, user }) {
         apps={clusterApps}
         isDesktop={isDesktop}
         clusterName={selectedCluster?.name}
-        orchestrator={selectedCluster?.config?.provOrchestrator}
+        orchestrator={orchestratorType(selectedCluster)}
         collectorAPI={selectedCluster?.config?.opensvcUseCollectorApi}
         user={user}
         showGridView={showGridView}
@@ -30,7 +31,7 @@ function Apps({ selectedCluster, user }) {
         isDesktop={isDesktop}
         clusterName={selectedCluster?.name}
         showTableView={showTableView}
-        orchestrator={selectedCluster?.config?.provOrchestrator}
+        orchestrator={orchestratorType(selectedCluster)}
         collectorAPI={selectedCluster?.config?.opensvcUseCollectorApi}
         user={user}
       />

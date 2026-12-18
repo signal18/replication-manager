@@ -107,7 +107,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"server/api_cluster.go":                3,
 	"server/api_database.go":               7,
 	"server/api_proxy.go":                  2,
-	"server/server.go":                     6,
+	"server/server.go":                     4,
 	"server/server_child_cluster.go":       1,
 	"server/server_secret_kv.go":           2,
 	"server/server_selfservice.go":         3,

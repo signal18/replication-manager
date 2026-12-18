@@ -9,6 +9,7 @@ import AccordionComponent from "../../../../components/AccordionComponent";
 import ConfirmModal from "../../../../components/Modals/ConfirmModal";
 import { addS3Provider, pauseAutoReload, selectClusterS3Providers, storageFieldChange, storageFieldIndexAdd, storageFieldIndexDrop, previewS3MountSync, applyS3MountSync, getClusterData, getOpenSVCPools } from "../../../../redux/clusterSlice";
 import { clearCache, checkGitRepo, checkGitRepoByName } from "../../../../redux/pathSlice";
+import { isOrchestrator } from '../../../../utility/orchestrator'
 
 const GIT_CREDENTIAL_KEYS = ['repo', 'branch', 'pass', 'user'];
 
@@ -16,7 +17,7 @@ export default function StoragePage({ clusterName, appId, appConfig }) {
   const dispatch = useDispatch();
   const storages = useSelector((state) => state.cluster?.app?.deployment?.storages);
   const opensvcPools = useSelector((state) => state.cluster?.opensvcPools || []);
-  const isOpenSVCOrchestrator = useSelector((state) => state.cluster?.clusterData?.config?.provOrchestrator === "opensvc");
+  const isOpenSVCOrchestrator = useSelector((state) => isOrchestrator(state.cluster?.clusterData, 'opensvc'));
   const s3Providers = useSelector((state) => state.cluster?.clusterData?.appS3Providers);
   const clusterS3Providers = useSelector(selectClusterS3Providers);
   const clusterApps = useSelector((state) => state.cluster?.clusterApps || []);
