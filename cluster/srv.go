@@ -381,6 +381,7 @@ type ServerMonitor struct {
 	rejoinReseedStart           atomic.Int64                       // unix-nanos when the rejoin armed its reseed; drives the generic "rejoin reseed in progress, started T" state (WARN0189) for methods without byte instrumentation
 	reseedFailedAt              atomic.Int64                       // unix-nanos of the last reseed job that reported a failure (#1866): a reseed armed before it is reconciled as FAILED whatever the replica looks like
 	reseedLastError             atomic.Value                       // string: the error of that failure
+	reseedRefusal               atomic.Value                       // reseedRefusal: the last default reseed refused because no backup can be served by the primary, WARN0392 (#2398)
 	logicalRestorePosition      atomic.Pointer[splitdump.Metadata] // the replication position of the last mysqldump restored (its stream, or the splitdump metadata), read by the reseed to point the replica after the load (pointLogicalReseedReplica)
 	reseedInfo                  atomic.Value                       // *ReseedProgress: the in-flight restore's backup (nil when idle) — for the progress state
 	reseedBytes                 atomic.Int64                       // raw bytes streamed so far (compressed input; no decompression accounting yet)
@@ -1875,6 +1876,7 @@ func (server *ServerMonitor) Refresh() error {
 		}
 	}
 	server.ReplicationHealth = server.CheckReplication()
+	server.checkReseedRefusal()      // WARN0392: the default reseed refused, no catalogued backup the primary can serve (#2398)
 	server.checkLinkChanges()        // WARN0252, WARN0352: links repman stopped, reset or repointed and that do not run (T27, #2093)
 	server.checkLinkActionErrs()     // WARN0373: an operator's stop or start that failed
 	server.checkReplicationUserErr() // WARN0390: the provisioning could not create the replication user here

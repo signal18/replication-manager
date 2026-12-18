@@ -79,15 +79,11 @@ func (cluster *Cluster) activePassiveTopology() string {
 }
 
 func (cluster *Cluster) HasValidBackup() bool {
-	logical := false
 	physical := false
 
 	// Check backup server
 	sv := cluster.GetBackupServer()
 	if sv != nil {
-		if sv.HasBackupLogicalCookie() {
-			logical = true
-		}
 		if sv.HasBackupPhysicalCookie() {
 			physical = true
 		}
@@ -95,19 +91,31 @@ func (cluster *Cluster) HasValidBackup() bool {
 
 	// Check master (with nil safety): read once, the tick runs this next to master changes
 	if m := cluster.master; m != nil {
-		if m.HasBackupLogicalCookie() {
-			logical = true
-		}
 		if m.HasBackupPhysicalCookie() {
 			physical = true
 		}
 	}
 
-	// Manage state warnings
-	if logical {
+	// WARN0111: a logical backup that can seed a replica of the CURRENT primary, not any logical
+	// backup cookie: a backup older than the primary's binary logs restores and then stops the
+	// replica with error 1236 (#2398). An evaluation must set or delete the state each time it
+	// runs: the state carried over the ticks between two evaluations (PreserveState) is dropped
+	// at the next one, which the monitor reads as resolved and runs the waiting reseeds.
+	logical, unknown, why := cluster.logicalBackupServesMaster()
+	switch {
+	case logical:
 		cluster.StateMachine.DeleteState("WARN0111")
-	} else {
-		cluster.SetState("WARN0111", state.State{ErrType: "WARNING", ErrDesc: clusterError["WARN0111"], ErrFrom: "TOPO"})
+		// only the refusals that changed nothing: one by a job left its replica's replication stopped,
+		// and a valid backup elsewhere does not start it
+		for _, s := range cluster.GetServers() {
+			if s != nil {
+				s.clearUnactedRefusals()
+			}
+		}
+	case unknown:
+		cluster.SetState("WARN0111", state.State{ErrType: "WARNING", ErrDesc: clusterError["WARN0111"] + ": could not tell (" + why + ")", ErrFrom: "TOPO"})
+	default:
+		cluster.SetState("WARN0111", state.State{ErrType: "WARNING", ErrDesc: clusterError["WARN0111"] + ": " + why, ErrFrom: "TOPO"})
 	}
 
 	if physical {

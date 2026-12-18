@@ -194,6 +194,15 @@ var tests = []string{
 	// runner restores the configuration (RestoreConf). Run by name:
 	// /api/clusters/<cluster>/tests/actions/run/testRejoinOldMasterWithDataRefusedAutoseedOn
 	// /api/clusters/<cluster>/tests/actions/run/testRejoinOldMasterWithDataRefusedAutoseedOff
+	// testReseedCoverageAfterFailover is not in this list either (#2398): it fails the primary over, purges binary
+	// logs and, on a build without the coverage check, restores an old backup on a replica. It runs only on a cluster the
+	// operator declared disposable (REPMAN_REGTEST_DISPOSABLE_CLUSTERS), on MariaDB, master-slave, through OpenSVC or
+	// Kubernetes; any other cluster is SKIP, before anything is changed. It sets its own settings in memory (the runner
+	// restores the configuration). Run by name:
+	// /api/clusters/<cluster>/tests/actions/run/testReseedCoverageAfterFailover
+	// testReseedCoverageRefusal (#2398) is the same, for the refusal alone: on its own fresh fixture, with no
+	// failover and no restore, the primary purges past its only backup and the default reseed must be refused.
+	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedCoverageRefusal
 	"testRunSysbenchTPCPerMinuteIncreaseThreads",
 	"testConfigPersistBackupOption",
 	"testCredentialPersistTagReload",

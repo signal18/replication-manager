@@ -514,6 +514,12 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testRejoinOldMasterWithDataRefusedAutoseedOff" {
 				res = regtest.TestRejoinOldMasterWithDataRefusedAutoseedOff(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testReseedCoverageAfterFailover" {
+				res = regtest.TestReseedCoverageAfterFailover(cl, test.ConfigFile, &test)
+			}
+			if test.Name == "testReseedCoverageRefusal" {
+				res = regtest.TestReseedCoverageRefusal(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testCreateStaging" {
 				res = regtest.TestCreateStaging(cl, test.ConfigFile, &test)
 			}
