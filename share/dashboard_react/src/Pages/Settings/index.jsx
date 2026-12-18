@@ -24,7 +24,7 @@ import ReplicationPluginSettings from '../../components/ReplicationPluginSetting
 import ReplicationStreamSettings from './ReplicationStreamSettings'
 import AppTemplateRepoSection from './components/AppTemplateRepoSection'
 import { setSetting } from '../../redux/settingsSlice'
-import { useDispatch } from 'react-redux'
+import { useDispatch, useSelector } from 'react-redux'
 
 // the Setup tab's sub-tabs (#2268): each a group of the cluster's settings sections, in order. The
 // Scheduler, Backup, Archive and S3 Providers settings live in the Maintenance tab, Dynamic Config in
@@ -53,6 +53,15 @@ function Settings({ selectedCluster, user, onTabChange, monitor }) {
     } catch { return null }
   })
   const isVisible = (key) => !sectionFilter || sectionFilter.includes(key)
+  // a setting to show (Vigie's "Open") while this page is open: its section alone, as a settings
+  // link opens it (Pages/Home openSettingsSection)
+  const settingFocus = useSelector((state) => state.common.settingFocus)
+  useEffect(() => {
+    if (settingFocus?.page === 'setup' && settingFocus.section && settingFocus.cluster === selectedCluster?.name) {
+      setSectionFilter([settingFocus.section])
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingFocus?.id])
   const [setupTab, setSetupTab] = useState(() => parseInt(localStorage.getItem('setupTab'), 10) || 0)
   const [alertTab, setAlertTab] = useState(0)
   // the level-3 tab of each Setup sub-tab

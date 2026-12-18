@@ -772,6 +772,8 @@ func (repman *ReplicationManager) PullCloud18Configs() {
 		}
 
 		repman.applyPullDir(pullDir, false)
+		// the plugin data its submodules link, apart: never in this pull's time (server_pull_data.go)
+		repman.startPullDataSync(pullDir)
 	}
 
 	// A standby also imports the clusters created on the active since it

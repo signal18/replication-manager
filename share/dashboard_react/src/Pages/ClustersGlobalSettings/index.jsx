@@ -38,7 +38,7 @@ function ClustersGlobalSettings({ user }) {
     setConfirmTitle('')
   }
   // the global settings' tabs (#2268): Cloud18 (Registration / Support / Marketplace), Monitoring
-  // Units, HTTP & API, Logs, Arbitration, AI Assistant (the MCP server)
+  // Units, HTTP & API, Logs, Arbitration, AI Assistant (Vigie, then the MCP server)
   const [globalTab, setGlobalTab] = useState(() => parseInt(localStorage.getItem('globalSettingsTab'), 10) || 0)
   const changeGlobalTab = (index) => {
     setGlobalTab(index)
@@ -107,7 +107,7 @@ function ClustersGlobalSettings({ user }) {
           <SectionFrame key='arbitration' title='Arbitration'>
             <ArbitrationSettings config={monitor?.config} />
           </SectionFrame>,
-          <GlobalSettings key='assistant' config={monitor?.config} openConfirmModal={openConfirmModal} cards={['AI Assistant (MCP)']} />
+          <GlobalSettings key='assistant' config={monitor?.config} openConfirmModal={openConfirmModal} cards={['Vigie', 'AI Assistant (MCP)']} />
         ]}
       />
 

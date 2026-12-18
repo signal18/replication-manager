@@ -1,8 +1,8 @@
 import { Box, Flex, Tab, TabList, TabPanel, TabPanels, Tabs } from '@chakra-ui/react'
-import React, { useCallback, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import styles from './styles.module.scss'
 import RMSwitch from '../../components/RMSwitch'
-import { useDispatch } from 'react-redux'
+import { useDispatch, useSelector } from 'react-redux'
 import TableType2 from '../../components/TableType2'
 import TextForm from '../../components/TextForm'
 import { setSetting, switchSetting } from '../../redux/settingsSlice'
@@ -76,6 +76,7 @@ function ProxySettings({ selectedCluster, user, openConfirmModal }) {
   const [action, setAction] = useState({ title: '', body: <></> })
   const [isCommonModalOpen, setIsCommonModalOpen] = useState(false)
   const [proxyTypeTabIndex, setProxyTypeTabIndex] = useState(0)
+  const settingFocus = useSelector((state) => state.common.settingFocus)
   const [isMaxscaleCredModalOpen, setIsMaxscaleCredModalOpen] = useState(false)
 
   const clusterName = selectedCluster?.name
@@ -168,6 +169,15 @@ function ProxySettings({ selectedCluster, user, openConfirmModal }) {
     rows.push({ key: 'MaxScale Failover False-Positive Check', help: h(hMaxscaleFalsePositive, 'MaxScale Failover False-Positive Check'), value: sw('failover-falsepositive-maxscale', 'failoverFalsePositiveMaxscale') })
     return rows
   }, [h, sw, txt, dispatch, clusterName, isDisabled, config, maxscaleBinlogOn])
+
+  // a setting to show (Vigie's "Open"): the proxy type tab whose rows hold it
+  useEffect(() => {
+    if (!settingFocus) return
+    const i = [proxysqlRows, haproxyRows, maxscaleRows].findIndex((rows) =>
+      rows.some((r) => (r.clusterSetting && r.clusterSetting === settingFocus.setting) || r.key === settingFocus.label))
+    if (i >= 0) setProxyTypeTabIndex(i)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingFocus?.id])
 
   // Proxy-type-specific settings live behind a Tab strip (ProxySQL/HAProxy/MaxScale,
   // styled like Restic's repository-type tabs), nested as the value of one TableType2
