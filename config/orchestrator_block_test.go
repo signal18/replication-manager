@@ -314,8 +314,9 @@ type = "openstack"
 openstack-api-insecure = true
 onpremise-ssh-port = 22
 `)
-	if len(errs) != 5 {
-		t.Fatalf("five blocks refused, got %d: %v", len(errs), errs)
+	// [orchestrator.kube] of type kube is the type's own entry (#2657): valid
+	if len(errs) != 4 {
+		t.Fatalf("four blocks refused, got %d: %v", len(errs), errs)
 	}
 }
 

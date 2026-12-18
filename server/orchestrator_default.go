@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/signal18/replication-manager/config"
 )
 
 // The default orchestrator (#2657) is the instance's prov-orchestrator, the key of the default
