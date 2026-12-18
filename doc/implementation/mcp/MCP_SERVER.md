@@ -496,12 +496,14 @@ carry it.
   or token, is masked (F10). Read tools are not logged.
 - **The call log** masks, whatever its case (F10):
   - an argument whose name holds pass, pwd, secret, token, credential, auth, bearer or key
-    (`secretArgument`; over-masking a log line is the safe side);
+    (`secretArgument`). Over-masking a log line is the safe side: an argument such as `key_name`
+    is masked too;
   - a secret setting's value;
-  - the user and password of a URL or DSN.
+  - everything from `://` to the last `@` of a URL or DSN, its user and password, one that holds an
+    `@` or a `/` included.
 
   Each value is written on one line (a newline is escaped, never a line of its own) and cut at
-  200 bytes (`logValue`).
+  200 bytes on a character's boundary (`logValue`).
 - **`cluster-start`, `cluster-stop` and `get-cluster-services`** (`/services/actions/start` and
   `stop`): the start of a cluster's failed services, and the stop of its running services with the
   failover held (CLUSTER_SERVICES_START.md). `cluster-start` is not destructive, and `cluster-stop`

@@ -83,8 +83,14 @@ func TestSecretArgument(t *testing.T) {
 			t.Errorf("%s: %v, want %v", k, got, want)
 		}
 	}
-	if got := logValue("mysql://repl:s3cret@db1:3306/x\nINFO fake line"); got != `mysql://****:****@db1:3306/x\nINFO fake line` {
+	if got := logValue("mysql://repl:s3cret@db1:3306/x\nINFO fake line"); got != `mysql://****@db1:3306/x\nINFO fake line` {
 		t.Errorf("a URL's credentials masked, on one line: %q", got)
+	}
+	if got := logValue("mysql://u:p@s/s@db1:3306"); got != "mysql://****@db1:3306" {
+		t.Errorf("a password holding @ and /: %q", got)
+	}
+	if got := logValue(strings.Repeat("é", 150)); !strings.HasPrefix(got, strings.Repeat("é", 100)+"...") {
+		t.Errorf("cut at a character's boundary: %q", got)
 	}
 	if got := logValue(strings.Repeat("a", 300)); len(got) > 230 || !strings.HasSuffix(got, "...(300 bytes)") {
 		t.Errorf("a long value cut: %q", got)

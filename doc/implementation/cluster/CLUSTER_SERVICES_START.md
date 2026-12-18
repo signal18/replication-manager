@@ -124,8 +124,10 @@ else: the monitor's own shutdown of a cluster's monitoring, which stops no servi
   to its last write: the hold (`holdServices`), the start's request for the lift, and the tick's
   check with its release (`checkServicesHold`). The release takes the hold only while its lift is
   still asked.
-  - The monitor never waits for that lock. When a stop or a start holds it, the tick's check is
-    left to the next tick (`TryLock`); a stop being held closes the gate itself.
+  - The monitor never waits for that lock. When a stop holds it, the tick's check is left to the
+    next tick (`TryLock`), and the stop being held closes the gate itself. The start's request for
+    the lift is one write under `interventionMu`, not under this lock: a stop cannot run while that
+    start is not done, and the release reads the request again.
   - The setup of a start or a stop releases `servicesMu` by `defer`, so a panic never leaves it
     taken.
   - Without it, a lift decided on a view that a new stop changed in between would give

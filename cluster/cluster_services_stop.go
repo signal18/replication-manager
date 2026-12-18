@@ -210,8 +210,9 @@ func (cluster *Cluster) stopService(s ServiceRun) error {
 	return fmt.Errorf("unknown kind of service %q", s.Kind)
 }
 
-// The hold's changes (holdServices, askServicesHoldLift, checkServicesHold and its release) run
-// under the cluster's servicesHoldMu, each from its check to its last write: a lift decided on a
+// The hold's changes (holdServices, checkServicesHold and its release) run under the cluster's
+// servicesHoldMu, each from its check to its last write (the start's ask, askServicesHoldLift, is
+// one write under interventionMu): a lift decided on a
 // view a new stop has changed since would give failover-mode back while that stop stops the
 // services. Lock order: servicesMu (a start or a stop being set up), then servicesHoldMu, then the
 // package's interventionMu; nothing takes servicesMu or servicesHoldMu while holding
@@ -265,10 +266,12 @@ func (cluster *Cluster) holdServices(by string) error {
 }
 
 // askServicesHoldLift records that a start asks to lift the stop's hold; the monitor lifts it once
-// it sees every database server up (checkServicesHold). No hold: nothing done.
+// it sees every database server up (checkServicesHold). No hold: nothing done. It writes the ask
+// under interventionMu only, never servicesHoldMu: a stop cannot run while the start that asks is
+// not done (servicesMu), and the release reads the ask again under interventionMu. So the only
+// holder of servicesHoldMu besides the tick is a stop being held, which closes the gate itself:
+// a tick that finds the lock taken leaves nothing open.
 func (cluster *Cluster) askServicesHoldLift(by string) {
-	cluster.servicesHoldMu.Lock()
-	defer cluster.servicesHoldMu.Unlock()
 	interventionMu.Lock()
 	cur := cluster.InterventionCurrent
 	asked := cluster.IsIntervention && cur != nil && cur.ServicesHold != nil

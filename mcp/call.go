@@ -7,9 +7,9 @@ package repmanmcp
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	mcpserver "github.com/mark3labs/mcp-go/server"
@@ -140,16 +140,23 @@ func secretArgument(k string) bool {
 	return false
 }
 
-// urlCredentials: the user and password of a URL or DSN (scheme://user:password@host).
-var urlCredentials = regexp.MustCompile(`://[^/@\s:]+:[^/@\s]+@`)
-
-// logValue is an argument's value as the call's log line writes it: credentials in a URL masked, on
-// one line (a newline would write a line of its own), at most 200 bytes.
+// logValue is an argument's value as the call's log line writes it: the credentials of a URL or DSN
+// masked (scheme://user:password@host: everything from :// to its last @, a password holding an @
+// or a / included; over-masking is the safe side), on one line (a newline would write a line of its
+// own), at most 200 bytes, cut at a character's boundary.
 func logValue(v string) string {
-	v = urlCredentials.ReplaceAllString(v, "://****:****@")
+	if i := strings.Index(v, "://"); i >= 0 {
+		if j := strings.LastIndex(v, "@"); j > i+3 {
+			v = v[:i+3] + "****@" + v[j+1:]
+		}
+	}
 	v = strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(v)
 	if len(v) > 200 {
-		v = fmt.Sprintf("%s...(%d bytes)", v[:200], len(v))
+		n := 200
+		for n > 0 && !utf8.RuneStart(v[n]) {
+			n--
+		}
+		v = fmt.Sprintf("%s...(%d bytes)", v[:n], len(v))
 	}
 	return v
 }
