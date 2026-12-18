@@ -1,4 +1,6 @@
 import {
+  Alert,
+  AlertIcon,
   Badge,
   Flex,
   FormControl,
@@ -53,8 +55,10 @@ const TYPE_HELP = {
 function OrchestratorFormModal({ isOpen, closeModal, types, block, onSave }) {
   const { theme } = useTheme()
   const isEdit = !!block?.name
-  const [name, setName] = useState(block?.name || '')
   const [type, setType] = useState(block?.type || 'onpremise')
+  // an extra instance of a type is named from the type, with the admin's suffix: opensvc-bis (#2657)
+  const [suffix, setSuffix] = useState('')
+  const name = isEdit ? block.name : `${type}-${suffix}`
   // a secret comes masked: the field starts empty (left empty, the secret is kept)
   const [values, setValues] = useState(Object.fromEntries(Object.entries(block?.keys || {})
     .map(([k, v]) => [k, (block?.secretsSet || []).includes(k) || v === '*****' ? '' : v])))
@@ -64,8 +68,8 @@ function OrchestratorFormModal({ isOpen, closeModal, types, block, onSave }) {
 
   const handleSave = async () => {
     setError('')
-    if (!isEdit && !new RegExp(NAME_PATTERN).test(name)) {
-      setError('Name: lowercase letters, digits, - and _ only')
+    if (!isEdit && (!suffix || !new RegExp(NAME_PATTERN).test(name))) {
+      setError('Suffix: lowercase letters, digits, - and _ only')
       return
     }
     if (!isEdit && types[name]) {
@@ -96,12 +100,6 @@ function OrchestratorFormModal({ isOpen, closeModal, types, block, onSave }) {
         <ModalCloseButton />
         <ModalBody>
           <Stack spacing='3'>
-            {!isEdit && (
-              <FormControl>
-                <FormLabel fontSize='sm' mb='1'>Name</FormLabel>
-                <Input size='sm' value={name} placeholder='infra1' onChange={(e) => setName(e.target.value.trim().toLowerCase())} />
-              </FormControl>
-            )}
             <FormControl>
               <FormLabel fontSize='sm' mb='1'>Type</FormLabel>
               <Select size='sm' value={type} onChange={(e) => setType(e.target.value)}>
@@ -109,6 +107,21 @@ function OrchestratorFormModal({ isOpen, closeModal, types, block, onSave }) {
               </Select>
               <Text fontSize='sm' opacity='0.7' mt='1'>{TYPE_HELP[type]}</Text>
             </FormControl>
+            {!isEdit && (
+              <FormControl>
+                <FormLabel fontSize='sm' mb='1'>Name</FormLabel>
+                <Flex align='center' gap='1'>
+                  <Text as='span' fontFamily='mono' fontSize='sm'>{type}-</Text>
+                  <Input size='sm' value={suffix} placeholder='bis' onChange={(e) => setSuffix(e.target.value.trim().toLowerCase())} />
+                </Flex>
+              </FormControl>
+            )}
+            {!isEdit && (
+              <Alert status='warning' fontSize='sm' borderRadius='md'>
+                <AlertIcon />
+                A remote orchestrator needs a network path (VPN) from this replication-manager to its hosts.
+              </Alert>
+            )}
             {ORCHESTRATOR_BLOCK_GROUPS.map((group) => {
               const groupKeys = keys.filter((k) => orchestratorBlockGroup(k.key) === group)
               if (groupKeys.length === 0) return null
