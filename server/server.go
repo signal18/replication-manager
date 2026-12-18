@@ -174,6 +174,10 @@ type ReplicationManager struct {
 	// pullPluginStateMu.
 	pullPluginStateMu sync.Mutex                    `json:"-"`
 	pullPluginKept    map[string]pullPluginKeptFile `json:"-"`
+	// pullPluginUnknownFamily names the pulled plugins of a family this binary does not know: they
+	// start after an update of replication-manager (one instance-level GINF009). Written by
+	// syncPluginsFromPull, read by the tick under pullPluginStateMu.
+	pullPluginUnknownFamily []string `json:"-"`
 	// pluginKeyCheck is the last check of the plugin signing public key (GWARN032), the tick's
 	pluginKeyCheck pluginKeyCheck `json:"-"`
 	// installedCopyChecks caches the signature check of installed plugin copies (GWARN033),

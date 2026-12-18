@@ -861,8 +861,9 @@ func pulledPluginIsBuiltin(file string) bool {
 // pulledPluginFamilyUnknown says whether a pulled binary belongs to a plugin family this
 // replication-manager does not know (pluginsig.FamilyOf): a family added after this build, that
 // the back office delivers to every instance of a plan. This binary has no loader for it, so the
-// file is skipped quietly: one INFO line the first time per plugin name in this process, no state
-// (it is no operator problem, the plugin is newer than this binary), never a WARN at each pull.
+// file is skipped quietly: one INFO line the first time per plugin name in this process, never a
+// WARN at each pull, never a WARN0206 on every cluster (it is no HA problem, the plugin is only
+// newer than this binary): one instance-level INFO state, GINF009, names them all.
 func (repman *ReplicationManager) pulledPluginFamilyUnknown(file string) bool {
 	if filepath.Ext(file) != "" {
 		return false
@@ -942,6 +943,8 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 	refused := map[string]string{}
 	// kept: the refused pulled files whose installed copy verifies (the plugin is loaded from it)
 	kept := map[string]pullPluginKeptFile{}
+	// unknownFamily: the pulled plugins of a family this binary does not know (GINF009)
+	var unknownFamily []string
 	defer func() {
 		repman.pullPluginRefusedReason = refused
 		missing := make(map[string]string, len(refused))
@@ -952,7 +955,8 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 		}
 		// kept first: a tick between the two never shows a refused plugin as neither state
 		repman.pullPluginStateMu.Lock()
-		repman.pullPluginKept = kept // replaced whole, never mutated after: the tick reads a copy
+		repman.pullPluginKept = kept                   // replaced whole, never mutated after: the tick reads a copy
+		repman.pullPluginUnknownFamily = unknownFamily // replaced whole, like kept
 		repman.pullPluginStateMu.Unlock()
 		cluster.SetPluginRefusals(cluster.PluginRefusalPull, missing)
 	}()
@@ -973,7 +977,9 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 				}
 				if repman.pulledPluginFamilyUnknown(e.Name()) {
 					// newer than this binary: never loaded, so neither verified, copied nor refused
+					// (no WARN0206); one instance-level GINF009 names them
 					delete(repman.pullPluginRefused, e.Name())
+					unknownFamily = append(unknownFamily, e.Name())
 					continue
 				}
 				src := filepath.Join(srcDir, e.Name())
