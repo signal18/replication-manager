@@ -211,12 +211,11 @@ func (cluster *Cluster) stopService(s ServiceRun) error {
 }
 
 // The hold's changes (holdServices, checkServicesHold and its release) run under the cluster's
-// servicesHoldMu, each from its check to its last write (the start's ask, askServicesHoldLift, is
-// one write under interventionMu): a lift decided on a
-// view a new stop has changed since would give failover-mode back while that stop stops the
-// services. Lock order: servicesMu (a start or a stop being set up), then servicesHoldMu, then the
-// package's interventionMu; nothing takes servicesMu or servicesHoldMu while holding
-// interventionMu, nor servicesMu while holding servicesHoldMu.
+// servicesHoldMu, each from its check to its last write; the start's ask (askServicesHoldLift) is
+// one write under interventionMu. A lift decided on a view a new stop has changed since would give
+// failover-mode back while that stop stops the services. Lock order: servicesMu (a start or a stop
+// being set up), then servicesHoldMu, then the package's interventionMu; nothing takes servicesMu
+// or servicesHoldMu while holding interventionMu, nor servicesMu while holding servicesHoldMu.
 
 // holdServices holds the cluster's failover for a stop: failover-mode manual (the existing gate of
 // failure detection, saved and synced to the peers), inside an intervention naming the stop and

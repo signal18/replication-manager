@@ -500,7 +500,8 @@ carry it.
     is masked too;
   - a secret setting's value;
   - everything from `://` to the last `@` of a URL or DSN, its user and password, one that holds an
-    `@` or a `/` included.
+    `@` or a `/` included. The last `@` of the whole value is used: a URL followed by text that
+    holds an `@` (`https://host/x?mail=a@b`) is masked up to that `@`, the safe side for a log.
 
   Each value is written on one line (a newline is escaped, never a line of its own) and cut at
   200 bytes on a character's boundary (`logValue`).
