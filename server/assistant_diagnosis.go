@@ -133,14 +133,16 @@ type assistantFacts struct {
 	failCount    int
 	inFailover   bool
 	lastCrash    *cluster.Crash
-	connErrors   map[string]string // the monitor's last connection error of a server (WARN0171), by URL
+	connErrors   map[string]string     // the monitor's last connection error of a server (WARN0171), by URL
+	hold         *cluster.ServicesHold // the cluster's services stopped on purpose: its failover held
 }
 
 // assistantReadFacts reads the cluster's facts: the monitor's state of each unit, and what the
 // orchestrator observes of each one's service, all read at once within
 // assistantServiceReadTimeout; a read not back in time is said, never waited for.
 func assistantReadFacts(cl *cluster.Cluster, states []assistantwire.State) assistantFacts {
-	f := assistantFacts{cluster: cl.Name, connErrors: map[string]string{}, lastCrash: cl.LatestCrash(), failCount: cl.GetFailoverCtr()}
+	f := assistantFacts{cluster: cl.Name, connErrors: map[string]string{}, lastCrash: cl.LatestCrash(), failCount: cl.GetFailoverCtr(),
+		hold: cl.ServicesHeld()}
 	if cl.GetStateMachine() != nil {
 		f.inFailover = cl.IsInFailover()
 	}
@@ -258,6 +260,15 @@ func assistantDiagnose(f assistantFacts) []assistantDiagnosis {
 	var out []assistantDiagnosis
 	add := func(sev int, format string, args ...any) {
 		out = append(out, assistantDiagnosis{severity: sev, text: fmt.Sprintf(format, args...)})
+	}
+	if h := f.hold; h != nil {
+		line := fmt.Sprintf("The services of %s were stopped on purpose by %s at %s: its failover is held (failover-mode manual, was %s) until a start of its services brings every database server back.",
+			f.cluster, h.By, h.At.UTC().Format("2006-01-02 15:04 UTC"), assistantOr(h.FailoverModeBefore, "not set"))
+		if h.LiftAskedBy != "" {
+			line += fmt.Sprintf(" The start by %s at %s went through: the hold is lifted once the monitor sees every database server up.",
+				h.LiftAskedBy, h.LiftAskedAt.UTC().Format("2006-01-02 15:04 UTC"))
+		}
+		add(0, "%s", line)
 	}
 	if f.orchErr != nil {
 		add(0, "The orchestrator %s does not answer (%s): the state of the services could not be read from it.",
@@ -396,14 +407,38 @@ func assistantConnErrors(f assistantFacts, units []assistantUnit) string {
 	return ""
 }
 
-// assistantDiagnosisActions are the actions the diagnosis suggests: the cluster's page, where the
-// services are started or thawed (an action with effects is only opened, never run from the chat).
-func assistantDiagnosisActions(f assistantFacts) []assistantwire.Action {
-	stopped, frozen := false, false
+// assistantStartable: a unit is down because its service is stopped on the orchestrator, and its
+// service exists there (a start, not a provision); or the services were stopped on purpose (a
+// stop's hold: the start lifts it).
+func assistantStartable(f assistantFacts) bool {
+	if f.hold != nil {
+		return true
+	}
 	for _, list := range [][]assistantUnit{f.databases, f.proxies, f.apps} {
 		for _, u := range list {
 			if u.down && u.stoppedByOrchestrator() && len(u.instances) > 0 {
-				stopped = true
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// assistantStartPageLabel is the suggestion to start the services from the cluster's page: what
+// the answer offers when the user may not launch cluster-start (assistantClusterState).
+func assistantStartPageLabel(clusterName string) string {
+	return "Start the services of " + clusterName + " from its page"
+}
+
+// assistantDiagnosisActions are the actions the diagnosis suggests: the cluster's page, where the
+// services are started, provisioned or thawed (assistantClusterState makes the start a card to
+// launch, cluster-start, when the user may).
+func assistantDiagnosisActions(f assistantFacts) []assistantwire.Action {
+	absent, frozen := false, false
+	for _, list := range [][]assistantUnit{f.databases, f.proxies, f.apps} {
+		for _, u := range list {
+			if u.down && u.observed && len(u.instances) == 0 {
+				absent = true
 			}
 			for _, i := range u.instances {
 				frozen = frozen || i.Frozen
@@ -411,9 +446,14 @@ func assistantDiagnosisActions(f assistantFacts) []assistantwire.Action {
 		}
 	}
 	var out []assistantwire.Action
-	if stopped {
+	if assistantStartable(f) {
 		act := assistantDialogAction(assistantwire.FlowOpenCluster, f.cluster)
-		act.Label = "Start the services of " + f.cluster + " from its page"
+		act.Label = assistantStartPageLabel(f.cluster)
+		out = append(out, act)
+	}
+	if absent {
+		act := assistantDialogAction(assistantwire.FlowOpenCluster, f.cluster)
+		act.Label = "Provision the services of " + f.cluster + " from its page (Provision Cluster)"
 		out = append(out, act)
 	}
 	if frozen {

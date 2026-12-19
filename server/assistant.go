@@ -27,6 +27,7 @@ import (
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 	"github.com/signal18/replication-manager/cluster/logplugin"
 	"github.com/signal18/replication-manager/config"
+	repmanmcp "github.com/signal18/replication-manager/mcp"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/tidwall/gjson"
 )
@@ -54,6 +55,9 @@ type assistantState struct {
 	rt        *assistantplugin.Runtime
 	formsOnce sync.Once
 	forms     *assistantFormStore
+	// the MCP tools Vigie launches when the MCP server does not run (assistant_run.go)
+	toolsOnce sync.Once
+	tools     *repmanmcp.MCPServer
 }
 
 // assistant is the instance's Vigie runtime.

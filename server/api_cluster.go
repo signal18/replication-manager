@@ -742,6 +742,18 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxServicesUnprovision)),
 	))
+	router.Handle("/api/clusters/{clusterName}/services/actions/start", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxServicesStart)),
+	)).Methods(http.MethodPost)
+	router.Handle("/api/clusters/{clusterName}/services/actions/start", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxServicesStartStatus)),
+	)).Methods(http.MethodGet)
+	router.Handle("/api/clusters/{clusterName}/services/actions/stop", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxServicesStop)),
+	)).Methods(http.MethodPost)
 	router.Handle("/api/clusters/{clusterName}/actions/cancel-rolling-restart", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxServicesCancelRollingRestart)),

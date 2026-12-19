@@ -270,8 +270,9 @@ func TestAssistantSettingCard(t *testing.T) {
 	if len(a.Actions) != 1 || a.Actions[0].Kind != assistantwire.ActionSetting {
 		t.Fatalf("a card: %+v", a)
 	}
-	if c := a.Actions[0].Setting; c.Key != "failover-limit" || c.Scope != "cluster" || c.Cluster != "c1" || c.Current != "0" || c.New != "3" || c.Help == "" {
-		t.Fatalf("the card's change (the current value is what Undo sets back): %+v", c)
+	if c := a.Actions[0].Setting; c.Key != "failover-limit" || c.Scope != "cluster" || c.Cluster != "c1" || c.Current != "0" || c.New != "3" || c.Help == "" ||
+		c.Tool != "cluster-set-setting" || c.ApplyValue != "3" || c.UndoValue != "0" {
+		t.Fatalf("the card's change (the current value is what Undo sets back), through the MCP tool: %+v", c)
 	}
 	if a := repman.assistantSettingAnswer(carl, cl, "failover-limit", "abc"); !strings.Contains(a.Text, `failover-limit is a whole number: "abc" is not.`) || len(a.Actions) != 0 {
 		t.Fatalf("a value that does not read: %+v", a)
@@ -300,8 +301,14 @@ func TestAssistantSettingCard(t *testing.T) {
 	if !ok || keyText != "backup restic" || value != "true" {
 		t.Fatalf("%q %q %v", keyText, value, ok)
 	}
-	if a := repman.assistantSettingAnswer(carl, cl, keyText, value); len(a.Actions) != 1 || a.Actions[0].Setting.Key != "backup-restic" {
-		t.Fatalf("a switch named by its words: %+v", a)
+	if a := repman.assistantSettingAnswer(carl, cl, keyText, value); len(a.Actions) != 1 || a.Actions[0].Setting.Key != "backup-restic" ||
+		a.Actions[0].Setting.ApplyValue != "on" || a.Actions[0].Setting.UndoValue != "off" {
+		t.Fatalf("a switch named by its words, set on and back off: %+v", a.Actions)
+	}
+	// verbose, the root command's flag and a cluster switch: never a key that ends with its word
+	if a := repman.assistantSettingAnswer(carl, cl, "verbose", "true"); len(a.Actions) != 1 || a.Actions[0].Setting.Key != "verbose" ||
+		a.Actions[0].Setting.ApplyValue != "on" {
+		t.Fatalf("enable verbose: %+v %s", a.Actions, a.Text)
 	}
 	if a := repman.assistantSettingAnswer(carl, cl, "api-token-timeout", "24"); !strings.Contains(a.Text, "Only the local admin account changes global settings") {
 		t.Fatalf("an instance setting: %s", a.Text)
@@ -340,11 +347,15 @@ func TestAssistantSettingCard(t *testing.T) {
 // user's rights allow on the cluster.
 func TestAssistantToolActions(t *testing.T) {
 	repman, cl, carl := formsManager(t)
+	// a creation with its own window: the flow that opens it; any other tool: a card to launch, the
+	// cluster prefilled, destructive as the tool says
 	names := func(acts []assistantwire.Action) []string {
 		var out []string
 		for _, a := range acts {
-			if a.Kind != assistantwire.ActionFlow || a.Target != "c1" {
-				t.Fatalf("a page to open on the cluster: %+v", a)
+			window := assistantToolWindows[a.Name]
+			if a.Target != "c1" || window && a.Kind != assistantwire.ActionFlow ||
+				!window && (a.Kind != assistantwire.ActionRun || a.Run == nil || a.Run.Arguments["cluster_name"] != "c1") {
+				t.Fatalf("a window or a card on the cluster: %+v", a)
 			}
 			out = append(out, a.Name)
 		}
@@ -355,8 +366,14 @@ func TestAssistantToolActions(t *testing.T) {
 		t.Fatalf("carl: add an app, never a switchover nor a read: %v", got)
 	}
 	alice := sessionRequest(t, repman, "alice", "x", false, nil)
-	if got := names(repman.assistantToolActions(alice, cl)); !slices.Contains(got, "cluster-switchover") || slices.Contains(got, "app-add") {
+	acts := repman.assistantToolActions(alice, cl)
+	if got := names(acts); !slices.Contains(got, "cluster-switchover") || slices.Contains(got, "app-add") {
 		t.Fatalf("alice holds cluster-switchover: %v", got)
+	}
+	for _, a := range acts {
+		if a.Name == "cluster-switchover" && (!a.Run.Destructive || a.Run.Confirm != "c1") {
+			t.Fatalf("a switchover is destructive, the cluster's name to type: %+v", a.Run)
+		}
 	}
 }
 

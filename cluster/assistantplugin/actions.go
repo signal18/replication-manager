@@ -36,7 +36,8 @@ func KeepOffered(actions []wire.Action, ask wire.Ask) []wire.Action {
 			break
 		}
 		switch a.Kind {
-		case wire.ActionCall, wire.ActionFlow:
+		case wire.ActionCall, wire.ActionFlow, wire.ActionRun:
+			// the ask's own copy: a plugin built before a field (Run) drops it from its copy
 			for _, o := range ask.Actions {
 				if o.Kind == a.Kind && o.Name == a.Name && o.Target == a.Target && o.Method == a.Method && o.Path == a.Path {
 					keep(o)

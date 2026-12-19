@@ -280,6 +280,16 @@ func TestKeepOffered(t *testing.T) {
 			t.Fatalf("%+v", a)
 		}
 	}
+	// a run the ask offered: kept as the ask's own copy, its tool call whole even when the plugin's
+	// copy lost it (a plugin built before the field); one the ask did not offer: dropped
+	run := wire.Action{Kind: wire.ActionRun, Name: "cluster-start", Target: "c1",
+		Run: &wire.RunAction{Tool: "cluster-start", Arguments: map[string]string{"cluster_name": "c1"}}}
+	runAsk := wire.Ask{Actions: []wire.Action{run}}
+	got = KeepOffered([]wire.Action{{Kind: wire.ActionRun, Name: "cluster-start", Target: "c1"},
+		{Kind: wire.ActionRun, Name: "cluster-failover", Target: "c1"}}, runAsk)
+	if len(got) != 1 || got[0].Run == nil || got[0].Run.Arguments["cluster_name"] != "c1" {
+		t.Fatalf("the offered run, whole: %+v", got)
+	}
 }
 
 // TestAnswered: an answer of the program (which cluster) is a done request its user reads, and

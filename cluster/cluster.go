@@ -605,6 +605,17 @@ type Cluster struct {
 	appRefreshEpoch       uint64                                 `json:"-"`
 	publishedAppErrStates atomic.Pointer[map[string]state.State] `json:"-"`
 
+	// the last start or stop of the cluster's services (cluster_services_start.go), its outcomes
+	// kept as they come. servicesMu is held while a start or a stop is set up, the stop's hold
+	// included (servicesHoldMu, then the package's interventionMu, a Save): a GET of the last run
+	// may wait behind it, never the monitor, which does not take it. servicesHoldMu serializes the
+	// changes of a stop's hold (cluster_services_stop.go); the monitor takes it with TryLock only,
+	// never waiting (a busy lock leaves the check to the next tick). Order: servicesMu,
+	// servicesHoldMu, interventionMu; never the reverse.
+	servicesMu     sync.Mutex
+	servicesRun    *ServicesRun
+	servicesHoldMu sync.Mutex
+
 	// The apps' checks at a glance (the GUI, APPERR007): the oldest check in flight, the
 	// latest end, the longest last duration, the number of apps.
 	AppRefreshLastStart      time.Time `json:"appRefreshLastStart" groups:"web"`
@@ -1510,6 +1521,8 @@ func (cluster *Cluster) tickBody() {
 		wg.Wait()
 
 		cluster.CheckInterventionSchedule()
+		// a stop's hold on the failover, kept before the failure check below (cluster_services_stop.go)
+		cluster.checkServicesHold()
 
 		if cluster.runOnceAfterTopology {
 			if cluster.Conf.BackupEncryption {

@@ -218,10 +218,27 @@ func (repman *ReplicationManager) GetName() string {
 // JWT and the token record travel in Principal.Auth so AuthorizeMCP can re-run
 // the cluster ACL exactly as IsValidClusterACL does.
 func (repman *ReplicationManager) AuthenticateMCP(r *http.Request) (*repmanmcp.Principal, error) {
+	p, err := repman.principalOf(r)
+	if err != nil {
+		return nil, err
+	}
+	// a Cloud18 session = its repman-signed JWT carries the cloud18 or cloud18_token claim, which
+	// only the Cloud18 issuers set (the Sign in form through the realm, Sign in with Cloud18, a
+	// verified realm token): a new issuer setting them changes this gate and the terminal's
+	if err := repman.Conf.MCPAuthAllows(p.AuthMethod, p.Cloud18Login != "" || p.Cloud18Token != ""); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// principalOf resolves the bearer of a request into the principal it acts as (an API token or a
+// login JWT, see AuthenticateMCP), with no policy of its own. AuthenticateMCP adds mcp-server-auth,
+// the credentials the MCP server takes from its own clients; Vigie's run endpoint, behind the
+// GUI's session check like any REST call, runs a tool as the session's user with the REST rule:
+// the MCP's client policy is not the GUI's (a password login of an instance whose MCP takes Cloud18
+// logins only still runs from Vigie what it may run from the menus).
+func (repman *ReplicationManager) principalOf(r *http.Request) (*repmanmcp.Principal, error) {
 	if t, isAPIToken, ok := repman.apiTokenFromRequest(r); ok {
-		if err := repman.Conf.MCPAuthAllows("token", false); err != nil {
-			return nil, err
-		}
 		return &repmanmcp.Principal{User: t.User, AuthMethod: "token", TokenID: t.ID, TokenLabel: t.Label, Remote: r.RemoteAddr, Auth: t, Bearer: bearerOf(r)}, nil
 	} else if isAPIToken {
 		return nil, fmt.Errorf("API token invalid, revoked, expired or disabled")
@@ -258,12 +275,6 @@ func (repman *ReplicationManager) AuthenticateMCP(r *http.Request) (*repmanmcp.P
 		if t, ok := info["cloud18_token"].(string); ok && t != "" {
 			p.Cloud18Token = repman.Conf.GetDecryptedPassword("cloud18-token", t)
 		}
-	}
-	// a Cloud18 session = its repman-signed JWT carries the cloud18 or cloud18_token claim, which
-	// only the Cloud18 issuers set (the Sign in form through the realm, Sign in with Cloud18, a
-	// verified realm token): a new issuer setting them changes this gate and the terminal's
-	if err := repman.Conf.MCPAuthAllows(p.AuthMethod, p.Cloud18Login != "" || p.Cloud18Token != ""); err != nil {
-		return nil, err
 	}
 	return p, nil
 }

@@ -29,7 +29,9 @@ import {
   switchOverCluster,
   toggleTraffic,
   toggleTrafficStaging,
-  unProvisionCluster
+  unProvisionCluster,
+  startClusterServices,
+  stopClusterServices
 } from '../../../redux/clusterSlice'
 import NewServerModal from '../../../components/Modals/NewServerModal'
 import PeerAppImportModal from '../../../components/Modals/PeerAppImportModal'
@@ -211,6 +213,30 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
             openConfirmModal()
             setConfirmTitle('Provision cluster?')
             setConfirmHandler(() => () => dispatch(provisionCluster({ clusterName: selectedCluster?.name })))
+          }
+        },
+        {
+          // every failed service (databases, then proxies, then apps), each with its own start;
+          // a service the user may not start is skipped, and said
+          name: 'Start Cluster Services',
+          isDisabled: !(g['db-start'] || g['proxy-start'] || g['app-start']),
+          onClick: () => {
+            openConfirmModal()
+            setConfirmTitle('Start the failed services of the cluster?')
+            setConfirmHandler(() => () => dispatch(startClusterServices({ clusterName: selectedCluster?.name })))
+          }
+        },
+        {
+          // the failover held first (failover-mode manual inside an intervention), then the apps,
+          // the proxies, the replicas and the master last; a start of the services lifts the hold
+          name: 'Stop Cluster Services',
+          isDisabled: !(g['db-stop'] || g['proxy-stop'] || g['app-stop']),
+          onClick: () => {
+            openConfirmModal()
+            setConfirmTitle(
+              `Stop every service of ${selectedCluster?.name}? Its failover is held until you start the services again; the master stops last.`
+            )
+            setConfirmHandler(() => () => dispatch(stopClusterServices({ clusterName: selectedCluster?.name })))
           }
         },
         {

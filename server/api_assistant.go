@@ -52,6 +52,10 @@ func (repman *ReplicationManager) apiAssistantStatusHandler(router *mux.Router) 
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAssistantUserAsk)),
 	)).Methods(http.MethodPost)
+	router.Handle("/api/assistant/actions/run", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAssistantRun)),
+	)).Methods(http.MethodPost)
 	router.Handle("/api/assistant/actions/new-conversation", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxAssistantUserForget)),
@@ -183,6 +187,26 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 		}
 		return visible
 	}
+	if m := assistantRunRequestRe.FindStringSubmatch(strings.TrimSpace(question)); m != nil {
+		// a card's Fill: the tool's missing arguments asked in the chat
+		for _, c := range seen() {
+			if c.Name == m[2] {
+				return said(repman.assistantToolFormStart(r, user, m[1], c, now))
+			}
+		}
+	}
+	if tool, target, isServices := assistantServicesRequestOf(question, seen()); isServices {
+		// the start or the stop of a cluster's services: its card, launched on the user's click
+		label := map[string]string{"cluster-start": "Start the services of ", "cluster-stop": "Stop the services of "}[tool] + target.Name
+		if card := repman.assistantRunAction(r, target, tool, map[string]string{"cluster_name": target.Name}, label); card != nil {
+			effect := "Nothing runs until you click Run."
+			if card.Run.Destructive {
+				effect = "Nothing runs until you type " + target.Name + " and click Run."
+			}
+			return said(assistantwire.Answer{Text: label + ": " + card.Run.Effect + " " + effect, Actions: []assistantwire.Action{*card}})
+		}
+		return said(assistantwire.Answer{Text: "You may not " + strings.ToLower(strings.TrimSuffix(label, target.Name)) + target.Name + "."})
+	}
 	if assistantIsCancel(question) {
 		// a Cancel clicked after its questions were dropped: said, never sent to the model
 		return assistantwire.Answer{Text: "Nothing to cancel: no question is waiting for your answer (the questions are dropped after 10 minutes without an answer, and by a new conversation)."}, true, ""
@@ -204,6 +228,8 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 	switch act := assistantActionOf(question); act {
 	case assistantwire.FlowCreateApp, assistantwire.FlowAddServer, assistantwire.FlowCreateCluster:
 		return said(repman.assistantFormStart(r, user, act, cl, visible, now))
+	case "cluster-create-child", "cluster-create-staging":
+		return said(repman.assistantChildCreateAnswer(r, act, question, cl, seen()))
 	}
 	if (userLevel && cl == nil || !userLevel) && assistantIsClustersState(question, userLevel) {
 		return said(repman.assistantClustersStateAnswerFor(r, seen()))
@@ -226,7 +252,7 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 			target = seen()[0]
 		}
 		if target != nil && repman.assistantCan(r, target, http.MethodGet, "/api/clusters/"+target.Name+"/topology/servers") {
-			return said(assistantClusterStateAnswer(target))
+			return said(repman.assistantClusterState(r, target))
 		}
 		if target == nil && userLevel {
 			return said(repman.assistantClustersStateAnswerFor(r, seen()))
@@ -293,7 +319,7 @@ func assistantIsNewRequest(message string) bool {
 	if !strings.ContainsAny(q, " \t") {
 		return false
 	}
-	if assistantQuestionRe.MatchString(q) || assistantNavRe.MatchString(q) {
+	if assistantQuestionRe.MatchString(q) || assistantNavRe.MatchString(q) || assistantServicesRequestRe.MatchString(q) {
 		return true
 	}
 	if _, _, ok := assistantSettingRequestOf(message); ok {

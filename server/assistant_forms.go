@@ -116,6 +116,12 @@ func (d assistantFormDef) asked() []assistantFormField {
 // assistantForm is a form in progress for a user: the window, the cluster it creates in (an app, a
 // server), the clusters to pick from (step -1), the field asked (its index in asked) and the answers.
 type assistantForm struct {
+	// def: the fields of a form that is no creation window's (a tool's missing arguments), its
+	// tool and the arguments already known; nil for a window's form (forms.json)
+	def  *assistantFormDef
+	tool string
+	args map[string]string
+
 	form     string
 	cluster  string
 	clusters []string
@@ -130,6 +136,12 @@ func (f *assistantForm) clone() *assistantForm {
 	c := *f
 	c.clusters = slices.Clone(f.clusters)
 	c.values = maps.Clone(f.values)
+	c.args = maps.Clone(f.args)
+	if f.def != nil {
+		def := *f.def
+		def.Fields = slices.Clone(f.def.Fields)
+		c.def = &def
+	}
 	if c.values == nil {
 		c.values = map[string]string{}
 	}
@@ -282,7 +294,7 @@ func (repman *ReplicationManager) assistantFormReply(r *http.Request, user strin
 		}
 		return repman.assistantFormQuestion(r, f, fmt.Sprintf("%q is not one of your clusters: pick one below.", m), true, nil)
 	}
-	fields := spec.Forms[f.form].asked()
+	fields := formDef(f, spec).asked()
 	if f.step >= len(fields) {
 		repman.assistantForms().forget(user)
 		return assistantwire.Answer{Text: "This form is already complete."}
@@ -314,7 +326,7 @@ func (repman *ReplicationManager) assistantFormAccepts(f *assistantForm, message
 	if err != nil {
 		return false
 	}
-	fields := spec.Forms[f.form].asked()
+	fields := formDef(f, spec).asked()
 	if f.step >= len(fields) {
 		return false
 	}
@@ -322,8 +334,19 @@ func (repman *ReplicationManager) assistantFormAccepts(f *assistantForm, message
 	return problem == ""
 }
 
+// formDef is the form's fields: its own (a tool's), else its window's in forms.json.
+func formDef(f *assistantForm, spec *assistantFormSpec) assistantFormDef {
+	if f.def != nil {
+		return *f.def
+	}
+	return spec.Forms[f.form]
+}
+
 // assistantFormAbandoned is the line that says a new request dropped the form.
 func assistantFormAbandoned(f *assistantForm) string {
+	if f.tool != "" {
+		return "Run " + f.tool + " abandoned."
+	}
 	switch f.form {
 	case "new-cluster":
 		return "Create cluster abandoned."
@@ -455,6 +478,10 @@ func (repman *ReplicationManager) assistantFormChoices(f *assistantForm, field a
 		}
 	case "monitorTypes":
 		out = append(out, spec.MonitorTypes...)
+	case "servers", "proxies", "apps":
+		if cl := repman.getClusterByName(f.cluster); cl != nil {
+			out = assistantUnitChoices(cl, field.Choices)
+		}
 	}
 	return out
 }
@@ -499,7 +526,7 @@ func (repman *ReplicationManager) assistantFormQuestion(r *http.Request, f *assi
 			a.Actions = append(a.Actions, reply(c.Name, c.Value))
 		}
 	} else if spec, err := repman.assistantFormSpec(); err == nil {
-		def := spec.Forms[f.form]
+		def := formDef(f, spec)
 		field := def.asked()[f.step]
 		if f.cluster != "" && f.step == 0 && !reask {
 			lines = append(lines, "In "+f.cluster+".")
@@ -537,7 +564,10 @@ func (repman *ReplicationManager) assistantFormQuestion(r *http.Request, f *assi
 // assistantFormDone is the end of a form: the window opened prefilled with the answers, after the
 // user's confirmation; the window then checks again and creates, as the user.
 func (repman *ReplicationManager) assistantFormDone(f *assistantForm, spec *assistantFormSpec) assistantwire.Answer {
-	def := spec.Forms[f.form]
+	if f.tool != "" {
+		return repman.assistantToolFormDone(f)
+	}
+	def := formDef(f, spec)
 	var parts []string
 	prefill := map[string]string{}
 	for _, field := range def.Fields {

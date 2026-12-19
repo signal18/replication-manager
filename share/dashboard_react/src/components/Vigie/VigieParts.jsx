@@ -1,7 +1,70 @@
-import React from 'react'
-import { Box, Button, Code, Flex, HStack, Link, Text, VStack, Wrap, WrapItem } from '@chakra-ui/react'
+import React, { useState } from 'react'
+import { Box, Button, Code, Flex, HStack, Input, Link, Text, VStack, Wrap, WrapItem } from '@chakra-ui/react'
 import { HiExternalLink, HiOutlineArrowRight } from 'react-icons/hi'
 import TagPill from '../TagPill'
+import { canRun } from './run'
+
+// RunCard launches an MCP tool the program prepared, as the user, on the user's click only: what it
+// does, its arguments, Run (a destructive tool: its target's name typed first), then its result (a
+// cluster start: each service's outcome as it comes). A card missing arguments asks them in the chat.
+export function RunCard({ act, state, onRun, onFill }) {
+  const run = act.run || {}
+  const [typed, setTyped] = useState('')
+  const args = Object.entries(run.arguments || {})
+  const missing = Array.isArray(run.missing) && run.missing.length > 0
+  return (
+    <Box borderWidth='1px' borderRadius='6px' p='8px'>
+      <Text fontSize='sm' fontWeight='600'>
+        {act.label}
+      </Text>
+      {run.effect && (
+        <Text fontSize='xs' opacity={0.8}>
+          {run.effect}
+        </Text>
+      )}
+      {args.length > 0 && (
+        <Flex gap='4px' wrap='wrap' mt='4px'>
+          {args.map(([k, v]) => (
+            <Code key={k} fontSize='xs'>
+              {k}={v}
+            </Code>
+          ))}
+        </Flex>
+      )}
+      {!state && missing && (
+        <Flex align='center' gap='8px' mt='6px' wrap='wrap'>
+          <Text fontSize='xs'>Needs {run.missing.join(', ')}.</Text>
+          <Button size='xs' variant='outline' colorScheme='blue' onClick={() => onFill(act)}>
+            Fill in
+          </Button>
+        </Flex>
+      )}
+      {!state && !missing && (
+        <Flex align='center' gap='8px' mt='6px' wrap='wrap'>
+          {run.destructive && (
+            <Input size='xs' maxW='220px' placeholder={`type ${run.confirm} to confirm`} value={typed} onChange={(e) => setTyped(e.target.value)} />
+          )}
+          <Button size='xs' colorScheme={run.destructive ? 'red' : 'blue'} isDisabled={!canRun(run, typed)} onClick={() => onRun(act, typed)}>
+            Run
+          </Button>
+        </Flex>
+      )}
+      {state && (
+        <Box mt='6px'>
+          <Text fontSize='xs' color={state.ok ? 'green.600' : 'red.500'}>
+            {state.text}
+          </Text>
+          {Array.isArray(state.lines) &&
+            state.lines.map((l) => (
+              <Text key={l} fontSize='xs'>
+                {l}
+              </Text>
+            ))}
+        </Box>
+      )}
+    </Box>
+  )
+}
 
 // The parts of a Vigie answer (server/api_assistant.go, ASSISTANT_PLUGIN.md), shown by the popup
 // (VigiePopup): the phase of a question, the states the program quotes verbatim, the answer as text
@@ -126,15 +189,33 @@ export function SettingCard({ act, result, onApply, onUndo }) {
 // user's rights again), its result shown; a setting opens where the GUI shows it; a choice the program
 // offers while it asks a question sends it as the user's answer (the last answer's only: onReply is
 // null on the older ones, whose choices stay shown, disabled); a setting change is a card
-export function ActionList({ actions, unknown, results, onCall, onOpen, onFlow, onReply, settingResults, onApplySetting, onUndoSetting }) {
+export function ActionList({
+  actions,
+  unknown,
+  results,
+  onCall,
+  onOpen,
+  onFlow,
+  onReply,
+  settingResults,
+  onApplySetting,
+  onUndoSetting,
+  runResults,
+  onRun,
+  onFill
+}) {
   if (!Array.isArray(actions) || actions.length === 0) return null
   const choices = actions.filter((a) => a.kind === 'reply')
   const cards = actions.filter((a) => a.kind === 'setting')
-  const others = actions.filter((a) => a.kind !== 'reply' && a.kind !== 'setting')
+  const runs = actions.filter((a) => a.kind === 'run')
+  const others = actions.filter((a) => a.kind !== 'reply' && a.kind !== 'setting' && a.kind !== 'run')
   if (others.length === 0) {
     return (
       <Box mt='8px'>
         <VStack align='stretch' spacing='6px'>
+          {runs.map((act) => (
+            <RunCard key={act.name} act={act} state={runResults?.[act.name]} onRun={onRun} onFill={onFill} />
+          ))}
           {cards.map((act) => (
             <SettingCard key={act.name} act={act} result={settingResults?.[act.name]} onApply={onApplySetting} onUndo={onUndoSetting} />
           ))}
@@ -166,6 +247,9 @@ export function ActionList({ actions, unknown, results, onCall, onOpen, onFlow, 
         {unknown ? 'Settings the documentation names' : 'Action'}
       </Text>
       <VStack align='stretch' spacing='6px' mt='4px'>
+        {runs.map((act) => (
+          <RunCard key={act.name} act={act} state={runResults?.[act.name]} onRun={onRun} onFill={onFill} />
+        ))}
         {actions.map((act, i) =>
           act.kind === 'open' ? (
             <Flex key={`${act.target}-${i}`} align='center' gap='8px'>
@@ -219,7 +303,7 @@ export function Notes({ notes }) {
   )
 }
 
-export function Answer({ q, onAction, onOpen, onFlow, results, onReply, settingResults, onApplySetting, onUndoSetting }) {
+export function Answer({ q, onAction, onOpen, onFlow, results, onReply, settingResults, onApplySetting, onUndoSetting, runResults, onRun, onFill }) {
   const a = q.answer
   if (q.error && !a?.text) {
     return (
@@ -247,6 +331,9 @@ export function Answer({ q, onAction, onOpen, onFlow, results, onReply, settingR
         settingResults={settingResults?.[q.id]}
         onApplySetting={(act) => onApplySetting(q, act, false)}
         onUndoSetting={(act) => onApplySetting(q, act, true)}
+        runResults={runResults?.[q.id]}
+        onRun={(act, typed) => onRun(q, act, typed)}
+        onFill={onFill}
       />
       <SourceList sources={a.sources} />
       <Text fontSize='xs' opacity={0.7} mt='6px'>

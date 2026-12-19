@@ -216,6 +216,72 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/assistant/actions/run": {
+            "post": {
+                "description": "Runs an MCP tool of this instance in process, as the signed-in user the way the REST API takes the session (its login, or its API token with the token's scope): mcp-server-auth, the MCP server's policy for its own clients, does not apply. The tool's own ACL (the REST rule of the call it mirrors) is always checked, the tool runs its own handler, and the call is logged in the cluster's log. A tool whose MCP destructiveHint is true needs confirm, the name of its target (its app, proxy, server or cluster); one that names no target is refused. Nothing else runs.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "Run an MCP tool as the signed-in user (Vigie's cards)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "The tool and its arguments",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.AssistantRunRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The tool's result, ok false when it refused or failed",
+                        "schema": {
+                            "$ref": "#/definitions/server.AssistantRunResult"
+                        }
+                    },
+                    "400": {
+                        "description": "A destructive tool without its target's name typed or with no target, or a body that does not decode",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "401": {
+                        "description": "Not signed in",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "An API token invalid, revoked or expired, or a session that names no user",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such tool",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/assistant/requests/{requestId}": {
             "get": {
                 "description": "As GET /api/clusters/{clusterName}/assistant/requests/{requestId}, for a question asked with POST /api/assistant/actions/ask (and any question of the user). Only the user who asked reads it.",
@@ -23387,6 +23453,163 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/services/actions/start": {
+            "get": {
+                "description": "Who asked, when, and each service's outcome: pending, starting, started (its start returned without error: the monitor sees it come up), failed (with its error), skipped (with why), running (nothing to do).",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterProvision"
+                ],
+                "summary": "The last start of the services of a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The last start",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ServicesRun"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No cluster, or no start of the services since the monitor started",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "Starts, in the background and one after the other, every failed service of the cluster: the database servers (the master first), then the proxies, then the apps, each through its own start (as POST /api/clusters/{clusterName}/servers/{serverName}/actions/start, .../proxies/{proxyName}/actions/start and .../apps/{appName}/actions/start do). A service the caller may not start (its own start's grant: db-start, proxy-start, app-start), a server in maintenance or an app not provisioned is skipped, with why. Returns the plan at once; GET on this path gives each service's outcome. The MCP tool cluster-start does the same.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterProvision"
+                ],
+                "summary": "Start the services of a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "The plan: each service pending, running or skipped",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ServicesRun"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "A start of the services is already running: its state",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ServicesRun"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/services/actions/stop": {
+            "post": {
+                "description": "Holds the cluster's failover first: failover-mode manual (saved, so the peers read it too), inside an intervention naming the stop and who asked, kept across a restart. Then stops, in the background and one after the other, the cluster's running services: the apps, the proxies, the replicas, the master last, each through its own stop (as .../apps/{appName}/actions/stop, .../proxies/{proxyName}/actions/stop and .../servers/{serverName}/actions/stop do). No replication link is changed. A stop that fails ends the run there: what is stopped is said, the hold stays. The hold stays while the services are down; a start of the services where every database server comes back lifts it (failover-mode given back). Refused before anything changes: a failover or a switchover running, a running service the caller may not stop (its own stop's grant: db-stop, proxy-stop, app-stop). Returns the plan at once; GET .../services/actions/start gives the outcome of the last start or stop. The MCP tool cluster-stop does the same.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterProvision"
+                ],
+                "summary": "Stop the services of a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "The plan: each service pending, or skipped when it does not run",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ServicesRun"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL, or a running service the caller may not stop",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "A start or a stop is running, or a failover or a switchover is",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/services/actions/unprovision": {
             "post": {
                 "description": "This endpoint unprovisions services for the specified cluster.",
@@ -34651,6 +34874,53 @@ const docTemplate = `{
                 }
             }
         },
+        "cluster.ServiceRun": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "type": "string"
+                },
+                "kind": {
+                    "description": "database, proxy, app",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "the server's or proxy's URL, the app's name",
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Path is the service's own start in the REST API, relative to the cluster\n(/servers/{id}/actions/start): the right a caller needs to start it, and what an operator\nreplays to start it alone (F11).",
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.ServicesRun": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "description": "start, stop",
+                    "type": "string"
+                },
+                "by": {
+                    "type": "string"
+                },
+                "finished": {
+                    "type": "string"
+                },
+                "services": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.ServiceRun"
+                    }
+                },
+                "started": {
+                    "type": "string"
+                }
+            }
+        },
         "cluster.SnapbackState": {
             "type": "object",
             "properties": {
@@ -40890,6 +41160,34 @@ const docTemplate = `{
                 }
             }
         },
+        "server.AssistantRunRequest": {
+            "type": "object",
+            "properties": {
+                "arguments": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "confirm": {
+                    "type": "string"
+                },
+                "tool": {
+                    "type": "string"
+                }
+            }
+        },
+        "server.AssistantRunResult": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "text": {
+                    "type": "string"
+                }
+            }
+        },
         "server.AuthTokenWithUpgrade": {
             "type": "object",
             "properties": {
@@ -42823,6 +43121,10 @@ const docTemplate = `{
         "wire.Action": {
             "type": "object",
             "properties": {
+                "auto": {
+                    "description": "Auto: the GUI opens an ActionFlow at once, without a confirmation: the program sets it only on\na flow that changes nothing (a cluster's page the user asked to open, a window opened\nprefilled after its questions, where the user still confirms), in answer to the user's request.",
+                    "type": "boolean"
+                },
                 "kind": {
                     "description": "ActionCall or ActionOpen",
                     "type": "string"
@@ -42857,6 +43159,14 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "string"
                     }
+                },
+                "run": {
+                    "description": "Run: an ActionRun's tool call.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/wire.RunAction"
+                        }
+                    ]
                 },
                 "setting": {
                     "description": "Setting: an ActionSetting's change.",
@@ -43073,9 +43383,48 @@ const docTemplate = `{
                 }
             }
         },
+        "wire.RunAction": {
+            "type": "object",
+            "properties": {
+                "arguments": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "confirm": {
+                    "type": "string"
+                },
+                "destructive": {
+                    "type": "boolean"
+                },
+                "effect": {
+                    "type": "string"
+                },
+                "fill": {
+                    "type": "string"
+                },
+                "follow": {
+                    "description": "Follow: a read tool the card calls with the same arguments until it says the run is done\n(get-cluster-services after cluster-start: each service's outcome).",
+                    "type": "string"
+                },
+                "missing": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "tool": {
+                    "type": "string"
+                }
+            }
+        },
         "wire.SettingChange": {
             "type": "object",
             "properties": {
+                "applyValue": {
+                    "type": "string"
+                },
                 "cluster": {
                     "type": "string"
                 },
@@ -43093,6 +43442,13 @@ const docTemplate = `{
                 },
                 "scope": {
                     "description": "\"cluster\" or \"instance\"",
+                    "type": "string"
+                },
+                "tool": {
+                    "description": "Tool: the MCP tool that applies it (cluster-set-setting for a cluster's setting; none for an\ninstance's, which keeps the global settings API), with ApplyValue and UndoValue the values the\ntool takes (on/off for a switch).",
+                    "type": "string"
+                },
+                "undoValue": {
                     "type": "string"
                 }
             }
