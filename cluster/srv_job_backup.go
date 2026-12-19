@@ -710,6 +710,30 @@ func (server *ServerMonitor) JobReseedPhysicalBackup(backtype string) error {
 		return fmt.Errorf("Node %s backup tool version is not compatible with restore version.", server.URL)
 	}
 
+	// The backup this request sends is checked against the CURRENT primary before the wait
+	// cookies are deleted, the reseed is armed, the job is inserted, any channel is stopped or
+	// repointed, and anything is restored (#2398). The file is the one resolved above, bound to
+	// its record (reseedablePhysicalBackup); the job sends that file, or refuses. What the
+	// resolution above can already have done is unchanged: fetching the server's last backup
+	// back from the archive (backup-archive-remove-original) and removing a backup cookie whose
+	// file is missing. A point-in-time restore replays archived binary logs, not the
+	// primary's: not checked.
+	var selected *backupmgr.BackupMetadata
+	if !server.PointInTimeMeta.IsInPITR && !cluster.IsActiveStagingServer(server) {
+		meta, cerr := cluster.checkPhysicalReseedBackup(server, master, bckserver, backupfile, backtype)
+		if cerr != nil {
+			server.setReseedRefusal(true, master, cerr.Error(), reseedRefusedBeforeEffect)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Physical reseed of %s refused before any change: %s", server.URL, cerr)
+			return cerr
+		}
+		// the verdict is for the primary that was read: a failover meanwhile makes it void
+		if perr := cluster.primaryUnchanged(master); perr != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Physical reseed of %s refused before any change: %s", server.URL, perr)
+			return perr
+		}
+		selected = meta
+	}
+
 	//Delete wait physical backup cookie (either tool, whichever was pending)
 	server.DelWaitXtrabackupCookie()
 	server.DelWaitMariabackupCookie()
@@ -720,6 +744,7 @@ func (server *ServerMonitor) JobReseedPhysicalBackup(backtype string) error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Concurrent reseed blocked: server %s already reseeding with %s, cannot start %s", server.URL, currentTask, task)
 		return err
 	}
+	server.clearReseedRefusal(true)
 
 	// If reset failed, better to stop PITR
 	if server.PointInTimeMeta.IsInPITR {
@@ -738,7 +763,17 @@ func (server *ServerMonitor) JobReseedPhysicalBackup(backtype string) error {
 		cluster.Conf.BackupPhysicalType = backtype
 	}
 
-	_, err = server.JobInsertTask(task, server.SSTPort, cluster.Conf.MonitorAddress)
+	if selected != nil {
+		// the file checked is the file sent: the job re-resolves nothing, and refuses when the
+		// primary can no longer serve it
+		var payloadData string
+		payloadData, err = physicalReseedSelectionPayload(backupfile, backtype, server.URL, selected.Id, bckserver.URL)
+		if err == nil {
+			_, err = server.JobInsertTaskWithPayload(task, server.SSTPort, cluster.Conf.MonitorAddress, payloadData)
+		}
+	} else {
+		_, err = server.JobInsertTask(task, server.SSTPort, cluster.Conf.MonitorAddress)
+	}
 	if err != nil {
 		if server.HasReseedingState(task) {
 			server.SetInReseedBackup("")
@@ -1322,9 +1357,48 @@ func (server *ServerMonitor) JobReseedLogicalBackupPrepare(ctx context.Context, 
 		destCandidates = []string{dest}
 	}
 
+	// The newest catalogued backup the CURRENT primary can still serve, chosen and checked here,
+	// before any cookie, lock or replication statement (a chosen backup kept only in the archive is
+	// fetched back first, as the old choice did): a backup the primary
+	// purged past restores and then stops the replica with error 1236 (#2398). Left to the old
+	// choice (the backup server's, else the primary's folder): a point-in-time restore (it
+	// replays the archived binary logs, not the primary's), a load script (it seeds the
+	// replica itself) and the staging standalone (it does not replicate from the primary).
+	var selected *reseedCandidate
+	if !isPITR && cluster.Conf.BackupLoadScript == "" && !cluster.IsActiveStagingServer(server) {
+		sel, none := cluster.selectLogicalReseedBackup(server, master, backtype)
+		if none != nil {
+			if none.TargetSpecific {
+				server.setTargetReseedRefusal(master, none.Error(), reseedRefusedBeforeEffect)
+			} else {
+				server.setReseedRefusal(false, master, none.Error(), reseedRefusedBeforeEffect)
+			}
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before any change: %s", server.URL, none.Error())
+			return nil, none
+		}
+		if sel.Archived {
+			cluster.restoreArchivedOriginal(sel.Server, backupmgr.BackupMethodLogical, backtype)
+			if !cluster.backupArtifactExists(sel.Path) {
+				err := fmt.Errorf("backup %d of %s is only in the archive and could not be fetched back to %s", sel.Meta.Id, sel.Server.URL, sel.Path)
+				server.setReseedRefusal(false, master, err.Error(), reseedRefusedBeforeEffect)
+				return nil, err
+			}
+		}
+		// the verdict is for the primary that was read, and the fetch above can take long: a
+		// failover meanwhile makes it void
+		if perr := cluster.primaryUnchanged(master); perr != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before any change: %s", server.URL, perr)
+			return nil, perr
+		}
+		selected = sel
+	}
+
 	var backupfile string
 	bckserver := cluster.GetBackupServer()
-	if bckserver != nil && bckserver.HasBackupTypeCookie(backtype) {
+	if selected != nil {
+		backupfile, source, bckserver, useMaster = selected.Path, selected.Server, selected.Server, false
+	}
+	if selected == nil && bckserver != nil && bckserver.HasBackupTypeCookie(backtype) {
 		archived := cluster.restoreArchivedOriginal(bckserver, backupmgr.BackupMethodLogical, backtype)
 		if resolved, ok := resolveLogicalBackupPathFromMeta(bckserver, backtype); ok {
 			backupfile = resolved
@@ -1390,6 +1464,8 @@ func (server *ServerMonitor) JobReseedLogicalBackupPrepare(ctx context.Context, 
 		return nil, err
 	}
 
+	server.clearReseedRefusal(false)
+
 	// Stamp the real start time now, before the potentially slow work below
 	// (StopSlave/ResetSlave for PITR). No JobInsertTask call anywhere in this
 	// function, so there is no DB row.
@@ -1442,6 +1518,15 @@ func (server *ServerMonitor) JobReseedLogicalBackupPrepare(ctx context.Context, 
 		resetReseed()
 		server.JobsUpdateStateRuntimeOnly(task, err.Error(), 5, 1)
 		return nil, err
+	}
+
+	if selected != nil {
+		// the job restores this backup or refuses: it never falls back to another one
+		if payload, err = addLogicalReseedSelection(payload, selected); err != nil {
+			resetReseed()
+			server.JobsUpdateStateRuntimeOnly(task, err.Error(), 5, 1)
+			return nil, err
+		}
 	}
 
 	server.JobsUpdatePayloadRuntimeOnly(task, payload)
@@ -7863,6 +7948,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 
 	backupType := cluster.Conf.BackupLogicalType
 	payloadBackupPath := ""
+	selectedBackupID, selectedBackupSource := "", "" // the backup the request chose and checked (#2398)
 	splitUser := false
 	splitUserOverride := false
 	skipMetadata := false
@@ -7891,6 +7977,8 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 			if v := strings.TrimSpace(payload["backup_path"]); v != "" {
 				payloadBackupPath = filepath.Clean(v)
 			}
+			selectedBackupID = strings.TrimSpace(payload[reseedSelectedBackupID])
+			selectedBackupSource = strings.TrimSpace(payload[reseedSelectedBackupSource])
 			if parsed, ok := parseBool(payload["split_user"]); ok {
 				splitUser = parsed
 			}
@@ -7911,6 +7999,17 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 			server.SetInReseedBackup("")
 		}
 	}()
+
+	// A request that chose its backup (the default reseed) restores that one or refuses: the
+	// primary can have purged, or changed, since the request, and the file must still be the
+	// one that was checked. Explicit-ID, path and point-in-time reseeds carry no choice.
+	if selectedBackupID != "" {
+		if err := server.recheckSelectedReseedBackup(selectedBackupID, selectedBackupSource, payloadBackupPath, master); err != nil {
+			server.setReseedRefusal(false, master, err.Error(), reseedRefusedAtJob)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before the restore: %s", server.URL, err)
+			return err
+		}
+	}
 
 	if cluster.Conf.BackupLoadScript != "" {
 		// Stamp the real start time now, before the potentially slow work below
@@ -7981,13 +8080,21 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 
 	var backupfile string
 	if payloadBackupPath != "" {
-		if strings.EqualFold(payloadBackupPath, "STREAM") {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed payload path indicates STREAM for %s; falling back to discovered backup", task)
-		} else if _, err := os.Stat(payloadBackupPath); err == nil {
-			backupfile = payloadBackupPath
+		// a request that chose its backup never resolves another one here (#2398)
+		accepted, perr := cluster.acceptLogicalPayloadPath(payloadBackupPath, selectedBackupID != "")
+		if perr != nil {
+			server.setReseedRefusal(false, master, perr.Error(), reseedRefusedAtJob)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before the restore: %s", server.URL, perr)
+			return perr
+		}
+		switch {
+		case accepted != "":
+			backupfile = accepted
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Using payload backup path %s for %s", backupfile, task)
-		} else {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Payload backup path not found for %s (%s); falling back to discovered backup", task, err)
+		case strings.EqualFold(payloadBackupPath, "STREAM"):
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed payload path indicates STREAM for %s; falling back to discovered backup", task)
+		default:
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Payload backup path not found for %s (%s); falling back to discovered backup", task, payloadBackupPath)
 		}
 	}
 
@@ -8033,6 +8140,13 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		}
 	}
 
+	// the record the position is read from is the chosen backup's own, on the server it was
+	// taken on, not the primary's (#2398)
+	if selectedBackupID != "" && backupfile == payloadBackupPath {
+		if chosen := cluster.GetServerFromURL(selectedBackupSource); chosen != nil {
+			source = chosen
+		}
+	}
 	meta := snapshotLogicalBackupMeta(source)
 	var splitUserOverridePtr *bool
 	if splitUserOverride {
@@ -8256,6 +8370,7 @@ func (server *ServerMonitor) ProcessReseedPhysical(task string) error {
 
 	backupType := cluster.Conf.BackupPhysicalType
 	payloadBackupPath := ""
+	selectedBackupID, selectedBackupSource := "", "" // the backup the request chose and checked (#2398)
 	resticSnapshotID := ""
 	resticSourcePath := ""
 	if taskInfo := server.JobResults.Get(task); taskInfo != nil && taskInfo.Payload != "" {
@@ -8278,6 +8393,18 @@ func (server *ServerMonitor) ProcessReseedPhysical(task string) error {
 			if v := strings.TrimSpace(payload["restic_source_path"]); v != "" {
 				resticSourcePath = v
 			}
+			selectedBackupID = strings.TrimSpace(payload[reseedSelectedBackupID])
+			selectedBackupSource = strings.TrimSpace(payload[reseedSelectedBackupSource])
+		}
+	}
+
+	// A request that chose its backup (the default reseed) sends that one or refuses (#2398).
+	// The replica's channels were stopped and repointed when the reseed was requested.
+	if selectedBackupID != "" {
+		if err := server.recheckSelectedPhysicalReseedBackup(selectedBackupID, selectedBackupSource, payloadBackupPath, backupType, master); err != nil {
+			server.setReseedRefusal(true, master, err.Error(), reseedRefusedAtPhysicalJob)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Physical reseed of %s refused before the restore: %s", server.URL, err)
+			return err
 		}
 	}
 

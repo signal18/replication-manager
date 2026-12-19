@@ -147,7 +147,9 @@ Common error codes:
 - ERR00041: Replication lag too high
 - ERR00076: Replication thread stopped
 - WARN0108: Default credentials in use (security risk)
-- WARN0111/0112: No logical/physical backup exists
+- WARN0111: No logical backup the current master can still serve (a reseed from an older one would fail with error 1236)
+- WARN0112: No physical backup exists
+- WARN0392: A default reseed was refused, no catalogued backup can be served by the master
 
 ## Write operations
 
