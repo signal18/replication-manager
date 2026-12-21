@@ -174,14 +174,11 @@ var (
 		"deploy": true, "deploying": true, "install": true, "installing": true, "creer": true, "creez": true, "cree": true,
 		"crees": true, "creons": true, "creation": true, "ajouter": true, "ajoutez": true, "ajoute": true, "ajoutes": true,
 		"ajout": true, "deployer": true, "deploie": true, "deployez": true, "installer": true, "installe": true,
-		"installez": true,
-		// a cluster asked for by another verb (decided after "peux tu me proposer un cluster de base de
-		// donnée" got "I don't know"): proposer, monter, build, set up, spin up, mettre en place; these
-		// verbs ask for a cluster only (assistantClusterVerbs), never for an app or a server ("set up a
-		// Minecraft server" is not a request to this instance)
-		"proposer": true, "propose": true, "proposes": true, "proposez": true, "propose-moi": true, "suggest": true,
-		"suggerer": true, "monter": true, "monte": true, "montes": true, "montez": true, "build": true, "building": true,
-		"set_up": true, "spin_up": true, "mettre_en_place": true, "provide": true, "fournir": true, "fournis": true}
+		"installez": true}
+	// assistantClusterVerbs ask for a cluster in other words (decided after "peux tu me proposer un
+	// cluster de base de donnée" got "I don't know"): proposer, monter, build, set up, spin up, mettre
+	// en place. They ask for a cluster only, never for an app or a server ("set up a Minecraft
+	// server" is not a request to this instance).
 	assistantClusterVerbs = map[string]bool{"proposer": true, "propose": true, "proposes": true, "proposez": true, "suggest": true,
 		"suggerer": true, "monter": true, "monte": true, "montes": true, "montez": true, "build": true, "building": true, "set_up": true,
 		"spin_up": true, "mettre_en_place": true, "provide": true, "fournir": true, "fournis": true}
@@ -256,7 +253,8 @@ func assistantActionOf(question string) string {
 			for _, p := range []string{"-moi", "-nous", "-toi"} {
 				w = strings.TrimSuffix(w, p)
 			}
-			if rw := assistantRouteWord(w); !assistantCreateVerbs[w] && assistantCreateVerbs[rw] {
+			if rw := assistantRouteWord(w); !assistantCreateVerbs[w] && !assistantClusterVerbs[w] &&
+				(assistantCreateVerbs[rw] || assistantClusterVerbs[rw]) {
 				w = rw
 			}
 			words = append(words, w)
@@ -266,7 +264,7 @@ func assistantActionOf(question string) string {
 		reach := 0
 		want, clusterOnly := false, assistantClusterVerbs[w]
 		switch {
-		case assistantCreateVerbs[w]:
+		case assistantCreateVerbs[w] || clusterOnly:
 			reach = 3
 		case assistantNewWords[w]:
 			reach = 1
