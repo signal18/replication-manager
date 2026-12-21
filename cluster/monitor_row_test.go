@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/signal18/replication-manager/cluster/replplugin/wire"
@@ -328,7 +329,7 @@ func TestIndexLoading(t *testing.T) {
 // clusters' masters by name, whatever order the cluster's lists hold them in (the child clusters
 // come from a map, their order changed at each tick).
 func TestMonitorRowsOrder(t *testing.T) {
-	parent := &Cluster{Name: "dev3", Conf: &config.Config{}}
+	parent := &Cluster{Name: "dev3", Conf: &config.Config{WorkingDir: t.TempDir(), MonitorAppProduct: true}}
 	srv := func(id, host string, c *Cluster, state string) *ServerMonitor {
 		return &ServerMonitor{Id: id, Host: host, Port: "3306", URL: host + ":3306", ClusterGroup: c, State: state}
 	}
@@ -343,7 +344,14 @@ func TestMonitorRowsOrder(t *testing.T) {
 		c.Servers, c.master = serverList{m}, m
 		children = append(children, m)
 	}
-	want := []string{"s2", "s1", "s3", "m-alpha", "m-mid", "m-zeta"}
+	// the apps: data products (Valkey, Memcached) by name after the servers; an application (php)
+	// is no row of the database servers table
+	app := func(id, name, mode string) *App {
+		return &App{Id: id, Name: name, Host: name + ".dev3", Port: "6379", Mutex: &sync.Mutex{}, ClusterGroup: parent,
+			AppConfig: &config.AppConfig{AppMonitorMode: mode}}
+	}
+	parent.Apps = appList{app("a-php", "php1", "php"), app("a-valkey", "valkey1", "redis"), app("a-memc", "memcached1", "memcached")}
+	want := []string{"s2", "s1", "s3", "m-alpha", "m-mid", "m-zeta", "a-memc", "a-valkey"}
 	for round := 0; round < 2; round++ {
 		parent.ChildServers = children
 		var got []string
@@ -356,5 +364,11 @@ func TestMonitorRowsOrder(t *testing.T) {
 		// the next tick lists the children and the servers in another order
 		children = []*ServerMonitor{children[2], children[0], children[1]}
 		parent.Servers = serverList{db1, db3, db2}
+	}
+	if _, ok := ReplicatorOf(parent.Apps[0]); ok {
+		t.Fatal("a php app takes no replication link")
+	}
+	if _, ok := ReplicatorOf(parent.Apps[1]); !ok {
+		t.Fatal("a Valkey app is the target of replication links")
 	}
 }

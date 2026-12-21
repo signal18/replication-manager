@@ -747,7 +747,9 @@ func (cluster *Cluster) isParentLinkOf(r Replication) bool {
 //     then the others by name, whatever their state (a replica in error, a standalone server);
 //   - then the rows of other clusters' objects it feeds: its children's masters and its CDC links,
 //     by name (the child clusters come from a map, their order changed at each tick);
-//   - then the apps by name, each followed by the links into it.
+//   - then the apps of data products by name (Redis/Valkey, Memcached, Manticore...: the
+//     Replicator capability), each followed by the links into it; an application (php) is no row
+//     of this table, it keeps its place among the apps.
 //
 // A child's master the cluster also lists among its servers for its failovers is shown once, as
 // the child's row.

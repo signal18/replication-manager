@@ -187,8 +187,11 @@ described by the back end in one shape, `MonitorRow`; the GUI renders it with no
 - **Where it is built:** each kind describes itself once, `Row(c *Cluster) MonitorRow` on the `Monitor` interface, as seen from cluster c (a child's master is a Slave in its parent's table)
   (`ServerMonitor`, `CDCLink`, `App`, from their existing fields); each link describes itself once,
   `Row()` on `Replication` (its own row, its state by `replicationLinkState`). `cluster.MonitorRows()`
-  orders them: the master, the links into it, the links out of it (a child's master, a CDC link), its
-  replicas, then the apps, each followed by the links into it. Served at
+  orders them, in the same order at every call: the master and the links into it, its other servers
+  by name, the links out of it (a child's master, a CDC link) by name, then the apps of data products
+  by name, each followed by the links into it. An application (php) is no row of this table: its
+  product monitor declares `IsApplication()` (`AppProductMonitorApplication`), the app keeps its
+  place among the cluster's apps. Served at
   `GET /api/clusters/{clusterName}/topology/rows` (Swagger, the read ACL rule of `topology/servers`).
 - **Fields:** `id`, `name`, `kind`; `product` and `flavor` (the logo: mariadb, mysql, postgresql,
   redis/valkey, memcached, manticore; a link: the product it writes into, its target's: an index into
@@ -527,7 +530,8 @@ app's no-route probe, so the app keeps a single state.
   `primary` for every app a product monitor plugin checks, Valkey/Redis and Memcached alike;
   `StatusValues()` are the plugin's values. Several Memcached masters in one cluster are normal.
 - **Its Replicator capability = the replication-plugin links that target it.** `*App` has the
-  methods of `Replicator`; `App.CanReplicate()` is true when a product plugin checks the app, and
+  methods of `Replicator`; `App.CanReplicate()` is true when the product plugin of a data product checks the app (never
+  for an application's monitor, `IsApplication()`: php), and
   callers ask `ReplicatorOf(m)` (the type assertion, then `CanReplicate` when the kind has it).
   `ReplicationLinks()` holds the CDC / replication-plugin links from a parent cluster into the
   app, shown as its replication rows like a database master's links from its parent: the feeds whose
