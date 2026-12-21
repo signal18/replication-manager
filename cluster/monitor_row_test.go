@@ -322,3 +322,39 @@ func TestIndexLoading(t *testing.T) {
 		t.Fatalf("an init done: %+v", l)
 	}
 }
+
+// The servers table keeps one order on every call: the cluster's own servers first (the master,
+// then the others by name, a replica in error or a standalone server included), then the child
+// clusters' masters by name, whatever order the cluster's lists hold them in (the child clusters
+// come from a map, their order changed at each tick).
+func TestMonitorRowsOrder(t *testing.T) {
+	parent := &Cluster{Name: "dev3", Conf: &config.Config{}}
+	srv := func(id, host string, c *Cluster, state string) *ServerMonitor {
+		return &ServerMonitor{Id: id, Host: host, Port: "3306", URL: host + ":3306", ClusterGroup: c, State: state}
+	}
+	db1 := srv("s1", "db1.dev3", parent, stateUnconn)
+	db2 := srv("s2", "db2.dev3", parent, stateMaster)
+	db3 := srv("s3", "db3.dev3", parent, stateSlaveErr)
+	parent.Servers, parent.master = serverList{db3, db2, db1}, db2
+	var children []*ServerMonitor
+	for _, n := range []string{"zeta", "alpha", "mid"} {
+		c := &Cluster{Name: n, Conf: &config.Config{}}
+		m := srv("m-"+n, "db1."+n, c, stateMaster)
+		c.Servers, c.master = serverList{m}, m
+		children = append(children, m)
+	}
+	want := []string{"s2", "s1", "s3", "m-alpha", "m-mid", "m-zeta"}
+	for round := 0; round < 2; round++ {
+		parent.ChildServers = children
+		var got []string
+		for _, r := range parent.MonitorRows() {
+			got = append(got, r.Id)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("round %d: rows %v, want %v", round, got, want)
+		}
+		// the next tick lists the children and the servers in another order
+		children = []*ServerMonitor{children[2], children[0], children[1]}
+		parent.Servers = serverList{db1, db3, db2}
+	}
+}
