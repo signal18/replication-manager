@@ -2492,6 +2492,16 @@ func (cluster *Cluster) SetProvDbDiskPool(value string) error {
 	return nil
 }
 
+// SetProvDbVolumeData sets prov-db-volume-data, the storage of the servers' data volume (the
+// OpenSVC pool, the OpenStack Cinder volume type: "default" for the cloud's default type). The
+// GUI's field had no API case ("setting not found"). Like the disk pool it takes effect at the
+// next provisioning of a server.
+func (cluster *Cluster) SetProvDbVolumeData(value string) error {
+	cluster.Conf.ProvVolumeData = value
+	cluster.SetDBReprovCookie(ReprovReasonDiskPool)
+	return nil
+}
+
 func (cluster *Cluster) SetProvDbDiskDevice(value string) error {
 	cluster.Conf.ProvDiskDevice = value
 	cluster.SetDBReprovCookie(ReprovReasonDiskDevice)

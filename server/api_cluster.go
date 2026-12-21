@@ -5338,6 +5338,8 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.SetProvDbDiskFS(value)
 	case "prov-db-disk-pool":
 		mycluster.SetProvDbDiskPool(value)
+	case "prov-db-volume-data":
+		mycluster.SetProvDbVolumeData(value)
 	case "proxmox-api-url", "prov-db-host-vmids", "prov-db-host-template", "prov-proxy-host-template", "prov-db-host-image-url", "prov-db-host-image-checksum", "prov-db-host-upgrade-script":
 		// base64 like every value that may hold a slash (a URL, node/vmid, a path)
 		val, err := base64.StdEncoding.DecodeString(value)
