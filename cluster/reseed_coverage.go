@@ -730,7 +730,7 @@ type reseedRefusal struct {
 	desc     string
 	physical bool   // a physical reseed; the others are logical
 	primary  string // the primary it was refused for: another one makes it stale
-	atJob    bool   // refused by the job, after the request stopped the replica's replication: the link stays stopped
+	atJob    bool   // refused by the job, after the request stopped (or may have stopped) the replica's replication: the link stays stopped (logical: tracked by WARN0252; physical: not tracked, see checkReseedRefusal)
 	// targetSpecific: refused on the own-server_id rule, which WARN0111 does not evaluate: a backup the
 	// cluster can serve does not close it (clearUnactedRefusals), the same request would be refused again
 	targetSpecific bool
@@ -745,9 +745,15 @@ type reseedRefusal struct {
 //     alone explained, is resolved by a logical backup that can seed a replica of the primary
 //     (clearUnactedRefusals): a refusal on the replica's own transactions (setTargetReseedRefusal) is
 //     not, WARN0111 does not evaluate that rule, or
-//   - a refusal by the job, which left the replica's replication stopped (WARN0252), is resolved
-//     when that link runs again: a valid backup elsewhere does not start it, and the failure stays
-//     the explanation of why it is down.
+//   - a logical refusal by the job, which left the replica's replication stopped (WARN0252), is
+//     resolved when that link runs again: a valid backup elsewhere does not start it, and the
+//     failure stays the explanation of why it is down, or
+//   - a physical refusal by the job has no such condition: the request may have stopped and
+//     repointed the channels (a failed stop is logged and the request goes on); what it did is
+//     recorded as link changes of the server (WARN0352, or a WARN0252 that an earlier reseed left),
+//     which say nothing of this reseed, so the refusal stays until a physical request passes, the
+//     primary changes or there is no primary. It can therefore be stale: it stays after the operator
+//     started the link, and until a physical request or a change of primary.
 //
 // A refusal that is kept can be stale: a backup taken since, or a change of the replica, is not
 // looked at until the next request of the same kind (or a change of primary), and an explicit-ID
@@ -802,8 +808,12 @@ func (server *ServerMonitor) checkReseedRefusal() {
 		server.reseedRefusal.Store(reseedRefusal{})
 		return
 	}
-	if r.atJob && len(server.reseedStoppedLinkList()) == 0 {
-		// the link runs again (or was removed): what the refusal explained is over
+	if r.atJob && !r.physical && len(server.reseedStoppedLinkList()) == 0 {
+		// the link runs again (or was removed): what the refusal explained is over. A physical job's
+		// refusal is not judged by this list: the physical request records what it stopped or
+		// repointed as link changes of the server (WARN0352, WARN0252 only when an earlier reseed
+		// left one), so an empty list does not mean the replication runs. It ends with a passing
+		// physical request or the primary.
 		server.reseedRefusal.Store(reseedRefusal{})
 		return
 	}
@@ -952,7 +962,7 @@ func (server *ServerMonitor) recheckSelectedReseedBackup(id, source, path string
 // look at whether a backup runs; a no-op, the tests start a backup there.
 var afterPhysicalRecordRead = func() {}
 
-const reseedRefusedAtPhysicalJob = "The restore did not start; the replica's channels were stopped and repointed to the primary when the reseed was requested (WARN0252)."
+const reseedRefusedAtPhysicalJob = "The restore did not start. The request may already have stopped or repointed replication; the job does not start it again."
 
 // normalizeBackupArtifactPath names an artifact without its encryption suffix, so a record's Dest
 // (the encrypted name) and the plain name the reseed resolves compare equal.

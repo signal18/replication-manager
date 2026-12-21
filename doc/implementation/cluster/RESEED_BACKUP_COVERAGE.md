@@ -249,8 +249,14 @@ before. A fresh backup taken on the current primary resolves it. The request and
   (the own-server_id rule, which includes an identity that could not be read) is not closed by that last condition:
   WARN0111 does not evaluate the rule, so finding a backup servable says nothing about that replica, and the same
   request would be refused again. A refusal by the job is not closed by it either: its replica's replication was
-  stopped by the request (WARN0252) and a valid backup elsewhere does not start it; it is closed when that link runs
-  again. No retry is added. Limits, source-read: a refusal that is kept is not evaluated again, so it can be stale: a
+  stopped by the request and a valid backup elsewhere does not start it. A logical job refusal is tracked by the
+  link's WARN0252 record and is closed when that link runs again. A physical job refusal is not: the physical request
+  records what it stopped or repointed as link changes of the server (WARN0352; a WARN0252 only when an earlier
+  reseed left one), which say nothing of this reseed, so the refusal is kept until a physical request passes the
+  check, the primary changes or there is no primary. It is stale once the operator starts the link, and stays until
+  one of those; a later refusal of either kind replaces it (the server keeps one). The message says that the request
+  may already have stopped or repointed replication (a failed stop is logged and the request goes on) and that the
+  job does not start it again; it names no warning. No retry is added. Limits, source-read: a refusal that is kept is not evaluated again, so it can be stale: a
   backup taken since, or a change of the replica, does not close it, and neither does an explicit-ID reseed. A request
   of the same kind closes it only when it reaches that point: a request that is refused again does not close it (it
   records its own refusal, or leaves the previous one), nor one that fails before that point (a backup tool version
@@ -276,7 +282,7 @@ The change adds no replication statement and changes none. It adds refusals befo
 | logical, mysqldump, one channel | request: STOP, `RESET SLAVE` (no ALL), WARN0252; job: STOP all, reset, load, point, START managed | nothing | the request's STOP and `RESET SLAVE` have run; nothing is loaded; the channel stays stopped (WARN0252) |
 | logical, mysqldump 2+ channels, mydumper | job: STOP channels (mydumper: managed only), load, point, START managed, extras stay stopped | nothing | nothing yet |
 | logical dump that starts replication itself | its footer START runs inside the load | n/a | not re-checkable: the check precedes the load |
-| physical | request: STOP all, repoint to the primary; job: stream, restore, restart managed | nothing (validation precedes the wait-cookie deletes) | the channels were already stopped and repointed by the request; nothing is sent; the reseed is released |
+| physical | request: STOP all, repoint to the primary; job: stream, restore, restart managed | nothing (validation precedes the wait-cookie deletes) | the request may already have stopped or repointed the channels (a failed stop is logged, the request goes on; recorded as link changes, WARN0352); nothing is sent; the reseed is released; WARN0392 stays (see "The state a refusal leaves") |
 | PITR, explicit-ID, rejoin-selected backups, multi-source extras | unchanged | unchanged | unchanged |
 
 Two windows remain: the primary can purge between the job's re-check and the first byte restored, and during a
