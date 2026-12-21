@@ -156,6 +156,44 @@ func (repman *ReplicationManager) ProduceEncryptionStates() {
 	}
 }
 
+// retiredTunnelStateKey is the instance state of the retired SSH tunnel settings.
+const retiredTunnelStateKey = "GWARN036@monitoring-tunnel"
+
+// tunnelSettingSet tells whether a config still holds one of the retired monitoring-tunnel-* keys.
+func tunnelSettingSet(c *config.Config) bool {
+	return c != nil && (c.TunnelHost != "" || c.TunnelCredential != "" || c.TunnelKeyPath != "")
+}
+
+// ProduceRetiredSettingStates keeps GWARN036 open, every tick, while the default section or a
+// cluster still sets a monitoring-tunnel-* key. The SSH tunnel is retired: the keys are read so
+// that an old config loads, and nothing uses them (config domain, instance level, warning).
+func (repman *ReplicationManager) ProduceRetiredSettingStates() {
+	if repman == nil || repman.StateMachine == nil {
+		return
+	}
+	var where []string
+	if tunnelSettingSet(repman.Conf) {
+		where = append(where, "the default section")
+	}
+	repman.Lock()
+	var clusters []string
+	for name, cl := range repman.Clusters {
+		if cl != nil && tunnelSettingSet(cl.Conf) {
+			clusters = append(clusters, name)
+		}
+	}
+	repman.Unlock()
+	if len(clusters) > 0 {
+		sort.Strings(clusters)
+		where = append(where, "cluster "+strings.Join(clusters, ", "))
+	}
+	if len(where) == 0 {
+		return
+	}
+	repman.SetState(retiredTunnelStateKey, state.State{ErrType: "WARNING", ErrKey: "GWARN036",
+		ErrDesc: fmt.Sprintf(config.GlobalError["GWARN036"], strings.Join(where, " and ")), ErrFrom: "CONF"})
+}
+
 func (repman *ReplicationManager) ProduceGitSupervisionStates() {
 	if repman == nil || repman.StateMachine == nil || repman.ConfigManager == nil {
 		return

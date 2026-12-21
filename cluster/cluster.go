@@ -56,7 +56,6 @@ import (
 	clog "github.com/sirupsen/logrus"
 	log "github.com/sirupsen/logrus"
 	logsql "github.com/sirupsen/logrus"
-	"golang.org/x/crypto/ssh"
 )
 
 var clusterError = config.ClusterError
@@ -465,7 +464,6 @@ type Cluster struct {
 	HaveAutoTLS                         bool                          `json:"haveAutoTLS" groups:"web"` // set when any server auto-detected require_secure_transport=ON via error 3159
 	tlsconf                             *tls.Config                   `json:"-"`
 	tlsoldconf                          *tls.Config                   `json:"-"`
-	tunnel                              *ssh.Client                   `json:"-"`
 	QueryRules                          map[uint32]config.QueryRule   `json:"-"`
 	BackupMetaMap                       *backupmgr.BackupMetaMap      `json:"backupList" groups:"web"`
 	snapshotMetadata                    *snapshotMetadataManager      `json:"-"`
@@ -2116,7 +2114,7 @@ func (cluster *Cluster) Stop() {
 		cluster.releaseBackupSlots()
 
 		phase("replicationPlugins", cluster.StopReplicationPlugins)
-		// the goroutines each server and proxy monitor runs (log tailers and watchers, tunnel,
+		// the goroutines each server and proxy monitor runs (log tailers and watchers,
 		// internal proxy): a deleted cluster left them running forever (T18)
 		phase("monitors", cluster.releaseMonitors)
 		phase("scheduler", func() {

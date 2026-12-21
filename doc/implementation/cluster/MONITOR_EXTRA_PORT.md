@@ -25,7 +25,7 @@ port of repman's own SQL connections.
 
 | Piece | Where |
 |---|---|
-| Port choice | `ServerMonitor.monitorExtraPort()`: the extra port when set, else `Port`. Not for PostgreSQL, not through `TunnelHost`. |
+| Port choice | `ServerMonitor.monitorExtraPort()`: the extra port when set, else `Port`. Not for PostgreSQL. |
 | DSN | `SetDSN` builds `DSN` on `monitorExtraPort()` and, when it differs from `Port`, `serviceDSN` on `Port`. |
 | Connect | `GetNewDBConn` → `getNewDBConnPort`. It connects on `DSN` with the existing TLS retries (`connectMonitorDSN`) and returns the port it used. |
 | Fallback | If the extra port fails with a network error or 1040 (`extra_max_connections` reached), repman connects on `serviceDSN` and raises WARN0267. Another server error, an access denied first, would be the same on the service port and is returned as is. |

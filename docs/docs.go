@@ -38753,15 +38753,6 @@ const docTemplate = `{
                 "monitoringTicker": {
                     "type": "integer"
                 },
-                "monitoringTunnelCredential": {
-                    "type": "string"
-                },
-                "monitoringTunnelHost": {
-                    "type": "string"
-                },
-                "monitoringTunnelKeyPath": {
-                    "type": "string"
-                },
                 "monitoringVariableChange": {
                     "type": "boolean"
                 },

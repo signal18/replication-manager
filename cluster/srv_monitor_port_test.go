@@ -78,12 +78,13 @@ func TestMonitorExtraPortEqualToServicePort(t *testing.T) {
 	}
 }
 
-// Through an SSH tunnel the DSN goes to the tunnel port: the extra port is not used.
-func TestMonitorExtraPortIgnoredThroughTunnel(t *testing.T) {
+// The retired monitoring-tunnel-host is ignored: the extra port still applies, and the DSN
+// goes to the server, never to a local forward.
+func TestMonitorExtraPortIgnoresRetiredTunnel(t *testing.T) {
 	s := newMonitorPortTestServer(3308, "3306")
 	s.ClusterGroup.Conf.TunnelHost = "bastion:22"
-	if got := s.monitorExtraPort(); got != "3306" {
-		t.Fatalf("monitorExtraPort through a tunnel = %q, want the service port", got)
+	if got := s.monitorExtraPort(); got != "3308" {
+		t.Fatalf("monitorExtraPort with the retired tunnel set = %q, want the extra port", got)
 	}
 }
 

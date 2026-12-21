@@ -86,9 +86,9 @@ type Config struct {
 	MonitorWaitRetry                         int64                        `mapstructure:"monitoring-wait-retry" toml:"monitoring-wait-retry" json:"monitoringWaitRetry"`
 	MonitoringSystemResources                bool                         `mapstructure:"monitoring-system-resources" toml:"monitoring-system-resources" json:"monitoringSystemResources"`
 	Socket                                   string                       `mapstructure:"monitoring-socket" toml:"monitoring-socket" json:"monitoringSocket"`
-	TunnelHost                               string                       `mapstructure:"monitoring-tunnel-host" toml:"monitoring-tunnel-host" json:"monitoringTunnelHost"`
-	TunnelCredential                         string                       `secret:"true" mapstructure:"monitoring-tunnel-credential" toml:"monitoring-tunnel-credential" json:"monitoringTunnelCredential"`
-	TunnelKeyPath                            string                       `mapstructure:"monitoring-tunnel-key-path" toml:"monitoring-tunnel-key-path" json:"monitoringTunnelKeyPath"`
+	TunnelHost                               string                       `swaggerignore:"true" mapstructure:"monitoring-tunnel-host" toml:"monitoring-tunnel-host" json:"monitoringTunnelHost"`
+	TunnelCredential                         string                       `swaggerignore:"true" secret:"true" mapstructure:"monitoring-tunnel-credential" toml:"monitoring-tunnel-credential" json:"monitoringTunnelCredential"`
+	TunnelKeyPath                            string                       `swaggerignore:"true" mapstructure:"monitoring-tunnel-key-path" toml:"monitoring-tunnel-key-path" json:"monitoringTunnelKeyPath"`
 	MonitorAddress                           string                       `scope:"server" mapstructure:"monitoring-address" toml:"monitoring-address" json:"monitoringAddress"`
 	MonitorWriteHeartbeat                    bool                         `mapstructure:"monitoring-write-heartbeat" toml:"monitoring-write-heartbeat" json:"monitoringWriteHeartbeat"`
 	MonitorPause                             bool                         `mapstructure:"monitoring-pause" toml:"monitoring-pause" json:"monitoringPause"`

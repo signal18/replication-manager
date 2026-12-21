@@ -538,6 +538,7 @@ var GlobalError = map[string]string{
 	// plugin delivered, yet it cannot answer (the licence, its build for this processor, its data,
 	// the memory); a free instance has no plugin and no state
 	"GWARN034": "Vigie cannot answer: %s",
+	"GWARN036": "monitoring-tunnel-* is retired and ignored: the remote site tunnel replaces it. Remove monitoring-tunnel-host, monitoring-tunnel-credential and monitoring-tunnel-key-path from %s",
 	"GWARN035": "Vigie refused %d question(s) in the last %d minutes, its queue of %d being full: one question is answered at a time",
 	"GWARN022": "Action required: register this replication-manager again through Cloud18 (Cloud18 settings, Register, same URI: it reconnects to its repositories): %s",
 	// GINF: informational operating modes (state-as-tag), never counted as alerts
