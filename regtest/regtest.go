@@ -203,6 +203,11 @@ var tests = []string{
 	// testReseedCoverageRefusal (#2398) is the same, for the refusal alone: on its own fresh fixture, with no
 	// failover and no restore, the primary purges past its only backup and the default reseed must be refused.
 	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedCoverageRefusal
+	// testReseedWarnLifetimeAfterFailover (#2398) is testReseedCoverageAfterFailover with one more question: after the
+	// refusal on the replica's own transactions, does the WARN0392 of that replica stay open while the monitor
+	// evaluates the cluster-level WARN0111 verdict, and is it closed once the passing request has restored? It has
+	// the same applicability, fixture and settings as testReseedCoverageAfterFailover, and is not in this list either.
+	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedWarnLifetimeAfterFailover
 	"testRunSysbenchTPCPerMinuteIncreaseThreads",
 	"testConfigPersistBackupOption",
 	"testCredentialPersistTagReload",

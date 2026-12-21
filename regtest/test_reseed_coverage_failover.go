@@ -148,6 +148,10 @@ type reseedCoverageRun struct {
 	schema      string
 	schemaOwned bool
 
+	// lifetime: the run of testReseedWarnLifetimeAfterFailover; it also observes how long the WARN0392 of the
+	// refused replica lasts (test_reseed_warn_lifetime.go). The other tests do not set it.
+	lifetime bool
+
 	// the transaction written on the second server after backup B and before the failover: it is in no
 	// backup, so it reaches that server again only through replication after B is restored
 	postBMarker string
@@ -878,6 +882,9 @@ func (r *reseedCoverageRun) run() bool {
 		return false
 	}
 	r.check("1 the restore completed", true, "%s", detail)
+	if r.lifetime {
+		r.warnClosedAfterRestore(p1)
+	}
 	r.caseOneAssertions(p0, p1, a, b, cb, task, cBefore)
 	// a setup error or a failed assertion: nothing is cleaned up, the state and the run's schema are evidence
 	if len(r.setup) > 0 || len(r.failures) > 0 {
@@ -1186,6 +1193,9 @@ func (r *reseedCoverageRun) requestRefused(p0, p1 *cluster.ServerMonitor, task, 
 		time.Sleep(2 * time.Second)
 	}
 	r.check(prefix+" [patch-specific] WARN0392 is open and says the reseed was refused", warned, "WARN0392 open: %v (waited up to %ds)", warned, 4*cl.Conf.MonitoringTicker+10)
+	if warned && r.lifetime {
+		r.observeWarnLifetime(prefix, p1, reasonHas)
+	}
 	return true
 }
 
