@@ -32703,19 +32703,24 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "bau": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "bku": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "dbu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "gwu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "overPct": {
                     "type": "integer"
@@ -33226,7 +33231,8 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number"
+                            "type": "number",
+                            "format": "float64"
                         }
                     }
                 },
@@ -40490,7 +40496,8 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "extension": {
                     "type": "string"
@@ -40525,7 +40532,8 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "fileIds": {
                     "type": "array",
@@ -41793,6 +41801,13 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "lockedKeys": {
+                    "description": "LockedKeys are the keys of a type entry set in the configuration file, the command line or\nthe environment of the instance: they win and are not changed here (T16)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "name": {
                     "type": "string"
                 },
@@ -41804,6 +41819,10 @@ const docTemplate = `{
                 },
                 "type": {
                     "type": "string"
+                },
+                "typeEntry": {
+                    "description": "TypeEntry: the type's own entry (named after the type), which every cluster of the type\ninherits; never removed (#2657)",
+                    "type": "boolean"
                 }
             }
         },

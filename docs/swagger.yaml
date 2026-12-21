@@ -1452,14 +1452,19 @@ definitions:
   cluster.BillingPrices:
     properties:
       apu:
+        format: float64
         type: number
       bau:
+        format: float64
         type: number
       bku:
+        format: float64
         type: number
       dbu:
+        format: float64
         type: number
       gwu:
+        format: float64
         type: number
       overPct:
         type: integer
@@ -1923,6 +1928,7 @@ definitions:
       accrued:
         additionalProperties:
           items:
+            format: float64
             type: number
           type: array
         description: |-
@@ -7159,6 +7165,7 @@ definitions:
       channelID:
         type: string
       createAt:
+        format: int64
         type: integer
       extension:
         type: string
@@ -7182,6 +7189,7 @@ definitions:
       channelID:
         type: string
       createAt:
+        format: int64
         type: integer
       fileIds:
         items:
@@ -8105,6 +8113,13 @@ definitions:
         additionalProperties:
           type: string
         type: object
+      lockedKeys:
+        description: |-
+          LockedKeys are the keys of a type entry set in the configuration file, the command line or
+          the environment of the instance: they win and are not changed here (T16)
+        items:
+          type: string
+        type: array
       name:
         type: string
       secretsSet:
@@ -8113,6 +8128,11 @@ definitions:
         type: array
       type:
         type: string
+      typeEntry:
+        description: |-
+          TypeEntry: the type's own entry (named after the type), which every cluster of the type
+          inherits; never removed (#2657)
+        type: boolean
     type: object
   server.OrchestratorKeyInfo:
     properties:
