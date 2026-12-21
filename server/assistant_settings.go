@@ -274,7 +274,7 @@ func (repman *ReplicationManager) assistantSettingAnswer(r *http.Request, cl *cl
 		if cl.Conf.IsVariableImmutable(s.key) {
 			return assistantwire.Answer{Text: fmt.Errorf("%s: %w", s.key, errImmutableGlobalSetting).Error()}
 		}
-		if !repman.assistantCan(r, cl, http.MethodGet, "/api/clusters/"+cl.Name+"/settings/actions/set/"+s.key+"/x") {
+		if !repman.assistantMayChangeSetting(r, cl, s.key) {
 			return assistantwire.Answer{Text: fmt.Sprintf("You may not change %s on %s: that needs the cluster-settings grant there.", s.key, cl.Name)}
 		}
 		change.Current, _ = cl.Conf.GetValueByKey(s.key)
@@ -290,4 +290,11 @@ func (repman *ReplicationManager) assistantSettingAnswer(r *http.Request, cl *cl
 			strconv.Quote(change.Current), strconv.Quote(change.New)),
 		Actions: []assistantwire.Action{{Kind: assistantwire.ActionSetting, Name: s.key, Label: "Apply", Target: change.Scope, Setting: change}},
 	}
+}
+
+// assistantMayChangeSetting: the user may change the cluster's setting, as the settings API's set
+// checks it (POST /api/clusters/{name}/settings/actions/set/{key}/{value}: the cluster-settings
+// grant, or the key's own grant); the help's "change a setting" line asks it for failover-limit.
+func (repman *ReplicationManager) assistantMayChangeSetting(r *http.Request, cl *cluster.Cluster, key string) bool {
+	return repman.assistantCan(r, cl, http.MethodGet, "/api/clusters/"+cl.Name+"/settings/actions/set/"+key+"/x")
 }

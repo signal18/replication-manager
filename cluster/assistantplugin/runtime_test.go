@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,7 +79,14 @@ func fakePlugin() {
 				actions = append(actions, wire.Action{Kind: wire.ActionCall, Name: "server-start-slave", Target: "db1:3306", Method: "POST", Path: "/api/clusters/c1/actions/failover"},
 					fakeOpen(wire.PageSetup), fakeOpen(wire.PageGlobalSetup))
 			}
-			wire.WriteFrame(os.Stdout, wire.Frame{Type: wire.FrameAnswer, Answer: &wire.Answer{ID: f.Ask.ID, Text: "echo: " + f.Ask.Question,
+			text := "echo: " + f.Ask.Question
+			if strings.HasPrefix(f.Ask.Question, "refuse") {
+				text = wire.Refusal
+			}
+			if f.Ask.Question == "partly" {
+				text = "I don't know the exact value, but failover-limit bounds the failovers."
+			}
+			wire.WriteFrame(os.Stdout, wire.Frame{Type: wire.FrameAnswer, Answer: &wire.Answer{ID: f.Ask.ID, Text: text,
 				Writer: wire.WriterLocal, Sources: []wire.Source{{Kind: "state", Ref: "WARN0084"}}, Actions: actions}})
 			if f.Ask.Question == "last words" {
 				os.Exit(0)
@@ -206,6 +214,52 @@ func TestAskRoundTrip(t *testing.T) {
 	st := rt.Status()
 	if !st.Installed || !st.Running || !st.Available || st.Variant != "model-q4_k_m" || st.Model != "model-q4_k_m.gguf" {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// fallbackHost is a request's host giving the program's answer in place of a refusal; calls counts
+// the times it was asked for it.
+type fallbackHost struct {
+	text  string
+	calls *atomic.Int32
+}
+
+func (f fallbackHost) Fallback() (wire.Answer, bool) {
+	f.calls.Add(1)
+	return wire.Answer{Text: f.text, Actions: []wire.Action{{Kind: wire.ActionReply, Name: "reply", Label: "help", Target: "help"}}}, true
+}
+
+// TestFallbackReplacesRefusal: a refusal of the plugin (its whole text is the model's refusal) is
+// replaced by the program's answer the request's host gives (a question that is not a precise one),
+// which is asked for only then; an answer, even one that begins with "I don't know" and goes on, is
+// never replaced; a host without one keeps the refusal.
+func TestFallbackReplacesRefusal(t *testing.T) {
+	h := setup(t, 0, 1<<20)
+	rt := New(h)
+	defer rt.Close()
+	calls := &atomic.Int32{}
+	host := fallbackHost{"What I can do for you here", calls}
+	q, _ := rt.Ask("alice", "c1", "refuse me", host)
+	done := wait(t, rt, "alice", q.ID, 20*time.Second)
+	if done.Answer == nil || done.Answer.Text != "What I can do for you here" || done.Answer.Writer != wire.WriterProgram ||
+		len(done.Answer.Sources) != 0 || len(done.Answer.Actions) != 1 || calls.Load() != 1 {
+		t.Fatalf("%+v", done.Answer)
+	}
+	for _, question := range []string{"answer me", "partly"} {
+		q, _ = rt.Ask("alice", "c1", question, host)
+		if done := wait(t, rt, "alice", q.ID, 20*time.Second); done.Answer == nil || done.Answer.Text == "What I can do for you here" {
+			t.Fatalf("%s: an answer is kept: %+v", question, done.Answer)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("the fallback is read for a refusal only: %d", calls.Load())
+	}
+	q, _ = rt.Ask("alice", "c1", "refuse again", nil)
+	if done := wait(t, rt, "alice", q.ID, 20*time.Second); done.Answer == nil || !Refused(*done.Answer) {
+		t.Fatalf("no fallback, the refusal stays: %+v", done.Answer)
+	}
+	if !Refused(wire.Answer{Gated: true, Text: "I don't know: the documentation does not cover waf."}) || Refused(wire.Answer{Text: "I don't know the exact value, but 3."}) {
+		t.Fatal("a refusal: the gate's, or the model's whole text")
 	}
 }
 

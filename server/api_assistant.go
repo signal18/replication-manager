@@ -135,19 +135,20 @@ func (repman *ReplicationManager) handlerMuxAssistantAsk(w http.ResponseWriter, 
 	if dropped != "" {
 		host.notes = append(host.notes, dropped)
 	}
+	host.fallback = repman.assistantFallbackFor(r, body.Question, nil)
 	q, err := rt.Ask(user, cl.Name, body.Question, host)
 	assistantAsked(w, q, err)
 }
 
 // assistantProgramQuestion: the program answers the question itself, from facts: a request to
 // create a cluster, create an app or add a server (the questions of the GUI's window for it), a
-// question about the app catalogue.
+// question about the app catalogue, about what Vigie can do or what to do next.
 func assistantProgramQuestion(question string) bool {
 	switch assistantActionOf(question) {
 	case assistantwire.FlowCreateApp, assistantwire.FlowAddServer, assistantwire.FlowCreateCluster:
 		return true
 	}
-	return assistantIsCatalogue(question)
+	return assistantIsCatalogue(question) || assistantIsNextStep(question) || assistantIsCapability(question)
 }
 
 // assistantProgramAnswer is the program's own answer to a message, from facts, when it has one, in
@@ -161,7 +162,8 @@ func assistantProgramQuestion(question string) bool {
 //   - the state of the user's clusters, the state of one cluster: information, the facts first,
 //     an action only suggested under them;
 //   - a request to open a cluster: the action, at once;
-//   - the catalogue.
+//   - the catalogue;
+//   - what to do next, what Vigie can do (assistant_help.go).
 //
 // cl is the cluster asked about (selected, or named), visible the clusters the user sees (nil from
 // a cluster's page: read when needed); userLevel: asked without a selected cluster.
@@ -262,7 +264,15 @@ func (repman *ReplicationManager) assistantProgramAnswer(r *http.Request, user, 
 		return said(assistantNavigationAnswer(target, candidates))
 	}
 	if assistantIsCatalogue(question) {
-		return said(repman.assistantCatalogueAnswer(r, cl, visible))
+		return said(repman.assistantCatalogueAnswer(r, cl, seen()))
+	}
+	// what Vigie can do, what to do next: from the user's rights and clusters, never the
+	// documentation's "I don't know"
+	if assistantIsNextStep(question) {
+		return said(repman.assistantNextStepAnswer(r, seen()))
+	}
+	if assistantIsCapability(question) {
+		return said(repman.assistantCapabilityAnswer(r, seen()))
 	}
 	return assistantwire.Answer{}, false, dropped
 }
@@ -326,7 +336,7 @@ func assistantIsNewRequest(message string) bool {
 		return true
 	}
 	return assistantActionOf(message) != "" || assistantIsCatalogue(message) || assistantIsClustersState(message, true) ||
-		assistantIsClusterState(message)
+		assistantIsClusterState(message) || assistantIsNextStep(message) || assistantIsCapability(message)
 }
 
 // assistantTrailingCluster is the cluster a request names at its end ("3 on dev4", "le backup
@@ -475,6 +485,7 @@ func (repman *ReplicationManager) handlerMuxAssistantUserAsk(w http.ResponseWrit
 	if dropped != "" {
 		host.notes = append(host.notes, dropped)
 	}
+	host.fallback = repman.assistantFallbackFor(r, body.Question, visible)
 	q, err := rt.Ask(user, clusterName, body.Question, host)
 	assistantAsked(w, q, err)
 }

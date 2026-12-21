@@ -227,7 +227,8 @@ func (repman *ReplicationManager) assistantFormStart(r *http.Request, user, flow
 		offer, note := repman.assistantCreateOffer(r, repman.assistantSessionAccount(r))
 		if !offer {
 			if note == "" {
-				note = "Creating a cluster here needs the cluster-create grant, or a Cloud18 account that pays for it."
+				note = "Creating a cluster here needs the cluster-create grant, or a Cloud18 account that pays for it. " +
+					"To get it, ask the administrator of this replication-manager."
 			}
 			return assistantwire.Answer{Text: note}
 		}
