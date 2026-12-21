@@ -149,21 +149,24 @@ func (h assistantHost) Logf(level int, format string, args ...any) {
 // assistantAsk is what the API decided when the question was asked: the user's rights on the
 // cluster, read again by Prepare when the worker reaches the question.
 type assistantAsk struct {
-	settings bool                   // the user reads the cluster's settings (its page's read, GET /api/clusters/{name})
-	actions  []assistantwire.Action // the actions of the open states the user may run, the flows offered
-	pages    []string               // the GUI pages the user may open (assistantwire.Pages)
-	user     *assistantUserAsk      // a question asked without a selected cluster: the user's context
-	notes    []string               // what the program says with the answer (a form dropped by the question)
-	fallback *assistantwire.Answer  // the program's answer in place of a refusal (a question that is not a precise one)
+	settings bool                         // the user reads the cluster's settings (its page's read, GET /api/clusters/{name})
+	actions  []assistantwire.Action       // the actions of the open states the user may run, the flows offered
+	pages    []string                     // the GUI pages the user may open (assistantwire.Pages)
+	user     *assistantUserAsk            // a question asked without a selected cluster: the user's context
+	notes    []string                     // what the program says with the answer (a form dropped by the question)
+	fallback func() *assistantwire.Answer // the program's answer in place of a refusal, nil for a precise question
 }
 
 // Fallback is the program's answer in place of the documentation's refusal, when the question is
-// not a precise one (assistantplugin.Fallbacker).
+// not a precise one (assistantplugin.Fallbacker): built only then, never for an answered question.
 func (a assistantAsk) Fallback() (assistantwire.Answer, bool) {
 	if a.fallback == nil {
 		return assistantwire.Answer{}, false
 	}
-	return *a.fallback, true
+	if fb := a.fallback(); fb != nil {
+		return *fb, true
+	}
+	return assistantwire.Answer{}, false
 }
 
 // Prepare builds the ask: the redacted live state of the cluster and its open states, as facts, and

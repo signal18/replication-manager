@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/cluster/assistantplugin"
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
 )
 
@@ -169,6 +170,9 @@ func TestAssistantHelpAnswers(t *testing.T) {
 	if !strings.Contains(a.Text, "The next step: create one") || !strings.Contains(labels(a), "Create a cluster") {
 		t.Fatalf("admin, next: %s\n%s", a.Text, labels(a))
 	}
+	if a := repman.assistantCapabilityAnswer(admin, nil); len(a.Actions) != assistantplugin.MaxActions || a.Actions[0].Label != "Create a cluster" {
+		t.Fatalf("admin, capability: the creation and three examples: %s", labels(a))
+	}
 	_ = cl
 }
 
@@ -193,8 +197,34 @@ func TestAssistantPrecise(t *testing.T) {
 	if repman.assistantFallbackFor(r, "What is the capital of France?", nil) != nil {
 		t.Error("a precise question keeps its refusal")
 	}
-	if a := repman.assistantFallbackFor(r, "je suis bloqué", repman.assistantVisibleClusters(r)); a == nil ||
-		!strings.HasPrefix(a.Text, "I don't know this from replication-manager's documentation. What I can do for you here:") {
+	f := repman.assistantFallbackFor(r, "je suis bloqué", nil)
+	if f == nil {
+		t.Fatal("not precise: a fallback")
+	}
+	// built later, by the runtime, from the request detached from its context
+	if a := f(); a == nil || !strings.HasPrefix(a.Text, "I don't know this from replication-manager's documentation. What I can do for you here:") ||
+		len(a.Actions) > assistantplugin.MaxActions {
 		t.Fatalf("%+v", a)
+	}
+	if assistantPrecise("Salut Vigie, tu es là ?") {
+		t.Error("Vigie is not a name of the question")
+	}
+}
+
+// TestAssistantRouteFalsePositives: ordinary sentences whose words are one edit from a routing word
+// are routed as before: never the catalogue, what Vigie can do or the next step.
+func TestAssistantRouteFalsePositives(t *testing.T) {
+	for _, q := range []string{"what are the available features of the proxy?", "how do I install the plugin on a replica?",
+		"There is a problem on db1", "is the first replica late?", "Where is the backup stored?", "which setting provides a cluster name?",
+		"provide a cluster-name when you add one", "fist of all, the proxies", "il faut une paire de serveurs", "c'est fait",
+		"What should the failover-limit be?"} {
+		if assistantIsCatalogue(q) || assistantIsCapability(q) || assistantIsNextStep(q) {
+			t.Errorf("%q: catalogue %v, capability %v, next step %v", q, assistantIsCatalogue(q), assistantIsCapability(q), assistantIsNextStep(q))
+		}
+	}
+	for _, q := range []string{"which setting provides a cluster name?", "How do I provide a cluster name?"} {
+		if got := assistantActionOf(q); got == assistantwire.FlowCreateCluster {
+			t.Errorf("%q is no request for a cluster", q)
+		}
 	}
 }

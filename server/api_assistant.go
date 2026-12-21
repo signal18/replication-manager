@@ -135,7 +135,7 @@ func (repman *ReplicationManager) handlerMuxAssistantAsk(w http.ResponseWriter, 
 	if dropped != "" {
 		host.notes = append(host.notes, dropped)
 	}
-	host.fallback = repman.assistantFallbackFor(r, body.Question, repman.assistantVisibleClusters(r))
+	host.fallback = repman.assistantFallbackFor(r, body.Question, nil)
 	q, err := rt.Ask(user, cl.Name, body.Question, host)
 	assistantAsked(w, q, err)
 }

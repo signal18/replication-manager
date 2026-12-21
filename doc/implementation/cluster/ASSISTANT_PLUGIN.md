@@ -845,7 +845,8 @@ routing evaluation below).
 - **Asking for a cluster in other words** (`assistantActionOf`): proposer, propose-moi, monter,
   monte-moi, suggest, build, provide, fournir, "set up", "spin up", "mettre en place" (these verbs ask
   for a cluster only: "set up a Minecraft server" stays out of the domain), a verb misspelt by one edit
-  ("proposr"); and a want without a verb: "je veux un cluster", "il me faut un cluster", "j'ai besoin
+  ("proposr"), never in a question about how or why ("How do I provide a cluster name?"); and a want
+  without a verb: "je veux un cluster", "il me faut un cluster", "j'ai besoin
   d'un cluster", "I need a new cluster", "give me a cluster", the object right after the want or after
   an article only (never a possessive: "I want my cluster to fail over" is an action on it), never in
   a question about a need ("do I need a proxy?"). They start the create-cluster flow (§ The creation
@@ -876,9 +877,15 @@ routing evaluation below).
   of 42, 3 inventions where there were none, an out-of-domain French question answered): the model
   was trained on SystemV5 alone. `rag.RoleHeaders` stays off. **The next retraining must train with
   them**, then they are measured again.
-- **A refusal of a question that is not a precise one** (the gate's or the model's) is replaced by
-  the capability answer, its first line "I don't know this from replication-manager's
-  documentation." (`assistantplugin.Fallbacker`, held by the ask: `assistantFallbackFor`). Precise
+- **A refusal of a question that is not a precise one** (the gate's, `Answer.Gated`, or the model's
+  own, its whole text `wire.Refusal`: an answer that begins with "I don't know" and goes on is an
+  answer) is replaced by the capability answer, its first line "I don't know this from
+  replication-manager's documentation." (`assistantplugin.Fallbacker`, held by the ask:
+  `assistantFallbackFor`, built only when the plugin refuses, from a copy of the request detached
+  from its context; never filtered by `KeepOffered`, which keeps what an ask offered: the answer is
+  the program's, from the user's rights, as its own answers are). A precise question in lower-case
+  words only ("how do I switch the waf to blocking mode") is read as not precise: it gets the one-line
+  refusal and the list, a known limit (it is still refused). Precise
   (`assistantPrecise`): a state code, a number, an identifier (a dash, an underscore, a slash or a
   dot inside a word; a French pronoun after a dash is none: est-ce, peux-tu), or a name written as
   one (a capital past the sentence's first letter: MongoDB, WAF, France). A precise question keeps the

@@ -217,8 +217,9 @@ var (
 		`basculer?|basculement|redemarrer?|redemarrage|mettre a jour|mise a jour|provisionner)\b`)
 )
 
-// assistantAskingRe: a question about a need, never a request for the object ("do I need a proxy?",
-// "pourquoi faut-il un cluster ?"): its first word (folded).
+// assistantAskingRe: a question about a need or a way, never a request for the object ("do I need a
+// proxy?", "pourquoi faut-il un cluster ?", "How do I provide a cluster name?"): its first word
+// (folded).
 var assistantAskingRe = regexp.MustCompile(`^\s*(do|does|did|should|why|how|is|are|est-ce|pourquoi|comment|faut-il|quand|when)\b`)
 
 // assistantPhrasalRe are the verbs of several words read as one (folded).
@@ -262,7 +263,9 @@ func assistantActionOf(question string) string {
 	}
 	for i, w := range words {
 		reach := 0
-		want, clusterOnly := false, assistantClusterVerbs[w]
+		// a verb of assistantClusterVerbs in a question about how or why is documentation ("How do I
+		// provide a cluster name?"), never a request
+		want, clusterOnly := false, assistantClusterVerbs[w] && !assistantAskingRe.MatchString(q)
 		switch {
 		case assistantCreateVerbs[w] || clusterOnly:
 			reach = 3

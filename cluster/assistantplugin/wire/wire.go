@@ -434,6 +434,10 @@ type Stats struct {
 
 // Answer ends an ask: the model's text (empty when gated or failed), the program's own parts
 // (the states verbatim, the Sources line, the "I don't know" gate) and how it was written.
+// Refusal is the model's own "I don't know", as it was trained to write it (the plugin's
+// rag.Refusal): with Answer.Gated, what tells a refusal from an answer.
+const Refusal = "I don't know: the documentation does not cover this."
+
 type Answer struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`

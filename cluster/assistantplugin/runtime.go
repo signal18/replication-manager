@@ -576,7 +576,7 @@ func (r *Runtime) serve(q *Request) {
 	r.mu.Unlock()
 	a.Actions = KeepOffered(a.Actions, ask)
 	a.Notes = append(a.Notes, ask.Notes...) // the program's, whatever the plugin wrote
-	if f, ok := q.Host.(Fallbacker); ok && a.Error == "" && Refused(a.Text) {
+	if f, ok := q.Host.(Fallbacker); ok && a.Error == "" && Refused(a) {
 		// a question that is not a precise one: the program's answer in place of the refusal
 		if fb, ok := f.Fallback(); ok {
 			a.Text, a.Actions, a.Sources, a.States, a.Writer = fb.Text, fb.Actions, nil, nil, wire.WriterProgram
@@ -586,17 +586,21 @@ func (r *Runtime) serve(q *Request) {
 	finish(&a, nil)
 }
 
-// Fallbacker is a request's host that holds the program's answer to give in place of a refusal
-// ("I don't know", the gate's or the model's): for a question that is not a precise one, the
+// Fallbacker is a request's host that gives the program's answer in place of a refusal (the
+// gate's, or the model's own wire.Refusal): for a question that is not a precise one, the
 // documentation's refusal is never the answer (doc/implementation/cluster/ASSISTANT_PLUGIN.md,
-// § What Vigie can do, what to do next).
+// § What Vigie can do, what to do next). Fallback is called only then: what it reads is never read
+// for an answered question. Its answer is the program's, built from the user's rights as the
+// program's own answers are (Answered), never filtered by KeepOffered (it holds example questions,
+// which no ask offers).
 type Fallbacker interface {
 	Fallback() (wire.Answer, bool)
 }
 
-// Refused: the text is the documentation's refusal, the gate's or the model's.
-func Refused(text string) bool {
-	return strings.HasPrefix(strings.TrimSpace(text), "I don't know")
+// Refused: the answer is the documentation's refusal: the gate's (Gated), or the model's own, the
+// whole text (an answer that begins with "I don't know" and goes on is an answer).
+func Refused(a wire.Answer) bool {
+	return a.Gated || strings.TrimSpace(a.Text) == wire.Refusal
 }
 
 // noteExit records why a process ended and forgets it.

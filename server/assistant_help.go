@@ -17,6 +17,7 @@ package server
 // ("calalogue" as catalogue), as the plugin reads a misspelt word of the documentation.
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -158,7 +159,7 @@ func (repman *ReplicationManager) assistantHelpRightsOf(r *http.Request, visible
 		if repman.assistantCan(r, cl, http.MethodGet, "/api/clusters/"+cl.Name+"/topology/servers") {
 			h.states = append(h.states, cl)
 		}
-		if repman.assistantCan(r, cl, http.MethodGet, "/api/clusters/"+cl.Name+"/settings/actions/set/failover-limit/x") {
+		if repman.assistantMayChangeSetting(r, cl, "failover-limit") {
 			h.settings = append(h.settings, cl)
 		}
 		if len(repman.assistantToolActions(r, cl)) > 0 {
@@ -229,23 +230,39 @@ func assistantExamples(h assistantHelpRights) []assistantwire.Action {
 	}
 	out = append(out, assistantExample("Which apps can I deploy?"), assistantExample("What does failover-limit do?"),
 		assistantExample("How do I configure the backup retention?"))
-	return out[:3]
+	return out[:min(len(out), 3)]
 }
 
 // assistantCapabilityAnswer is the program's answer to "what can you do?": what Vigie can do for
 // this user, from the user's rights, with example questions as buttons.
 func (repman *ReplicationManager) assistantCapabilityAnswer(r *http.Request, visible []*cluster.Cluster) assistantwire.Answer {
-	h := repman.assistantHelpRightsOf(r, visible)
-	text := "I am Vigie, the assistant of this replication-manager. What I can do for you here:\n" +
-		strings.Join(assistantCapabilityLines(h), "\n")
-	if len(h.visible) == 0 && !h.create {
-		text += "\n" + assistantNoAccessText
-	}
-	a := assistantwire.Answer{Text: text, Actions: assistantExamples(h)}
+	a := assistantCapabilityOf(repman.assistantHelpRightsOf(r, visible))
+	a.Text = "I am Vigie, the assistant of this replication-manager. " + a.Text
+	return a
+}
+
+// assistantCapabilityOf is what Vigie can do for a user of these rights: the text
+// (assistantCapabilityBody) and the buttons (Create a cluster when offered, the examples), at most
+// assistantplugin.MaxActions.
+func assistantCapabilityOf(h assistantHelpRights) assistantwire.Answer {
+	a := assistantwire.Answer{Text: assistantCapabilityBody(h), Actions: assistantExamples(h)}
 	if h.create {
 		a.Actions = append([]assistantwire.Action{assistantCreateAction}, a.Actions...)
 	}
+	if len(a.Actions) > assistantplugin.MaxActions {
+		a.Actions = a.Actions[:assistantplugin.MaxActions]
+	}
 	return a
+}
+
+// assistantCapabilityBody is the text of what Vigie can do for a user of these rights, and whom to
+// ask when they see no cluster and may not create one.
+func assistantCapabilityBody(h assistantHelpRights) string {
+	text := "What I can do for you here:\n" + strings.Join(assistantCapabilityLines(h), "\n")
+	if len(h.visible) == 0 && !h.create {
+		text += "\n" + assistantNoAccessText
+	}
+	return text
 }
 
 // assistantNextStepAnswer is the program's answer to "what next?", from the user's own state: no
@@ -336,7 +353,7 @@ func assistantPrecise(question string) bool {
 		if i == 0 {
 			w = strings.TrimLeftFunc(w, unicode.IsUpper) // the sentence's first capital
 		}
-		if assistantNameRe.MatchString(w) {
+		if assistantNameRe.MatchString(w) && !strings.EqualFold(w, "vigie") {
 			return true
 		}
 	}
@@ -345,12 +362,22 @@ func assistantPrecise(question string) bool {
 
 // assistantFallbackFor is the answer given in place of the documentation's refusal of a question
 // that is not a precise one: the refusal said in one line, then what Vigie can do for this user, with
-// its example questions. nil for a precise question: its refusal stays the answer.
-func (repman *ReplicationManager) assistantFallbackFor(r *http.Request, question string, visible []*cluster.Cluster) *assistantwire.Answer {
+// its example questions; nil for a precise question (its refusal stays the answer). It is built only
+// when the plugin refuses (assistantAsk.Fallback), from a copy of the request detached from its
+// context (the handler has returned by then); visible nil: the clusters the user sees are read then.
+func (repman *ReplicationManager) assistantFallbackFor(r *http.Request, question string, visible []*cluster.Cluster) func() *assistantwire.Answer {
 	if assistantPrecise(question) {
 		return nil
 	}
-	a := repman.assistantCapabilityAnswer(r, visible)
-	a.Text = "I don't know this from replication-manager's documentation. " + strings.TrimPrefix(a.Text, "I am Vigie, the assistant of this replication-manager. ")
-	return &a
+	req := r.Clone(context.Background())
+	return func() *assistantwire.Answer {
+		v := visible
+		if v == nil {
+			v = repman.assistantVisibleClusters(req)
+		}
+		h := repman.assistantHelpRightsOf(req, v)
+		a := assistantCapabilityOf(h)
+		a.Text = "I don't know this from replication-manager's documentation. " + assistantCapabilityBody(h)
+		return &a
+	}
 }
