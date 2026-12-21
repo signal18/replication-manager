@@ -238,3 +238,107 @@ func TestReplicaSourceSharedServerID(t *testing.T) {
 		t.Fatalf("source %v, want b by its host", got)
 	}
 }
+
+// A child cluster's server and a replica listed in db-servers-ignored-hosts still prove the master: the
+// first arming reads every replica of the cluster, ignored or not, as before (#2677 keeps that rule: a
+// master whose only running replicas are ignored is armed after a start).
+func TestMasterFromReplicasIgnoredReplicas(t *testing.T) {
+	stubLookups(t, nil)
+	t.Run("a child cluster's server", func(t *testing.T) {
+		a := armingServer("a", "10.0.0.1", 1)
+		c := replicaFrom(armingServer("c", "10.0.0.3", 3), "a", "3306", 1, "Yes")
+		c.SourceClusterName, c.Ignored = "child", true
+		if m, conflict := newArmingTestCluster(config.TopoMasterSlave, a, c).masterFromReplicas(); m != a || conflict != nil {
+			t.Fatalf("master %v conflict %v, want a, proved by the child's server", m, conflict)
+		}
+	})
+	t.Run("an ignored replica", func(t *testing.T) {
+		a := armingServer("a", "10.0.0.1", 1)
+		b := replicaFrom(armingServer("b", "10.0.0.2", 2), "a", "3306", 1, "Yes")
+		b.Ignored = true
+		if m, conflict := newArmingTestCluster(config.TopoMasterSlave, a, b).masterFromReplicas(); m != a || conflict != nil {
+			t.Fatalf("master %v conflict %v, want a, proved by its only replica, ignored for the election", m, conflict)
+		}
+	})
+}
+
+// The server the replicas lead to is armed when it answers and kept as the failed master when it is
+// down: never set Master while its checks fail, its state and previous state as the detection set them
+// (#2677). A short failure (fewer than failover-falsepositive-ping-counter) arms it as before, and so
+// does a count left from before a check that answered.
+func TestSetMasterFromReplicas(t *testing.T) {
+	cases := []struct {
+		name      string
+		state     string
+		failCount int
+		lastCheck int32
+		armed     bool
+	}{
+		{"answers (a start: Suspect, no failure)", stateSuspect, 0, serverCheckRead, true},
+		{"a short failure, under the count", stateSuspect, 2, serverCheckFailed, true},
+		{"a count left from before, its last check answered", stateSuspect, 5, serverCheckRead, true},
+		{"Failed", stateFailed, 7, serverCheckFailed, false},
+		{"authentication refused", stateErrorAuth, 0, serverCheckRead, false},
+		{"its checks failing past the count, its state still Suspect", stateSuspect, 5, serverCheckFailed, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := armingServer("a", "10.0.0.1", 1)
+			a.State, a.PrevState, a.FailCount = tc.state, tc.state, tc.failCount
+			a.lastCheck.Store(tc.lastCheck)
+			b := replicaFrom(armingServer("b", "10.0.0.2", 2), "a", "3306", 1, "Yes")
+			b.HaveNoMasterOnStart = true
+			cl := newArmingTestCluster(config.TopoMasterSlave, a, b)
+			cl.Conf.MaxFail = 5
+			cl.setMasterFromReplicas(a)
+			if cl.master != a {
+				t.Fatalf("master %v, want a", cl.master)
+			}
+			if tc.armed {
+				if a.State != stateMaster || cl.MasterChangeTs == 0 || b.HaveNoMasterOnStart {
+					t.Fatalf("state %s, master change %d, b's start guard %t: want a armed Master", a.State, cl.MasterChangeTs, b.HaveNoMasterOnStart)
+				}
+				return
+			}
+			if a.State != tc.state || a.PrevState != tc.state {
+				t.Fatalf("state %s, previous %s: want %s kept, never Master while its checks fail", a.State, a.PrevState, tc.state)
+			}
+			if cl.MasterChangeTs != 0 || !b.HaveNoMasterOnStart {
+				t.Fatalf("master change %d, b's start guard %t: a failed master is no promotion", cl.MasterChangeTs, b.HaveNoMasterOnStart)
+			}
+		})
+	}
+}
+
+// #2677: the master and the cluster's own replicas down, a child cluster's server still replicating from
+// the master. TopologyClusterDown finds no live replica (aliveSlaves leaves the child out) and drops the
+// master; the inference finds it again through the child's link and keeps it Failed, so the failover and
+// ERR00002 see a failed master. Before, it was set Master at every pass and no failure was seen.
+func TestDeadMasterKeptFailedThroughChildReplica(t *testing.T) {
+	stubLookups(t, nil)
+	a := armingServer("a", "10.0.0.1", 1)
+	a.State, a.PrevState, a.FailCount = stateFailed, stateFailed, 30
+	a.lastCheck.Store(serverCheckFailed)
+	// its own replica is down: the discovery leaves a failed server out of the replicas
+	b := armingServer("b", "10.0.0.2", 2)
+	b.State, b.PrevState = stateFailed, stateFailed
+	// the child's IO thread no longer connects: its source is read from the host it is set to
+	c := replicaFrom(armingServer("c", "10.0.0.3", 3), "a", "3306", 1, "Connecting")
+	c.SourceClusterName, c.Ignored = "child", true
+	cl := newArmingTestCluster(config.TopoMasterSlave, a, b, c)
+	cl.Conf.MaxFail = 5
+	if alive := cl.aliveSlaves(); len(alive) != 0 {
+		t.Fatalf("live replicas %v: the child's server is not one of the cluster's", alive)
+	}
+	m, conflict := cl.masterFromReplicas()
+	if m != a || conflict != nil {
+		t.Fatalf("inference %v conflict %v, want a through the child's link", m, conflict)
+	}
+	cl.setMasterFromReplicas(m)
+	if cl.GetMaster() != a || a.State != stateFailed || a.PrevState != stateFailed {
+		t.Fatalf("master %v state %s previous %s: want a kept as the failed master", cl.GetMaster(), a.State, a.PrevState)
+	}
+	if !cl.isMasterFailed() {
+		t.Fatal("the failover check does not see the failed master")
+	}
+}
