@@ -60,13 +60,13 @@ type OrchestratorConfig struct {
 	ProvOpensvcImageForcePull       bool   `orchestrator:"opensvc" mapstructure:"opensvc-image-force-pull" toml:"opensvc-image-force-pull" json:"opensvcImageForcePull"`
 	ProvOpensvcUseOrchestratedStart bool   `orchestrator:"opensvc" mapstructure:"opensvc-use-orchestrated-start" toml:"opensvc-use-orchestrated-start" json:"opensvcUseOrchestratedStart"`
 	ProvRegister                    bool   `orchestrator:"opensvc" mapstructure:"opensvc-register" toml:"opensvc-register" json:"opensvcRegister"`
-	ProvOrchestratorCluster         string `orchestrator:"opensvc,proxmox,script,openstack" orchestrator-fallback:"true" orchestrator-instance:"true" mapstructure:"prov-orchestrator-cluster" toml:"prov-orchestrator-cluster" json:"provOrchestratorCluster"`
+	ProvOrchestratorCluster         string `orchestrator:"opensvc,proxmox,script,openstack" orchestrator-fallback:"true" orchestrator-instance:"opensvc,kube" mapstructure:"prov-orchestrator-cluster" toml:"prov-orchestrator-cluster" json:"provOrchestratorCluster"`
 	// Kubernetes
 	KubeConfig                string `orchestrator:"kube" mapstructure:"kube-config" toml:"kube-config" json:"kubeConfig"`
 	ProvKubeImageForcePull    bool   `orchestrator:"kube" mapstructure:"prov-kube-image-force-pull" toml:"prov-kube-image-force-pull" json:"provKubeImageForcePull"`
 	ProvKubeStorageClass      string `orchestrator:"kube" mapstructure:"prov-kube-storage-class" toml:"prov-kube-storage-class" json:"provKubeStorageClass"`
 	ProvKubeProxyStorageClass string `orchestrator:"kube" mapstructure:"prov-kube-proxy-storage-class" toml:"prov-kube-proxy-storage-class" json:"provKubeProxyStorageClass"`
-	ProvNetCNICluster         string `orchestrator:"kube,proxmox,script,openstack" orchestrator-fallback:"true" orchestrator-instance:"true" mapstructure:"prov-net-cni-cluster" toml:"prov-net-cni-cluster" json:"provNetCniCluster"`
+	ProvNetCNICluster         string `orchestrator:"kube,proxmox,script,openstack" orchestrator-fallback:"true" orchestrator-instance:"opensvc,kube" mapstructure:"prov-net-cni-cluster" toml:"prov-net-cni-cluster" json:"provNetCniCluster"`
 	// on-premise: the service operations over SSH, also the generic path of proxmox, script and openstack (exit 3).
 	// The SSH identity (onpremise-ssh, the private key, the credential) is the cluster's, never a
 	// block's (#2657): its own key file (GetOnPremiseSSHKeyFile) and its credential chain. Tagged
@@ -140,11 +140,13 @@ type orchestratorField struct {
 	// fallback: a key the block overrides only when it sets it (orchestrator-fallback tag); left
 	// unset, the cluster's own value stays and the cluster may change it
 	fallback bool
-	// instance: a key whose value names one infrastructure of one orchestrator type (the
-	// orchestrator-instance tag: the OpenSVC cluster, its network). The instance's value (its
-	// configuration file, command line, environment or global settings) is the instance's own
-	// type's: a cluster or a type entry of another type never inherits it (#2681)
-	instance bool
+	// instanceTypes: a key whose value names one infrastructure of a container orchestrator (the
+	// orchestrator-instance tag lists them: the OpenSVC or Kubernetes cluster, its network). On an
+	// instance of one of these types, the instance's value (its configuration file, command line,
+	// environment or global settings) is its own type's: a cluster or a type entry of another
+	// type never inherits it (#2681). On an instance of another type (onpremise, local) the key
+	// means nothing for the instance itself: its value stays the default of every cluster (F8)
+	instanceTypes []string
 }
 
 func (f orchestratorField) of(typ string) bool {
@@ -179,7 +181,7 @@ var orchestratorFields = func() []orchestratorField {
 		}
 		of := orchestratorField{index: i, key: f.Tag.Get("mapstructure"), types: strings.Split(types, ","),
 			twin: -1, secret: f.Tag.Get("secret") == "true", kind: f.Type.Kind(), def: f.Tag.Get("default"), legacy: legacy,
-			fallback: f.Tag.Get("orchestrator-fallback") == "true", instance: f.Tag.Get("orchestrator-instance") == "true"}
+			fallback: f.Tag.Get("orchestrator-fallback") == "true", instanceTypes: splitTag(f.Tag.Get("orchestrator-instance"))}
 		if j, ok := twins[of.key]; ok {
 			of.twin = j
 		}
@@ -187,6 +189,14 @@ var orchestratorFields = func() []orchestratorField {
 	}
 	return out
 }()
+
+// splitTag is a comma-separated tag value as a list, nil when empty.
+func splitTag(v string) []string {
+	if v == "" {
+		return nil
+	}
+	return strings.Split(v, ",")
+}
 
 func orchestratorFieldOf(key string) (orchestratorField, bool) {
 	for _, f := range orchestratorFields {

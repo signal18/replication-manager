@@ -41,14 +41,32 @@ func TestInstanceOrchestratorKeyApplies(t *testing.T) {
 			t.Fatalf("a key that is not type-scoped applies to %s", typ)
 		}
 	}
-	// an instance whose configuration file names proxmox: its values are proxmox's (F8)
+	// an instance whose configuration file names proxmox owns no OpenSVC/Kubernetes cluster: its
+	// zone stays the default of every cluster, as before (F8)
 	pve := &Config{DefaultFlagMap: scopeDefaults, ImmuableFlagMap: map[string]interface{}{"prov-orchestrator": "proxmox", "prov-orchestrator-cluster": "lab.example"}}
-	if !pve.InstanceOrchestratorKeyApplies("prov-orchestrator-cluster", ConstOrchestratorProxmox) || pve.InstanceOrchestratorKeyApplies("prov-orchestrator-cluster", ConstOrchestratorOpenSVC) {
-		t.Fatal("an instance whose /etc names proxmox gives its zone to its proxmox clusters only")
+	if pve.InstanceOrchestratorType() != ConstOrchestratorProxmox || !pve.InstanceOrchestratorKeyApplies("prov-orchestrator-cluster", ConstOrchestratorProxmox) || !pve.InstanceOrchestratorKeyApplies("prov-orchestrator-cluster", ConstOrchestratorOpenStack) {
+		t.Fatal("a proxmox instance gives its zone to its clusters as before")
+	}
+	// a Kubernetes instance: its cluster domain is its own type's
+	k8s := &Config{DefaultFlagMap: scopeDefaults, ImmuableFlagMap: map[string]interface{}{"prov-orchestrator": "kube", "prov-orchestrator-cluster": "cluster.local"}}
+	if !k8s.InstanceOrchestratorKeyApplies("prov-orchestrator-cluster", ConstOrchestratorKubernetes) || k8s.InstanceOrchestratorKeyApplies("prov-orchestrator-cluster", ConstOrchestratorOpenStack) {
+		t.Fatal("a Kubernetes instance's domain reaches its Kubernetes clusters only")
+	}
+	// an onpremise instance (the default outside the pro build) has no OpenSVC cluster: its value
+	// stays the default of every cluster, its Proxmox clusters' zone included (F8)
+	onp := &Config{DefaultFlagMap: map[string]interface{}{"prov-orchestrator": "onpremise"}, ImmuableFlagMap: map[string]interface{}{"prov-orchestrator-cluster": "lab.example"}}
+	if !onp.InstanceOrchestratorKeyApplies("prov-orchestrator-cluster", ConstOrchestratorProxmox) || !onp.InstanceOrchestratorKeyApplies("prov-orchestrator-cluster", ConstOrchestratorOpenStack) {
+		t.Fatal("an onpremise instance's zone reaches its host clusters as before")
+	}
+	o, oimm := &Config{ProvOrchestratorCluster: "lab.example", DefaultFlagMap: onp.DefaultFlagMap}, map[string]interface{}{"prov-orchestrator-cluster": "lab.example"}
+	o.ScopeInstanceOrchestratorKeysAtLoad("onpremise", "proxmox", oimm, map[string]interface{}{}, nil)
+	if o.ProvOrchestratorCluster != "lab.example" || oimm["prov-orchestrator-cluster"] != "lab.example" {
+		t.Fatal("an onpremise instance: nothing scoped at load")
 	}
 	// a block name resolves to its type
 	pve.SetOrchestratorBlocks(map[string]*OrchestratorConfig{"pve-lab": {Name: "pve-lab", Type: ConstOrchestratorProxmox}})
-	if !pve.InstanceOrchestratorKeyApplies("prov-orchestrator-cluster", "pve-lab") {
+	inst.SetOrchestratorBlocks(map[string]*OrchestratorConfig{"os-bis": {Name: "os-bis", Type: ConstOrchestratorOpenSVC}})
+	if !inst.InstanceOrchestratorKeyApplies("prov-orchestrator-cluster", "os-bis") {
 		t.Fatal("a block of the instance's type is of the instance's type")
 	}
 }
@@ -115,6 +133,13 @@ func TestScopeInstanceOrchestratorKeysRuntime(t *testing.T) {
 		t.Fatal("switched to openstack: no longer locked by the instance")
 	}
 
+	// the cluster sets the instance's own value on itself at runtime: it is its own, kept
+	c.ProvOrchestratorCluster = "cloud18"
+	c.SetDynamicFlag("prov-orchestrator-cluster", "cloud18")
+	c.ScopeInstanceOrchestratorKeys()
+	if c.ProvOrchestratorCluster != "cloud18" {
+		t.Fatal("a value the cluster set itself is kept, even equal to the instance's")
+	}
 	// the cluster clears it at runtime (an empty zone): kept while of another type
 	c.ProvOrchestratorCluster = ""
 	c.SetDynamicFlag("prov-orchestrator-cluster", "")

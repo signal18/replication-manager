@@ -33,14 +33,31 @@ type InstanceOrchestratorValue struct {
 // IsOrchestratorInstanceKey: key is type-scoped (the orchestrator-instance tag).
 func IsOrchestratorInstanceKey(key string) bool {
 	f, ok := orchestratorFieldOf(key)
-	return ok && f.instance
+	return ok && len(f.instanceTypes) > 0
+}
+
+// orchestratorInstanceKeyScoped: the instance's value of key is its own type's only, because
+// the key is type-scoped and the instance is of a type that owns it (OpenSVC, Kubernetes). On
+// an onpremise or local instance, which has no such infrastructure, the value stays the default
+// of every cluster, as before (an instance's zone for its Proxmox clusters, F8).
+func orchestratorInstanceKeyScoped(key, instanceType string) bool {
+	f, ok := orchestratorFieldOf(key)
+	if !ok {
+		return false
+	}
+	for _, t := range f.instanceTypes {
+		if t == instanceType {
+			return true
+		}
+	}
+	return false
 }
 
 // OrchestratorInstanceKeys are the type-scoped keys, in field order.
 func OrchestratorInstanceKeys() []string {
 	var keys []string
 	for _, f := range orchestratorFields {
-		if f.instance {
+		if len(f.instanceTypes) > 0 {
 			keys = append(keys, f.key)
 		}
 	}
@@ -68,10 +85,11 @@ func (conf *Config) InstanceOrchestratorType() string {
 // InstanceOrchestratorKeyApplies (conf is the instance's): the instance's value of key reaches
 // a cluster or a type entry of type typ. Always true for a key that is not type-scoped.
 func (conf *Config) InstanceOrchestratorKeyApplies(key, typ string) bool {
-	if !IsOrchestratorInstanceKey(key) {
+	inst := conf.InstanceOrchestratorType()
+	if !orchestratorInstanceKeyScoped(key, inst) {
 		return true
 	}
-	return conf.OrchestratorTypeOf(typ) == conf.InstanceOrchestratorType()
+	return conf.OrchestratorTypeOf(typ) == inst
 }
 
 // setOrchestratorKeyValue sets the flat field of key to value (its text form), the field's zero
@@ -105,6 +123,9 @@ func (conf *Config) ScopeInstanceOrchestratorKeysAtLoad(instanceType, clusterTyp
 		if own != nil && own(k) {
 			continue
 		}
+		if !orchestratorInstanceKeyScoped(k, instanceType) {
+			continue
+		}
 		if v, ok := imm[k]; ok && v != nil {
 			values[k] = InstanceOrchestratorValue{Value: v, Immutable: true}
 		} else if v, ok := dyn[k]; ok && v != nil {
@@ -112,9 +133,11 @@ func (conf *Config) ScopeInstanceOrchestratorKeysAtLoad(instanceType, clusterTyp
 		} else {
 			continue
 		}
+		// the instance's copy leaves the cluster's dynamic map: a dynamic value is then always
+		// the cluster's own (the runtime scope keeps it, whatever it equals)
+		delete(dyn, k)
 		if clusterType != instanceType {
 			delete(imm, k)
-			delete(dyn, k)
 			conf.setOrchestratorKeyValue(k, conf.DefaultFlagMap[k])
 		}
 	}
@@ -151,7 +174,7 @@ func (conf *Config) ScopeInstanceOrchestratorKeys() {
 		if owned {
 			continue
 		}
-		if dv, ok := conf.GetDynamicFlag(k); ok && dv != nil && !reflect.DeepEqual(dv, iv.Value) {
+		if dv, ok := conf.GetDynamicFlag(k); ok && dv != nil {
 			conf.setOrchestratorKeyValue(k, dv)
 		} else {
 			conf.setOrchestratorKeyValue(k, conf.DefaultFlagMap[k])
