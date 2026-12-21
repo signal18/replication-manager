@@ -1110,6 +1110,11 @@ Instance-wide (one assistant per instance), never in a cluster's HA view (T3, T4
   malformed ones absent; `TestAssistantSessionAccount`: the plan, credit and date of a sign-in through
   its session to Vigie; `TestAssistantSessionAccountRefreshed`: the realm's current token read
   through the session's login, the session's claims when the realm refuses it;
+  `TestAssistantRouteText`, `TestAssistantIsCapability`, `TestAssistantIsNextStep`,
+  `TestAssistantCreateClusterPhrasings`, `TestAssistantCatalogueTypos` (the four live failures of
+  2026-12-21 and their variants, and the questions that only hold the words), `TestAssistantHelpAnswers`
+  (a user with no cluster and no grant, a member, the admin), `TestAssistantPrecise`,
+  `TestFallbackReplacesRefusal` (runtime);
   `TestCloud18CurrentAccountShared`: a question asked during a read waits for its account, another
   person's session never gets it, a read past the wait answers false; `TestAnswered`: the program's
   answer), the actions kept (`TestActionsKeptOffered`, `TestKeepOffered`: the offered call kept as the core wrote
