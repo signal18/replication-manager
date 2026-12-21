@@ -272,14 +272,17 @@ func TestSetMasterFromReplicas(t *testing.T) {
 		state     string
 		failCount int
 		lastCheck int32
+		maxFail   int // failover-falsepositive-ping-counter; 0 counts as 1 (DatabaseDown)
 		armed     bool
 	}{
-		{"answers (a start: Suspect, no failure)", stateSuspect, 0, serverCheckRead, true},
-		{"a short failure, under the count", stateSuspect, 2, serverCheckFailed, true},
-		{"a count left from before, its last check answered", stateSuspect, 5, serverCheckRead, true},
-		{"Failed", stateFailed, 7, serverCheckFailed, false},
-		{"authentication refused", stateErrorAuth, 0, serverCheckRead, false},
-		{"its checks failing past the count, its state still Suspect", stateSuspect, 5, serverCheckFailed, false},
+		{"answers (a start: Suspect, no failure)", stateSuspect, 0, serverCheckRead, 5, true},
+		{"a short failure, under the count", stateSuspect, 2, serverCheckFailed, 5, true},
+		{"a count left from before, its last check answered", stateSuspect, 5, serverCheckRead, 5, true},
+		{"Failed", stateFailed, 7, serverCheckFailed, 5, false},
+		{"authentication refused", stateErrorAuth, 0, serverCheckRead, 5, false},
+		{"its checks failing past the count, its state still Suspect", stateSuspect, 5, serverCheckFailed, 5, false},
+		{"count 0 read as 1: one failure past it", stateSuspect, 1, serverCheckFailed, 0, false},
+		{"count 0 read as 1: no failure counted yet", stateSuspect, 0, serverCheckFailed, 0, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -289,7 +292,7 @@ func TestSetMasterFromReplicas(t *testing.T) {
 			b := replicaFrom(armingServer("b", "10.0.0.2", 2), "a", "3306", 1, "Yes")
 			b.HaveNoMasterOnStart = true
 			cl := newArmingTestCluster(config.TopoMasterSlave, a, b)
-			cl.Conf.MaxFail = 5
+			cl.Conf.MaxFail = tc.maxFail
 			cl.setMasterFromReplicas(a)
 			if cl.master != a {
 				t.Fatalf("master %v, want a", cl.master)
