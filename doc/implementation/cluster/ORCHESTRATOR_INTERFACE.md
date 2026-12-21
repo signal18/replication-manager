@@ -1903,7 +1903,7 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   cluster on a block holds the type in `ProvOrchestrator` (every comparison is on the type) and
   the name in `ProvOrchestratorName`; `ResolveOrchestrator` copies the block's keys onto the
   cluster's config and its secrets into the secret cache (`RebuildSecrets` overlays them);
-  leaving the block gives the keys their own value back. The cluster's save writes the name and a copy of the keys the block sets (#2657, for the BO's per-cluster reload); the block stays the source of truth and the cluster settings API refuses one (409).
+  leaving the block gives the keys their own value back. The cluster's save writes the name and a copy of the keys the block sets (#2657, for the BO's per-cluster reload); the block stays the source of truth and the cluster settings API refuses one (409). A key of the block is never written in the cluster's `overwrite.toml`: a block value that differs from the configuration file under `/etc` (`prov-orchestrator-cluster`, `prov-net-cni-cluster` in `[Default]`) is the block's, not a change of the cluster to merge, and raised WARN0102 on every cluster of the block before.
 - Blocks of a configuration file are read-only. Blocks set through the API are written by the
   global save into `default.toml` as top-level `[orchestrator.<name>]` tables, every secret
   encrypted with the local key (F9). `DiscoverClusters` skips the table; a cluster named

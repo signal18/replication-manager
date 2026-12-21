@@ -2911,6 +2911,13 @@ func (cluster *Cluster) Overwrite() (bool, error) {
 		// the secrets that cannot be encrypted (no key): left out, never written in clear (F9)
 		var withheld []string
 		for _, key := range keys {
+			if cluster.Conf.OrchestratorBlockOwns(key) {
+				// a key of the cluster's orchestrator block is the block's value, changed in the
+				// block, never a change of the cluster over its configuration file: no overwrite
+				// line, no WARN0102 (#2657)
+				s.Delete(key)
+				continue
+			}
 			v, ok := cluster.Conf.GetImmuableFlag(key)
 			if !ok {
 				s.Delete(key)

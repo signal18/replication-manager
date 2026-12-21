@@ -75,6 +75,16 @@ func TestClusterOnOrchestratorBlockSave(t *testing.T) {
 	if strings.Contains(text, "plain-token") {
 		t.Fatalf("a block secret in clear in the cluster file (F9):\n%s", text)
 	}
+	// the configuration file sets proxmox-api-url (in [Default] for every cluster): the block's
+	// value overrides it, and that is no change of the cluster to merge (no overwrite line)
+	cl.Conf.ImmuableFlagMap["proxmox-api-url"] = "https://etc.example:8006"
+	if _, err := cl.Overwrite(); err != nil {
+		t.Fatal(err)
+	}
+	if ow, err := os.ReadFile(filepath.Join(cl.Conf.WorkingDir, cl.Name, "overwrite.toml")); err == nil && strings.Contains(string(ow), "proxmox-api-url") {
+		t.Fatalf("a key of the block written as an overwrite of the configuration file (WARN0102):\n%s", ow)
+	}
+	delete(cl.Conf.ImmuableFlagMap, "proxmox-api-url")
 
 	// back to a type: the keys take the cluster's own value again
 	if err := cl.SetProvOrchestrator(config.ConstOrchestratorOnPremise); err != nil {
