@@ -872,8 +872,19 @@ routing evaluation below).
 - **Role lines** (the plan of 2026-12-18): three one-line headers before SystemV5, chosen by the
   program's reading of the question (`rag.RoleOf`: assistant for the user's own context, operator
   for a cluster, its live state or a request to do something, documentalist otherwise). Measured on
-  the evaluation below; `rag.RoleHeaders` stays off unless they measure at least as good. **The next
-  retraining must train with them.**
+  the evaluation below, they make the model running today worse (English held-out correct 30 to 26
+  of 42, 3 inventions where there were none, an out-of-domain French question answered): the model
+  was trained on SystemV5 alone. `rag.RoleHeaders` stays off. **The next retraining must train with
+  them**, then they are measured again.
+- **A refusal of a question that is not a precise one** (the gate's or the model's) is replaced by
+  the capability answer, its first line "I don't know this from replication-manager's
+  documentation." (`assistantplugin.Fallbacker`, held by the ask: `assistantFallbackFor`). Precise
+  (`assistantPrecise`): a state code, a number, an identifier (a dash, an underscore, a slash or a
+  dot inside a word; a French pronoun after a dash is none: est-ce, peux-tu), or a name written as
+  one (a capital past the sentence's first letter: MongoDB, WAF, France). A precise question keeps the
+  plain refusal, which names what is not covered. On the evaluation, 15 of the 130 out-of-domain
+  questions are not precise ("Comment faire une pâte à crêpes ?"): they get the one-line refusal
+  then the capability list; every one is still refused.
 - **The documentation in the prompt as text** (`index.PlainText`): the HTML of a docs page (the plans
   table of the registration page: rows of `<tr style=...><td>`) is written as lines of cells,
   every other tag dropped, the entities decoded, by the index builder before a section is split (a
@@ -886,6 +897,36 @@ routing evaluation below).
 - **One preparation for the plugin and the evaluation** (`rag.Prepare`): the reading, the gate, the
   actions, the documentation, the state, the system and user prompts; the plugin answers from it,
   and `cmd/assistant-evalprep` writes the evaluation's prompts from it.
+- **The API reference pages stay for a question about the API** ("via l'API", curl, endpoint, REST):
+  ranked as any page then (measured: "Comment faire pour définir les paramètres d'index via l'API ?"
+  lost its answer without them).
+
+**Evaluation (2026-12-21)**, the model delivered today (Qwen3-0.6B fine-tune v5.2, Q4_K_M, context
+4,096, greedy, the index of 2026-12-21), 459 questions: the 420 of the v5.2 evaluation (prototype,
+known failures, human, retrieval, out of the domain, 101 held out with their references) and the 39
+of this change (`route`: the four live failures and their variants, English and French, typos),
+the prompts written by `cmd/assistant-evalprep` (the plugin's own path) before and after, graded by
+the same script:
+
+| | before | after |
+|---|---|---|
+| route questions the program answers (39) | 4 | 39 |
+| route questions the plugin refused (39), the program now answering them | 27 | none reach it |
+| held out, English: correct / partly / wrong (42) | 30 / 8 / 4 | 30 / 8 / 4 |
+| held out, French: correct / partly / wrong (37) | 9 / 25 / 3 | 10 / 24 / 3 |
+| false refusals (79) | 0 | 0 |
+| out of the domain refused (150) | 149 | 149 |
+| expected facts of the known failures, English / French | 14/14, 9/13 | 14/14, 9/13 |
+| answers citing their context | 274 of 275 | 272 of 273 |
+| inventions (a code, URL, path, setting or tool not in the prompt) | 2 | 0 |
+
+The routing of every question of the evaluation by the core (the requests, the states, the catalogue,
+what Vigie can do, what to do next) changes only for the 39 new ones: no other question is read
+differently (one would have been, "How do I set up a Minecraft server?", before the verbs of a
+cluster were kept to clusters). The prompts change for 40 questions (the HTML, the API reference
+pages), the answers of 3 of them change: one French held-out question better (partly to correct),
+two route questions refused by the model where it invented an API path before (both now the
+program's), none worse. The citations' count falls by those two refusals.
 
 ### Changing a setting from the chat
 
