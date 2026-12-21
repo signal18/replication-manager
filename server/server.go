@@ -2582,6 +2582,10 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 		}
 		repman.applyViperOverridesToMap(clustImmuableMap, viper.GetViper(), repman.CommandLineFlag)
 
+		// the instance's values of the type-scoped keys (prov-orchestrator-cluster,
+		// prov-net-cni-cluster) reach the clusters of the instance's type only (#2681)
+		repman.scopeInstanceOrchestratorKeys(&clusterconf, conf, firstRead, cf2, cluster, ImmuableMap, clustImmuableMap, clustDynamicMap)
+
 		//clusterconf.PrintConf()
 
 		//store default cluster config in immutable config (all parameter set in default and cluster section, default value and command line)
@@ -2658,6 +2662,28 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Cluster %s: %s: no provisioning action until it names an orchestrator", cluster, err)
 	}
 	return clusterconf
+}
+
+// scopeInstanceOrchestratorKeys applies the type scope of the instance's orchestrator values
+// (config.ScopeInstanceOrchestratorKeysAtLoad, #2681) to the config of cluster being built,
+// before its saved section is read: clusterconf and the cluster's maps (imm, dyn) as built so
+// far, instance the instance's config and instanceImm its immutable map. The cluster's type is
+// the prov-orchestrator it will resolve: its own section's (immutable), else its saved one's,
+// else the instance's.
+func (repman *ReplicationManager) scopeInstanceOrchestratorKeys(clusterconf *config.Config, instance config.Config, firstRead *viper.Viper, own *viper.Viper, cluster string, instanceImm, imm, dyn map[string]interface{}) {
+	orch := clusterconf.ProvOrchestrator
+	if v, ok := imm["prov-orchestrator"]; ok && v != nil {
+		orch = fmt.Sprintf("%v", v)
+	} else if clusterconf.ConfRewrite {
+		if saved := firstRead.Sub("saved-" + cluster); saved != nil && saved.IsSet("prov-orchestrator") {
+			orch = saved.GetString("prov-orchestrator")
+		}
+	}
+	env := envViperForScope(cluster)
+	ownKey := func(k string) bool {
+		return (own != nil && own.IsSet(k)) || env.IsSet(k)
+	}
+	clusterconf.ScopeInstanceOrchestratorKeysAtLoad(instance.InstanceOrchestratorTypeOf(instanceImm), instance.OrchestratorTypeOf(orch), imm, dyn, ownKey)
 }
 
 func (repman *ReplicationManager) PushConfigToBackupDir() {

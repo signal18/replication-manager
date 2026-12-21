@@ -321,3 +321,69 @@ func TestRunOrchestratorMigrationHoldsType(t *testing.T) {
 		t.Fatalf("the next start: p1 on %q, p2 on %q with %q", same.Conf.ProvOrchestratorName, own.Conf.ProvOrchestratorName, own.Conf.ProxmoxAPIURL)
 	}
 }
+
+// #2681: the instance's OpenSVC-only values ([Default] prov-orchestrator-cluster and
+// prov-net-cni-cluster, immutable) reach its OpenSVC clusters only. An OpenStack cluster (saved
+// on an OpenStack block) neither inherits them nor is locked by them: an empty value it saved is
+// empty; its block's network applies. An OpenSVC cluster keeps them, locked (T16).
+func TestInstanceOrchestratorKeysScopedAtLoad(t *testing.T) {
+	repman := newServerLevelTestManager(t, "admin:first")
+	repman.Conf.ConfRewrite = true
+	if repman.ImmuableFlagMaps == nil {
+		repman.ImmuableFlagMaps = map[string]map[string]interface{}{}
+	}
+	if repman.DynamicFlagMaps == nil {
+		repman.DynamicFlagMaps = map[string]map[string]interface{}{}
+	}
+	if repman.VersionConfs == nil {
+		repman.VersionConfs = map[string]*config.ConfVersion{}
+	}
+	v := viper.New()
+	v.SetConfigType("toml")
+	if err := v.ReadConfig(strings.NewReader(`
+[Default]
+prov-orchestrator = "opensvc"
+prov-orchestrator-cluster = "cloud18"
+prov-net-cni-cluster = "s18"
+
+[saved-stack]
+prov-orchestrator = "os-lab"
+prov-orchestrator-cluster = ""
+
+[saved-plain]
+title = "plain"
+`)); err != nil {
+		t.Fatal(err)
+	}
+	defaultImmutable := map[string]interface{}{"prov-orchestrator": "opensvc", "prov-orchestrator-cluster": "cloud18", "prov-net-cni-cluster": "s18"}
+	base := *repman.Conf
+	base.ProvOrchestrator = "opensvc"
+	base.ProvOrchestratorCluster = "cloud18"
+	base.ProvNetCNICluster = "s18"
+	base.ConfRewrite = true
+	base.SetOrchestratorBlocks(map[string]*config.OrchestratorConfig{"os-lab": {Name: "os-lab", Type: config.ConstOrchestratorOpenStack, ProvNetCNICluster: "dbnet"}})
+
+	stack := repman.GetClusterConfig(v, defaultImmutable, map[string]interface{}{}, "stack", base)
+	if stack.ProvOrchestrator != config.ConstOrchestratorOpenStack {
+		t.Fatalf("the cluster resolves its OpenStack block: %q", stack.ProvOrchestrator)
+	}
+	if stack.ProvOrchestratorCluster != "" {
+		t.Fatalf("an OpenStack cluster inherited the OpenSVC cluster name: %q (its saved value is empty)", stack.ProvOrchestratorCluster)
+	}
+	if stack.ProvNetCNICluster != "dbnet" {
+		t.Fatalf("an OpenStack cluster gets its block's network, got %q", stack.ProvNetCNICluster)
+	}
+	for _, k := range []string{"prov-orchestrator-cluster", "prov-net-cni-cluster"} {
+		if _, locked := repman.ImmuableFlagMaps["stack"][k]; locked {
+			t.Fatalf("%s: the instance's OpenSVC value locks an OpenStack cluster", k)
+		}
+	}
+
+	plain := repman.GetClusterConfig(v, defaultImmutable, map[string]interface{}{}, "plain", base)
+	if plain.ProvOrchestratorCluster != "cloud18" || plain.ProvNetCNICluster != "s18" {
+		t.Fatalf("an OpenSVC cluster inherits the instance's values: %q %q", plain.ProvOrchestratorCluster, plain.ProvNetCNICluster)
+	}
+	if v, locked := repman.ImmuableFlagMaps["plain"]["prov-orchestrator-cluster"]; !locked || v != "cloud18" {
+		t.Fatal("an OpenSVC cluster stays locked by the instance's /etc value (T16)")
+	}
+}

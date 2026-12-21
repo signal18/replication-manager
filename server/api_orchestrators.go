@@ -154,7 +154,7 @@ func (repman *ReplicationManager) orchestratorLockedKeys(b *config.OrchestratorC
 		return locked
 	}
 	for _, k := range config.OrchestratorBlockKeys(b.Type) {
-		if _, ok := repman.Conf.GetImmuableFlag(k); ok {
+		if _, ok := repman.Conf.GetImmuableFlag(k); ok && repman.Conf.InstanceOrchestratorKeyApplies(k, b.Type) {
 			locked = append(locked, k)
 		}
 	}
@@ -470,6 +470,9 @@ func (repman *ReplicationManager) loadOrchestratorBlocks(conf *config.Config, me
 			continue
 		}
 		for _, k := range config.OrchestratorBlockKeys(b.Type) {
+			if !conf.InstanceOrchestratorKeyApplies(k, b.Type) {
+				continue // the instance's own type's value, not this type's (#2681)
+			}
 			if v, ok := conf.GetImmuableFlag(k); ok && v != nil {
 				if err := b.Set(k, fmt.Sprintf("%v", v)); err != nil {
 					repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Orchestrator %s: %s", b.Name, err)

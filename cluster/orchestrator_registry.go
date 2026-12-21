@@ -126,6 +126,8 @@ func (cluster *Cluster) applyOrchestrator(value string) error {
 	if err := cluster.Conf.ResolveOrchestrator(value); err != nil {
 		return err
 	}
+	// the instance's values of the type-scoped keys follow the new type (#2681)
+	cluster.Conf.ScopeInstanceOrchestratorKeys()
 	cluster.logOrchestratorKeysTaken(prevName, prevKeys)
 	if cluster.Conf.Secrets != nil {
 		cluster.CredentialChain().Refresh()

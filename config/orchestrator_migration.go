@@ -119,10 +119,16 @@ func orchestratorBlockValues(conf *Config, b *OrchestratorConfig) map[string]str
 }
 
 // orchestratorTypeEntryValues are the values of the type's entry built from conf (the
-// instance): every key of the type, a secret decrypted.
+// instance): every key of the type, a secret decrypted. A type-scoped key of the instance's own
+// type only (prov-orchestrator-cluster on an OpenSVC instance) starts at the setting's default
+// in another type's entry (#2681).
 func orchestratorTypeEntryValues(conf *Config, typ string) map[string]string {
 	values := map[string]string{}
 	for _, k := range OrchestratorBlockKeys(typ) {
+		if !conf.InstanceOrchestratorKeyApplies(k, typ) {
+			values[k] = conf.OrchestratorBlockKeyDefault(k)
+			continue
+		}
 		values[k] = conf.OrchestratorKeyText(k)
 	}
 	return values
