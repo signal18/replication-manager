@@ -438,16 +438,7 @@ func assistantClustersStateAnswer(visible []*cluster.Cluster) string {
 			nothing = append(nothing, fmt.Sprintf("(and %d more clusters not read)", len(visible)-assistantStateMaxClusters))
 			break
 		}
-		var errs []state.StateHttp
-		warnings := 0
-		for _, sm := range []*state.StateMachine{cl.GetStateMachine(), cl.WorkloadStateMachine, cl.SecurityStateMachine, cl.SchemaStateMachine} {
-			if sm == nil {
-				continue
-			}
-			errs = append(errs, sm.GetOpenErrors()...)
-			warnings += len(sm.GetOpenWarnings())
-		}
-		sort.Slice(errs, func(a, b int) bool { return errs[a].ErrNumber < errs[b].ErrNumber })
+		errs, warnings := assistantOpenStates(cl)
 		switch {
 		case len(errs) > 0:
 			var quoted []string
@@ -489,6 +480,20 @@ func assistantClustersStateAnswer(visible []*cluster.Cluster) string {
 		b.WriteString("\nNothing open: " + strings.Join(nothing, ", ") + ".")
 	}
 	return b.String()
+}
+
+// assistantOpenStates are a cluster's open errors of every domain, by code, and its count of open
+// warnings: what the state answers and the next step read.
+func assistantOpenStates(cl *cluster.Cluster) (errs []state.StateHttp, warnings int) {
+	for _, sm := range []*state.StateMachine{cl.GetStateMachine(), cl.WorkloadStateMachine, cl.SecurityStateMachine, cl.SchemaStateMachine} {
+		if sm == nil {
+			continue
+		}
+		errs = append(errs, sm.GetOpenErrors()...)
+		warnings += len(sm.GetOpenWarnings())
+	}
+	sort.Slice(errs, func(a, b int) bool { return errs[a].ErrNumber < errs[b].ErrNumber })
+	return errs, warnings
 }
 
 // plural writes a count and its noun.

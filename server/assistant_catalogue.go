@@ -144,20 +144,25 @@ var (
 	assistantCatalogueRe = regexp.MustCompile(`\b(catalog|catalogs|catalogue|catalogues|templates?|modeles?)\b|` +
 		`\b(which|what|quel|quels|quelle|quelles|quoi)\b.*\b(apps?|applications?|applis?)\b|` +
 		`\b(apps?|applications?|applis?)\b.*\b(available|offered|offers?|list|disponibles?|proposees?|proposes?|propose|liste)\b|` +
-		`\blist\b.*\b(apps?|applications?)\b`)
+		`\blist\b.*\b(apps?|applications?)\b|` +
+		// the products the instance deploys: "quels produits peux-tu déployer", "which products can I deploy"
+		`\b(products?|produits?)\b.*\b(deploy|deployer|deployable|install|installer|available|disponibles?|proposes?|proposer|offers?|offered|list|liste)\b|` +
+		`\b(deploy|deployer|install|installer|proposes?)\b.*\b(products?|produits?)\b`)
 	// assistantStateWordRe: the words of a live state, which make a question about apps one of state.
 	assistantStateWordRe = regexp.MustCompile(`\b` + assistantStateWords + `\b`)
 )
 
-// assistantIsCatalogue: the question asks what the app catalogue offers. A how-to (how to write a
-// template) is documentation, a question with the words of a state (which apps are down) is not
-// about the catalogue.
+// assistantIsCatalogue: the question asks what the app catalogue offers, or which products the
+// instance deploys, a word misspelt by one edit included ("Quel calalogue produit tu peux
+// deployer"). A how-to (how to write a template) is documentation, a question with the words of a
+// state (which apps are down) is not about the catalogue.
 func assistantIsCatalogue(question string) bool {
 	q := assistantFold.Replace(strings.ToLower(question))
 	if assistantHowToRe.MatchString(q) || assistantStateWordRe.MatchString(q) {
 		return false
 	}
-	return assistantCatalogueRe.MatchString(q)
+	// the words read through the routing's typo tolerance too ("calalogue", "aplications")
+	return assistantCatalogueRe.MatchString(q) || assistantCatalogueRe.MatchString(assistantRouteText(question))
 }
 
 // The verbs of a request to do something (folded): a creation verb is followed by its object within
@@ -169,7 +174,25 @@ var (
 		"deploy": true, "deploying": true, "install": true, "installing": true, "creer": true, "creez": true, "cree": true,
 		"crees": true, "creons": true, "creation": true, "ajouter": true, "ajoutez": true, "ajoute": true, "ajoutes": true,
 		"ajout": true, "deployer": true, "deploie": true, "deployez": true, "installer": true, "installe": true,
-		"installez": true}
+		"installez": true,
+		// a cluster asked for by another verb (decided after "peux tu me proposer un cluster de base de
+		// donnée" got "I don't know"): proposer, monter, build, set up, spin up, mettre en place; these
+		// verbs ask for a cluster only (assistantClusterVerbs), never for an app or a server ("set up a
+		// Minecraft server" is not a request to this instance)
+		"proposer": true, "propose": true, "proposes": true, "proposez": true, "propose-moi": true, "suggest": true,
+		"suggerer": true, "monter": true, "monte": true, "montes": true, "montez": true, "build": true, "building": true,
+		"set_up": true, "spin_up": true, "mettre_en_place": true, "provide": true, "fournir": true, "fournis": true}
+	assistantClusterVerbs = map[string]bool{"proposer": true, "propose": true, "proposes": true, "proposez": true, "suggest": true,
+		"suggerer": true, "monter": true, "monte": true, "montes": true, "montez": true, "build": true, "building": true, "set_up": true,
+		"spin_up": true, "mettre_en_place": true, "provide": true, "fournir": true, "fournis": true}
+	// assistantWantWords ask for an object without a verb of creation ("je veux un cluster", "il me
+	// faut un cluster", "I need a new cluster"): their object follows at once, or after an article or
+	// a word of assistantNewWords only, never after a possessive ("I want my cluster to fail over").
+	assistantWantWords = map[string]bool{"veux": true, "voudrais": true, "voudrions": true, "voulons": true, "souhaite": true,
+		"souhaiterais": true, "faut": true, "faudrait": true, "besoin": true, "want": true, "wants": true, "need": true,
+		"needs": true, "like": true, "give": true, "donne": true, "donnez": true, "get": true}
+	assistantWantFillers = map[string]bool{"a": true, "an": true, "one": true, "un": true, "une": true, "d": true, "de": true,
+		"des": true, "du": true, "me": true, "moi": true, "to": true, "have": true, "avoir": true, "small": true, "petit": true}
 	assistantNewWords = map[string]bool{"new": true, "another": true, "nouvel": true, "nouvelle": true, "nouveau": true,
 		"nouveaux": true, "nouvelles": true, "autre": true}
 	// the objects, by the window that creates them; a word one edit away from one of them is read as
@@ -197,6 +220,13 @@ var (
 		`basculer?|basculement|redemarrer?|redemarrage|mettre a jour|mise a jour|provisionner)\b`)
 )
 
+// assistantAskingRe: a question about a need, never a request for the object ("do I need a proxy?",
+// "pourquoi faut-il un cluster ?"): its first word (folded).
+var assistantAskingRe = regexp.MustCompile(`^\s*(do|does|did|should|why|how|is|are|est-ce|pourquoi|comment|faut-il|quand|when)\b`)
+
+// assistantPhrasalRe are the verbs of several words read as one (folded).
+var assistantPhrasalRe = regexp.MustCompile(`\b(set\s+up|spin\s+up|mettre\s+en\s+place)\b`)
+
 // assistantObjectOf is the window an object word asks for, "" when it is none of them.
 func assistantObjectOf(w string) string {
 	for _, o := range assistantObjects {
@@ -216,26 +246,44 @@ func assistantActionOf(question string) string {
 	// the words as the cluster names are read (assistantWordRe: cluster-create stays one word, never
 	// the verb create), their trailing punctuation dropped
 	var words []string
-	for _, w := range assistantWordRe.FindAllString(assistantFold.Replace(strings.ToLower(question)), -1) {
+	// a verb of two or three words is one ("set up", "spin up", "mettre en place")
+	q := assistantPhrasalRe.ReplaceAllStringFunc(assistantFold.Replace(strings.ToLower(question)), func(m string) string {
+		return strings.Join(strings.Fields(m), "_")
+	})
+	for _, w := range assistantWordRe.FindAllString(q, -1) {
 		if w = strings.Trim(w, "._-"); w != "" {
+			// "monte-moi", "propose-nous": the verb; a verb misspelt by one edit ("proposr") is read as it
+			for _, p := range []string{"-moi", "-nous", "-toi"} {
+				w = strings.TrimSuffix(w, p)
+			}
+			if rw := assistantRouteWord(w); !assistantCreateVerbs[w] && assistantCreateVerbs[rw] {
+				w = rw
+			}
 			words = append(words, w)
 		}
 	}
 	for i, w := range words {
 		reach := 0
+		want, clusterOnly := false, assistantClusterVerbs[w]
 		switch {
 		case assistantCreateVerbs[w]:
 			reach = 3
 		case assistantNewWords[w]:
 			reach = 1
+		case assistantWantWords[w] && !assistantAskingRe.MatchString(q):
+			reach, want = 4, true
 		default:
 			continue
 		}
 		for j := i + 1; j < len(words) && j <= i+reach; j++ {
-			if assistantClusterActionRe.MatchString(words[j]) {
-				break // "create a backup of the replica": an action on a cluster, not a creation
+			if assistantClusterActionRe.MatchString(words[j]) || words[j] == "version" || words[j] == "versions" {
+				break // "create a backup of the replica", "monter la version du cluster": an action on a cluster, not a creation
 			}
-			if flow := assistantObjectOf(words[j]); flow != "" {
+			if want && assistantObjectOf(words[j]) == "" && !assistantWantFillers[words[j]] && !assistantNewWords[words[j]] {
+				break // "je veux savoir pourquoi mon cluster...": the object must follow the want at once
+			}
+			if flow := assistantObjectOf(words[j]); flow != "" && !(want && flow == assistantwire.FlowAddServer) &&
+				!(clusterOnly && flow != assistantwire.FlowCreateCluster) {
 				if flow == assistantwire.FlowCreateCluster {
 					for _, w := range words {
 						if tool := assistantChildWords[w]; tool != "" {
@@ -340,7 +388,7 @@ func (repman *ReplicationManager) assistantCatalogueAnswer(r *http.Request, targ
 		if !repman.assistantMayReadCatalogue(r, cl) {
 			continue
 		}
-		a := assistantwire.Answer{Text: repman.assistantCatalogue(cl)}
+		a := assistantwire.Answer{Text: repman.assistantCatalogue(cl) + "\n" + repman.assistantEnginesText()}
 		if repman.assistantMayAddServer(r, cl) {
 			a.Text += "\nAn app is created in a cluster's New server window, type app, from one of these templates: ask me to create one."
 			a.Actions = append(a.Actions, assistantwire.Action{Kind: assistantwire.ActionReply, Name: "reply", Label: "Create an app in " + cl.Name,
@@ -348,7 +396,74 @@ func (repman *ReplicationManager) assistantCatalogueAnswer(r *http.Request, targ
 		}
 		return a
 	}
-	return repman.assistantNoClusterFor(r, "The app catalogue is offered in a cluster", candidates)
+	// no cluster whose catalogue the user may read: the instance's own catalogue, its template names
+	// (the list the self-service status gives every identity), the engines and the proxies, and what
+	// the user may do to deploy one
+	a := assistantwire.Answer{Text: repman.assistantInstanceCatalogue() + "\n" + repman.assistantEnginesText()}
+	switch {
+	case len(candidates) > 0:
+		a.Text += "\nYou may not read the catalogue of " + assistantNames(candidates) + " nor add an app there: that needs a member grant on the cluster."
+	default:
+		offer, note := repman.assistantCreateOffer(r, repman.assistantSessionAccount(r))
+		switch {
+		case offer:
+			a.Text += "\nApps are deployed in a cluster, and you see none yet: Create a cluster opens the New cluster window."
+			a.Actions = append(a.Actions, assistantCreateAction)
+		case note != "":
+			a.Text += "\nApps are deployed in a cluster, and you see none on this instance."
+			a.Notes = append(a.Notes, note)
+		default:
+			a.Text += "\nApps are deployed in a cluster, and you see none on this instance. " + assistantNoAccessText
+		}
+	}
+	return a
+}
+
+// assistantInstanceCatalogue is the instance's app catalogue by name, for a user who reads no
+// cluster's: the templates of the repository's cache (never cloned nor fetched by a question) and
+// the shared ones (ListAppTemplates without a cluster), bounded.
+func (repman *ReplicationManager) assistantInstanceCatalogue() string {
+	if repman.Conf.AppTemplateRepoNeedsClone() {
+		return "The app catalogue of this instance has not been read yet: the New server window of a cluster reads it."
+	}
+	list := repman.ListAppTemplates(nil)
+	shown := list
+	if len(shown) > assistantMaxTemplates {
+		shown = shown[:assistantMaxTemplates]
+	}
+	text := fmt.Sprintf("The app catalogue of this instance offers %s: %s.", plural(len(list), "template"), strings.Join(shown, ", "))
+	if len(list) > len(shown) {
+		text += fmt.Sprintf(" And %d more.", len(list)-len(shown))
+	}
+	return text
+}
+
+// assistantEnginesText is what a new cluster runs: the database engines and the proxies, as the MCP
+// tool list-cloud18-cluster-options lists them (Cloud18ClusterOptions, the same lists).
+func (repman *ReplicationManager) assistantEnginesText() string {
+	var engines, proxies []string
+	if out, err := repman.Cloud18ClusterOptions(nil, "db_flavor", "", ""); err == nil {
+		list, _ := out["db_flavor"].([]map[string]any)
+		for _, f := range list {
+			if name, _ := f["db_flavor"].(string); name != "" {
+				engines = append(engines, name)
+			}
+		}
+	}
+	if out, err := repman.Cloud18ClusterOptions(nil, "proxy", "", ""); err == nil {
+		list, _ := out["proxy"].([]map[string]any)
+		for _, p := range list {
+			name, _ := p["proxy"].(string)
+			if name == "" || name == "none" {
+				continue
+			}
+			if d, _ := p["default"].(bool); d {
+				name += " (default)"
+			}
+			proxies = append(proxies, name)
+		}
+	}
+	return fmt.Sprintf("Database engines a cluster runs: %s. Proxies in front of them: %s.", strings.Join(engines, ", "), strings.Join(proxies, ", "))
 }
 
 // assistantNoClusterFor is the answer to a request that needs a cluster when the user may use none:

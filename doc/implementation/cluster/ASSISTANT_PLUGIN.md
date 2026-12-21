@@ -804,12 +804,88 @@ actions of Vigie's own.
   "show me dev4": the verb, then one word that names a cluster the user sees. Opening a page changes
   nothing: the flow `open-cluster` is marked `Auto` and the page opens at once; several clusters
   matching get a button each.
-- **Next, in the follow-up change:** the INFO part of such an answer built by the program (for each
+- **Next, in a follow-up change:** the INFO part of such an answer built by the program (for each
   open state and degraded element, the retrieval queries it writes: the state's own documentation,
   the user documentation, the CDC documentation, the API, the GitHub issues, each entry labelled
-  with its source and linked), and three role prompts chosen by this routing (documentalist,
-  operator, assistant), each SystemV5 with a one-line role header, measured against SystemV5 on
-  the known failures before use. **The next retraining must train with the three role prompts.**
+  with its source and linked). The state answer is the core's and the index is the plugin's: it
+  needs a request of the core to the plugin for the retrieval alone (a field of the wire and a
+  capability the plugin declares, so that an older plugin is never asked), not done yet. The three
+  role prompts are § What Vigie can do, what to do next.
+
+### What Vigie can do, what to do next (decided on 2026-12-21)
+
+Four live failures on a dev instance, asked by a user with no cluster and no grant there, then by the
+admin, decided this part (`server/assistant_help.go`): "Quel calalogue produit tu peux deployer" got
+an invented setting and an unrelated link (the typo hid the catalogue), "peux tu me proposer un
+cluster de base de donnée" got "I don't know" (proposer was no verb of a creation), "que peux tu
+faire ?" and "Comment j'avance" got "I don't know". None of them is a documentation question: the
+documentation never covers them, and **the gate's "I don't know" is never the answer to a question
+about Vigie itself or about what to do next**. The program answers them, from the asking user's own
+rights and clusters, and offers only what those rights allow; a user without any is told plainly
+what is possible here and whom to ask ("To get access to a cluster, ask the administrator of this
+replication-manager to grant you one."). The refusal stays the answer to a precise question the
+documentation does not cover: an out-of-domain question is never read as one of these (the
+routing evaluation below).
+
+- **The routing words read through a typo** (`assistantRouteText`): a word of five letters or more
+  one edit from a word of `assistantRoutingWords` (catalogue, template, application, produit,
+  product, deploy, aider, faire, avancer, commencer, maintenant... in English and French) is read as
+  it, never two edits (replication is two from application), "modele" left out (models means the
+  model). The plugin reads them the same way before its index's vocabulary (`routingNear`, with the
+  French list's catalogue and produits), so a misspelt catalogue word is never corrected into a
+  rarer word of the documentation.
+- **The catalogue** (§ The catalogue): also "quels produits peux-tu déployer", "which products can I
+  deploy", a word misspelt. Its answer adds what a new cluster runs: the database engines and the
+  proxies, from `Cloud18ClusterOptions` (the lists of the MCP tool `list-cloud18-cluster-options`:
+  mariadb, mysql, percona, postgres; haproxy by default, proxysql). A user who reads no cluster's
+  catalogue gets the instance's (`ListAppTemplates` without a cluster: the names of the repository's
+  cache and the shared templates, never cloned by a question; the list the self-service status
+  gives every identity), the engines and the proxies, then: the New cluster window when the rule of
+  the cluster creation offers it, the credit note when it says why not, else whom to ask.
+- **Asking for a cluster in other words** (`assistantActionOf`): proposer, propose-moi, monter,
+  monte-moi, suggest, build, provide, fournir, "set up", "spin up", "mettre en place" (these verbs ask
+  for a cluster only: "set up a Minecraft server" stays out of the domain), a verb misspelt by one edit
+  ("proposr"); and a want without a verb: "je veux un cluster", "il me faut un cluster", "j'ai besoin
+  d'un cluster", "I need a new cluster", "give me a cluster", the object right after the want or after
+  an article only (never a possessive: "I want my cluster to fail over" is an action on it), never in
+  a question about a need ("do I need a proxy?"). They start the create-cluster flow (§ The creation
+  windows), or say why not.
+- **What Vigie can do** (`assistantIsCapability`): "que peux-tu faire", "qu'est-ce que tu sais faire",
+  "tu sers à quoi", "comment tu peux m'aider", "aide", "help", "what can you do", "how can you help
+  me", "who are you", a greeting alone. The answer (`assistantCapabilityAnswer`), each line only when
+  the user's rights allow it, each checked as its REST call is: answer questions on
+  replication-manager (documentation, settings, API, states); the state of the user's clusters and
+  why one is in error (the clusters whose servers the user may read); change a setting through the
+  confirmation card (the clusters whose settings the user may change); launch the MCP tools that act
+  (the clusters where one is allowed); create a cluster (the rule of the cluster creation: offered,
+  or the credit note, or "not for you on this instance"); the catalogue, the engines and the proxies,
+  and an app in the clusters where the user may add one. Then 3 or 4 example questions as buttons
+  (`ActionReply`), each one the user's rights answer, and Create a cluster when offered.
+- **What to do next** (`assistantIsNextStep`, the whole message): "comment j'avance", "je fais quoi
+  maintenant", "par où commencer", "que dois-je faire", "what next", "where do I start", "what
+  should I do". The answer (`assistantNextStepAnswer`), from the user's own state: no cluster, the
+  creation (or why not and whom to ask, then two questions to start with); clusters with open errors,
+  each named with its count and its first error verbatim, and "What is wrong with <cluster>?" as a
+  button for each the user may read (the diagnosis, § Information or action); otherwise two or three
+  useful next steps (the state of a cluster, an app of the catalogue where the user may add one, the
+  backups). The capability list follows.
+- **Role lines** (the plan of 2026-12-18): three one-line headers before SystemV5, chosen by the
+  program's reading of the question (`rag.RoleOf`: assistant for the user's own context, operator
+  for a cluster, its live state or a request to do something, documentalist otherwise). Measured on
+  the evaluation below; `rag.RoleHeaders` stays off unless they measure at least as good. **The next
+  retraining must train with them.**
+- **The documentation in the prompt as text** (`index.PlainText`): the HTML of a docs page (the plans
+  table of the registration page: rows of `<tr style=...><td>`) is written as lines of cells,
+  every other tag dropped, the entities decoded, by the index builder before a section is split (a
+  code block keeps its tags) and again by the plugin for each INFO entry (an index built before, whose
+  chunks start or end inside a tag).
+- **The API reference pages ranked lower** (`apiClientWeight`, 0.5 as the implementation notes): the
+  879 chunks titled "API Client Usage > ..." of docs.signal18.io repeat, page by page, the endpoints
+  the index holds once each from the Swagger with their grant, and took the place of the page that
+  answers a how-to naming a word of a path.
+- **One preparation for the plugin and the evaluation** (`rag.Prepare`): the reading, the gate, the
+  actions, the documentation, the state, the system and user prompts; the plugin answers from it,
+  and `cmd/assistant-evalprep` writes the evaluation's prompts from it.
 
 ### Changing a setting from the chat
 

@@ -576,7 +576,27 @@ func (r *Runtime) serve(q *Request) {
 	r.mu.Unlock()
 	a.Actions = KeepOffered(a.Actions, ask)
 	a.Notes = append(a.Notes, ask.Notes...) // the program's, whatever the plugin wrote
+	if f, ok := q.Host.(Fallbacker); ok && a.Error == "" && Refused(a.Text) {
+		// a question that is not a precise one: the program's answer in place of the refusal
+		if fb, ok := f.Fallback(); ok {
+			a.Text, a.Actions, a.Sources, a.States, a.Writer = fb.Text, fb.Actions, nil, nil, wire.WriterProgram
+			a.Notes = append(a.Notes, fb.Notes...)
+		}
+	}
 	finish(&a, nil)
+}
+
+// Fallbacker is a request's host that holds the program's answer to give in place of a refusal
+// ("I don't know", the gate's or the model's): for a question that is not a precise one, the
+// documentation's refusal is never the answer (doc/implementation/cluster/ASSISTANT_PLUGIN.md,
+// § What Vigie can do, what to do next).
+type Fallbacker interface {
+	Fallback() (wire.Answer, bool)
+}
+
+// Refused: the text is the documentation's refusal, the gate's or the model's.
+func Refused(text string) bool {
+	return strings.HasPrefix(strings.TrimSpace(text), "I don't know")
 }
 
 // noteExit records why a process ended and forgets it.

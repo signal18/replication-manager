@@ -78,7 +78,11 @@ func fakePlugin() {
 				actions = append(actions, wire.Action{Kind: wire.ActionCall, Name: "server-start-slave", Target: "db1:3306", Method: "POST", Path: "/api/clusters/c1/actions/failover"},
 					fakeOpen(wire.PageSetup), fakeOpen(wire.PageGlobalSetup))
 			}
-			wire.WriteFrame(os.Stdout, wire.Frame{Type: wire.FrameAnswer, Answer: &wire.Answer{ID: f.Ask.ID, Text: "echo: " + f.Ask.Question,
+			text := "echo: " + f.Ask.Question
+			if strings.HasPrefix(f.Ask.Question, "refuse") {
+				text = "I don't know: the documentation does not cover this."
+			}
+			wire.WriteFrame(os.Stdout, wire.Frame{Type: wire.FrameAnswer, Answer: &wire.Answer{ID: f.Ask.ID, Text: text,
 				Writer: wire.WriterLocal, Sources: []wire.Source{{Kind: "state", Ref: "WARN0084"}}, Actions: actions}})
 			if f.Ask.Question == "last words" {
 				os.Exit(0)
@@ -206,6 +210,36 @@ func TestAskRoundTrip(t *testing.T) {
 	st := rt.Status()
 	if !st.Installed || !st.Running || !st.Available || st.Variant != "model-q4_k_m" || st.Model != "model-q4_k_m.gguf" {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// fallbackHost is a request's host holding the program's answer in place of a refusal.
+type fallbackHost struct{ text string }
+
+func (f fallbackHost) Fallback() (wire.Answer, bool) {
+	return wire.Answer{Text: f.text, Actions: []wire.Action{{Kind: wire.ActionReply, Name: "reply", Label: "help", Target: "help"}}}, true
+}
+
+// TestFallbackReplacesRefusal: a refusal of the plugin is replaced by the program's answer the
+// request's host holds (a question that is not a precise one); an answer is never replaced, and a
+// host without one keeps the refusal.
+func TestFallbackReplacesRefusal(t *testing.T) {
+	h := setup(t, 0, 1<<20)
+	rt := New(h)
+	defer rt.Close()
+	q, _ := rt.Ask("alice", "c1", "refuse me", fallbackHost{"What I can do for you here"})
+	done := wait(t, rt, "alice", q.ID, 20*time.Second)
+	if done.Answer == nil || done.Answer.Text != "What I can do for you here" || done.Answer.Writer != wire.WriterProgram ||
+		len(done.Answer.Sources) != 0 || len(done.Answer.Actions) != 1 {
+		t.Fatalf("%+v", done.Answer)
+	}
+	q, _ = rt.Ask("alice", "c1", "answer me", fallbackHost{"What I can do for you here"})
+	if done := wait(t, rt, "alice", q.ID, 20*time.Second); done.Answer == nil || done.Answer.Text != "echo: answer me" {
+		t.Fatalf("an answer is kept: %+v", done.Answer)
+	}
+	q, _ = rt.Ask("alice", "c1", "refuse again", nil)
+	if done := wait(t, rt, "alice", q.ID, 20*time.Second); done.Answer == nil || !Refused(done.Answer.Text) {
+		t.Fatalf("no fallback, the refusal stays: %+v", done.Answer)
 	}
 }
 

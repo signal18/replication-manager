@@ -154,6 +154,16 @@ type assistantAsk struct {
 	pages    []string               // the GUI pages the user may open (assistantwire.Pages)
 	user     *assistantUserAsk      // a question asked without a selected cluster: the user's context
 	notes    []string               // what the program says with the answer (a form dropped by the question)
+	fallback *assistantwire.Answer  // the program's answer in place of a refusal (a question that is not a precise one)
+}
+
+// Fallback is the program's answer in place of the documentation's refusal, when the question is
+// not a precise one (assistantplugin.Fallbacker).
+func (a assistantAsk) Fallback() (assistantwire.Answer, bool) {
+	if a.fallback == nil {
+		return assistantwire.Answer{}, false
+	}
+	return *a.fallback, true
 }
 
 // Prepare builds the ask: the redacted live state of the cluster and its open states, as facts, and
