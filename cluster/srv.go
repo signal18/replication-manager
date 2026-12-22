@@ -22,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1765,7 +1764,7 @@ func (server *ServerMonitor) Refresh() error {
 	}
 
 	// a container cap armed by a start or a provision is applied once the server is up
-	server.ApplyOpenSVCPGCapIfPending()
+	cluster.serviceOrchestrator().ApplyDatabaseResourceCap(server)
 
 	// Set channel source name is dangerous with multi cluster
 
@@ -2174,27 +2173,6 @@ func (server *ServerMonitor) FlushTables() (string, error) {
 		return "", errors.New("No database connection pool")
 	}
 	return dbhelper.FlushTables(server.Conn)
-}
-
-func (server *ServerMonitor) Uprovision() {
-	cluster := server.ClusterGroup
-	// one provisioning operation of the cluster at a time (#1769)
-	cluster.provisioningMutex.Lock()
-	defer cluster.provisioningMutex.Unlock()
-	if err := cluster.OpenSVCUnprovisionDatabaseService(server); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision database service %s: %s", server.ServiceName, err)
-	}
-}
-
-func (server *ServerMonitor) Provision() {
-	cluster := server.ClusterGroup
-	// one provisioning operation of the cluster at a time (#1769); the result is returned now
-	// (design 2.2): sent on the old shared channel with no reader, it blocked this goroutine
-	cluster.provisioningMutex.Lock()
-	defer cluster.provisioningMutex.Unlock()
-	if err := cluster.OpenSVCProvisionDatabaseService(server); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision database service %s: %s", server.ServiceName, err)
-	}
 }
 
 func (server *ServerMonitor) KillThread(id string) (string, error) {
@@ -2849,35 +2827,6 @@ func (server *ServerMonitor) CpuFromStatWorkLoad(start_time time.Time) time.Time
 	}
 }
 
-func (server *ServerMonitor) GetWorkingOrchestratorNode() error {
-	cluster := server.ClusterGroup
-	if cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC {
-		return nil
-	}
-
-	srvname := server.ServiceName
-
-	svc := cluster.OpenSVCConnect()
-	agents, err := svc.GetServiceNodeFromState(srvname)
-	if err != nil {
-		return fmt.Errorf("unable to get database agent from OpenSVC: %v", err)
-	}
-
-	if len(agents) == 0 {
-		return fmt.Errorf("no database agents found for service %s", srvname)
-	}
-
-	server.workingAgentMu.Lock()
-	defer server.workingAgentMu.Unlock()
-	if !slices.Contains(agents, server.Agent) {
-		server.WorkingAgent = agents[0]
-	} else {
-		server.WorkingAgent = server.Agent
-	}
-
-	return nil
-}
-
 // refreshResolvedIP keeps IP current for GetServerFromURL's IP-based match
 // (server.IP == url / server.IP+":"+server.Port == url, cluster/cluster_get.go)
 // and for ServerMonitor.RuntimeAPIAddr (cluster/srv_get.go), which
@@ -2986,4 +2935,14 @@ func linksUseGTID(links ReplicationList) bool {
 		}
 	}
 	return false
+}
+
+// GetWorkingOrchestratorNode sets the server's working agent to the node its backend runs its
+// service on (DatabaseWorkingNode): nothing on a backend that does not tell.
+func (server *ServerMonitor) GetWorkingOrchestratorNode() error {
+	_, err := server.ClusterGroup.serviceOrchestrator().DatabaseWorkingNode(server)
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return nil
+	}
+	return err
 }

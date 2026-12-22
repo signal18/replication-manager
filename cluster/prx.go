@@ -11,6 +11,7 @@
 package cluster
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -676,31 +677,12 @@ func (proxy *Proxy) FetchStats() {
 	proxy.GetCluster().AddMetrics(metrics)
 }
 
+// GetWorkingOrchestratorNode sets the proxy's working agent to the node its backend runs its
+// service on (RefreshProxyWorkingAgent): nothing on a backend that does not tell.
 func (proxy *Proxy) GetWorkingOrchestratorNode() error {
-	cluster := proxy.GetCluster()
-	if cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC {
+	err := proxy.GetCluster().serviceOrchestrator().RefreshProxyWorkingAgent(proxy)
+	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return nil
 	}
-
-	srvname := cluster.Name + "/svc/" + proxy.GetName()
-
-	svc := cluster.OpenSVCConnect()
-	agents, err := svc.GetServiceNodeFromState(srvname)
-	if err != nil {
-		return fmt.Errorf("unable to get database agent from OpenSVC: %v", err)
-	}
-
-	if len(agents) == 0 {
-		return fmt.Errorf("no database agents found for service %s", srvname)
-	}
-
-	proxy.workingAgentMu.Lock()
-	if !slices.Contains(agents, proxy.GetAgent()) {
-		proxy.WorkingAgent = agents[0]
-	} else {
-		proxy.WorkingAgent = proxy.GetAgent()
-	}
-	proxy.workingAgentMu.Unlock()
-
-	return nil
+	return err
 }

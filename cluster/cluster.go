@@ -1175,12 +1175,8 @@ func (cluster *Cluster) InitFromConf() {
 		log.Fatal("missing important file, giving up")
 	}
 
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorLocalhost:
-		cluster.DropDBTagConfig("docker")
-		cluster.DropDBTagConfig("threadpool")
-		cluster.AddDBTagConfig("pkg")
-	}
+	// the database tags the backend cannot run go (localhost: packages, no docker, no threadpool)
+	cluster.serviceOrchestrator().ApplyDatabaseTagDefaults()
 
 	cluster.detachDeadBackupMountAtStart() // the servers read their backups: never through a mount left by a previous run (#2091)
 	err = cluster.newServerList()
@@ -1250,18 +1246,9 @@ func (cluster *Cluster) initOrchetratorNodes() {
 
 	//defer cluster.insideInitNodes = false
 	//cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral,LvlInfo, "Loading nodes from orchestrator %s", cluster.Conf.ProvOrchestrator)
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		cluster.Agents, cluster.errorInitNodes = cluster.OpenSVCGetNodes()
-	case config.ConstOrchestratorKubernetes:
-		cluster.Agents, cluster.errorInitNodes = cluster.K8SGetNodes()
-	case config.ConstOrchestratorSlapOS:
-		cluster.Agents, cluster.errorInitNodes = cluster.SlapOSGetNodes()
-	case config.ConstOrchestratorLocalhost:
-		cluster.Agents, cluster.errorInitNodes = cluster.LocalhostGetNodes()
-	case config.ConstOrchestratorOnPremise:
-		cluster.Agents, cluster.errorInitNodes = cluster.OnPremiseGetNodes()
-	default:
+	if agents, err := cluster.serviceOrchestrator().Nodes(); !errors.Is(err, ErrOrchestratorNotSupported) {
+		cluster.Agents, cluster.errorInitNodes = agents, err
+	} else {
 		// an unknown orchestrator (a block removed, a typo) loads without provisioning: never
 		// a stop of the monitor (F2, ORCHESTRATOR_INTERFACE.md 3.4)
 		cluster.errorInitNodes = fmt.Errorf("prov-orchestrator %s not supported", cluster.Conf.ConfiguredOrchestrator())

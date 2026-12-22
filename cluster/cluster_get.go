@@ -371,14 +371,8 @@ func (cluster *Cluster) GetMysqlServerBinaryPath() string {
 // only when it creates its VMs (hostNetworkDomain): an existing proxmox cluster
 // keeps its servers' names, an openstack one without a DNS zone their addresses.
 func (cluster *Cluster) GetDomain() string {
-	if cluster.GetOrchestrator() == config.ConstOrchestratorKubernetes {
-		if cluster.Conf.ProvNetCNI {
-			return "." + k8sHeadlessServiceName + "." + cluster.Name + ".svc." + k8sClusterDomain(cluster)
-		}
-		return ""
-	}
-	if cluster.Conf.ProvNetCNI && cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
-		return "." + cluster.Name + ".svc." + cluster.Conf.ProvOrchestratorCluster
+	if d, err := cluster.serviceOrchestrator().ServiceDomain(cluster.Name); !errors.Is(err, ErrOrchestratorNotSupported) {
+		return d
 	}
 	// a backend that creates the servers' VMs (proxmox on its SDN, openstack with a Designate
 	// zone; prov-db-host-template and prov-net-cni set): .<cluster>.<prov-orchestrator-cluster>
@@ -388,25 +382,11 @@ func (cluster *Cluster) GetDomain() string {
 	return ""
 }
 
-// GetOrchestrator is the orchestrator type the services of the cluster are dispatched on: the
-// configured prov-orchestrator, except a backend that reuses another's service operations
-// (proxmox: the on-premise ones, serviceOrchestratorType). The configured value is
-// Conf.ProvOrchestrator; the backend itself is cluster.Orchestrator().
-func (cluster *Cluster) GetOrchestrator() string {
-	return serviceOrchestratorType(cluster.Conf.ProvOrchestrator)
-}
-
 // GetDomainHeadCluster is GetDomain for a child cluster resolving its
 // parent (cluster.Conf.ClusterHead).
 func (cluster *Cluster) GetDomainHeadCluster() string {
-	if cluster.GetOrchestrator() == config.ConstOrchestratorKubernetes {
-		if cluster.Conf.ProvNetCNI {
-			return "." + k8sHeadlessServiceName + "." + cluster.Conf.ClusterHead + ".svc." + k8sClusterDomain(cluster)
-		}
-		return ""
-	}
-	if cluster.Conf.ProvNetCNI && cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
-		return "." + cluster.Conf.ClusterHead + ".svc." + cluster.Conf.ProvOrchestratorCluster
+	if d, err := cluster.serviceOrchestrator().ServiceDomain(cluster.Conf.ClusterHead); !errors.Is(err, ErrOrchestratorNotSupported) {
+		return d
 	}
 	return ""
 }
@@ -811,7 +791,8 @@ func (cluster *Cluster) GetProxysqlUser() string {
 	if cluster.Conf.ProxysqlUser != "" {
 		return cluster.Conf.ProxysqlUser
 	}
-	if cluster.GetOrchestrator() == config.ConstOrchestratorLocalhost {
+	// a ProxySQL on the monitor's own host (localhost) keeps its default admin account
+	if cluster.serviceOrchestrator().Traits().HostIsLocal {
 		return "admin"
 	}
 	return "external"

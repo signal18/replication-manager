@@ -391,13 +391,7 @@ func (cluster *Cluster) hasJobsContainers() bool {
 	if cluster.Conf.SchedulerJobsMode != "" && cluster.Conf.SchedulerJobsMode != "api" {
 		return false
 	}
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		return cluster.Conf.ProvType == "docker" || cluster.Conf.ProvType == "podman"
-	case config.ConstOrchestratorKubernetes:
-		return true
-	}
-	return false
+	return cluster.serviceOrchestrator().RunsJobsContainer()
 }
 
 // namedBy: name is how a job body names this server, its URL or the host:port and ip:port its

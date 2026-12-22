@@ -149,7 +149,7 @@ func (cluster *Cluster) PlanRollingUpgrade(target, explicit string) (*RollingUpg
 	case next == current && running != "" && releases.CompareReleases(release, running) < 0:
 		warnings = append(warnings, "downgrade from "+running+" to "+release+" on the same line: each node restarts on the older image with its data directory")
 	}
-	onprem := cluster.GetOrchestrator() == config.ConstOrchestratorOnPremise
+	onprem := cluster.serviceOrchestrator().Traits().UpgradesByScript
 	targetImage := repo + ":" + release
 	// What prov-db-image declares after the upgrade: a patch keeps the declaration
 	// (a line, latest, lts stay what they are), a given release is declared as is, a
@@ -215,7 +215,7 @@ func (cluster *Cluster) PlanRollingUpgrade(target, explicit string) (*RollingUpg
 			}
 		}
 		steps = append(steps, "render the service definitions with "+targetImage+" (the release the image list gives for "+target+")")
-		if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
+		if cluster.serviceOrchestrator().Traits().DefinitionPushedBeforeRestart {
 			steps = append(steps, "push the service definition of every node (update-opensvc-template), inert until the node restarts")
 		}
 		if mechanic == "reprov" {
@@ -235,7 +235,7 @@ func (cluster *Cluster) PlanRollingUpgrade(target, explicit string) (*RollingUpg
 	}
 	return &RollingUpgradePlan{
 		Cluster:        cluster.Name,
-		Orchestrator:   cluster.GetOrchestrator(),
+		Orchestrator:   cluster.serviceOrchestrator().Type(),
 		Flavor:         flavor,
 		CurrentImage:   declared,
 		CurrentRelease: cluster.Conf.ProvDbImgResolved,
@@ -264,7 +264,7 @@ func (cluster *Cluster) PrepareRollingUpgrade(target, explicit string) (*Rolling
 	if err != nil {
 		return nil, err
 	}
-	if cluster.GetOrchestrator() == config.ConstOrchestratorOnPremise {
+	if cluster.serviceOrchestrator().Traits().UpgradesByScript {
 		return plan, nil
 	}
 	// The image list is the only source of releases: a release it does not know is
@@ -291,12 +291,12 @@ func (cluster *Cluster) PrepareRollingUpgrade(target, explicit string) (*Rolling
 		cluster.Save()
 	}
 	plan.CurrentRelease = record
-	if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
+	if orch := cluster.serviceOrchestrator(); orch.Traits().DefinitionPushedBeforeRestart {
 		for _, srv := range cluster.Servers {
 			if srv == nil {
 				continue
 			}
-			if err := cluster.OpenSVCUpdateDatabaseTemplate(srv); err != nil {
+			if err := orch.PushDatabaseServiceDefinition(srv); err != nil {
 				cluster.Conf.ProvDbImg, cluster.Conf.ProvDbImgResolved = prevImg, prevRecord
 				cluster.Save()
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr,

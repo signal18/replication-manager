@@ -122,3 +122,12 @@ func (app *App) setSensorSilentSince(t time.Time) time.Time {
 	}
 	return app.sensorSilentSince
 }
+
+// ScrapeComputeSensors measures the apps and proxies of the cluster from the backend's own
+// metrics (ScrapeResourceSensors: the om3 pg metrics of the agents), every 10 ticks.
+func (cluster *Cluster) ScrapeComputeSensors() {
+	if cluster == nil {
+		return
+	}
+	cluster.serviceOrchestrator().ScrapeResourceSensors()
+}

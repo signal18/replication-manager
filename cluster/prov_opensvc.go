@@ -740,3 +740,16 @@ func templateForLog(template string) string {
 		return fmt.Sprintf("<base64, %d bytes>", len(b64)*3/4-strings.Count(b64, "="))
 	})
 }
+
+func (cluster *Cluster) ReloadOpenSVCDaemonNodeStats() error {
+	if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
+		svc := cluster.OpenSVCConnect()
+		stats, err := svc.GetDaemonNodeStats()
+		if err != nil {
+			return err
+		}
+
+		cluster.OpenSVCStats.Swap(stats)
+	}
+	return nil
+}
