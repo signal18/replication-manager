@@ -730,7 +730,14 @@ type reseedRefusal struct {
 	desc     string
 	physical bool   // a physical reseed; the others are logical
 	primary  string // the primary it was refused for: another one makes it stale
-	atJob    bool   // refused by the job, after the request stopped (or may have stopped) the replica's replication: the link stays stopped (logical: tracked by WARN0252; physical: not tracked, see checkReseedRefusal)
+	atJob    bool   // refused by the job, after the request ran (a request that attempts a link stop has already tried it)
+	// linkTracked: a logical refusal by the job of a request that attempted to stop the link and recorded
+	// it (WARN0252): that record is what ends it. A logical request that did not (mydumper, mysqldump
+	// with two or more channels) has none, and its refusal is not judged by the WARN0252 list at all:
+	// the list holds records of other operations that this request did not make (see checkReseedRefusal)
+	linkTracked bool
+	// published: a tracked refusal was published while its record stood, so the record's end ends it
+	published bool
 	// targetSpecific: refused on the own-server_id rule, which WARN0111 does not evaluate: a backup the
 	// cluster can serve does not close it (clearUnactedRefusals), the same request would be refused again
 	targetSpecific bool
@@ -745,9 +752,22 @@ type reseedRefusal struct {
 //     alone explained, is resolved by a logical backup that can seed a replica of the primary
 //     (clearUnactedRefusals): a refusal on the replica's own transactions (setTargetReseedRefusal) is
 //     not, WARN0111 does not evaluate that rule, or
-//   - a logical refusal by the job, which left the replica's replication stopped (WARN0252), is
-//     resolved when that link runs again: a valid backup elsewhere does not start it, and the
-//     failure stays the explanation of why it is down, or
+//   - a logical refusal by the job of a request that attempted to stop the link (mysqldump, at most one
+//     native channel: the request records it as WARN0252, whether or not the statement succeeded) is
+//     resolved when no WARN0252 record is left, that is when a link was seen running again or is gone,
+//     but only after it was published while a record stood: a valid backup elsewhere does not start
+//     the link, and the failure stays the explanation of why the link may be down. A refusal found
+//     with no record at its first look (the refresh drops the record of a running or absent channel
+//     two ticks after the request, possibly before the job refuses) is published and kept as one
+//     without a record, as the next item, or
+//   - a logical refusal by the job of a request that did not attempt it (mydumper, mysqldump with two
+//     or more channels: the job refuses before it stops anything) has no stopped link to wait on, and
+//     the WARN0252 list is not its judge: a record in it is another operation's, not this request's.
+//     It stays until a logical request passes, the primary changes or there is no primary. Nothing
+//     else is looked at, so it can be stale in either direction: an operator action, a changed link
+//     or a new backup does not show that the refused request would pass now (nor that it would not;
+//     the cluster's verdict does not evaluate what the job may have refused, such as the replica's
+//     own transactions), or
 //   - a physical refusal by the job has no such condition: the request may have stopped and
 //     repointed the channels (a failed stop is logged and the request goes on); what it did is
 //     recorded as link changes of the server (WARN0352, or a WARN0252 that an earlier reseed left),
@@ -771,7 +791,13 @@ func (server *ServerMonitor) setTargetReseedRefusal(primary *ServerMonitor, reas
 
 func (server *ServerMonitor) storeReseedRefusal(physical, targetSpecific bool, primary *ServerMonitor, reason, effect string) {
 	cluster := server.ClusterGroup
-	r := reseedRefusal{desc: fmt.Sprintf(cluster.GetErrorList()["WARN0392"], server.URL, reason, effect), physical: physical, atJob: effect != reseedRefusedBeforeEffect, targetSpecific: targetSpecific}
+	r := reseedRefusal{
+		desc:           fmt.Sprintf(cluster.GetErrorList()["WARN0392"], server.URL, reason, effect),
+		physical:       physical,
+		atJob:          effect != reseedRefusedBeforeEffect,
+		linkTracked:    !physical && effect == reseedRefusedAtJob,
+		targetSpecific: targetSpecific,
+	}
 	if primary != nil {
 		r.primary = primary.URL
 	}
@@ -808,22 +834,72 @@ func (server *ServerMonitor) checkReseedRefusal() {
 		server.reseedRefusal.Store(reseedRefusal{})
 		return
 	}
-	if r.atJob && !r.physical && len(server.reseedStoppedLinkList()) == 0 {
-		// the link runs again (or was removed): what the refusal explained is over. A physical job's
-		// refusal is not judged by this list: the physical request records what it stopped or
-		// repointed as link changes of the server (WARN0352, WARN0252 only when an earlier reseed
-		// left one), so an empty list does not mean the replication runs. It ends with a passing
-		// physical request or the primary.
-		server.reseedRefusal.Store(reseedRefusal{})
-		return
+	if r.linkTracked {
+		// A refusal of a request that attempted the stop and recorded the link (WARN0252) is judged by
+		// the list, and any record in it counts. A physical job's refusal is not: the physical request
+		// records what it stopped or repointed as link changes of the server (WARN0352, WARN0252 only
+		// when an earlier reseed left one), so an empty list does not mean the replication runs. Nor is
+		// the refusal of a logical request that did not attempt a stop: it has no record of its own, and
+		// one in the list is another operation's. Both end with a passing request of their kind or the
+		// primary.
+		if len(server.reseedStoppedLinkList()) == 0 {
+			if r.published {
+				// the record is gone (the link was seen running, or removed) after the refusal was
+				// published: what it explained is over
+				server.reseedRefusal.Store(reseedRefusal{})
+				return
+			}
+			// The record went before the refusal was ever published: the refresh drops a record of a
+			// channel that runs or is absent two ticks after the request, and the job can refuse later
+			// than that, or between its refusal and this first look. There is no stopped link left to
+			// explain, and the refusal is all that tells why the reseed did not happen: it is published
+			// and kept as one without a record (until a logical request passes, the primary changes or
+			// there is no primary). Which of the two ends it is not knowable from the list: a link the
+			// operator started in that interval is not told from one that never stopped.
+			n := r
+			n.linkTracked = false
+			if !server.reseedRefusal.CompareAndSwap(r, n) {
+				return // replaced meanwhile by a refusal with a different value: judged at the next tick
+			}
+		} else if !r.published {
+			n := r
+			n.published = true
+			if !server.reseedRefusal.CompareAndSwap(r, n) {
+				return
+			}
+		}
 	}
 	cluster.SetState("WARN0392", state.State{ErrType: config.LvlWarn, ErrFrom: "JOB", ServerUrl: server.URL, ErrDesc: r.desc})
 }
 
 const (
 	reseedRefusedBeforeEffect = "Nothing was stopped, restored or changed."
-	reseedRefusedAtJob        = "The restore did not start; replication of the server was stopped when the reseed was requested and stays stopped (WARN0252)."
+	// the logical request attempted the stop and reset of the link and recorded it (WARN0252). What it
+	// knows is the attempt: a failed STOP or RESET is only logged, and with no native channel (the
+	// request goes on) there was nothing to stop. Whether the link is stopped now is not known here
+	reseedRefusedAtJob = "The restore did not start. The request attempted to stop and reset replication of the server and recorded the link (WARN0252); a failed statement is only logged, so the link may be stopped, running or absent. The job does not start it again."
+	// the logical request did not stop or reset the link (mydumper, mysqldump with two or more channels) and
+	// the job refused before it stops anything: the state of the links, if one is down, is not this reseed's
+	reseedRefusedAtJobNoStop = "The restore did not start. This request did not stop or reset replication of the server and the job refused before doing so: a link that is not running was not stopped by this reseed."
 )
+
+// requestAttemptsLinkStop: the logical request itself attempts to stop and reset the replica's link, and
+// records it as WARN0252 (JobReseedLogicalBackupPrepare), for mysqldump with at most one native channel
+// (none included). A failed statement is logged and the request goes on, so the attempt is all it
+// knows. Otherwise (mydumper, two or more channels) the job is the first to stop anything.
+func requestAttemptsLinkStop(backtype string, nativeChannels int) bool {
+	return backtype == config.ConstBackupLogicalTypeMysqldump && nativeChannels <= 1
+}
+
+// setLogicalJobRefusal records the refusal of a logical job. requestStopAttempted: its request attempted
+// to stop the link and recorded it (the payload says so), which decides the text and what ends the refusal.
+func (server *ServerMonitor) setLogicalJobRefusal(primary *ServerMonitor, reason string, requestStopAttempted bool) {
+	effect := reseedRefusedAtJobNoStop
+	if requestStopAttempted {
+		effect = reseedRefusedAtJob
+	}
+	server.setReseedRefusal(false, primary, reason, effect)
+}
 
 // ---- WARN0111: a logical backup that can seed a replica of the primary
 
@@ -892,9 +968,30 @@ func (cluster *Cluster) retainOrUnknown(v *logicalBackupVerdict, why string) (bo
 
 // ---- the choice travels with the job
 
+// addLogicalReseedRequestStopAttempt adds to the reseed payload that the request attempted to stop the
+// replica's link and recorded it, so a refusal by the job says so and is tracked by that record.
+func addLogicalReseedRequestStopAttempt(payload string) (string, error) {
+	m := map[string]string{}
+	if err := json.Unmarshal([]byte(payload), &m); err != nil {
+		return "", fmt.Errorf("Failed to read logical reseed payload: %v", err)
+	}
+	m[reseedRequestStopAttempted] = "true"
+	out, err := json.Marshal(m)
+	if err != nil {
+		return "", fmt.Errorf("Failed to marshal logical reseed payload: %v", err)
+	}
+	return string(out), nil
+}
+
 const (
 	reseedSelectedBackupID     = "selected_backup_id"
 	reseedSelectedBackupSource = "selected_backup_source"
+	// reseedRequestStopAttempted: the request attempted to stop the replica's link and recorded it
+	// (WARN0252). Absent: it did not. A payload that names a selected backup is written only by
+	// JobReseedLogicalBackupPrepare, in the same call that decides the marker, and a job runs only for a
+	// server that call armed in the same process (IsReseeding is not restored at start): there is no
+	// selected-backup payload of another origin, so absent is not "unknown".
+	reseedRequestStopAttempted = "request_stop_attempted"
 )
 
 // addLogicalReseedSelection adds to the reseed payload which backup the request chose, so the

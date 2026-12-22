@@ -138,8 +138,9 @@ func TestPhysicalJobRefusalEndsWithItsPrimary(t *testing.T) {
 	_ = db1
 }
 
-// What the correction must not change: a logical refusal by the job still ends when its WARN0252
-// record is gone (its link runs again), and one that changed nothing is untouched by it; a physical
+// What the correction must not change: a logical refusal by the job, published while its WARN0252
+// record stood, still ends when that record is gone (its link runs again), and one that changed nothing
+// is untouched by it; a physical
 // request-time refusal (nothing was stopped) is still not closed by a servable logical backup.
 func TestJobRefusalLifecycleOtherKindsUnchanged(t *testing.T) {
 	cluster, db1, db2 := newReseedCoverageCluster(t)
@@ -155,10 +156,16 @@ func TestJobRefusalLifecycleOtherKindsUnchanged(t *testing.T) {
 		t.Fatal("a logical job refusal ends when its link runs again")
 	}
 
-	// logical, by the job, no WARN0252 record at all: ends (what the lifecycle did before)
+	// logical, by the job, no WARN0252 record when it is first looked at (the refresh dropped it before
+	// the job refused, or before this tick): published, and kept as a refusal without a record
+	// (reseed_logical_job_refusal_timing_test.go). Before, it was dropped at once, never seen.
 	db2.setReseedRefusal(false, db1, "the file changed", reseedRefusedAtJob)
+	if !warn0392OnTick(cluster, db2) {
+		t.Fatal("a logical job refusal with no record at its first look must be published")
+	}
+	db2.clearReseedRefusal(false)
 	if warn0392OnTick(cluster, db2) {
-		t.Fatal("a logical job refusal with no stopped link is over")
+		t.Fatal("a logical request that passed closes it")
 	}
 
 	// physical, request time: nothing changed; a servable logical backup does not close it (as before)

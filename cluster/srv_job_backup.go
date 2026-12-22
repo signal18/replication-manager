@@ -1480,6 +1480,9 @@ func (server *ServerMonitor) JobReseedLogicalBackupPrepare(ctx context.Context, 
 	//Delete wait logical backup cookie
 	server.DelWaitLogicalBackupCookie()
 
+	// whether this request attempts to stop and reset the link, and records it (WARN0252): the job's refusal depends on it
+	requestStopAttempted := false
+
 	// If reset failed, better to stop PITR
 	if isPITR {
 		server.ReplicationLink().Stop(LinkByReseed)
@@ -1492,7 +1495,8 @@ func (server *ServerMonitor) JobReseedLogicalBackupPrepare(ctx context.Context, 
 			}
 		}
 		server.SetState(stateUnconn)
-	} else if backtype == config.ConstBackupLogicalTypeMysqldump && len(server.NativeReplications()) <= 1 {
+	} else if requestAttemptsLinkStop(backtype, len(server.NativeReplications())) {
+		requestStopAttempted = true
 		// The replica's positions are cleared when the reseed is requested, not only right
 		// before the restore: cleared there, a MariaDB replica with parallel replication that
 		// was replicating with GTID stayed idle after the positional START SLAVE, with no
@@ -1526,6 +1530,13 @@ func (server *ServerMonitor) JobReseedLogicalBackupPrepare(ctx context.Context, 
 			resetReseed()
 			server.JobsUpdateStateRuntimeOnly(task, err.Error(), 5, 1)
 			return nil, err
+		}
+		if requestStopAttempted {
+			if payload, err = addLogicalReseedRequestStopAttempt(payload); err != nil {
+				resetReseed()
+				server.JobsUpdateStateRuntimeOnly(task, err.Error(), 5, 1)
+				return nil, err
+			}
 		}
 	}
 
@@ -7949,6 +7960,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	backupType := cluster.Conf.BackupLogicalType
 	payloadBackupPath := ""
 	selectedBackupID, selectedBackupSource := "", "" // the backup the request chose and checked (#2398)
+	requestStopAttempted := false                    // the request attempted to stop the link and recorded it (WARN0252)
 	splitUser := false
 	splitUserOverride := false
 	skipMetadata := false
@@ -7979,6 +7991,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 			}
 			selectedBackupID = strings.TrimSpace(payload[reseedSelectedBackupID])
 			selectedBackupSource = strings.TrimSpace(payload[reseedSelectedBackupSource])
+			requestStopAttempted = strings.TrimSpace(payload[reseedRequestStopAttempted]) == "true"
 			if parsed, ok := parseBool(payload["split_user"]); ok {
 				splitUser = parsed
 			}
@@ -8005,7 +8018,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	// one that was checked. Explicit-ID, path and point-in-time reseeds carry no choice.
 	if selectedBackupID != "" {
 		if err := server.recheckSelectedReseedBackup(selectedBackupID, selectedBackupSource, payloadBackupPath, master); err != nil {
-			server.setReseedRefusal(false, master, err.Error(), reseedRefusedAtJob)
+			server.setLogicalJobRefusal(master, err.Error(), requestStopAttempted)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before the restore: %s", server.URL, err)
 			return err
 		}
@@ -8083,7 +8096,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		// a request that chose its backup never resolves another one here (#2398)
 		accepted, perr := cluster.acceptLogicalPayloadPath(payloadBackupPath, selectedBackupID != "")
 		if perr != nil {
-			server.setReseedRefusal(false, master, perr.Error(), reseedRefusedAtJob)
+			server.setLogicalJobRefusal(master, perr.Error(), requestStopAttempted)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before the restore: %s", server.URL, perr)
 			return perr
 		}

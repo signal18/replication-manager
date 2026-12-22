@@ -248,13 +248,40 @@ before. A fresh backup taken on the current primary resolves it. The request and
   primary exists (WARN0111 closed; the next request looks again). A logical refusal on the replica's own transactions
   (the own-server_id rule, which includes an identity that could not be read) is not closed by that last condition:
   WARN0111 does not evaluate the rule, so finding a backup servable says nothing about that replica, and the same
-  request would be refused again. A refusal by the job is not closed by it either: its replica's replication was
-  stopped by the request and a valid backup elsewhere does not start it. A logical job refusal is tracked by the
-  link's WARN0252 record and is closed when that link runs again. A physical job refusal is not: the physical request
-  records what it stopped or repointed as link changes of the server (WARN0352; a WARN0252 only when an earlier
+  request would be refused again. A refusal by the job is not closed by it either. How a job's logical refusal is
+  tracked depends on what the request did, which the request tells the job in the payload
+  (`request_stop_attempted`). Only a mysqldump request with at most one native channel (none included) attempts to
+  stop the link and reset its positions, and records the managed channel as WARN0252; it records it whether or not
+  the statements succeeded (a failed one is logged and the request goes on), so the request knows the attempt, not
+  the state of the link. The refusal of such a request says so ("attempted to stop and reset replication of the
+  server and recorded the link (WARN0252); a failed statement is only logged, so the link may be stopped, running or
+  absent; the job does not start it again"). It is tracked by the record: once published while the
+  WARN0252 list is not empty, it ends when the list is empty (a link seen running again, or gone from the server's
+  status), and a valid backup elsewhere does not end it. Any record in the list counts, including one of another
+  channel that another operation left, so it can outlive its own link. The refresh drops the record of a channel that
+  runs or is absent two monitoring ticks after the request, which can be before the job refuses (the job is
+  dispatched on a tick and re-checks against the primary first) or between its refusal and the first tick that
+  publishes it. A refusal whose list is already empty at its first look is therefore published, never dropped
+  unseen, and kept as a refusal without a record: it then follows the rule below, ends with a logical request that
+  passes the check, the primary changing or no primary, and is not looked at again when the link changes. The list
+  cannot tell a link the operator started in that interval from one that never stopped, so such a refusal can
+  stay after what it explained is over. For a request that did not attempt it (mydumper,
+  mysqldump with two or more channels) the refusal says so ("did not stop or reset replication of the server and
+  the job refused before doing so: a link that is not running was not stopped by this reseed") and is not judged by
+  the WARN0252 list at all: a record in it is another operation's, and neither changes the text nor ends the
+  refusal. It follows the physical rule below: it is kept until a logical request passes the check, the primary
+  changes or there is no primary. Nothing else is looked at, so it can be stale: an operator action, a changed link
+  or a new backup does not show that the refused request would pass now (nor that it would be refused again; the
+  cluster's verdict does not evaluate what the job may have refused, such as the replica's own transactions). The
+  absence of the marker means the request did not attempt it: a payload that names a selected backup is written only
+  by the request that chose it, in the same call that decides the marker (`JobReseedLogicalBackupPrepare`, in memory
+  only: no jobs-table row), and a job runs only for a server that request armed in the running process
+  (`IsReseeding` is not restored at start); a payload kept in `serverstate.json` across a restart arms nothing, and the
+  next request replaces it. A physical job
+  refusal is not tracked either: the physical request records what it stopped or repointed as link changes of the server (WARN0352; a WARN0252 only when an earlier
   reseed left one), which say nothing of this reseed, so the refusal is kept until a physical request passes the
-  check, the primary changes or there is no primary. It is stale once the operator starts the link, and stays until
-  one of those; a later refusal of either kind replaces it (the server keeps one). The message says that the request
+  check, the primary changes or there is no primary. It is not looked at again when the operator starts the link (that does not show
+  that the refused request would pass), and stays until one of those; a later refusal of either kind replaces it (the server keeps one). The message says that the request
   may already have stopped or repointed replication (a failed stop is logged and the request goes on) and that the
   job does not start it again; it names no warning. No retry is added. Limits, source-read: a refusal that is kept is not evaluated again, so it can be stale: a
   backup taken since, or a change of the replica, does not close it, and neither does an explicit-ID reseed. A request
@@ -279,8 +306,8 @@ The change adds no replication statement and changes none. It adds refusals befo
 
 | Path | Stopped / reset / repointed / started today | After a request-time refusal | If the job-time re-check refuses |
 |---|---|---|---|
-| logical, mysqldump, one channel | request: STOP, `RESET SLAVE` (no ALL), WARN0252; job: STOP all, reset, load, point, START managed | nothing | the request's STOP and `RESET SLAVE` have run; nothing is loaded; the channel stays stopped (WARN0252) |
-| logical, mysqldump 2+ channels, mydumper | job: STOP channels (mydumper: managed only), load, point, START managed, extras stay stopped | nothing | nothing yet |
+| logical, mysqldump, at most one channel | request: attempts STOP and `RESET SLAVE` (no ALL), records WARN0252 whether or not they succeeded (a failure is logged); job: STOP all, reset, load, point, START managed | nothing | the request's attempt has been made, so the link may be stopped (and its positions reset), running or absent; nothing is loaded; WARN0392 says so and is tracked by the WARN0252 record |
+| logical, mysqldump 2+ channels, mydumper | job: STOP channels (mydumper: managed only), load, point, START managed, extras stay stopped | nothing | nothing: the request did not stop or reset anything and the job refuses before it stops anything; WARN0392 says so and is not judged by the WARN0252 list (see "The state a refusal leaves") |
 | logical dump that starts replication itself | its footer START runs inside the load | n/a | not re-checkable: the check precedes the load |
 | physical | request: STOP all, repoint to the primary; job: stream, restore, restart managed | nothing (validation precedes the wait-cookie deletes) | the request may already have stopped or repointed the channels (a failed stop is logged, the request goes on; recorded as link changes, WARN0352); nothing is sent; the reseed is released; WARN0392 stays (see "The state a refusal leaves") |
 | PITR, explicit-ID, rejoin-selected backups, multi-source extras | unchanged | unchanged | unchanged |
@@ -354,6 +381,20 @@ Work in progress, listed so a review does not have to find them:
   `TargetSpecific` fields, which that code does not have, removed. The three cases that depend on the correction
   failed, the retention-only case passed; with the correction all pass. The lifetime of WARN0392 was not observed at
   runtime on either build.
+- Unit, the logical job-time refusal (#2398): `cluster/reseed_logical_job_refusal_test.go`, `_request_test.go`, `_timing_test.go` and
+  `_cas_test.go` (the request tells the job whether it attempted the stop; the text of a refusal follows what the request did; a
+  refusal published while its WARN0252 record stood ends with it; one whose record was gone at its first look is published and kept
+  until a logical request passes, the primary changes or there is no primary; the tick's two transitions use compare-and-swap, so
+  they leave a newer refusal whose value differs from the one they judged: a statistical test, which fails when the swap is made a
+  plain store; a newer refusal with an identical value is not told apart),
+  and `TestJobRefusalLifecycleOtherKindsUnchanged` of `cluster/reseed_physical_job_refusal_test.go`, adapted to that rule. The
+  clears that load a refusal, judge it and then store an empty value are not covered by those tests.
+  Run at runtime once on each of two builds of `330ca8f4` with identical test-only instrumentation (not in this commit): a hook that
+  delays the dispatch of the logical job and asserts WARN0075 again while it holds it. A narrower variant of this change failed
+  exactly the two checks that cover the publication of a refusal whose record was already gone; the full change passed. The
+  ordering was forced, neither build is the unmodified head, and the test's own accounting of whether a restore ran was UNRESOLVED
+  for its control and gated phases (the job's record, the refusal text and the replication counters are point-in-time observations
+  of it). A refusal of a request that did not attempt the stop (mydumper, mysqldump with two or more channels) is unit-tested only.
 - Named regtest `testReseedCoverageAfterFailover` (disposable MariaDB cluster only; not in ALL): failover db2 to
   db1 with an old backup in db1's folder and a newer one from db2, purge past the old one. Phase 1: the reseed of db2
   is refused (B is retained, but db2 wrote after it); phase 2: db1 takes a backup, the reseed restores it, and all rows
