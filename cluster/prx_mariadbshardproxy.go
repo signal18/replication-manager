@@ -1071,3 +1071,31 @@ func (cluster *Cluster) ShardProxyCreateSystemTable(proxy *MariadbShardProxy) er
 func (cluster *Cluster) MdbsproxyCopyTable(oldmaster *ServerMonitor, newmaster *ServerMonitor, proxy *MariadbShardProxy) {
 
 }
+
+// AddShardTable creates the vtable of a table found on several servers, the system and the
+// transient copies (_copy, _back, _old, _reshard) left out.
+func (proxy *MariadbShardProxy) AddShardTable(schema string, table string, duplicates []*ServerMonitor) {
+	cluster := proxy.ClusterGroup
+	if schema != "replication_manager_schema" &&
+		!strings.Contains(table, "_copy") &&
+		!strings.Contains(table, "_back") &&
+		!strings.Contains(table, "_old") &&
+		!strings.Contains(table, "_reshard") {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Shard proxy vtable %s.%s found on %d servers", schema, table, len(duplicates))
+		cluster.ShardProxyCreateVTable(proxy, schema, table, duplicates, false)
+	}
+}
+
+// RotateDatabaseCredential sets the sharding database's credential: the proxy's password, its
+// credential, its own connection, and the password of its users named as the proxy's.
+func (proxy *MariadbShardProxy) RotateDatabaseCredential(credential string) {
+	_, pass := misc.SplitPair(credential)
+	proxy.RotateProxyPasswords(pass)
+	proxy.SetCredential(credential)
+	proxy.ShardProxy.SetCredential(proxy.ShardProxy.URL, proxy.User, pass)
+	for _, u := range proxy.ShardProxy.Users.ToNewMap() {
+		if u.User == proxy.User {
+			dbhelper.SetUserPassword(proxy.ShardProxy.Conn, proxy.ShardProxy.DBVersion, u.Host, u.User, pass)
+		}
+	}
+}

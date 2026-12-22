@@ -628,8 +628,8 @@ func (cluster *Cluster) failoverProxies() {
 // not initialised again.
 func (cluster *Cluster) initProxySQL() {
 	for _, pri := range cluster.GetProxies() {
-		if prx, ok := pri.(*ProxySQLProxy); ok {
-			prx.Init()
+		if b, ok := pri.(ActiveBootstrapper); ok {
+			b.InitOnActivation()
 		}
 	}
 }

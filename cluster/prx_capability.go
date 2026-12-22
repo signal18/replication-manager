@@ -1,0 +1,85 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2021 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+import "github.com/signal18/replication-manager/router/proxysql"
+
+// Proxy capabilities (#2688). DatabaseProxy is what every proxy does; what a proxy adds is a
+// capability, asked by a type assertion on the capability (if r, ok := pri.(QueryRuleRouter); ok),
+// never by the proxy's kind, as monitor.go asks a monitored object's. A proxy declares a
+// capability by implementing it: a new proxy gets the behaviour with no change in the common code.
+
+// QueryRuleRouter routes queries by rules: the cluster's rule inventory reads its rules, the
+// sharding adds its routes to it. ProxySQLProxy.
+type QueryRuleRouter interface {
+	// TrackedQueryRules are the query rules the proxy runs (MonitorQueryRules).
+	TrackedQueryRules() []proxysql.QueryRule
+	// AddShardHostGroup routes a sharding proxy's servers through this proxy (its sharding
+	// host group).
+	AddShardHostGroup(shard *MariadbShardProxy)
+	// AddShardingQueryRules routes the queries of a sharded table to the sharding host group.
+	AddShardingQueryRules(schema string, table string)
+}
+
+// TableSharder spreads a table over several servers. MariadbShardProxy.
+type TableSharder interface {
+	// AddShardTable declares a table found on several servers (a spider vtable).
+	AddShardTable(schema string, table string, duplicates []*ServerMonitor)
+}
+
+// MonitorAccountHolder monitors the databases with an account of its own, whose password follows
+// the cluster's monitoring password. ProxySQLProxy.
+type MonitorAccountHolder interface {
+	RotateMonitoringPasswords(password string)
+}
+
+// AdminAccountHolder has its own admin account, set from the cluster's proxy credential.
+// ProxySQLProxy.
+type AdminAccountHolder interface {
+	// RotateAdminAndMonitorPasswords is the cluster's password rotation: the monitoring
+	// password, the admin one, then the proxy's credential.
+	RotateAdminAndMonitorPasswords(monitorPassword string, adminPassword string)
+	// SetAdminCredential sets the admin credential (user:password) and restarts the proxy.
+	SetAdminCredential(credential string)
+}
+
+// DatabaseUsersHolder is a database itself, with users of its own: a credential change reaches
+// its users and its connection. MariadbShardProxy.
+type DatabaseUsersHolder interface {
+	// RotateDatabaseCredential sets the credential (user:password): its password, the proxy's
+	// credential, its own connection, the users named as the proxy's.
+	RotateDatabaseCredential(credential string)
+}
+
+// ProvisionedSettingsHolder keeps the settings its provisioned service was rendered with:
+// recorded at the provisioning, forgotten at the unprovisioning. HaproxyProxy.
+type ProvisionedSettingsHolder interface {
+	SnapshotProvisionedSettings()
+	DropProvisionedSettings()
+}
+
+// ActiveBootstrapper writes nothing on a standby monitor: its bootstrap runs again when the
+// monitor becomes Active (#2544). ProxySQLProxy.
+type ActiveBootstrapper interface {
+	InitOnActivation()
+}
+
+// MonitorReleaser runs something in the background beside its monitor, stopped when the monitor
+// is released. MyProxyProxy.
+type MonitorReleaser interface {
+	ReleaseMonitor()
+}
+
+// compile-time: each proxy declares the capabilities it has
+var (
+	_ QueryRuleRouter           = (*ProxySQLProxy)(nil)
+	_ MonitorAccountHolder      = (*ProxySQLProxy)(nil)
+	_ AdminAccountHolder        = (*ProxySQLProxy)(nil)
+	_ ActiveBootstrapper        = (*ProxySQLProxy)(nil)
+	_ TableSharder              = (*MariadbShardProxy)(nil)
+	_ DatabaseUsersHolder       = (*MariadbShardProxy)(nil)
+	_ ProvisionedSettingsHolder = (*HaproxyProxy)(nil)
+	_ MonitorReleaser           = (*MyProxyProxy)(nil)
+)
