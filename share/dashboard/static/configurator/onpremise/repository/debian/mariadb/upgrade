@@ -138,7 +138,7 @@ fi
 
 log_info "Configuring MariaDB $TARGET_MAJOR_MINOR repository"
 
-# Repository info comes from db_distributions.json (tag-filtered, exported by repman).
+# Repository info comes from the MariaDB distribution of the image catalogue repos.json (tag-filtered, exported by repman).
 # Falls back to auto-detection if not set.
 REPO_BASE_URL="${REPLICATION_MANAGER_DB_REPO_BASE_URL:-https://mirror.mariadb.org/repo}"
 REPO_KEY_URL="${REPLICATION_MANAGER_DB_REPO_KEY_URL:-https://mariadb.org/mariadb_release_signing_key.pgp}"

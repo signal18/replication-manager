@@ -86,7 +86,7 @@ func (server *ServerMonitor) GetSshEnv() string {
 		env += ";" + shellExport("REPLICATION_MANAGER_DB_DOCKER_IMG", server.ClusterGroup.Conf.ProvDbImg)
 	}
 
-	// Export resolved OS family info from db_distributions.json (tag-filtered)
+	// Export resolved OS family info from the MariaDB distribution of repos.json (tag-filtered)
 	if osf := server.ClusterGroup.Configurator.GetActiveDBOsFamily(); osf != nil {
 		env += ";" + shellExport("REPLICATION_MANAGER_DB_REPO_TYPE", osf.RepoType)
 		if osf.RepoBaseURL != "" {
@@ -97,7 +97,7 @@ func (server *ServerMonitor) GetSshEnv() string {
 		}
 	}
 
-	// Export resolved deploy method from db_distributions.json (tag-filtered)
+	// Export resolved deploy method from the MariaDB distribution of repos.json (tag-filtered)
 	if dm := server.ClusterGroup.Configurator.GetActiveDBDeployMethod(); dm != nil {
 		env += ";" + shellExport("REPLICATION_MANAGER_DB_DEPLOY_METHOD", dm.Type)
 	}

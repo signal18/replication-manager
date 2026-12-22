@@ -90,7 +90,7 @@ type OrchestratorInfo interface {
 // API (GET /api/clusters/{cluster}, orchestratorTraits) hands them to the GUI, which shows an action
 // from the trait that gates it on the server, never from a list of types.
 type OrchestratorTraits struct {
-	IsContainer                   bool `json:"isContainer"`                   // the services are containers: configurator/distribution.go isContainerOrchestrator, the provisioned TLS CA path, the xtrabackup image, the run-as UID
+	IsContainer                   bool `json:"isContainer"`                   // the services are containers: configurator/configurator_get.go isContainerOrchestrator, the provisioned TLS CA path, the xtrabackup image, the run-as UID
 	HasDNS                        bool `json:"hasDns"`                        // the services have a DNS name: prx_has.go, app_has.go HasDNS
 	HasSharedSecret               bool `json:"hasSharedSecret"`               // a secret object the services read: store_orchestrator.go
 	HasPlacement                  bool `json:"hasPlacement"`                  // the agents mean something: prov-db-agents, placementNode, CheckClusterServiceAgents

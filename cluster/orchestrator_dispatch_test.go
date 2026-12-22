@@ -68,29 +68,29 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_opensvc_secret.go":     2, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
 	"cluster/prov_opensvc_store.go":      2, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
 	// the dispatch sites of the inventory (design section 1), by file
-	"cluster/cluster.go":                     1,
-	"cluster/cluster_app.go":                 1,
-	"cluster/cluster_chk.go":                 8,
-	"cluster/prov_opensvc_compute_sensor.go": 1,
-	"cluster/cluster_get.go":                 1,
-	"cluster/cluster_sec_galera_sst.go":      1,
-	"cluster/cluster_set.go":                 1,
-	"cluster/configurator/configurator.go":   4,
-	"cluster/configurator/distribution.go":   2,
-	"cluster/srv_job.go":                     1,
-	"cluster/srv_job_backup.go":              1,
-	"cluster/srv_volume_snapshot.go":         1, // OnPremiseConnect: the SSH session to the database host, as srv_job.go
-	"mcp/tools_app.go":                       6,
-	"server/api.go":                          1,
-	"server/api_app.go":                      10,
-	"server/api_cluster.go":                  3,
-	"server/api_database.go":                 7,
-	"server/api_proxy.go":                    2,
-	"server/server.go":                       4,
-	"server/server_child_cluster.go":         1,
-	"server/server_secret_kv.go":             2,
-	"server/server_selfservice.go":           3,
-	"server/server_tty.go":                   5,
+	"cluster/cluster.go":                       1,
+	"cluster/cluster_app.go":                   1,
+	"cluster/cluster_chk.go":                   8,
+	"cluster/prov_opensvc_compute_sensor.go":   1,
+	"cluster/cluster_get.go":                   1,
+	"cluster/cluster_sec_galera_sst.go":        1,
+	"cluster/cluster_set.go":                   1,
+	"cluster/configurator/configurator.go":     4,
+	"cluster/configurator/configurator_get.go": 2, // isContainerOrchestrator, moved from distribution.go (#2684)
+	"cluster/srv_job.go":                       1,
+	"cluster/srv_job_backup.go":                1,
+	"cluster/srv_volume_snapshot.go":           1, // OnPremiseConnect: the SSH session to the database host, as srv_job.go
+	"mcp/tools_app.go":                         6,
+	"server/api.go":                            1,
+	"server/api_app.go":                        10,
+	"server/api_cluster.go":                    3,
+	"server/api_database.go":                   7,
+	"server/api_proxy.go":                      2,
+	"server/server.go":                         4,
+	"server/server_child_cluster.go":           1,
+	"server/server_secret_kv.go":               2,
+	"server/server_selfservice.go":             3,
+	"server/server_tty.go":                     5,
 }
 
 var backendMethodRe = regexp.MustCompile(`^(OpenSVC|K8S|k8s|OnPremise|Localhost|SlapOS)[A-Z]`)
