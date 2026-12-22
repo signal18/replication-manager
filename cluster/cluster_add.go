@@ -9,6 +9,7 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"maps"
 	"net/mail"
 	"path"
@@ -17,8 +18,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/signal18/replication-manager/cluster/configurator"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"

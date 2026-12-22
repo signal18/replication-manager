@@ -3,11 +3,10 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"sort"
 	"strconv"
 	"strings"
-
-	"github.com/signal18/replication-manager/cluster/configurator"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/router/proxysql"
