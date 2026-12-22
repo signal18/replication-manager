@@ -84,10 +84,17 @@ func serviceOrchestratorType(provOrchestrator string) string {
 	return provOrchestrator
 }
 
-// Orchestrator is the cluster's orchestrator: the registered one named by prov-orchestrator,
-// built on the spot when the setting changed since newOrchestratorList ran, a
-// nullOrchestrator (every method ErrOrchestratorNotSupported) for an unknown type: never nil.
+// Orchestrator is the cluster's orchestrator, the client's pre and post scripts around each of
+// its actions on a service (scriptedOrchestrator): never nil.
 func (cluster *Cluster) Orchestrator() Orchestrator {
+	return cluster.withActionScripts(cluster.rawOrchestrator())
+}
+
+// rawOrchestrator is the backend itself: the registered one named by prov-orchestrator, built on
+// the spot when the setting changed since newOrchestratorList ran, a nullOrchestrator (every
+// method ErrOrchestratorNotSupported) for an unknown type: never nil. For a check on the
+// backend's type; the actions go through Orchestrator().
+func (cluster *Cluster) rawOrchestrator() Orchestrator {
 	name := ""
 	if cluster.Conf != nil {
 		name = cluster.Conf.ConfiguredOrchestrator()
@@ -156,11 +163,11 @@ type serviceBackend interface {
 // should reach the script contract is the maintainer's choice, ORCHESTRATOR_INTERFACE.md 15).
 // Never nil.
 func (cluster *Cluster) serviceOrchestrator() Orchestrator {
-	orch := cluster.Orchestrator()
+	orch := cluster.rawOrchestrator()
 	if b, ok := orch.(serviceBackend); ok {
-		return b.serviceBase()
+		return cluster.withActionScripts(b.serviceBase())
 	}
-	return orch
+	return cluster.withActionScripts(orch)
 }
 
 // GetOrchestrator is the orchestrator type the services of the cluster are dispatched on: the
@@ -185,7 +192,7 @@ func (cluster *Cluster) proxyRunsOnMonitor(prx DatabaseProxy) bool {
 // cluster's otherwise.
 func (cluster *Cluster) proxyOrchestrator(prx DatabaseProxy) Orchestrator {
 	if cluster.proxyRunsOnMonitor(prx) {
-		return newLocalhostOrchestrator(cluster, config.ConstOrchestratorLocalhost)
+		return cluster.withActionScripts(newLocalhostOrchestrator(cluster, config.ConstOrchestratorLocalhost))
 	}
 	return cluster.Orchestrator()
 }
@@ -194,7 +201,7 @@ func (cluster *Cluster) proxyOrchestrator(prx DatabaseProxy) Orchestrator {
 // localhost backend for a proxy that runs on the monitor, serviceOrchestrator otherwise.
 func (cluster *Cluster) proxyServiceOrchestrator(prx DatabaseProxy) Orchestrator {
 	if cluster.proxyRunsOnMonitor(prx) {
-		return newLocalhostOrchestrator(cluster, config.ConstOrchestratorLocalhost)
+		return cluster.withActionScripts(newLocalhostOrchestrator(cluster, config.ConstOrchestratorLocalhost))
 	}
 	return cluster.serviceOrchestrator()
 }

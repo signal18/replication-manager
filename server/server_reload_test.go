@@ -417,3 +417,29 @@ func TestFlushPendingClusterSaveBeforeReload(t *testing.T) {
 		t.Fatalf("pending change not saved: got %v, want the reload refused", err)
 	}
 }
+
+// The former hook names (prov-db-start-script...) are read for good as the post script of their
+// action; a section that sets both names keeps the new one's value.
+func TestReconstructLiveClusterConfig_ProvActionScriptAliases(t *testing.T) {
+	mainConfigPath := filepath.Join(t.TempDir(), "config.toml")
+	content := "[DEFAULT]\nprov-db-stop-script = \"/legacy/default-stop.sh\"\n\n" +
+		"[dev2]\ndb-servers-hosts = \"db1\"\nprov-db-start-script = \"/legacy/start.sh\"\n" +
+		"prov-proxy-bootstrap-script = \"/legacy/bootstrap.sh\"\nprov-proxy-provision-post-script = \"/new/bootstrap.sh\"\n"
+	if err := os.WriteFile(mainConfigPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	repman := newReloadTestRepman(&config.Config{ConfigFile: mainConfigPath, WorkingDir: t.TempDir()})
+	conf, err := repman.ReconstructLiveClusterConfig("dev2")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if conf.ProvDbStartPostScript != "/legacy/start.sh" {
+		t.Errorf("prov-db-start-script not read as prov-db-start-post-script: %q", conf.ProvDbStartPostScript)
+	}
+	if conf.ProvDbStopPostScript != "/legacy/default-stop.sh" {
+		t.Errorf("[DEFAULT] prov-db-stop-script not read as prov-db-stop-post-script: %q", conf.ProvDbStopPostScript)
+	}
+	if conf.ProvProxyProvisionPostScript != "/new/bootstrap.sh" {
+		t.Errorf("both names set: %q, want the new key's value", conf.ProvProxyProvisionPostScript)
+	}
+}

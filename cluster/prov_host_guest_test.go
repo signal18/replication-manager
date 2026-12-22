@@ -58,7 +58,7 @@ func hostContractCluster(t *testing.T, typ string) (*Cluster, *ServerMonitor) {
 // asked; a recorded VM is kept at the unprovisioning.
 func TestProxmoxVMCreationNeedsDeliveredExecutable(t *testing.T) {
 	cl, server := hostContractCluster(t, config.ConstOrchestratorProxmox)
-	o := cl.Orchestrator().(*proxmoxOrchestrator)
+	o := cl.rawOrchestrator().(*proxmoxOrchestrator)
 	err := o.ProvisionHost(DatabaseHost(server))
 	if err == nil || !strings.Contains(err.Error(), "orchestrator-proxmox") {
 		t.Fatalf("no executable: %v", err)
@@ -83,7 +83,7 @@ provision-host) echo '{"vmid":"205","node":"region1"}'; echo "quota exceeded" >&
 unprovision-host) echo '{"state":"kept"}' ;;
 esac
 exit 0`)
-	o := cl.Orchestrator().(*scriptOrchestrator)
+	o := cl.rawOrchestrator().(*scriptOrchestrator)
 	// the spec needs the on-premise SSH key: give the guest spec a key file
 	cl.Conf.OnPremiseSSHPrivateKey = writeTestSSHKey(t)
 	err := cl.provisionHostThroughContract(o, DatabaseHost(server))
@@ -159,7 +159,7 @@ func TestDeliveredVMCreationNeedsExecutable(t *testing.T) {
 	cl, server := hostContractCluster(t, config.ConstOrchestratorOpenStack)
 	cl.Conf.WorkingDir = t.TempDir() // no plugins there
 	cl.Conf.OnPremiseSSHPrivateKey = writeTestSSHKey(t)
-	o, ok := cl.Orchestrator().(*scriptOrchestrator)
+	o, ok := cl.rawOrchestrator().(*scriptOrchestrator)
 	if !ok {
 		t.Fatalf("openstack built %T", cl.Orchestrator())
 	}

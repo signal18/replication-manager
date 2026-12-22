@@ -267,51 +267,27 @@ func (o *scriptOrchestrator) run(c scriptCall) ([]byte, error) {
 	args := []string{c.action, c.kind, c.host, c.port, cluster.Name}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
 		"Orchestrator %s: %s %s", o.name, exe, strings.Join(quoteArgs(args), " "))
-	ctx, cancel := context.WithTimeout(context.Background(), cluster.scriptTimeout(c.long))
-	defer cancel()
-	cmd := exec.CommandContext(ctx, exe, args...)
-	snapshotCmdOwnGroup(cmd) // the executable and its children (an ansible run) end at the deadline
-	cmd.WaitDelay = 10 * time.Second
-	cmd.Env = o.scriptEnv(c)
-	cmd.Stdin = bytes.NewReader(o.scriptStdin(c))
-	stdout, stderr := &scriptOutput{max: scriptStdoutMax}, &scriptOutput{max: scriptStdoutMax}
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err := cmd.Run()
-	// the executable's output may echo a secret of its environment: masked in every line kept
-	redact := scriptRedactor(cmd.Env)
-	lastErr := ""
-	misc.ReadLines(bytes.NewReader(stderr.Bytes()), 0, func(line string, _ bool) {
-		if line = strings.TrimSpace(redact(line)); line != "" {
-			lastErr = line
-			o.log(c, config.LvlWarn, line)
-		}
-	})
-	misc.ReadLines(bytes.NewReader(stdout.Bytes()), 0, func(line string, _ bool) {
-		if line = strings.TrimSpace(redact(line)); line != "" {
-			o.log(c, config.LvlDbg, line)
-		}
-	})
+	res := runBoundedScript(cluster.scriptTimeout(c.long), exe, args, o.scriptEnv(c), o.scriptStdin(c),
+		func(line string) { o.log(c, config.LvlWarn, line) }, func(line string) { o.log(c, config.LvlDbg, line) })
 	target := c.target(cluster)
+	err := res.err
 	if err == nil {
 		cluster.clearOrchestratorFailure(target, c.action)
-		return stdout.Bytes(), nil
+		return res.stdout, nil
 	}
-	exit := "not started"
-	if cmd.ProcessState != nil {
-		exit = "exit " + strconv.Itoa(cmd.ProcessState.ExitCode())
+	exit := res.exit
+	if res.timedOut {
+		exit += ", prov-orchestrator-script-timeout"
 	}
-	if ctx.Err() == context.DeadlineExceeded {
-		exit = "killed after " + cluster.scriptTimeout(c.long).String() + ", prov-orchestrator-script-timeout"
+	if !res.timedOut && res.exitCode == scriptExitNotSupported {
+		return res.stdout, o.errScriptNotSupported(c.action)
 	}
-	var exitErr *exec.ExitError
-	if ctx.Err() == nil && errors.As(err, &exitErr) && exitErr.ExitCode() == scriptExitNotSupported {
-		return stdout.Bytes(), o.errScriptNotSupported(c.action)
-	}
+	lastErr := res.lastErr
 	if lastErr == "" {
 		lastErr = err.Error()
 	}
 	cluster.setOrchestratorFailure(target, c.action, fmt.Sprintf(clusterError["ERR00149"], o.name, c.action, target, exit, lastErr), c.server != nil || c.proxy != nil)
-	return stdout.Bytes(), fmt.Errorf("orchestrator %s: %s of %s failed (%s): %s", o.name, c.action, target, exit, lastErr)
+	return res.stdout, fmt.Errorf("orchestrator %s: %s of %s failed (%s): %s", o.name, c.action, target, exit, lastErr)
 }
 
 // target is what an action acts on, as the state names it: the server, the proxy, the cluster.
@@ -667,6 +643,70 @@ func (cluster *Cluster) scriptHostEnv(t HostTarget, spec hostGuestSpec) []string
 		"REPLICATION_MANAGER_HOST_DATA_DIR=" + datadir,
 		"REPLICATION_MANAGER_HOST_SSH_PORT=" + strconv.Itoa(cluster.Conf.OnPremiseSSHPort),
 	}
+}
+
+// scriptRun is what runBoundedScript observed of one run.
+type scriptRun struct {
+	stdout   []byte
+	err      error  // nil: exit 0
+	exit     string // "exit N", "not started", "killed after <timeout>"
+	exitCode int    // -1 when the program did not exit by itself
+	timedOut bool
+	lastErr  string // the last non-empty line of stderr, its secrets masked
+}
+
+// runBoundedScript runs one program of the client's on the replication-manager host, the one way
+// the orchestrator script contract and the pre and post scripts of the actions run theirs: in its
+// own process group, killed with its children at timeout (F2: a hung script never holds the
+// action), its stdout and stderr kept up to scriptStdoutMax (F4), each line of them, every secret
+// of env masked (F10), handed to onStderr and onStdout. stdin may be nil.
+func runBoundedScript(timeout time.Duration, exe string, args []string, env []string, stdin []byte, onStderr, onStdout func(string)) scriptRun {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, args...)
+	snapshotCmdOwnGroup(cmd) // the executable and its children (an ansible run) end at the deadline
+	cmd.WaitDelay = 10 * time.Second
+	cmd.Env = env
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	stdout, stderr := &scriptOutput{max: scriptStdoutMax}, &scriptOutput{max: scriptStdoutMax}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	res := scriptRun{err: cmd.Run(), exitCode: -1}
+	// the executable's output may echo a secret of its environment: masked in every line kept
+	redact := scriptRedactor(env)
+	misc.ReadLines(bytes.NewReader(stderr.Bytes()), 0, func(line string, _ bool) {
+		if line = strings.TrimSpace(redact(line)); line != "" {
+			res.lastErr = line
+			if onStderr != nil {
+				onStderr(line)
+			}
+		}
+	})
+	misc.ReadLines(bytes.NewReader(stdout.Bytes()), 0, func(line string, _ bool) {
+		if line = strings.TrimSpace(redact(line)); line != "" && onStdout != nil {
+			onStdout(line)
+		}
+	})
+	res.stdout = stdout.Bytes()
+	if res.err == nil {
+		res.exit, res.exitCode = "exit 0", 0
+		return res
+	}
+	res.exit = "not started"
+	if cmd.ProcessState != nil {
+		res.exit = "exit " + strconv.Itoa(cmd.ProcessState.ExitCode())
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		res.timedOut = true
+		res.exit = "killed after " + timeout.String()
+		return res
+	}
+	var exitErr *exec.ExitError
+	if errors.As(res.err, &exitErr) {
+		res.exitCode = exitErr.ExitCode()
+	}
+	return res
 }
 
 // scriptOutput keeps the first max bytes of an output and drops the rest (F4), never blocking
