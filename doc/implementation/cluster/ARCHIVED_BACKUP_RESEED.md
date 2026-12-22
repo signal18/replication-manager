@@ -1,0 +1,241 @@
+# Reseed from a logical backup kept only in its restic archive (#2398 follow-up)
+
+`POST /api/clusters/{c}/servers/{s}/actions/reseed/backup/{backupID}` reseeds a replica from the
+logical backup the operator chose. A backup whose original was removed after its archive push
+(`backup-archive-remove-original`, `OriginalRemoved`) lives only in its snapshot. Its `Dest` may now
+belong to a newer backup of the same source, so it is never fetched there.
+
+Scope: mysqldump (single file and splitdump) and mydumper, from the attached **restic** archive.
+Encrypted artifacts (`.enc`, `.tar.enc` with their `.hmac` sidecar) are supported by reuse of the
+restore's own decryption. Physical backups, archive plugins' archives and the default (unselected)
+reseed are outside it.
+
+## Flow
+
+Request (`Cluster.ReseedFromBackupID` → `reseedFromArchivedBackup`), before the replica is touched:
+
+1. The existing refusals, unchanged: `backupUseRefusal`, `registeredReseedRefusal` (a failed
+   verification of a registered backup, `backup-verification-registered-proven`), not completed, no
+   position, primary, a backup running. `backupFileLocked` is not run for an archived record: it
+   looks up the newest record of the path, which another backup may own.
+2. `archiveStageRefusal`: a restic archive attached, a snapshot of it in the record's `ArchiveRefs`,
+   and for an encrypted backup an artifact name `.enc`, the supported encryption and integrity
+   formats (`openssl` / `hmac-sha256-v1`).
+3. Coverage of the **recorded** position by the primary (`coverageOfBackup`, the PR #2663 rule),
+   before anything is fetched. Unknown or not covered refuses.
+4. `stageArchivedBackup`, in a work directory `.archive-restore-stage-*` of the source's backup
+   directory (the scheduled push excludes `.archive-restore-*`), one at a time per server:
+   - the snapshot lists the artifact (the integrity sidecar of an encrypted one, and the account
+     sidecar of a single dump that has one), and the files it lists add up to the record's `Size`
+     and `FileCount` (**not for an encrypted artifact**: the record measures the dump before it
+     was encrypted, so the HMAC and the decryption are its check);
+   - the record file of the backup read in the snapshot (`<tool>.<id>.meta.json`, else
+     `<tool>.meta.json`) names the same id, tool, source, destination, position and format flags as
+     the catalogue;
+   - free space, then the fetch into the work directory (never `Dest`);
+   - the staged copy is checked (an encrypted one is decrypted by `openRestoreArtifactStream` or,
+     for a `.tar.enc` folder, `resolveRestoreArtifactPath` into a private temporary folder that goes
+     when the check ends; the HMAC is verified before any plaintext is read, with the cluster's
+     current and historical database passwords; no password that opens it refuses): mysqldump, the dump's footer and its position (file, position **and
+     GTID**, read with `splitdump.ClassifyStream`, the reader the restore uses); splitdump, the
+     manifest and its metadata; mydumper, `inspectDiscoveredFolder` (a finished metadata and a table
+     file) and the position `JobMyLoaderParseMeta`, the parser the job uses, reads. Every part of the
+     recorded position must be in the copy and equal;
+   - a digest of every file name, size, time and mode of the staged artifact and of its sidecars (a
+     folder's own stat does not change when a file in it does).
+5. Coverage again, of the position the copy holds, and `primaryUnchanged`.
+6. The prepare (`JobReseedLogicalBackupFromPathPrepare`) with the staged path and the payload keys
+   `staged_backup_*`. These are not `selected_backup_id`: the default reseed's job recheck requires
+   the backup to be the last of its source.
+
+Job (`ProcessReseedLogical`): `recheckStagedArchiveBackup` repeats what can change: the source, the
+snapshot reference, destination, completeness and position of the record, the existing refusals, the
+work directory and the digest of its files, and the coverage, read now with the target's `server_id`.
+It returns the chosen record, which the restore uses instead of the server's last backup's metadata
+(`matchLogicalReseedBackupMeta` matches by `Dest`). The staged path is the restore's, with no
+fallback to a discovered or last backup. The work directory is removed when the job ends.
+
+## What the checks establish
+
+| | |
+|---|---|
+| The catalogue points the id to a snapshot | `ArchiveRefs` of the record, as recorded |
+| The artifact and metadata are consistent | the record read in the snapshot, the listing, and the copy's own position agree with the catalogue |
+| The fetched copy passed an integrity read | footer or manifest or finished metadata; **not** a test restore |
+| The fetched copy was test-restored | **no**; a reseed never runs a test restore |
+| The artifact is the one the backup run wrote for that id | **evidence only**: no digest of a logical backup is recorded. The reseed does not refuse an old backup for lacking one; it refuses what contradicts the record (id, tool, source, destination, position, format, size and file count) or is unreadable |
+| The copy a verification read is the copy a later reseed fetches | **compared at the request** (`associateStagedCopy`): when the backup's last archive verification passed for the same archive, snapshot and artifact, the reseed compares the SHA-256 of the files it fetched with the one the verification read (`archiveVerification.archive.sha256`). The same files and size with another digest refuse the reseed; a missing, failed, running, other-snapshot or digest-less result does not (no gate), and the log says which it found. A match says these files are the files that passed, never that they are the original: the record holds no digest of the original |
+
+Evidence that is missing refuses the request. Cases the checks cannot tell apart: a replacement of the
+same size and position, and two dumps at the same position with the same GTID. The snapshot is not an
+atomic capture (restic scans a live directory); the record and artifact are observed in the same
+snapshot.
+
+## Settings
+
+`backup-verification` and `backup-verification-level` decide the automatic verification after a
+backup. This request does not read them: it records no verification, replaces none, and never loads
+the verification host. `verifiableLogicalBackup` is unchanged, so mydumper backups are still not
+verified automatically.
+
+| record | gate before the fetch |
+|---|---|
+| taken by replication-manager | none (a failed verification does not block, as before) |
+| registered, `backup-verification-registered-proven` on | a passed test restore of the registered file |
+| registered, last verification of its file failed | refused |
+
+## Limits
+
+- The fetch and the checks run in the HTTP request.
+- One staged copy at a time per backup directory, shared by the reseed and the on-demand verification of an
+  archived backup (a request that finds one in use is refused, naming whose it is; a verification is
+  skipped). A copy left by a job that never ran or by a crash is removed by the next request after 24 hours,
+  only when it holds a valid owner file (`.owner.json`), is directly under the backup directory, is not held
+  by a verification of this process and no server of the cluster is reseeding. A job that still wanted it
+  refuses at its recheck; it never restores another backup.
+- The snapshot must be a whole backup-directory snapshot: it carries the record file. A snapshot of
+  `Dest` alone (registered/discovered backups pushed that way) has no record and is refused.
+- Encrypted: the HMAC proves the artifact was not changed since the backup wrote it (given the key);
+  the key must still be reachable (current password or history). A wrong or lost key refuses.
+- Remaining races: the primary purging binary logs between the job's check and `START SLAVE`; a
+  changed file the digest cannot see (same size, same time).
+- mydumper's `.skip` renames of account tables happen in the staged directory, after the job's check.
+
+## Verification of the same artifact (on demand)
+
+`doc/backup_verification.md` ("A backup kept only in its archive") describes the user side. The code:
+
+- `VerifyBackupByIDRun` (`backup_verification.go`) routes a record with `OriginalRemoved` to
+  `verifiableArchivedBackup` and `verifyArchivedBackupRun` (`backup_verification_archive.go`); any other
+  record keeps `verifiableLogicalBackup` (mysqldump on disk only), which also gates the automatic
+  verification after a backup: no archived backup and no mydumper backup is ever verified
+  automatically, so no automatic test restore starts for them.
+- `stageArchivedBackupFor(meta, archiveStageUse{Purpose: verification, SkipFormatCheck: true})` is the
+  same staging as the reseed's (listing, record, association, free space, fetch, signature); the format
+  and position reads are the verification levels', which report them.
+- integrity: `verifyLogicalBackupIntegrity` (mysqldump, splitdump) or `verifyMydumperIntegrity`; restore:
+  `verifyLogicalBackupRestore` (mydumper through `loadMydumperForVerification`).
+- the result: `BackupMetadata.ArchiveVerification` (`BackupVerification.Archive`: archive, snapshot, backup
+  id, artifact, sidecars, files, size, SHA-256 of the fetched files); the run history entry carries the
+  archive and snapshot. `writeVerificationMetaLocked` writes the record file only for a record that is the
+  last of its method or discovered: the file of another path owner's record is never rewritten.
+- ownership: every work directory holds `.owner.json` (purpose, backup, snapshot, run, server, start). A
+  verification keeps its directory registered (`archiveStagesInUse`) until it ends; a stale directory (more
+  than 24 h) is removed only with a valid owner file, directly under the backup directory, not held by a
+  verification of this process, and no server reseeding. A directory without an owner file is never
+  removed and blocks staging (its path is in the refusal).
+- PITR: a server in point-in-time recovery is refused before anything is fetched
+  (`reseedFromArchivedBackup`) and again before its link is stopped (`JobReseedLogicalBackupFromPathPrepare`).
+
+### What the job restores with
+
+The job rebuilds its staged selection from the job payload, which until now carried only the identity of the
+copy (id, source, snapshot, destination, path, work directory, signature, position); it then read the catalogue's
+record. The payload now also carries `staged_backup_meta`: the fields of the request's record that the restore
+and its checks read (method, tool, splitdump, split-out accounts, compression, encryption flag, formats and key
+version, size, file count). The job refuses (`recheckStagedArchiveBackup`) when the payload carries none, when
+the record is not the same in any of them, or when the request's backup type is not the record's tool. The
+restore takes the catalogue's record only once it holds the same in all of them. Source-level, no writer of these
+fields of a finished record exists (the encryption and tool writers act on the backup being taken or on a
+registered file); the check is a guard for a record replaced while the job waits, tested by changing each field.
+
+### Queued verification
+
+`verifyBackupByIDRunThen` passes the archive and snapshot it accepted (the run history names them) through the
+re-check of the goroutine, the run (`verifyArchivedBackupRunPinned`) and the staging (`archiveStageUse`
+Archive/Snapshot); another recorded pair ends the run as skipped and nothing is fetched (`errArchiveRefChanged`).
+
+### mydumper restore level: what it is and is not
+
+`loadMydumperForVerification` (`backup_verification_mydumper.go`) reuses the statement runners of the
+splitdump restore, with two differences required by the real mydumper layout recorded in
+`MYDUMPER_SPLITDUMP_LOAD_TEST_REPORT.md`: the statement boundary (`forEachDumpStatement(rawEnd=true)`, the rule of
+myloader) and the order (schema, tables, data, triggers, routines and events, views). It does not replace
+myloader, and the product has no other in-process mydumper loader (`MYDUMPER_INTERNAL_LOAD_ANALYSIS.md`:
+"Working today: no"). Not done: threads, myloader's session settings, `--checksum`, per-table row counts of the
+metadata, `CHANGE SOURCE`, system schemas (skipped). Refused, nothing loaded, because the product's myloader
+restore does not support them: a schema without its `-schema-create` file, and LOAD DATA folders. The result's
+notes say so.
+Evidence: Go tests with files laid out as that report records them and a recording SQL stub; no real mydumper
+file and no database yet.
+
+### Persistence of the verification of a historical record
+
+A backup only in its archive that is neither the last of its method nor registered has no meta file of its own
+(`verificationHasMetaFileLocked`: the file of its path is the newer backup's, and is never written for it). Its run
+history and results are persisted by the catalogue file (`saveBackupCatalogue`), which the monitoring tick writes when
+it changed on the active replication-manager. Before this change that was the only write: an accepted run, and its
+result, existed in memory alone until the next tick (a crash in between lost them; a catalogue write failing was only
+logged). Now, after the server lock is released (`saveVerificationCatalogue`, one save at a time, `catalogueSave`):
+
+- the run is accepted once `backups.json` holds it; a catalogue that cannot be written refuses the run
+  ("verification run not recorded in the backup catalogue") and rolls the history back;
+- a result (passed, failed, skipped) is written when the run ends; a failure is logged and the next tick writes it
+  again;
+- a restart reads the record back (`loadBackupCatalogue`) and ends a run that was recorded running as failed,
+  "interrupted";
+- the newer backup's meta file is never written (tested byte for byte).
+
+A standby replication-manager (not active) writes no catalogue, as before.
+
+### The regtest's archive setup
+
+`regtest/test_reseed_explicit_backup_id.go` sets, in memory only, the connected archive's restic password and mode
+and puts them back. Traced: it calls no credential-chain write (`Chain.Set`, the only path that queues a Vault
+version) and no `Save`; `Chain.Refresh` reads each held key from every store (a Vault store is read, never written).
+The run now (a) uses only a repository it creates: the folder `<working dir>/<streaming>/archive-eid-<start>/<cluster>`
+(beside, never inside, the default archive folder: the product reads any path inside that folder as the default
+repository), made with an exclusive `mkdir`, so one that exists is never reused, emptied or written. A repository at the
+cluster's default path is not taken as the run's: it may hold the snapshots of other runs, and a path does not say who
+made them. The run attaches an archive entry of its own (`eid-<start>`) running that folder, beside the entries the
+cluster lists, which stay detached and unchanged; the entry is deleted at the end. The repository setting is changed in
+memory for the entry and put back. Connecting the entry is followed by the archive-mode setter (restic-local): when the cluster's file pins a mode key (`backup-restic-aws`), connecting alone leaves the mode at `none` and no restic manager starts (the test then ends SETUP_INVALID). (b) It requires that the password the cluster resolves after it set its own is that
+password, before anything is initialised, (c) reports a failed removal of its password, and (d) compares a fingerprint
+of the resolved password before and after (never the value).
+
+The run reports a `terminal restore outcome` (an operator resolving a run left in doubt needs it whenever a restore was dispatched),
+in the journal, in the `terminal_restore_outcome` evidence and in the RESULT line, also when a later setup step fails:
+`NOT_APPLICABLE` when no restore was accepted and every refused request changed nothing; `ENDED` when every accepted
+job's record shows its end and, three polls in a row, no member shows a reseeding state or a restore job not done
+("by the flags and the job records only": no process is individually verified); `UNRESOLVED` otherwise, including
+a job whose end was not shown, a member that cannot be read, or a request whose outcome is unknown. A timeout, a cleared
+flag or a healthy channel establishes nothing. It writes nothing to the cluster. The wrapper does not read it (it
+removes markers on a PASS only); it is what the person clearing a marker reads for question 2.
+
+The scenarios of one run write into one table whose id is the primary key. The id blocks they write (the seed, S2, S4, S4b,
+the S3 rotation, S3 and the three marker rows) are declared once (`eidRowPlan`), every scenario takes its block from
+there, and a Go test checks that the blocks are pairwise disjoint and that `addRows` is never given numbers (S4 and S3
+once both wrote 2001, and the run stopped at S3 with a duplicate key). Each archive-only scenario also writes one
+`association_<format>_<scenario>` note: the backup id, its source, tool and recorded position, its Restic snapshot in
+the run's archive, how its verification ended, what the restored data shows (marker rows, row counts, the newer
+backup's file), the job's terminal result and the positions after; and the run ends with an `archive_accounting` note
+(every catalogue record with its archive references, the run's repository snapshots, and the configured repository's
+snapshot files before and after, which the run must not change).
+
+The settings the run changes (autoseed, the autorejoin methods, the registered-proven switch, split dump, remote job
+execution, the logical type, the archive removal switch, the repository setting) are read first of all, before the first
+change, and written back on every way out of a finished run, a refused preflight included; the values before and after
+are in the evidence, and a difference left is a cleanup failure. An ambiguous end keeps them as the run set them, since
+a restore that may still run depends on them. The `saveConf` helper the older edge tests use restores four of them only.
+
+The backups it requests by ID are the ones its own operations produced. A backup id is the Unix time its job started, so
+it says nothing of who made it. The run reads the id of the record the primary created for the job it just ran
+(`LastLogicalBackupIdentity`), and claims it only when it was not in the catalogue before the request, the job started
+after the request, and it is the only new logical record of the primary. A scheduled backup that completed meanwhile
+makes the catalogue gain a second record and the run stops; the test also refuses a cluster whose cron scheduler has a
+backup registered. The records that were in the catalogue at the start are fingerprinted and reported at the end if
+they changed or left, as evidence only.
+
+What the first backup replaces is checked before it, not reported after. The primary's backup folder has one fixed
+artifact path per tool, so a new backup overwrites the last one of that tool and retires its record (deleted when no
+archive snapshot holds it). The run lists those files and records with the digest of each, refuses to go on unless the
+owner's consent file (`<working dir>/<cluster>/eid-replace-consent.json`) is exactly that list, copies the files into a
+folder it creates (`eid-preserved-<start>`) with their records, and checks each copy by digest before the first backup.
+Its registered copies are named for the run, so a copy of an earlier run is never taken for its own.
+
+`testReseedExplicitBackupIDMydumper` runs the older-backup scenario (S4) with real mydumper backups. It skips before
+any change when the mydumper and myloader the product uses are not installed or the product reads no mydumper version.
+Its restore is the product's own, which runs myloader; the run records the task, the staged folder and the data, and
+that myloader ran is read from the journal. A configuration persisted by something else
+while the run holds the archive attached (a config save by another event) would persist that temporary entry: the run
+keeps nothing attached after an unambiguous end, and an ambiguous end leaves it attached on purpose, in memory.
