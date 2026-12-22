@@ -2182,14 +2182,66 @@ backend stays the one it had.
   reach is a product choice.
 - `prov_host_guest.go`: left to the pending on-premise HAProxy work that changes the file.
 
-### 15.4 Phase 2: one package per backend
+### 15.4 Phase 2: one package per backend, under `plugins/`
 
-The boundary becomes the compiler's: `cluster/orchestrator` holds the interface and the types it
-names (traits, layout, terminal, host status, storage, service instance); each backend is its own
-package (`cluster/orchestrator/opensvc`, `/k8s`, `/onpremise`, `/localhost`, `/slapos`,
-`/proxmox`, `/script`) that imports `cluster/orchestrator` and never `cluster`; `cluster` imports
-the backends only in its registry. The backends reach the cluster through narrow interfaces
-defined in `cluster/orchestrator` (the cluster's settings, its log, its states, its servers'
-identity and cookies, the credentials it serves), which `*Cluster`, `*ServerMonitor`, `*App` and
-the proxies implement. The plan, the method sets and the import graph are in the pull request
-of #2686.
+The boundary becomes the compiler's. Every family of implementations behind an interface follows
+one layout (the maintainer's, 2026-12-22), a top-level `plugins/` tree:
+
+```
+plugins/
+  orchestrators/   the interface; onpremise/ opensvc/ proxmox/ script/ k8s/ slapos/ localhost/
+  proxies/         the interface and its capability interfaces; proxysql/ haproxy/ maxscale/ shardproxy/ ...
+  monitors/        the interface; rdbms/ valkey/ manticore/ elasticsearch/ ...
+  replication/     the contract (wire); binlog/ postgresql/ cdc/ ...   (today cluster/replplugin)
+  archives/        the contract; restic/ plakar/ pbs/                  (today cluster/archiveplugin)
+  snapshots/
+  logs/            the contract; errorlog/ slowlog/ ...                (today cluster/logplugin)
+  assistant/                                                            (today cluster/assistantplugin)
+```
+
+- The family directory holds the interface or the contract; each subdirectory is one
+  implementation, built in or external (an external one is its own Go module and binary). The
+  signer repository mirrors it as `source/<family>/<name>`.
+- `plugins/orchestrators` holds the `Orchestrator` interface and the types it names (traits,
+  layout, terminal, host status, storage, service instance) and the narrow interfaces the backends
+  reach the cluster through (the cluster's settings, its log, its states, its servers' identity and
+  cookies, the credentials it serves), which `*Cluster`, `*ServerMonitor`, `*App` and the proxies
+  implement. Each backend imports it and never `cluster`; `cluster` imports the backends only in
+  its registry.
+- The plugin binary names, manifests, wire versions and the layout of the delivered set do not
+  change: the back office's plugin injection, the `-pull` repositories and the installed instances
+  keep finding and loading the same files (the Makefile plugin targets and the signer build are
+  checked at each move).
+- One family per pull request, in this order: orchestrators, proxies, monitors; the existing plugin
+  families (replication, archives, logs, assistant) later, one pull request each.
+- Orchestrators, by real use: on-premise (the narrow interfaces proven there), OpenSVC (its proxy
+  provisioning after the proxies), Proxmox and script, Kubernetes, then SlapOS and localhost moved
+  mechanically. The plan, the method sets and the import graph are in the pull request of #2686.
+
+## 16. Proxies: what every proxy does, and its capabilities (#2688)
+
+`DatabaseProxy` (cluster/prx.go) is what every proxy does. What a proxy adds is a capability: a
+small interface named after the capability, never after a product (cluster/prx_capability.go). The
+common code asks for the capability by a type assertion on it, as monitor.go asks a monitored
+object's (`if r, ok := pri.(QueryRuleRouter); ok`), never for `*ProxySQLProxy`; a proxy declares a
+capability by implementing it, and a new proxy gets the behaviour with no change in the common code.
+
+| Capability | What it adds | Implemented by |
+|---|---|---|
+| `QueryRuleRouter` | its query rules (the cluster's rule inventory), the sharding host group and query rules | ProxySQL |
+| `TableSharder` | a table spread over several servers (a vtable) | the sharding proxy |
+| `MonitorAccountHolder` | its own monitoring account, following the cluster's monitoring password | ProxySQL |
+| `AdminAccountHolder` | its own admin account: the password rotation, the admin credential | ProxySQL |
+| `DatabaseUsersHolder` | a database with its own users: a credential change reaches them | the sharding proxy |
+| `ProvisionedSettingsHolder` | the settings its provisioned service was rendered with | HAProxy |
+| `ActiveBootstrapper` | a bootstrap run again when the monitor becomes Active | ProxySQL |
+| `MonitorReleaser` | a background listener stopped with its monitor | MyProxy |
+
+`TestNoConcreteProxyTypeOutsideItsImplementation` (cluster/proxy_dispatch_test.go) counts the
+concrete proxy type assertions per file and only lets the count shrink. Left: the backends' proxy
+provisioning (the next step: a proxy describes itself, its service, packages and files, and the
+backend does the same generic gesture for all), the pending on-premise HAProxy work, the proxies'
+own files, and three sites for the maintainer: the MaxScale false-positive check of the failover
+(cluster_chk.go), and two assertions on the base `*Proxy` that never match, since no proxy is a bare
+`*Proxy` (cluster_has.go HasAllProxyUp, which therefore never sees a proxy down, and
+srv_log_plugins.go, which never adds a proxy version).
