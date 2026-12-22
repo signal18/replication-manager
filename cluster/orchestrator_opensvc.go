@@ -129,8 +129,8 @@ func (o *openSVCOrchestrator) UpdateDatabaseServiceConfig(server *ServerMonitor,
 
 // RefreshDatabaseServiceDefinition is the full re-render and push of the service definition
 // (OpenSVCUpdateDatabaseTemplate), the v3 API only: the collector API has no such call.
-// keepImage is the restart rule of UpgradeDatabaseDeploymentOnStart (#1861), which keeps
-// calling its own copy until migration step 4 routes it here.
+// keepImage is the restart rule of UpgradeDatabaseDeploymentOnStart (#1861), which calls it
+// through the interface (#2686).
 func (o *openSVCOrchestrator) RefreshDatabaseServiceDefinition(server *ServerMonitor, keepImage bool) error {
 	svc := o.cluster.OpenSVCConnect()
 	if !svc.IsV3() {

@@ -666,7 +666,9 @@ func (cluster *Cluster) RestartDatabaseService(server *ServerMonitor, node strin
 		if err == nil {
 			server.DelRestartContainerCookie()
 			server.SetRestartParams("", "")
-			orch.ArmDatabaseResourceCap(server) // the restarted container is re-capped once up
+			// the restarted container is re-capped once up: OpenSVC only today (the pg update of the
+			// PG slice); any backend that answers both a restart and a cap gets the same
+			orch.ArmDatabaseResourceCap(server)
 		}
 		return err
 	}
