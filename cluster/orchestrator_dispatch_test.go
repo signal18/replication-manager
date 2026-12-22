@@ -32,19 +32,17 @@ import (
 var orchestratorDispatchAllowed = map[string]int{
 	// the interface, its registry and its adapters: the one place that may name a type
 	"cluster/orchestrator_k8s.go":       18,
-	"cluster/orchestrator_localhost.go": 10,
+	"cluster/orchestrator_localhost.go": 11,
 	"cluster/orchestrator_onpremise.go": 12,
-	"cluster/orchestrator_opensvc.go":   38, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped; +1: AppConfigCurrent; +1: RemoveDatabaseBootstrapOption (#2636); +1: ServiceInstances (Vigie's state of a cluster)
+	"cluster/orchestrator_opensvc.go":   43, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped; +1: AppConfigCurrent; +1: RemoveDatabaseBootstrapOption (#2636); +1: ServiceInstances (Vigie's state of a cluster)
 	"cluster/orchestrator_proxmox.go":   2,  // step 3b: its Type(); the delivered orchestrator-proxmox of the VM creation
-	"cluster/orchestrator_registry.go":  9,  // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
+	"cluster/orchestrator_registry.go":  12, // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
 	"cluster/orchestrator_script.go":    1,  // the script contract: the client's executable for type script, a delivered one otherwise
 	"cluster/orchestrator_slapos.go":    8,
 	// the backends themselves, until they move behind the adapters
-	"cluster/app_resize_dynamic.go":      8, // develop at the 2026-11-23 merge (app live resize, #2417); +1 reloadAppTask, the resize's reload split out for ReloadAppService
-	"cluster/cluster_resize_k8s.go":      10,
-	"cluster/prov_image.go":              1,
+	"cluster/prov_k8s_resize.go":         10,
 	"cluster/prov_k8s.go":                2,
-	"cluster/prov_k8s_db.go":             65, // develop at the 2026-11-23 merge (Kubernetes work landed after step 1); +1 the engines bundle's Kubernetes counterpart, called by the deployment builder itself (no switch on the type)
+	"cluster/prov_k8s_db.go":             68, // develop at the 2026-11-23 merge (Kubernetes work landed after step 1); +1 the engines bundle's Kubernetes counterpart, called by the deployment builder itself (no switch on the type)
 	"cluster/prov_k8s_jobs_key.go":       3,  // develop at the 2026-11-23 merge
 	"cluster/prov_k8s_manifest.go":       2,
 	"cluster/prov_k8s_prx.go":            18,
@@ -57,61 +55,42 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_onpremise_prx.go":      9, // #2628: the shard proxy paths call the database functions that send nothing
 	"cluster/prov_onpremise_proxysql.go": 3,
 	"cluster/prov_host_guest.go":         4, // #2624: a created VM's guest is reached with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun); #2641: proxyHostSuffix, the one formula of the proxies' names (moved here from three proxy constructors)
-	"cluster/prov_opensvc.go":            7,
+	"cluster/prov_opensvc.go":            9,
 	"cluster/prov_opensvc_app.go":        48, // +2: the app maps marker (openSVCMarkAppMaps, OpenSVCAppConfigCurrent); +1: openSVCResizeAppDisk, moved from app_resize_disk.go (the app's live disk move is OpenSVC backend code)
-	"cluster/prov_opensvc_db.go":         49,
+	"cluster/prov_opensvc_db.go":         52,
 	"cluster/prov_opensvc_haproxy.go":    1,
 	"cluster/prov_opensvc_prx.go":        46,
-	"cluster/store_orchestrator.go":      9,
-	"cluster/store_orchestrator_k8s.go":  3,
+	"cluster/prov_k8s_store.go":          3,
+	"cluster/prov_opensvc_app_resize.go": 7, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
+	"cluster/prov_opensvc_db_node.go":    3, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
+	"cluster/prov_opensvc_prx_node.go":   1, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
+	"cluster/prov_opensvc_resize.go":     8, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
+	"cluster/prov_opensvc_secret.go":     2, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
+	"cluster/prov_opensvc_store.go":      2, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
 	// the dispatch sites of the inventory (design section 1), by file
-	"cluster/app_get.go":                   4,
-	"cluster/app_has.go":                   1,
-	"cluster/bootstrap_dr.go":              2,
-	"cluster/cluster.go":                   12,
-	"cluster/cluster_app.go":               1,
-	"cluster/cluster_chk.go":               8,
-	"cluster/cluster_compute_sensor.go":    2,
-	"cluster/cluster_del.go":               1,
-	"cluster/cluster_get.go":               6,
-	"cluster/cluster_has.go":               1,
-	"cluster/cluster_resize_dynamic.go":    14,
-	"cluster/cluster_roll.go":              1, // the action workflow took the other one, as a trait (UpgradesByScript)
-	"cluster/cluster_roll_plan.go":         5,
-	"cluster/cluster_sec_galera_sst.go":    1,
-	"cluster/cluster_sec_job_login.go":     2,
-	"cluster/cluster_secret_kv.go":         3,
-	"cluster/cluster_set.go":               13,
-	"cluster/cluster_tst.go":               2,
-	"cluster/cluster_user_rotate.go":       2,
-	"cluster/configurator/configurator.go": 4,
-	"cluster/configurator/distribution.go": 2,
-	"cluster/prov.go":                      33, // step 2 (#2628): the provisioning, unprovisioning, start and stop of the databases, proxies and apps go through the interface
-	"cluster/prx.go":                       2,
-	"cluster/prx_get.go":                   4,
-	"cluster/prx_haproxy.go":               1,
-	"cluster/prx_has.go":                   1,
-	"cluster/srv.go":                       4,
-	"cluster/srv_binlog_budget.go":         1,
-	"cluster/srv_cnf.go":                   10,
-	"cluster/srv_get.go":                   3,
-	"cluster/srv_job.go":                   1,
-	"cluster/srv_job_backup.go":            1,
-	"cluster/srv_job_postgres.go":          3,
-	"cluster/srv_volume_snapshot.go":       1, // OnPremiseConnect: the SSH session to the database host, as srv_job.go
-	"cluster/srv_set.go":                   1,
-	"cluster/srv_wal_archive.go":           2,
-	"mcp/tools_app.go":                     6,
-	"server/api.go":                        1,
-	"server/api_app.go":                    10,
-	"server/api_cluster.go":                3,
-	"server/api_database.go":               7,
-	"server/api_proxy.go":                  2,
-	"server/server.go":                     4,
-	"server/server_child_cluster.go":       1,
-	"server/server_secret_kv.go":           2,
-	"server/server_selfservice.go":         3,
-	"server/server_tty.go":                 5,
+	"cluster/cluster.go":                     1,
+	"cluster/cluster_app.go":                 1,
+	"cluster/cluster_chk.go":                 8,
+	"cluster/prov_opensvc_compute_sensor.go": 1,
+	"cluster/cluster_get.go":                 1,
+	"cluster/cluster_sec_galera_sst.go":      1,
+	"cluster/cluster_set.go":                 1,
+	"cluster/configurator/configurator.go":   4,
+	"cluster/configurator/distribution.go":   2,
+	"cluster/srv_job.go":                     1,
+	"cluster/srv_job_backup.go":              1,
+	"cluster/srv_volume_snapshot.go":         1, // OnPremiseConnect: the SSH session to the database host, as srv_job.go
+	"mcp/tools_app.go":                       6,
+	"server/api.go":                          1,
+	"server/api_app.go":                      10,
+	"server/api_cluster.go":                  3,
+	"server/api_database.go":                 7,
+	"server/api_proxy.go":                    2,
+	"server/server.go":                       4,
+	"server/server_child_cluster.go":         1,
+	"server/server_secret_kv.go":             2,
+	"server/server_selfservice.go":           3,
+	"server/server_tty.go":                   5,
 }
 
 var backendMethodRe = regexp.MustCompile(`^(OpenSVC|K8S|k8s|OnPremise|Localhost|SlapOS)[A-Z]`)
