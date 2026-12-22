@@ -199,7 +199,7 @@ func testLogicalRestoreGateWaitsReplicas(t *testing.T, v *version.Version, held 
 	if !held {
 		mock.ExpectQuery("SHOW BINARY LOGS").WillReturnRows(sqlmock.NewRows([]string{"Log_name", "File_size"}).
 			AddRow("binlog.000001", 100).AddRow("binlog.000002", 100))
-		mock.ExpectExec("PURGE BINARY LOGS TO").WithArgs("binlog.000002").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("PURGE BINARY LOGS TO 'binlog.000002'").WillReturnResult(sqlmock.NewResult(0, 0))
 	}
 	master.pauseLogicalRestoreOnBinlogRotation()
 	deadline = time.Now().Add(5 * time.Second)

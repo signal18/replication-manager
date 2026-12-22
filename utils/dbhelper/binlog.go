@@ -321,8 +321,12 @@ func PurgeBinlogTo(db *sqlx.DB, filename string) (string, error) {
 		return "", err
 	}
 
-	query := "PURGE BINARY LOGS TO ?"
-	_, err = db.Exec(query, filename)
+	// The file name is a literal, not a placeholder: the statement takes a string after TO, and with a
+	// placeholder the driver (no interpolateParams in the DSN) prepares it on the server, where PREPARE of
+	// "PURGE BINARY LOGS TO ?" is refused (observed: MariaDB 11.8.10, error 1064). ValidateFilename allows
+	// only [A-Za-z0-9_-]+.[0-9]+: a quote, a separator or a space cannot reach the statement.
+	query := "PURGE BINARY LOGS TO '" + filename + "'"
+	_, err = db.Exec(query)
 	return query, err
 }
 
