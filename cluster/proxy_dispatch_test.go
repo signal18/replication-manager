@@ -19,7 +19,6 @@ var proxyTypeAssertAllowed = map[string]int{
 	// the backends' proxy provisioning: generic in the next step (proxies describe themselves)
 	"cluster/prov_onpremise_prx.go": 11,
 	"cluster/prov_localhost_prx.go": 11,
-	"cluster/prov_opensvc_prx.go":   5, // #2691: the definition is generic; the legacy collector-API provisioning is left
 	// left to the pending on-premise HAProxy pull request (#2659)
 	"cluster/prov_host_guest.go": 1,
 	// inside the proxy implementations: a kind finding its own siblings

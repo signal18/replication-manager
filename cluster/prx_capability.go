@@ -4,7 +4,10 @@
 
 package cluster
 
-import "github.com/signal18/replication-manager/router/proxysql"
+import (
+	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/router/proxysql"
+)
 
 // Proxy capabilities (#2688). DatabaseProxy is what every proxy does; what a proxy adds is a
 // capability, asked by a type assertion on the capability (if r, ok := pri.(QueryRuleRouter); ok),
@@ -93,6 +96,48 @@ type ScheduledTaskProxy interface {
 	ScheduledTask() ProxyTask
 }
 
+// ProxyPlacement is which agents a proxy's service is placed on when the orchestrator takes a
+// whole service template (TemplatedProxy).
+type ProxyPlacement int
+
+const (
+	// PlaceOnProxyAgents: the proxies' agents (prov-proxy-agents).
+	PlaceOnProxyAgents ProxyPlacement = iota
+	// PlaceOnDatabaseAgents: the databases' agents (prov-db-agents).
+	PlaceOnDatabaseAgents
+	// PlaceOnSphinxAgents: the Sphinx agents (prov-sphinx-agents).
+	PlaceOnSphinxAgents
+)
+
+// ProxyTemplateProvisioning is how a TemplatedProxy is provisioned: its service, its placement,
+// how its template lists the database servers, and two orderings of the definition push.
+type ProxyTemplateProvisioning struct {
+	ServiceName     string // the service the definition is pushed for
+	Placement       ProxyPlacement
+	ServerSeparator string // between the database servers its template lists
+	// PlacementGatesDefinition: off its placement nothing at all is pushed, the definition
+	// either (the sharding proxy); otherwise only the template waits for the placement.
+	PlacementGatesDefinition bool
+	// DefinitionWithTemplate: the definition is pushed with the template only, never alone
+	// (Sphinx).
+	DefinitionWithTemplate bool
+}
+
+// TemplatedProxy renders a whole service template of its own, for an orchestrator that takes one
+// (the OpenSVC collector API, opensvc-use-collector-api; OpenSVC v2): the template is the proxy's
+// code, unchanged (#2691). HaproxyProxy, ProxySQLProxy, MaxscaleProxy, MariadbShardProxy,
+// SphinxProxy.
+type TemplatedProxy interface {
+	TemplateProvisioning() ProxyTemplateProvisioning
+	ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error)
+}
+
+// SelfServingProxy can already be serving before its provisioning (a sharding proxy declared in
+// several clusters): then it is not provisioned again. MariadbShardProxy.
+type SelfServingProxy interface {
+	AlreadyServing() bool
+}
+
 // compile-time: each proxy declares the capabilities it has
 var (
 	_ QueryRuleRouter           = (*ProxySQLProxy)(nil)
@@ -110,4 +155,10 @@ var (
 	_ ContainerProxy            = (*SphinxProxy)(nil)
 	_ EnginesBundleProxy        = (*MariadbShardProxy)(nil)
 	_ ScheduledTaskProxy        = (*SphinxProxy)(nil)
+	_ TemplatedProxy            = (*HaproxyProxy)(nil)
+	_ TemplatedProxy            = (*ProxySQLProxy)(nil)
+	_ TemplatedProxy            = (*MaxscaleProxy)(nil)
+	_ TemplatedProxy            = (*MariadbShardProxy)(nil)
+	_ TemplatedProxy            = (*SphinxProxy)(nil)
+	_ SelfServingProxy          = (*MariadbShardProxy)(nil)
 )

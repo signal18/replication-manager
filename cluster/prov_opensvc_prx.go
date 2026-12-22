@@ -250,176 +250,72 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 	for i, s := range cluster.Servers {
 		srvlist[i] = s.Host
 	}
-	if prx, ok := pri.(*MaxscaleProxy); ok {
-		if !cluster.Conf.ProvOpensvcUseCollectorAPI {
-			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
-			if err != nil {
-				return err
-			}
-			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
-			if err != nil {
-				return err
-			}
-		} else {
-			if strings.Contains(svc.ProvProxAgents, agent.Node_name) {
-				res, err := cluster.GetMaxscaleTemplate(svc, strings.Join(srvlist, " "), agent, prx)
-				if err != nil {
-					return err
-				}
-				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
-				if err != nil {
-					return err
-				}
+	return cluster.openSVCProvisionTemplatedProxy(pri, svc, agent, srvlist)
+}
 
-				idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, prx.GetServiceName())
-				cluster.OpenSVCWaitDequeue(svc, idaction)
-				task := svc.GetAction(strconv.Itoa(idaction))
-				if task != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
-				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
-				}
-			}
+// openSVCProvisionTemplatedProxy pushes a proxy's definition on a v2 agent, or its own service
+// template through the collector API (opensvc-use-collector-api), the same way for every proxy:
+// what differs, its placement, its server list, its template, the proxy describes
+// (TemplatedProxy). A proxy with no template of its own is not provisioned there.
+func (cluster *Cluster) openSVCProvisionTemplatedProxy(pri DatabaseProxy, svc opensvc.Collector, agent opensvc.Host, srvlist []string) error {
+	t, ok := pri.(TemplatedProxy)
+	if !ok {
+		return nil
+	}
+	p := t.TemplateProvisioning()
+	agents := svc.ProvProxAgents
+	switch p.Placement {
+	case PlaceOnDatabaseAgents:
+		agents = svc.ProvAgents
+	case PlaceOnSphinxAgents:
+		agents = cluster.Conf.ProvSphinxAgents
+	}
+	placed := strings.Contains(agents, agent.Node_name)
+	if p.PlacementGatesDefinition {
+		if !placed {
+			return nil
+		}
+		if s, ok := pri.(SelfServingProxy); ok && s.AlreadyServing() {
+			return nil
 		}
 	}
-	if prx, ok := pri.(*MariadbShardProxy); ok {
-		if strings.Contains(svc.ProvProxAgents, agent.Node_name) {
-			// Source name will equal to cluster name
-			srv, _ := cluster.newServerMonitor(prx.GetHost()+":"+prx.GetPort(), prx.User, prx.Pass, true, cluster.GetDomain(), cluster.Name)
-			err := srv.Refresh()
-			if err == nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")
-				//that's ok a sharding proxy can be decalre in multiple cluster , should not block provisionning
-				return nil
-			}
-			srv.ClusterGroup = cluster
-			if !cluster.Conf.ProvOpensvcUseCollectorAPI {
-				res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
-				if err != nil {
-					return err
-				}
-				err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
-				if err != nil {
-					return err
-				}
-			} else {
-				res, err := cluster.GetShardproxyTemplate(svc, strings.Join(srvlist, " "), agent, prx)
-				if err != nil {
-					return err
-				}
-				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
-				if err != nil {
-					return err
-				}
-
-				idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, prx.GetServiceName())
-				cluster.OpenSVCWaitDequeue(svc, idaction)
-				task := svc.GetAction(strconv.Itoa(idaction))
-				if task != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
-				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
-				}
-			}
+	pushDefinition := func() error {
+		res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), pri)
+		if err != nil {
+			// reported like every other path: the provisioning waits for one result (#2628)
+			return err
+		}
+		return svc.CreateTemplateV2(cluster.Name, p.ServiceName, pri.GetAgent(), res)
+	}
+	if !cluster.Conf.ProvOpensvcUseCollectorAPI {
+		if !p.DefinitionWithTemplate {
+			return pushDefinition()
+		}
+		return nil
+	}
+	if p.DefinitionWithTemplate {
+		if err := pushDefinition(); err != nil {
+			return err
 		}
 	}
-	if prx, ok := pri.(*HaproxyProxy); ok {
-		if !cluster.Conf.ProvOpensvcUseCollectorAPI {
-			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
-			if err != nil {
-				return err
-			}
-			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
-			if err != nil {
-				return err
-			}
-		} else {
-			if strings.Contains(svc.ProvProxAgents, agent.Node_name) {
-				res, err := cluster.GetHaproxyTemplate(svc, strings.Join(srvlist, " "), agent, prx)
-				if err != nil {
-					return err
-				}
-				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
-				if err != nil {
-					return err
-				}
-
-				idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, prx.GetServiceName())
-				cluster.OpenSVCWaitDequeue(svc, idaction)
-				task := svc.GetAction(strconv.Itoa(idaction))
-				if task != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
-				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
-				}
-			}
-		}
+	if !placed {
+		return nil
 	}
-	if prx, ok := pri.(*SphinxProxy); ok {
-		if !cluster.Conf.ProvOpensvcUseCollectorAPI {
-		} else {
-			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
-			if err != nil {
-				return err
-			}
-			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
-			if err != nil {
-				return err
-			}
-			if strings.Contains(cluster.Conf.ProvSphinxAgents, agent.Node_name) {
-				res, err := cluster.GetSphinxTemplate(svc, strings.Join(srvlist, " "), agent, prx)
-				if err != nil {
-					return err
-				}
-				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
-				if err != nil {
-					return err
-				}
-
-				idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, prx.GetServiceName())
-				cluster.OpenSVCWaitDequeue(svc, idaction)
-				task := svc.GetAction(strconv.Itoa(idaction))
-				if task != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
-				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
-				}
-			}
-		}
+	res, err := t.ServiceTemplate(svc, strings.Join(srvlist, p.ServerSeparator), agent)
+	if err != nil {
+		return err
 	}
-	if prx, ok := pri.(*ProxySQLProxy); ok {
-		if !cluster.Conf.ProvOpensvcUseCollectorAPI {
-			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
-			if err != nil {
-				// reported like every other path: the provisioning waits for one result (#2628)
-				return err
-			}
-			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
-			if err != nil {
-				return err
-			}
-		} else {
-
-			if strings.Contains(svc.ProvAgents, agent.Node_name) {
-				res, err := cluster.GetProxysqlTemplate(svc, strings.Join(srvlist, ","), agent, prx)
-				if err != nil {
-					return err
-				}
-				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
-				if err != nil {
-					return err
-				}
-
-				idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, prx.GetServiceName())
-				cluster.OpenSVCWaitDequeue(svc, idaction)
-				task := svc.GetAction(strconv.Itoa(idaction))
-				if task != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
-				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
-				}
-			}
-		}
+	idtemplate, err := svc.CreateTemplate(pri.GetServiceName(), res)
+	if err != nil {
+		return err
+	}
+	idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, pri.GetServiceName())
+	cluster.OpenSVCWaitDequeue(svc, idaction)
+	task := svc.GetAction(strconv.Itoa(idaction))
+	if task != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
+	} else {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
 	}
 	return nil
 }

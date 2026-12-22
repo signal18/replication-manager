@@ -70,3 +70,13 @@ run_args = -v /etc/localtime:/etc/localtime:ro
 	}
 	return vm
 }
+
+// TemplateProvisioning: how the collector API provisions it (TemplatedProxy).
+func (proxy *MaxscaleProxy) TemplateProvisioning() ProxyTemplateProvisioning {
+	return ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " "}
+}
+
+// ServiceTemplate is its collector-API service template (GetMaxscaleTemplate).
+func (proxy *MaxscaleProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
+	return proxy.ClusterGroup.GetMaxscaleTemplate(collector, servers, agent, proxy)
+}

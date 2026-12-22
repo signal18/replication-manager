@@ -53,3 +53,31 @@ func TestProxyCapabilitiesMatchTheKindsTheyReplace(t *testing.T) {
 		}
 	}
 }
+
+// The v2 and collector-API provisioning of each kind, as the per-kind blocks of
+// OpenSVCProvisionProxyService did it before #2691: the agents that place it, the separator of
+// its template's server list, whether the placement gates the definition too (the sharding
+// proxy), whether the definition goes with the template only (Sphinx).
+func TestTemplateProvisioningMatchesThePerKindBlocks(t *testing.T) {
+	c := &Cluster{Name: "c1"}
+	cases := []struct {
+		p    TemplatedProxy
+		want ProxyTemplateProvisioning
+	}{
+		{&HaproxyProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/h"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/h", Placement: PlaceOnProxyAgents, ServerSeparator: " "}},
+		{&MaxscaleProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/m"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/m", Placement: PlaceOnProxyAgents, ServerSeparator: " "}},
+		{&ProxySQLProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/p"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/p", Placement: PlaceOnDatabaseAgents, ServerSeparator: ","}},
+		{&MariadbShardProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/s"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/s", Placement: PlaceOnProxyAgents, ServerSeparator: " ", PlacementGatesDefinition: true}},
+		{&SphinxProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/x"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/x", Placement: PlaceOnSphinxAgents, ServerSeparator: " ", DefinitionWithTemplate: true}},
+	}
+	for _, tc := range cases {
+		if got := tc.p.TemplateProvisioning(); got != tc.want {
+			t.Errorf("%T: %+v, want %+v", tc.p, got, tc.want)
+		}
+	}
+	for _, p := range []DatabaseProxy{&MyProxyProxy{}, &ConsulProxy{}, &ExternalProxy{}} {
+		if _, ok := p.(TemplatedProxy); ok {
+			t.Errorf("%T has no template of its own: the old blocks never provisioned it", p)
+		}
+	}
+}

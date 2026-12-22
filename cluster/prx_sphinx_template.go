@@ -74,3 +74,13 @@ run_command = ` + sphinxLayoutOf(cluster.Conf.ProvSphinxImg).command + `
 	}
 	return vm
 }
+
+// TemplateProvisioning: how the collector API provisions it (TemplatedProxy).
+func (proxy *SphinxProxy) TemplateProvisioning() ProxyTemplateProvisioning {
+	return ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " ", Placement: PlaceOnSphinxAgents, DefinitionWithTemplate: true}
+}
+
+// ServiceTemplate is its collector-API service template (GetSphinxTemplate).
+func (proxy *SphinxProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
+	return proxy.ClusterGroup.GetSphinxTemplate(collector, servers, agent, proxy)
+}

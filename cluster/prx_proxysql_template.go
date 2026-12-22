@@ -69,3 +69,13 @@ run_command = proxysql --initial -f -c /etc/proxysql.cnf
 	}
 	return vm
 }
+
+// TemplateProvisioning: how the collector API provisions it (TemplatedProxy).
+func (proxy *ProxySQLProxy) TemplateProvisioning() ProxyTemplateProvisioning {
+	return ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: ",", Placement: PlaceOnDatabaseAgents}
+}
+
+// ServiceTemplate is its collector-API service template (GetProxysqlTemplate).
+func (proxy *ProxySQLProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
+	return proxy.ClusterGroup.GetProxysqlTemplate(collector, servers, agent, proxy)
+}
