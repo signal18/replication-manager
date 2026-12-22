@@ -451,37 +451,9 @@ func (cluster *Cluster) OpenSVCGetProxyTemplateSectionMap(servers string, pri Da
 		svcsection["container#sensor"] = cluster.OpenSVCGetSensorContainerSection(string(KindProxy), pri.GetName())
 	}
 
-	if prx, ok := pri.(*MariadbShardProxy); ok {
-		// Spider from MariaDB's own package on an official image (ENGINES_BUNDLE.md)
-		engines := cluster.shardProxyEnginesBundle()
-		if section := cluster.openSVCGetEnginesBundleContainerSection(engines, "{env.shardproxy_img}"); len(section) > 0 {
-			svcsection["container#04"] = section
-			if vol := svcsection["volume#01"]; vol != nil {
-				vol["directories"] = strings.TrimSpace(vol["directories"] + " " + enginesBundleVolumeDir)
-			}
-		}
-		svcsection["container#prx"] = cluster.OpenSVCGetShardproxyContainerSection(prx)
-		openSVCAddEnginesBundleToDBContainer(svcsection["container#prx"], engines)
-	}
-
 	svcsection["volume#02"] = cluster.OpenSVCGetShardProxyVolumeSecret()
 
-	if prx, ok := pri.(*SphinxProxy); ok {
-		svcsection["container#prx"] = cluster.OpenSVCGetSphinxContainerSection(prx)
-		svcsection["task#01"] = cluster.OpenSVCGetSphinxTaskSection(prx)
-	}
-
-	if prx, ok := pri.(*HaproxyProxy); ok {
-		svcsection["container#prx"] = cluster.OpenSVCGetHaproxyContainerSection(prx)
-	}
-
-	if prx, ok := pri.(*ProxySQLProxy); ok {
-		svcsection["container#prx"] = cluster.OpenSVCGetProxysqlContainerSection(prx)
-	}
-
-	if prx, ok := pri.(*MaxscaleProxy); ok {
-		svcsection["container#prx"] = cluster.OpenSVCGetMaxscaleContainerSection(prx)
-	}
+	cluster.openSVCAddProxyKindSections(svcsection, pri)
 
 	// Every proxy family's container#prx: the start timeout, the orchestrator default
 	// being 5s (#1924). Here, on the section map, so the v2 and v3 templates both carry it.
@@ -742,4 +714,38 @@ func (cluster *Cluster) provProxyDiskSizeForOpenSVC() string {
 		gb = 1
 	}
 	return strconv.Itoa(gb) + "g"
+}
+
+// openSVCAddProxyKindSections adds to a proxy's section map what depends on its kind: its
+// container (container#prx), the sharding proxy's engines bundle, the Sphinx reindex task.
+func (cluster *Cluster) openSVCAddProxyKindSections(svcsection map[string]map[string]string, pri DatabaseProxy) {
+	if prx, ok := pri.(*MariadbShardProxy); ok {
+		// Spider from MariaDB's own package on an official image (ENGINES_BUNDLE.md)
+		engines := cluster.shardProxyEnginesBundle()
+		if section := cluster.openSVCGetEnginesBundleContainerSection(engines, "{env.shardproxy_img}"); len(section) > 0 {
+			svcsection["container#04"] = section
+			if vol := svcsection["volume#01"]; vol != nil {
+				vol["directories"] = strings.TrimSpace(vol["directories"] + " " + enginesBundleVolumeDir)
+			}
+		}
+		svcsection["container#prx"] = cluster.OpenSVCGetShardproxyContainerSection(prx)
+		openSVCAddEnginesBundleToDBContainer(svcsection["container#prx"], engines)
+	}
+
+	if prx, ok := pri.(*SphinxProxy); ok {
+		svcsection["container#prx"] = cluster.OpenSVCGetSphinxContainerSection(prx)
+		svcsection["task#01"] = cluster.OpenSVCGetSphinxTaskSection(prx)
+	}
+
+	if prx, ok := pri.(*HaproxyProxy); ok {
+		svcsection["container#prx"] = cluster.OpenSVCGetHaproxyContainerSection(prx)
+	}
+
+	if prx, ok := pri.(*ProxySQLProxy); ok {
+		svcsection["container#prx"] = cluster.OpenSVCGetProxysqlContainerSection(prx)
+	}
+
+	if prx, ok := pri.(*MaxscaleProxy); ok {
+		svcsection["container#prx"] = cluster.OpenSVCGetMaxscaleContainerSection(prx)
+	}
 }
