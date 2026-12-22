@@ -133,7 +133,7 @@ relative to the repository root; line numbers are those of `3fe5c6578`.
 | domain of a service | `cluster/cluster_get.go:GetDomain:372,378`, `GetDomainHeadCluster:391,397` | `prov-orchestrator-cluster` | `k8sClusterDomain` | "" | "" | "" | by name |
 | plan disk for the binlog budget | `cluster/srv_binlog_budget.go:152` | yes | yes | 0 | 0 | 0 | by name |
 | provisioned TLS CA path | `cluster/srv_set.go:1165` | yes | yes | own | own | own | by name |
-| container orchestrator | `cluster/configurator/distribution.go:isContainerOrchestrator:128` | yes | yes | no | no | no | by name |
+| container orchestrator | `cluster/configurator/configurator_get.go:isContainerOrchestrator` | yes | yes | no | no | no | by name |
 | config rendering paths | `cluster/configurator/configurator.go:962,1383,1393,1397`, `cluster/srv_cnf.go:147-186`, `cluster/srv_get.go:208,1519` | container paths | container paths | host paths | `server.Datadir` | partition paths | layout by name |
 | settings refused by orchestrator | `cluster/cluster_set.go:2239,2278` (xtrabackup image, run-as UID) | yes | yes | refused | refused | refused | explicit |
 | Kubernetes resource sensor | `cluster/prov_k8s_db.go:962` | - | yes | - | - | - | correct, by name |
@@ -223,7 +223,7 @@ type OrchestratorInfo interface {
 // A trait is a fact about the backend, not a per-cluster setting: the settings that
 // refine it (prov-net-cni, haproxy-mode) stay where they are and are tested beside it.
 type OrchestratorTraits struct {
-	IsContainer         bool // configurator/distribution.go isContainerOrchestrator; TLS CA path; xtrabackup image; run-as UID
+	IsContainer         bool // configurator/configurator_get.go isContainerOrchestrator; TLS CA path; xtrabackup image; run-as UID
 	HasDNS              bool // prx_has.go, app_has.go HasDNS
 	HasSharedSecret     bool // store_orchestrator.go: a secret object the services read
 	HasPlacement        bool // agents mean something: prov-db-agents, placementNode, CheckClusterServiceAgents
@@ -456,7 +456,7 @@ terminal, 6 the configuration model (section 5).
 | `StopDatabaseService` | today | today | today | step 2: `LocalhostStopDatabaseService` (exists, the switch never calls it) | today (SQL shutdown) | hook |
 | `RestartDatabaseService` | today (`rid`) | today (repull) | step 2: `onpremise-ssh-restart-db-script` when set, else the backend's own stop then `OnPremiseStartDatabaseService` over one session | step 2: the process stopped then `LocalhostStartDatabaseService` | step 3: the partition's service restarted | hook `restart` |
 | `FreezeDatabaseService`, `UnfreezeDatabaseService` | today (v3); v2: the frozen flag | step 2: the frozen flag | step 2: the frozen flag | step 2 | step 2 | hook `freeze`/`unfreeze`, else the flag |
-| `UpdateDatabaseServiceConfig` | today | today | step 4: the release the next upgrade installs, pinned on the host (`<onpremise-credentials-dir>/../DB_RELEASE`, the repository URL from `configurator/distribution.go` `ResolveRepoURL`) | step 4: the same locally | step 3: the partition's software release | hook `update-service-config` |
+| `UpdateDatabaseServiceConfig` | today | today | step 4: the release the next upgrade installs, pinned on the host (`<onpremise-credentials-dir>/../DB_RELEASE`, the repository URL from `config/catalog_distribution.go` `ResolveRepoURL`) | step 4: the same locally | step 3: the partition's software release | hook `update-service-config` |
 | `RefreshDatabaseServiceDefinition` | today (`OpenSVCUpdateDatabaseTemplate`) | step 4: the full Deployment spec, not only the image (#1775) | step 4: the configurator's bundle (`config.tar.gz`) pushed to the host over the session, the service reloaded by the start script | step 4: the bundle written locally, the process reloaded | step 3: the bundle into the partition | hook `refresh-service-definition` |
 | `UpgradeDatabaseService` | step 2: the backend runs the two-phase pull itself (`UpdateDatabaseServiceConfig(forcePull)`, restart, clean), so the caller has no fallback | step 2: the same | today (`onpremise-ssh-upgrade-db-script`) | step 2: the upgrade script run locally, same contract | step 3: the partition's software release changed and the service restarted | hook `upgrade` |
 | `DatabaseServiceDefinition` | today (`GetDatabaseServiceConfig`) | today (`K8SGetDatabaseManifests`) | step 4: the rendered bundle | step 4 | step 3 | hook `service-definition` |

@@ -1761,6 +1761,9 @@ type DockerRepo struct {
 	Name  string    `json:"name"`
 	Image string    `json:"image"`
 	Tags  DockerTag `json:"tags"`
+	// Distribution is how to install the product outside a container (package repositories per
+	// OS family, deploy methods), optional: catalog_distribution.go
+	Distribution *Distribution `json:"distribution,omitempty"`
 }
 
 type DockerRepos struct {

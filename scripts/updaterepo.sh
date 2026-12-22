@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # updaterepo.sh — regenerate share/repo/repos.json, the docker image tag catalog
 # embedded in the binary. It is the fallback the GUI/configurator uses when no
-# back-office plugins/data/repos.json has been pushed to the instance.
+# back-office plugins/data/repos.json has been pushed to the instance. Each product's optional
+# "distribution" block (how to install it outside a container) is carried over unchanged.
 #
 # Mirrors the back-office generate-docker-repos.sh scrape logic — Docker Hub
 # registry API v2, paginated to get ALL tags, with a zero-tag guard — so the
@@ -75,6 +76,22 @@ total_tags=$(jq '[.repos[].tags.count] | add' "$TMP")
 if [[ -z "$total_tags" || "$total_tags" == "null" || "$total_tags" -eq 0 ]]; then
   log "ERROR: 0 tags scraped — Docker Hub API likely failed. Keeping existing $OUTPUT"
   rm -f "$TMP"; exit 1
+fi
+
+# Keep each product's "distribution" (package repositories per OS family, deploy methods): it is
+# not scraped, it is maintained in this file by hand (doc/implementation/config/
+# IMAGE_CATALOG_DISTRIBUTION.md), so a regeneration carries it over from the committed catalogue.
+if [[ -f "$OUTPUT" ]]; then
+  MERGED="$(mktemp)"
+  if jq --slurpfile old "$OUTPUT" '
+      ([$old[0].repos[]? | select(.distribution != null) | {(.name): .distribution}] | add // {}) as $dist
+      | .repos |= map(if $dist[.name] then {name, image, distribution: $dist[.name], tags} else . end)
+    ' "$TMP" > "$MERGED"; then
+    mv "$MERGED" "$TMP"
+  else
+    log "ERROR: cannot carry the distributions over — keeping existing $OUTPUT"
+    rm -f "$TMP" "$MERGED"; exit 1
+  fi
 fi
 
 mv "$TMP" "$OUTPUT"

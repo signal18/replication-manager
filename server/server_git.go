@@ -1237,8 +1237,8 @@ func (repman *ReplicationManager) syncPluginDataFromPull(pullDir string) {
 			if cluster.Configurator.DocHelp != nil {
 				cluster.Configurator.DocHelp.Reload()
 			}
-			// Reload db_distributions.json (safe to auto-refresh)
-			cluster.Configurator.ReloadDBDistributions()
+			// Reload the MariaDB distribution (repos.json, else db_distributions.json; safe to auto-refresh)
+			cluster.Configurator.ReloadDBDistribution()
 			// Reload repos.json (docker image tags) into the per-cluster list.
 			cluster.ReloadDockerRepos()
 		}
