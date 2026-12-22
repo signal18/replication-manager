@@ -20,9 +20,7 @@ import (
 // such sessions on any server, a standalone one included. The count is logged as a hint. Replicas
 // that lead to two servers or more arm nothing, and ERR00147 names those servers with their replicas
 // (#2544). Once a master is armed nothing here changes: it is kept as before (sticky), the
-// split-brain branch included. A server the replicas lead to that is down is kept as the master that
-// failed, never set Master (#2677, setMasterFromReplicas). See
-// doc/implementation/cluster/FIRST_MASTER_ARMING.md.
+// split-brain branch included. See doc/implementation/cluster/FIRST_MASTER_ARMING.md.
 
 // armsMasterFromReplicas: the targets whose master, when none is known, is the server every replica
 // replicates from: all but active-passive (its master is armed by rule), Galera and group replication
@@ -148,28 +146,6 @@ func (cluster *Cluster) masterFromReplicas() (master *ServerMonitor, conflict []
 		return roots[0].server, nil
 	}
 	return nil, roots
-}
-
-// setMasterFromReplicas makes m, the server every replica of the cluster replicates from
-// (masterFromReplicas), the cluster's master. A server that answers is armed: set Master. A server that
-// is down for the failure detection, Failed or refused (IsFailed), or its last check failed with its
-// failures at the count that declares a server failed (DatabaseDown), is kept as the master that failed:
-// the master pointer is the same, its state and previous state stay as the detection set them. Set
-// Master, it read Master at every pass while each check of it failed: a child cluster's server still
-// replicates from a dead master, TopologyClusterDown drops that master for want of a live replica of
-// the cluster's own, the inference found it again through the child's link, and neither the failover
-// nor ERR00002 saw a failed master (#2677). Kept Failed, the failover, ERR00002 and the server's return
-// read its state as the detection gives it. A count left from before a check that answered is not a
-// failure: a Suspect server keeps its count until its state changes.
-func (cluster *Cluster) setMasterFromReplicas(m *ServerMonitor) {
-	cluster.master = m
-	if m.IsFailed() || (cluster.DatabaseDown(m) && m.failedLastCheck()) {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlDbg,
-			"Server %s, the server every replica of the cluster replicates from, is down: kept as the failed master, not set master", m.URL)
-		return
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Server %s was set master: every replica of the cluster replicates from it", m.URL)
-	m.SetMaster()
 }
 
 // replicaRootsText names each server the replicas lead to with its replicas, for ERR00147:
