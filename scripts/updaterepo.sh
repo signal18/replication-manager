@@ -84,8 +84,8 @@ fi
 if [[ -f "$OUTPUT" ]]; then
   MERGED="$(mktemp)"
   if jq --slurpfile old "$OUTPUT" '
-      ([$old[0].repos[]? | select(.distribution != null) | {(.name): .distribution}] | add // {}) as $dist
-      | .repos |= map(if $dist[.name] then {name, image, distribution: $dist[.name], tags} else . end)
+      (reduce ($old[0].repos[]? | select(.distribution != null)) as $r ({}; .[$r.name] = $r.distribution)) as $dist
+      | .repos |= map(if $dist[.name] then {name, image, distribution: $dist[.name]} + del(.name, .image, .distribution) else . end)
     ' "$TMP" > "$MERGED"; then
     mv "$MERGED" "$TMP"
   else

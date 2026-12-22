@@ -93,10 +93,14 @@ block:
    office keeps pushing for the binaries that read it;
 3. the embedded `share/repo/repos.json`.
 
-A source that is absent, does not parse, or has no block for the product is passed over. (The
-former loader stopped on a pushed file that did not parse and exported no repository at all; the
-back office validates both files with `jq` before pushing, so this only differs on a broken push,
-where the embedded data is now used.)
+A source that is absent, does not parse, or has no block for the product is passed over. A
+pushed file that does not parse is returned in `skipped` and logged as a warning by the
+configurator; the source used is returned too (debug log when it is not the pushed repos.json).
+Only names and blocks are decoded, never the tags. (The former loader stopped on a pushed file
+that did not parse and exported no repository at all; the back office validates both files with
+`jq` before pushing, so this only differs on a broken push, where the next source is now used.)
+As before, the first entry with a matching non-empty filter wins, and the entry with the empty
+filter is the default.
 
 Step 2 stays: an air-gapped instance, an older back office or a pull repository not yet updated
 has a pushed `db_distributions.json` and a `repos.json` without the block, and must keep its
@@ -116,7 +120,10 @@ why the back office pushes both files, same content, as long as one of them runs
 ## Maintenance
 
 - `scripts/updaterepo.sh` (`make repos`) scrapes the tags and carries every `distribution` block
-  over from the committed `repos.json`: the blocks are edited by hand in that file.
+  over from the committed `repos.json`: the blocks are edited by hand in that file. The merge
+  keeps any other field of an entry. To check it by hand: strip the blocks
+  (`jq '.repos |= map(del(.distribution))'`), run the script's merge on the result against the
+  committed file, and `diff` with the committed file: no difference.
 - The back office's `generate-docker-repos.sh` adds the same blocks to the `repos.json` it
   pushes; `generate-db-distributions.sh` keeps pushing the former file from the same source.
 

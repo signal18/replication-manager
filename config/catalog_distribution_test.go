@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -63,14 +64,14 @@ func mustDistribution(t *testing.T, s string) *Distribution {
 
 // The MariaDB block of the embedded catalogue is the former embedded file, field for field.
 func TestEmbeddedCatalogueCarriesTheFormerDistribution(t *testing.T) {
-	got, err := LoadDistribution("", "mariadb")
-	if err != nil {
-		t.Fatal(err)
+	got, source, _, err := LoadDistribution("", "mariadb")
+	if err != nil || source != "embedded" {
+		t.Fatal(source, err)
 	}
 	if want := mustDistribution(t, formerDBDistributions); !reflect.DeepEqual(got, want) {
 		t.Fatalf("embedded MariaDB distribution differs from the former file:\n got %+v\nwant %+v", got, want)
 	}
-	if _, err := LoadDistribution("", "mysql"); err == nil {
+	if _, _, _, err := LoadDistribution("", "mysql"); !errors.Is(err, ErrNoDistribution) {
 		t.Fatal("no other product has a distribution yet")
 	}
 }
@@ -84,15 +85,16 @@ func TestLoadDistributionSources(t *testing.T) {
 	noBlock := `{"repos":[{"name":"mariadb","image":"mariadb","tags":{"results":[{"name":"11.8"}]}}]}`
 
 	for _, c := range []struct {
-		name, repos, legacy, wantURL string
+		name, repos, legacy, wantURL, wantSource string
+		wantSkipped                              int
 	}{
-		{"nothing pushed", "", "", embedded.OsFamilies[1].RepoBaseURL},
-		{"legacy file only", "", legacy, "https://legacy.example/repo"},
-		{"catalogue without block + legacy", noBlock, legacy, "https://legacy.example/repo"},
-		{"catalogue without block", noBlock, "", embedded.OsFamilies[1].RepoBaseURL},
-		{"catalogue block wins over legacy", catalogue, legacy, "https://catalogue.example/repo"},
-		{"broken catalogue + legacy", "{", legacy, "https://legacy.example/repo"},
-		{"broken legacy", "", "{", embedded.OsFamilies[1].RepoBaseURL},
+		{"nothing pushed", "", "", embedded.OsFamilies[1].RepoBaseURL, "embedded", 0},
+		{"legacy file only", "", legacy, "https://legacy.example/repo", "db_distributions.json", 0},
+		{"catalogue without block + legacy", noBlock, legacy, "https://legacy.example/repo", "db_distributions.json", 0},
+		{"catalogue without block", noBlock, "", embedded.OsFamilies[1].RepoBaseURL, "embedded", 0},
+		{"catalogue block wins over legacy", catalogue, legacy, "https://catalogue.example/repo", "repos.json", 0},
+		{"broken catalogue + legacy", "{", legacy, "https://legacy.example/repo", "db_distributions.json", 1},
+		{"broken legacy", "", "{", embedded.OsFamilies[1].RepoBaseURL, "embedded", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -102,9 +104,9 @@ func TestLoadDistributionSources(t *testing.T) {
 			if c.legacy != "" {
 				os.WriteFile(filepath.Join(dir, legacyDistributionFile), []byte(c.legacy), 0o644)
 			}
-			d, err := LoadDistribution(dir, "mariadb")
-			if err != nil {
-				t.Fatal(err)
+			d, source, skipped, err := LoadDistribution(dir, "mariadb")
+			if err != nil || source != c.wantSource || len(skipped) != c.wantSkipped {
+				t.Fatalf("source %s, skipped %v, err %v", source, skipped, err)
 			}
 			if got := d.GetOsFamily(func(string) bool { return false }).RepoBaseURL; got != c.wantURL {
 				t.Fatalf("got %s, want %s", got, c.wantURL)

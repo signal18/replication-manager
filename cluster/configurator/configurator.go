@@ -53,12 +53,10 @@ func (configurator *Configurator) Init(conf config.Config, logger *logrus.Logger
 		}
 	}
 	configurator.DocHelp = NewDocHelp(conf.ShareDir + "/plugins/data")
-	if dist, err := config.LoadDistribution(conf.ShareDir+"/plugins/data", dbDistributionProduct); err != nil {
-		configurator.Logger.Warnf("Failed to load the MariaDB distribution of the image catalogue: %s (upgrade scripts will use auto-detection)", err)
-	} else {
-		configurator.DBDistribution = dist
-	}
 	configurator.PluginDataDir = conf.ShareDir + "/plugins/data"
+	if err := configurator.loadDBDistribution(); err != nil {
+		configurator.Logger.Warnf("Failed to load the MariaDB distribution of the image catalogue: %s (upgrade scripts will use auto-detection)", err)
+	}
 	if conf.ProvAutoUpdateCompliance {
 		// Trust mode (default): always use the current module (embedded or BO-pushed).
 		// Save it to disk so it becomes the baseline for future comparisons.
@@ -200,11 +198,26 @@ func (configurator *Configurator) ReloadDBDistribution() {
 	if configurator.PluginDataDir == "" {
 		return
 	}
-	dist, err := config.LoadDistribution(configurator.PluginDataDir, dbDistributionProduct)
+	configurator.loadDBDistribution()
+}
+
+// loadDBDistribution sets DBDistribution from PluginDataDir and keeps the one it had when no
+// source has it. A pushed file that does not parse is passed over and logged.
+func (configurator *Configurator) loadDBDistribution() error {
+	dist, source, skipped, err := config.LoadDistribution(configurator.PluginDataDir, dbDistributionProduct)
+	if configurator.Logger != nil {
+		for _, e := range skipped {
+			configurator.Logger.Warnf("MariaDB distribution: pushed file passed over, it does not parse: %s", e)
+		}
+	}
 	if err != nil {
-		return
+		return err
+	}
+	if configurator.Logger != nil && source != "repos.json" {
+		configurator.Logger.Debugf("MariaDB distribution read from %s", source)
 	}
 	configurator.DBDistribution = dist
+	return nil
 }
 
 // acceptedFile is the accepted copy of type t's moduleset in the working directory (the names of

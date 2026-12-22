@@ -8,6 +8,8 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +56,9 @@ type Distribution struct {
 // the distributions; it describes MariaDB only.
 const legacyDistributionFile = "db_distributions.json"
 
+// ErrNoDistribution: no source has a distribution for the product.
+var ErrNoDistribution = errors.New("no distribution in the image catalogue")
+
 // LoadDistribution returns the distribution of a product (its repos.json entry name), from the
 // first source that has one:
 //  1. the catalogue the back office pushed, pluginDataDir/repos.json;
@@ -61,47 +66,65 @@ const legacyDistributionFile = "db_distributions.json"
 //     binaries that came before (an older back office, a pull repo not updated yet);
 //  3. the catalogue embedded in the binary (share/repo/repos.json).
 //
-// A source that is absent, unreadable or has no distribution for the product is passed over.
-// The second step stays as long as a back office may push that file only.
-func LoadDistribution(pluginDataDir, product string) (*Distribution, error) {
+// source names the one used ("repos.json", "db_distributions.json", "embedded"). A source that
+// is absent or has no distribution for the product is passed over; one that is present but does
+// not parse is passed over too and listed in skipped, for the caller to log. Step 2 stays for
+// good (doc/implementation/config/IMAGE_CATALOG_DISTRIBUTION.md).
+func LoadDistribution(pluginDataDir, product string) (d *Distribution, source string, skipped []error, err error) {
 	if pluginDataDir != "" {
-		if data, err := os.ReadFile(filepath.Join(pluginDataDir, "repos.json")); err == nil && len(data) > 0 {
-			if d := catalogDistribution(data, product); d != nil {
-				return d, nil
+		f := filepath.Join(pluginDataDir, "repos.json")
+		if data, rerr := os.ReadFile(f); rerr == nil && len(data) > 0 {
+			d, perr := catalogDistribution(data, product)
+			if perr != nil {
+				skipped = append(skipped, fmt.Errorf("%s: %w", f, perr))
+			} else if d != nil {
+				return d, "repos.json", skipped, nil
 			}
 		}
 		if product == "mariadb" {
-			if data, err := os.ReadFile(filepath.Join(pluginDataDir, legacyDistributionFile)); err == nil && len(data) > 0 {
+			f := filepath.Join(pluginDataDir, legacyDistributionFile)
+			if data, rerr := os.ReadFile(f); rerr == nil && len(data) > 0 {
 				var d Distribution
-				if json.Unmarshal(data, &d) == nil {
-					return &d, nil
+				if perr := json.Unmarshal(data, &d); perr != nil {
+					skipped = append(skipped, fmt.Errorf("%s: %w", f, perr))
+				} else {
+					return &d, legacyDistributionFile, skipped, nil
 				}
 			}
 		}
 	}
 	data, err := share.EmbededDbModuleFS.ReadFile("repo/repos.json")
 	if err != nil {
-		return nil, err
+		return nil, "", skipped, err
 	}
-	if d := catalogDistribution(data, product); d != nil {
-		return d, nil
+	d, err = catalogDistribution(data, product)
+	if err != nil {
+		return nil, "", skipped, err
 	}
-	return nil, os.ErrNotExist
+	if d == nil {
+		return nil, "", skipped, fmt.Errorf("%w for %s", ErrNoDistribution, product)
+	}
+	return d, "embedded", skipped, nil
 }
 
-// catalogDistribution is the distribution of a product in a repos.json, nil when the file does
-// not parse or the product has none.
-func catalogDistribution(data []byte, product string) *Distribution {
-	var repos DockerRepos
-	if json.Unmarshal(data, &repos) != nil {
-		return nil
+// catalogDistribution is the distribution of a product in a repos.json, nil when the product
+// has none. Only the names and the blocks are decoded, never the tags.
+func catalogDistribution(data []byte, product string) (*Distribution, error) {
+	var repos struct {
+		Repos []struct {
+			Name         string        `json:"name"`
+			Distribution *Distribution `json:"distribution"`
+		} `json:"repos"`
+	}
+	if err := json.Unmarshal(data, &repos); err != nil {
+		return nil, err
 	}
 	for i := range repos.Repos {
 		if repos.Repos[i].Name == product && repos.Repos[i].Distribution != nil {
-			return repos.Repos[i].Distribution
+			return repos.Repos[i].Distribution, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 // GetOsFamily returns the OS family matching the active tags.
