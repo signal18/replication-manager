@@ -616,6 +616,9 @@ func (cluster *Cluster) provProxyDiskSizeForOpenSVC() string {
 // (#2691): its container (ContainerProxy), the engines bundle it needs (EnginesBundleProxy), its
 // scheduled task (ScheduledTaskProxy). The rendering is the same for every proxy.
 func (cluster *Cluster) openSVCAddProxyKindSections(svcsection map[string]map[string]string, pri DatabaseProxy) {
+	if c, ok := pri.(ContainerProxy); ok {
+		svcsection["container#prx"] = cluster.openSVCProxyContainerSection(c.ProxyContainer())
+	}
 	if b, ok := pri.(EnginesBundleProxy); ok {
 		engines := b.EnginesBundle()
 		if section := cluster.openSVCGetEnginesBundleContainerSection(engines, "{env."+b.EnginesBundleImage()+"}"); len(section) > 0 {
@@ -624,12 +627,7 @@ func (cluster *Cluster) openSVCAddProxyKindSections(svcsection map[string]map[st
 				vol["directories"] = strings.TrimSpace(vol["directories"] + " " + enginesBundleVolumeDir)
 			}
 		}
-		if c, ok := pri.(ContainerProxy); ok {
-			svcsection["container#prx"] = cluster.openSVCProxyContainerSection(c.ProxyContainer())
-		}
 		openSVCAddEnginesBundleToDBContainer(svcsection["container#prx"], engines)
-	} else if c, ok := pri.(ContainerProxy); ok {
-		svcsection["container#prx"] = cluster.openSVCProxyContainerSection(c.ProxyContainer())
 	}
 	if t, ok := pri.(ScheduledTaskProxy); ok {
 		svcsection["task#01"] = openSVCProxyTaskSection(t.ScheduledTask())
