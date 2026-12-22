@@ -2247,3 +2247,13 @@ func (proxy *HaproxyProxy) hasStandbyReloadPending() bool {
 func (proxy *HaproxyProxy) CertificatesReload() error {
 	return nil
 }
+
+// SnapshotProvisionedSettings records the live bootstrap-servers setting onto the proxy at
+// its provisioning (BootstrapServersEnabled); DropProvisionedSettings forgets it.
+func (proxy *HaproxyProxy) SnapshotProvisionedSettings() {
+	proxy.setProvisionedBootstrapServers(proxy.ClusterGroup.Conf.HaproxyAPIBootstrapServers)
+}
+
+func (proxy *HaproxyProxy) DropProvisionedSettings() {
+	proxy.delProvisionedBootstrapServers()
+}

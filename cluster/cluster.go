@@ -3792,15 +3792,8 @@ func (cluster *Cluster) MonitorMasterTableSchema() error {
 
 			if haschanged {
 				for _, pri := range cluster.Proxies {
-					if prx, ok := pri.(*MariadbShardProxy); ok {
-						if t.TableSchema != "replication_manager_schema" &&
-							!strings.Contains(t.TableName, "_copy") &&
-							!strings.Contains(t.TableName, "_back") &&
-							!strings.Contains(t.TableName, "_old") &&
-							!strings.Contains(t.TableName, "_reshard") {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Shard proxy vtable %s.%s found on %d servers", t.TableSchema, t.TableName, len(duplicates))
-							cluster.ShardProxyCreateVTable(prx, t.TableSchema, t.TableName, duplicates, false)
-						}
+					if sh, ok := pri.(TableSharder); ok {
+						sh.AddShardTable(t.TableSchema, t.TableName, duplicates)
 					}
 				}
 			}
@@ -4043,8 +4036,8 @@ func (cluster *Cluster) MonitorQueryRules() {
 		return
 	}
 	for _, pri := range cluster.Proxies {
-		if prx, ok := pri.(*ProxySQLProxy); ok {
-			qr := prx.QueryRules
+		if prx, ok := pri.(QueryRuleRouter); ok {
+			qr := prx.TrackedQueryRules()
 			for _, rule := range qr {
 				var myRule config.QueryRule
 				if clrule, ok := cluster.QueryRules[rule.Id]; ok {
@@ -4059,14 +4052,14 @@ func (cluster *Cluster) MonitorQueryRules() {
 					// Check if current proxy already tracked
 					found := false
 					for _, prxid := range proxyIds {
-						if prx.Id == prxid {
+						if pri.GetId() == prxid {
 							found = true
 							break
 						}
 					}
 
 					if !found {
-						proxyIds = append(proxyIds, prx.Id)
+						proxyIds = append(proxyIds, pri.GetId())
 					}
 
 					myRule.Proxies = strings.Join(proxyIds, ",")
@@ -4079,7 +4072,7 @@ func (cluster *Cluster) MonitorQueryRules() {
 					myRule.MirrorHostgroup = rule.MirrorHostgroup
 					myRule.DestinationHostgroup = rule.DestinationHostgroup
 					myRule.Multiplex = rule.Multiplex
-					myRule.Proxies = prx.Id
+					myRule.Proxies = pri.GetId()
 				}
 				cluster.QueryRules[rule.Id] = myRule
 			}
