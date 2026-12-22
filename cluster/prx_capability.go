@@ -138,6 +138,16 @@ type SelfServingProxy interface {
 	AlreadyServing() bool
 }
 
+// HostProcessProxy runs as a process on the monitor's own host (the localhost orchestrator): it
+// provisions, unprovisions, starts and stops that process itself (#2691). HaproxyProxy,
+// ProxySQLProxy, MariadbShardProxy.
+type HostProcessProxy interface {
+	ProvisionProcess() error
+	UnprovisionProcess() error
+	StartProcess() error
+	StopProcess() error
+}
+
 // compile-time: each proxy declares the capabilities it has
 var (
 	_ QueryRuleRouter           = (*ProxySQLProxy)(nil)
@@ -161,4 +171,7 @@ var (
 	_ TemplatedProxy            = (*MariadbShardProxy)(nil)
 	_ TemplatedProxy            = (*SphinxProxy)(nil)
 	_ SelfServingProxy          = (*MariadbShardProxy)(nil)
+	_ HostProcessProxy          = (*HaproxyProxy)(nil)
+	_ HostProcessProxy          = (*ProxySQLProxy)(nil)
+	_ HostProcessProxy          = (*MariadbShardProxy)(nil)
 )

@@ -6,88 +6,35 @@
 
 package cluster
 
-import "github.com/signal18/replication-manager/config"
+// The localhost orchestrator runs a proxy as a process on the monitor's own host: the proxy does
+// it (HostProcessProxy, #2691); a proxy without that capability has nothing to run here.
 
 func (cluster *Cluster) LocalhostProvisionProxyService(pri DatabaseProxy) error {
 	pri.GetProxyConfig()
-
-	if prx, ok := pri.(*MariadbShardProxy); ok {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Bootstrap MariaDB Sharding Cluster")
-		// Source name will equal to cluster name
-		srv, _ := cluster.newServerMonitor(prx.Host+":"+prx.GetPort(), prx.User, prx.Pass, true, "", cluster.Name)
-		err := srv.Refresh()
-		if err == nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")
-			//that's ok a sharding proxy can be decalre in multiple cluster , should not block provisionning
-			return nil
-		}
-		srv.ClusterGroup = cluster
-		err = cluster.localhostProvisionDatabase(srv) // sends nothing: this proxy's result is the one send below
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster Failed")
-			return err
-		}
-		srv.Close()
-		cluster.ShardProxyBootstrap(prx)
+	if p, ok := pri.(HostProcessProxy); ok {
+		return p.ProvisionProcess()
 	}
-
-	if prx, ok := pri.(*ProxySQLProxy); ok {
-		err := cluster.LocalhostProvisionProxySQLService(prx)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap Proxysql Failed")
-			return err
-		}
-	}
-
-	if prx, ok := pri.(*HaproxyProxy); ok {
-		err := cluster.LocalhostProvisionHaProxyService(prx)
-		return err
-	}
-
 	return nil
 }
 
 // LocalhostUnprovisionProxyService returns the first error of the proxy's removal (design 2.2).
 func (cluster *Cluster) LocalhostUnprovisionProxyService(pri DatabaseProxy) error {
-	var err error
-	if prx, ok := pri.(*MariadbShardProxy); ok {
-		err = cluster.localhostUnprovisionDatabase(prx.ShardProxy)
+	if p, ok := pri.(HostProcessProxy); ok {
+		return p.UnprovisionProcess()
 	}
-
-	if prx, ok := pri.(*HaproxyProxy); ok {
-		err = cluster.LocalhostUnprovisionHaProxyService(prx)
-	}
-
-	if prx, ok := pri.(*ProxySQLProxy); ok {
-		err = cluster.LocalhostUnprovisionProxySQLService(prx)
-	}
-
-	return err
+	return nil
 }
 
 func (cluster *Cluster) LocalhostStartProxyService(pri DatabaseProxy) error {
-	if prx, ok := pri.(*MariadbShardProxy); ok {
-		prx.ShardProxy.Shutdown()
+	if p, ok := pri.(HostProcessProxy); ok {
+		p.StartProcess()
 	}
-
-	if prx, ok := pri.(*HaproxyProxy); ok {
-		cluster.LocalhostStartHaProxyService(prx)
-	}
-
-	if prx, ok := pri.(*ProxySQLProxy); ok {
-		cluster.LocalhostStartProxySQLService(prx)
-	}
-
 	return nil
 }
 
 func (cluster *Cluster) LocalhostStopProxyService(pri DatabaseProxy) error {
-	if prx, ok := pri.(*HaproxyProxy); ok {
-		cluster.LocalhostStopHaProxyService(prx)
+	if p, ok := pri.(HostProcessProxy); ok {
+		p.StopProcess()
 	}
-	if prx, ok := pri.(*ProxySQLProxy); ok {
-		cluster.LocalhostStopProxySQLService(prx)
-	}
-
 	return nil
 }

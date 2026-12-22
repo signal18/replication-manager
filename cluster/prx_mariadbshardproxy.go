@@ -1131,3 +1131,41 @@ func (proxy *MariadbShardProxy) EnginesBundle() []string {
 }
 
 func (proxy *MariadbShardProxy) EnginesBundleImage() string { return "shardproxy_img" }
+
+// ProvisionProcess provisions the sharding proxy's database as a process on the monitor's host
+// (HostProcessProxy): nothing when it already answers (declared in several clusters).
+func (prx *MariadbShardProxy) ProvisionProcess() error {
+	cluster := prx.ClusterGroup
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Bootstrap MariaDB Sharding Cluster")
+	// Source name will equal to cluster name
+	srv, _ := cluster.newServerMonitor(prx.Host+":"+prx.GetPort(), prx.User, prx.Pass, true, "", cluster.Name)
+	err := srv.Refresh()
+	if err == nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")
+		//that's ok a sharding proxy can be decalre in multiple cluster , should not block provisionning
+		return nil
+	}
+	srv.ClusterGroup = cluster
+	err = cluster.localhostProvisionDatabase(srv) // sends nothing: this proxy's result is the one send below
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster Failed")
+		return err
+	}
+	srv.Close()
+	cluster.ShardProxyBootstrap(prx)
+	return nil
+}
+
+// UnprovisionProcess removes the sharding proxy's database process.
+func (prx *MariadbShardProxy) UnprovisionProcess() error {
+	return prx.ClusterGroup.localhostUnprovisionDatabase(prx.ShardProxy)
+}
+
+// StartProcess: the sharding proxy's database is shut down, as the localhost start always did.
+func (prx *MariadbShardProxy) StartProcess() error {
+	prx.ShardProxy.Shutdown()
+	return nil
+}
+
+// StopProcess: nothing, as the localhost stop always did.
+func (prx *MariadbShardProxy) StopProcess() error { return nil }

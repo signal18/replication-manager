@@ -47,9 +47,6 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_k8s_manifest.go":       2,
 	"cluster/prov_k8s_prx.go":            18,
 	"cluster/prov_localhost_db.go":       4,
-	"cluster/prov_localhost_haproxy.go":  2,
-	"cluster/prov_localhost_prx.go":      8, // #2628: the shard proxy paths call the database functions that send nothing
-	"cluster/prov_localhost_proxysql.go": 2,
 	"cluster/prov_onpremise_db.go":       5, // #2624: the bootstrap no longer calls OnPremiseSetEnv
 	"cluster/prov_onpremise_haproxy.go":  3,
 	"cluster/prov_onpremise_prx.go":      9, // #2628: the shard proxy paths call the database functions that send nothing
@@ -59,7 +56,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_opensvc_app.go":        48, // +2: the app maps marker (openSVCMarkAppMaps, OpenSVCAppConfigCurrent); +1: openSVCResizeAppDisk, moved from app_resize_disk.go (the app's live disk move is OpenSVC backend code)
 	"cluster/prov_opensvc_db.go":         52,
 	"cluster/prov_opensvc_haproxy.go":    1,
-	"cluster/prov_opensvc_prx.go":        46,
+	"cluster/prov_opensvc_prx.go":        32, // #2691: the collector-API templates moved to the proxies (prx_<kind>_template.go)
 	"cluster/prov_k8s_store.go":          3,
 	"cluster/prov_opensvc_app_resize.go": 7, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
 	"cluster/prov_opensvc_db_node.go":    3, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
