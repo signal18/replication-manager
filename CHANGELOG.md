@@ -7,8 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.0.6] - Unreleased
 
-A release of the 4.0 line: a dead master found through a child cluster's replica stays Failed, a reseed checks
-that the primary still covers the backup it restores, a returning old master holding data is never restored
+A release of the 4.0 line: a reseed checks that the primary still covers the backup it restores, a returning old master holding data is never restored
 over automatically, and the configuration save hardened. Also the orchestrators (type entries, Proxmox and
 OpenStack VMs, the script contract), Vigie, the assistant of the GUI, and the retirement of the SSH monitoring
 tunnel.
@@ -22,12 +21,6 @@ tunnel.
   refused (409); a key file that gives no key is an error line at start.
 
 ### Fixed
-- Topology: a dead master found through the replicas is kept Failed, never set Master (#2677, #2678). When a
-  cluster's master replicated into a child cluster and the master and its own replicas were down, the child's
-  server still named the dead master and the inference set it Master again at every pass: the GUI showed a
-  stopped master as Master, ERR00002 never opened and the automatic failover did not see the failure. A server
-  the replicas lead to is set Master only when it answers; one whose checks fail stays Failed. No new parameter,
-  no replication link changed.
 - Reseed: the default reseed checks that the current primary still holds the binary logs a backup needs before
   restoring it (#2398, #2663). After a failover a replica could be restored from an old backup whose GTID the
   primary no longer had, and stop on error 1236. A logical reseed takes the newest considered backup that passes,

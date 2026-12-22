@@ -455,8 +455,9 @@ func (cluster *Cluster) TopologyDiscover(wcg *sync.WaitGroup) error {
 			// the inference waits for the next pass: the conflict it named stays open meanwhile
 			cluster.StateMachine.PreserveState("ERR00147")
 		} else if m, conflict := cluster.masterFromReplicas(); m != nil {
-			// armed when it answers, kept as the failed master when it is down (#2677)
-			cluster.setMasterFromReplicas(m)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Server %s was set master: every replica of the cluster replicates from it", m.URL)
+			cluster.master = m
+			cluster.master.SetMaster()
 		} else if len(conflict) > 1 {
 			// the replicas lead to different servers: no master, the conflict named (#2544)
 			cluster.SetState("ERR00147", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00147"], replicaRootsText(conflict)), ErrFrom: "TOPO"})
