@@ -967,3 +967,19 @@ func (proxy *ProxySQLProxy) SetAdminCredential(credential string) {
 func (proxy *ProxySQLProxy) InitOnActivation() {
 	proxy.Init()
 }
+
+// ProxyContainer: the ProxySQL image with its configuration file, its directory and its data.
+func (proxy *ProxySQLProxy) ProxyContainer() ProxyContainer {
+	binds := []ProxyBind{
+		{BindHost, "/etc/localtime", "/etc/localtime", "ro"},
+		{BindService, "etc/proxysql/proxysql.cnf", "/etc/proxysql.cnf", "rw"},
+		{BindService, "etc/proxysql", "/etc/proxysql", "rw"},
+		{BindService, "data", "/var/lib/proxysql", "rw"},
+	}
+	return ProxyContainer{
+		Image:       "proxysql_img",
+		PodBinds:    binds,
+		VolumeBinds: binds,
+		RunCommand:  "proxysql --initial -f -c /etc/proxysql.cnf",
+	}
+}

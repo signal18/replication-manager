@@ -15,30 +15,6 @@ import (
 	"github.com/signal18/replication-manager/opensvc"
 )
 
-func (cluster *Cluster) OpenSVCGetShardproxyContainerSection(server *MariadbShardProxy) map[string]string {
-
-	svccontainer := make(map[string]string)
-	if server.ClusterGroup.Conf.ProvProxType == "docker" || server.ClusterGroup.Conf.ProvProxType == "podman" || server.ClusterGroup.Conf.ProvProxType == "oci" {
-		svccontainer["tags"] = ""
-		svccontainer["netns"] = "container#01"
-		svccontainer["image"] = " {env.shardproxy_img}"
-		svccontainer["rm"] = "true"
-		svccontainer["type"] = server.ClusterGroup.Conf.ProvType
-		if server.ClusterGroup.Conf.ProvProxDiskType != "volume" {
-			svccontainer["run_args"] = `-e MYSQL_ROOT_PASSWORD={env.mysql_root_password} -e MYSQL_INITDB_SKIP_TZINFO=yes -v /etc/localtime:/etc/localtime:ro -v {env.base_dir}/pod01/data:/var/lib/mysql:rw -v {name}/pod01/etc/mysql:/etc/mysql:rw -v {name}/init:/docker-entrypoint-initdb.d:rw
-`
-		} else {
-			svccontainer["volume_mounts"] = `/etc/localtime:/etc/localtime:ro {name}/data:/var/lib/mysql:rw {name}/etc/mysql:/etc/mysql:rw {name}/init:/docker-entrypoint-initdb.d:rw`
-			svccontainer["type"] = server.ClusterGroup.Conf.ProvType
-			svccontainer["secrets_environment"] = "MYSQL_ROOT_PASSWORD=env/SHARDPROXY_ROOT_PASSWORD"
-			svccontainer["run_args"] = server.ClusterGroup.Conf.ProvProxDockerRunArgs
-			svccontainer["environment"] = `MYSQL_INITDB_SKIP_TZINFO=yes`
-		}
-
-	}
-	return svccontainer
-}
-
 func (cluster *Cluster) GetShardproxyTemplate(collector opensvc.Collector, servers string, agent opensvc.Host, prx *MariadbShardProxy) (string, error) {
 
 	ipPods := ""

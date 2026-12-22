@@ -72,6 +72,27 @@ type MonitorReleaser interface {
 	ReleaseMonitor()
 }
 
+// ContainerProxy runs as a container and describes it (ProxyContainer); the orchestrator renders
+// it the same way for every proxy (#2691). HaproxyProxy, ProxySQLProxy, MaxscaleProxy,
+// MariadbShardProxy, SphinxProxy.
+type ContainerProxy interface {
+	ProxyContainer() ProxyContainer
+}
+
+// EnginesBundleProxy is a database engine from the database's own official image, its engines
+// fetched by a bundle container before it starts (ENGINES_BUNDLE.md). MariadbShardProxy.
+type EnginesBundleProxy interface {
+	// EnginesBundle are the engines to fetch, none when the bundle does not apply.
+	EnginesBundle() []string
+	// EnginesBundleImage is the service's variable holding the image the bundle runs in.
+	EnginesBundleImage() string
+}
+
+// ScheduledTaskProxy runs a task of its service on a schedule. SphinxProxy (the reindex).
+type ScheduledTaskProxy interface {
+	ScheduledTask() ProxyTask
+}
+
 // compile-time: each proxy declares the capabilities it has
 var (
 	_ QueryRuleRouter           = (*ProxySQLProxy)(nil)
@@ -82,4 +103,11 @@ var (
 	_ DatabaseUsersHolder       = (*MariadbShardProxy)(nil)
 	_ ProvisionedSettingsHolder = (*HaproxyProxy)(nil)
 	_ MonitorReleaser           = (*MyProxyProxy)(nil)
+	_ ContainerProxy            = (*HaproxyProxy)(nil)
+	_ ContainerProxy            = (*ProxySQLProxy)(nil)
+	_ ContainerProxy            = (*MaxscaleProxy)(nil)
+	_ ContainerProxy            = (*MariadbShardProxy)(nil)
+	_ ContainerProxy            = (*SphinxProxy)(nil)
+	_ EnginesBundleProxy        = (*MariadbShardProxy)(nil)
+	_ ScheduledTaskProxy        = (*SphinxProxy)(nil)
 )

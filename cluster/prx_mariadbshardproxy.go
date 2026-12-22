@@ -1099,3 +1099,35 @@ func (proxy *MariadbShardProxy) RotateDatabaseCredential(credential string) {
 		}
 	}
 }
+
+// ProxyContainer: the sharding proxy is a MariaDB server: its data, its configuration, its init
+// scripts, its root password from the cluster's secret.
+func (proxy *MariadbShardProxy) ProxyContainer() ProxyContainer {
+	return ProxyContainer{
+		Image:             "shardproxy_img",
+		ImageLeadingSpace: true,
+		PodRunArgsPrefix:  "-e MYSQL_ROOT_PASSWORD={env.mysql_root_password} -e MYSQL_INITDB_SKIP_TZINFO=yes ",
+		PodRunArgsOwn:     true,
+		PodBinds: []ProxyBind{
+			{BindHost, "/etc/localtime", "/etc/localtime", "ro"},
+			{BindPod, "data", "/var/lib/mysql", "rw"},
+			{BindName, "pod01/etc/mysql", "/etc/mysql", "rw"},
+			{BindName, "init", "/docker-entrypoint-initdb.d", "rw"},
+		},
+		VolumeBinds: []ProxyBind{
+			{BindHost, "/etc/localtime", "/etc/localtime", "ro"},
+			{BindService, "data", "/var/lib/mysql", "rw"},
+			{BindService, "etc/mysql", "/etc/mysql", "rw"},
+			{BindService, "init", "/docker-entrypoint-initdb.d", "rw"},
+		},
+		VolumeSecretsEnvironment: "MYSQL_ROOT_PASSWORD=env/SHARDPROXY_ROOT_PASSWORD",
+		VolumeEnvironment:        "MYSQL_INITDB_SKIP_TZINFO=yes",
+	}
+}
+
+// EnginesBundle: Spider from MariaDB's own package on an official image (ENGINES_BUNDLE.md).
+func (proxy *MariadbShardProxy) EnginesBundle() []string {
+	return proxy.ClusterGroup.shardProxyEnginesBundle()
+}
+
+func (proxy *MariadbShardProxy) EnginesBundleImage() string { return "shardproxy_img" }
