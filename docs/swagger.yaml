@@ -1452,14 +1452,19 @@ definitions:
   cluster.BillingPrices:
     properties:
       apu:
+        format: float64
         type: number
       bau:
+        format: float64
         type: number
       bku:
+        format: float64
         type: number
       dbu:
+        format: float64
         type: number
       gwu:
+        format: float64
         type: number
       overPct:
         type: integer
@@ -1923,6 +1928,7 @@ definitions:
       accrued:
         additionalProperties:
           items:
+            format: float64
             type: number
           type: array
         description: |-
@@ -7159,6 +7165,7 @@ definitions:
       channelID:
         type: string
       createAt:
+        format: int64
         type: integer
       extension:
         type: string
@@ -7182,6 +7189,7 @@ definitions:
       channelID:
         type: string
       createAt:
+        format: int64
         type: integer
       fileIds:
         items:
@@ -8105,6 +8113,13 @@ definitions:
         additionalProperties:
           type: string
         type: object
+      lockedKeys:
+        description: |-
+          LockedKeys are the keys of a type entry set in the configuration file, the command line or
+          the environment of the instance: they win and are not changed here (T16)
+        items:
+          type: string
+        type: array
       name:
         type: string
       secretsSet:
@@ -8113,6 +8128,11 @@ definitions:
         type: array
       type:
         type: string
+      typeEntry:
+        description: |-
+          TypeEntry: the type's own entry (named after the type), which every cluster of the type
+          inherits; never removed (#2657)
+        type: boolean
     type: object
   server.OrchestratorKeyInfo:
     properties:
@@ -29789,11 +29809,14 @@ paths:
       - application/json
       description: 'Creates the [orchestrator.<name>] block, or changes it: type,
         keys to set (the keys of the flat configuration of that type, under the same
-        names; an empty secret keeps the one held), keys to clear. The name is lowercase
-        letters, digits, - and _, never a type. A block of a configuration file is
-        refused. The clusters using it take the change at once; the block is saved
-        in the instance''s default.toml, its secrets encrypted with the local key.
-        Only the local admin account changes it.'
+        names; an empty secret keeps the one held), keys to clear. A block holds the
+        infrastructure (access, templates and image, network and DNS, SSH port and
+        scripts, host upgrade); the SSH identity (onpremise-ssh, onpremise-ssh-private-key,
+        onpremise-ssh-credential) is the cluster''s and is refused here (it may be
+        cleared). The name is lowercase letters, digits, - and _, never a type. A
+        block of a configuration file is refused. The clusters using it take the change
+        at once; the block is saved in the instance''s default.toml, its secrets encrypted
+        with the local key. Only the local admin account changes it.'
       parameters:
       - default: Bearer <Add access token here>
         description: Insert your access token

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -46,6 +47,12 @@ type OrchestratorBlockView struct {
 	Keys       map[string]string `json:"keys"`
 	SecretsSet []string          `json:"secretsSet"`
 	Clusters   []string          `json:"clusters"`
+	// TypeEntry: the type's own entry (named after the type), which every cluster of the type
+	// inherits; never removed (#2657)
+	TypeEntry bool `json:"typeEntry"`
+	// LockedKeys are the keys of a type entry set in the configuration file, the command line or
+	// the environment of the instance: they win and are not changed here (T16)
+	LockedKeys []string `json:"lockedKeys"`
 }
 
 // OrchestratorListResult is the answer of GET /api/orchestrators.
@@ -105,7 +112,8 @@ func (repman *ReplicationManager) orchestratorView(b *config.OrchestratorConfig)
 	if set == nil {
 		set = []string{}
 	}
-	v := OrchestratorBlockView{Name: r.Name, Type: r.Type, Immutable: r.Immutable, Keys: r.Values(), SecretsSet: set, Clusters: []string{}}
+	v := OrchestratorBlockView{Name: r.Name, Type: r.Type, Immutable: r.Immutable, Keys: r.Values(), SecretsSet: set, Clusters: []string{},
+		TypeEntry: config.IsOrchestratorTypeEntry(b), LockedKeys: repman.orchestratorLockedKeys(b)}
 	for _, cl := range repman.clustersSnapshot() {
 		if cl != nil && cl.Conf.ProvOrchestratorName == b.Name {
 			v.Clusters = append(v.Clusters, cl.Name)
@@ -136,6 +144,26 @@ func (repman *ReplicationManager) orchestratorList() OrchestratorListResult {
 	}
 	return res
 }
+
+// orchestratorLockedKeys are the keys of a type entry the instance's configuration file, command
+// line or environment sets (T16): shown locked, refused by putOrchestrator. None for an extra
+// instance (a block of a configuration file is immutable as a whole).
+func (repman *ReplicationManager) orchestratorLockedKeys(b *config.OrchestratorConfig) []string {
+	locked := []string{}
+	if !config.IsOrchestratorTypeEntry(b) {
+		return locked
+	}
+	for _, k := range config.OrchestratorBlockKeys(b.Type) {
+		if _, ok := repman.Conf.GetImmuableFlag(k); ok {
+			locked = append(locked, k)
+		}
+	}
+	return locked
+}
+
+// errOrchestratorTypeEntryRemoved refuses removing a type's entry: every cluster of the type
+// inherits it (#2657).
+var errOrchestratorTypeEntryRemoved = errors.New("a type's own entry is never removed: every cluster of the type inherits it")
 
 // orchestratorBlockName is a block's name as stored: trimmed, lower case (the blocks of a
 // configuration file are read so, ReadOrchestratorBlocks). Every handler looks a block up by it.
@@ -177,13 +205,25 @@ func (repman *ReplicationManager) putOrchestrator(name string, spec Orchestrator
 	if err := config.ValidateOrchestratorIdentity(b); err != nil {
 		return nil, err
 	}
+	// a type entry's key locked by the instance's configuration file (T16): never changed here
+	// (the same value is accepted: the migration builds the entry from the instance's values)
+	for _, k := range repman.orchestratorLockedKeys(b) {
+		v, set := spec.Keys[k]
+		if set && v == repman.Conf.OrchestratorKeyText(k) {
+			set = false
+		}
+		if set || slices.Contains(spec.Unset, k) {
+			return nil, fmt.Errorf("orchestrator %s: %s is set in the configuration file, the command line or the environment: %w", name, k, errOrchestratorImmutable)
+		}
+	}
 	typeKeys := map[string]bool{}
 	for _, k := range config.OrchestratorBlockKeys(b.Type) {
 		typeKeys[k] = true
 	}
 	for _, k := range spec.Unset {
-		// back to its default, a secret cleared
-		if !typeKeys[k] {
+		// back to its default, a secret cleared; a legacy key (the SSH identity a block written
+		// before holds) may be cleared, never set (orchestratorSpecRefusal)
+		if !typeKeys[k] && !config.IsOrchestratorLegacyKey(k) {
 			return nil, fmt.Errorf("orchestrator %s: key %s is not a setting of type %s", name, k, b.Type)
 		}
 		if err := b.Set(k, repman.orchestratorDefaults().OrchestratorBlockKeyDefault(k)); err != nil {
@@ -223,6 +263,12 @@ func (repman *ReplicationManager) deleteOrchestrator(name string) error {
 	if b.Immutable {
 		return fmt.Errorf("orchestrator %s: %w", name, errOrchestratorImmutable)
 	}
+	if config.IsOrchestratorTypeEntry(b) {
+		return fmt.Errorf("orchestrator %s: %w", name, errOrchestratorTypeEntryRemoved)
+	}
+	if repman.isDefaultOrchestratorBlock(name) {
+		return fmt.Errorf("orchestrator %s: %w", name, errDefaultOrchestratorRemoved)
+	}
 	for _, cl := range repman.clustersSnapshot() {
 		if cl != nil && cl.Conf.ProvOrchestratorName == name {
 			return fmt.Errorf("orchestrator %s: %w (%s)", name, errOrchestratorInUse, cl.Name)
@@ -244,6 +290,7 @@ func (repman *ReplicationManager) setOrchestratorBlocks(next map[string]*config.
 	repman.Conf.SetOrchestratorBlocks(next)
 	repman.Lock()
 	repman.ServiceOrchestrators = repman.Conf.GetOrchestratorsProv()
+	repman.DefaultOrchestrator = repman.defaultOrchestrator()
 	repman.Unlock()
 	for _, cl := range repman.clustersSnapshot() {
 		if cl == nil {
@@ -298,7 +345,7 @@ func (repman *ReplicationManager) handlerMuxOrchestratorGet(w http.ResponseWrite
 
 // handlerMuxOrchestratorPut creates or changes an orchestrator.
 // @Summary Create or change a named orchestrator
-// @Description Creates the [orchestrator.<name>] block, or changes it: type, keys to set (the keys of the flat configuration of that type, under the same names; an empty secret keeps the one held), keys to clear. The name is lowercase letters, digits, - and _, never a type. A block of a configuration file is refused. The clusters using it take the change at once; the block is saved in the instance's default.toml, its secrets encrypted with the local key. Only the local admin account changes it.
+// @Description Creates the [orchestrator.<name>] block, or changes it: type, keys to set (the keys of the flat configuration of that type, under the same names; an empty secret keeps the one held), keys to clear. A block holds the infrastructure (access, templates and image, network and DNS, SSH port and scripts, host upgrade); the SSH identity (onpremise-ssh, onpremise-ssh-private-key, onpremise-ssh-credential) is the cluster's and is refused here (it may be cleared). The name is lowercase letters, digits, - and _, never a type. A block of a configuration file is refused. The clusters using it take the change at once; the block is saved in the instance's default.toml, its secrets encrypted with the local key. Only the local admin account changes it.
 // @Tags GlobalSetting
 // @Accept json
 // @Produce json
@@ -312,17 +359,23 @@ func (repman *ReplicationManager) handlerMuxOrchestratorGet(w http.ResponseWrite
 // @Failure 500 {string} string "No encryption key: a secret is never stored in clear"
 // @Router /api/orchestrators/{orchestratorName} [post]
 func (repman *ReplicationManager) handlerMuxOrchestratorPut(w http.ResponseWriter, r *http.Request) {
-	user, ok := repman.orchestratorACL(w, r)
-	if !ok {
-		return
-	}
+	// the instance administrator only (#2657), checked first: no other account, whatever its
+	// grants, reaches a block's change
 	name := orchestratorBlockName(mux.Vars(r)["orchestratorName"])
 	if !repman.isGlobalSettingsAdmin(w, r, "orchestrator."+name) {
+		return
+	}
+	user, ok := repman.orchestratorACL(w, r)
+	if !ok {
 		return
 	}
 	var spec OrchestratorSpec
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&spec); err != nil {
 		http.Error(w, "Decode error: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := orchestratorSpecRefusal(spec); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	b, err := repman.putOrchestrator(name, spec)
@@ -341,6 +394,19 @@ func (repman *ReplicationManager) handlerMuxOrchestratorPut(w http.ResponseWrite
 	writeArchiveJSON(w, repman.orchestratorView(b))
 }
 
+// orchestratorSpecRefusal refuses, from the API, a value for a key a block no longer carries:
+// the SSH identity is the cluster's (#2657), set on the cluster. A block written before that
+// holds one is still read (the replay of the config event log goes through putOrchestrator, not
+// here), and the key may be cleared (unset).
+func orchestratorSpecRefusal(spec OrchestratorSpec) error {
+	for k := range spec.Keys {
+		if config.IsOrchestratorLegacyKey(k) {
+			return fmt.Errorf("%s is the cluster's (its SSH identity), not an orchestrator's: set it on the cluster", k)
+		}
+	}
+	return nil
+}
+
 // handlerMuxOrchestratorDelete removes an orchestrator.
 // @Summary Remove a named orchestrator
 // @Description Removes the [orchestrator.<name>] block. Refused for a block of a configuration file and for a block a cluster uses. Only the local admin account removes it.
@@ -354,12 +420,14 @@ func (repman *ReplicationManager) handlerMuxOrchestratorPut(w http.ResponseWrite
 // @Failure 409 {string} string "Set in a configuration file, or used by a cluster"
 // @Router /api/orchestrators/{orchestratorName} [delete]
 func (repman *ReplicationManager) handlerMuxOrchestratorDelete(w http.ResponseWriter, r *http.Request) {
-	user, ok := repman.orchestratorACL(w, r)
-	if !ok {
-		return
-	}
+	// the instance administrator only (#2657), checked first: no other account, whatever its
+	// grants, reaches a block's change
 	name := orchestratorBlockName(mux.Vars(r)["orchestratorName"])
 	if !repman.isGlobalSettingsAdmin(w, r, "orchestrator."+name) {
+		return
+	}
+	user, ok := repman.orchestratorACL(w, r)
+	if !ok {
 		return
 	}
 	if err := repman.deleteOrchestrator(name); err != nil {
@@ -393,6 +461,20 @@ func (repman *ReplicationManager) loadOrchestratorBlocks(conf *config.Config, me
 		if !seen[err.Error()] {
 			seen[err.Error()] = true
 			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Orchestrator block left out: %s", err)
+		}
+	}
+	// a type's entry (#2657): a key the instance's configuration file, command line or environment
+	// sets wins over the entry's saved value (T16), as it wins over a cluster's
+	for _, b := range all {
+		if !config.IsOrchestratorTypeEntry(b) || b.Immutable {
+			continue
+		}
+		for _, k := range config.OrchestratorBlockKeys(b.Type) {
+			if v, ok := conf.GetImmuableFlag(k); ok && v != nil {
+				if err := b.Set(k, fmt.Sprintf("%v", v)); err != nil {
+					repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Orchestrator %s: %s", b.Name, err)
+				}
+			}
 		}
 	}
 	for _, b := range all {

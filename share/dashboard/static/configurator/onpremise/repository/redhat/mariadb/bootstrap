@@ -124,6 +124,13 @@ if [ -n "$DB_PASS" ]; then
 GRANT ALL PRIVILEGES ON *.* TO '$DB_USER_SQL'@'%' IDENTIFIED BY '$DB_PASS_SQL' WITH GRANT OPTION;
 SQL
 	echo "bootstrap: account $DB_USER@% set: $?"
+	# the anonymous accounts mysql_install_db creates (''@localhost, ''@<hostname>), as
+	# mysql_secure_installation and the database images remove them: an open login, and the
+	# hostname differs on each server, so the replica never has the master's (ERR00056). Not in the
+	# binary log: each server removes its own.
+	for h in $(mysql -N -e "SELECT Host FROM mysql.user WHERE User=''"); do
+		mysql -e "SET SESSION sql_log_bin=0; DROP USER ''@'$h'"
+	done
 else
 	echo "bootstrap: no password for $DB_USER (db-servers-credential): no account for replication-manager created, it cannot log in over the network" >&2
 fi

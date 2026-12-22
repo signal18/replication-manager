@@ -55,6 +55,9 @@ func (phpProductMonitor) Graphs() []MonitorGraph {
 // php.svc.mrm.db.cnf.monitorstatus, filterset php.monitor.status).
 func (phpProductMonitor) ConfiguratorTags() []string { return []string{phpStatusTag} }
 
+// IsApplication: a php app is an application, never a row of the database servers table.
+func (phpProductMonitor) IsApplication() bool { return true }
+
 // phpStatusTag is the php configurator tag of the pool status.
 const phpStatusTag = "status"
 

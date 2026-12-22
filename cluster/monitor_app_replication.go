@@ -23,12 +23,20 @@ import (
 
 var _ Replicator = (*App)(nil)
 
-// CanReplicate: the app takes the Replicator capability when a product monitor plugin checks it
-// (its app-monitor-mode names a product, the cluster's monitor-app-product is on): it can be the
-// target of a replication-plugin link. ReplicatorOf asks it.
+// CanReplicate: the app takes the Replicator capability when a product monitor plugin of a data
+// product checks it (its app-monitor-mode names a product, the cluster's monitor-app-product is on):
+// it can be the target of a replication-plugin link and is a row of the database servers table. An
+// application's monitor (AppProductMonitorApplication: php) gives no such capability: the app keeps
+// its product checks and its place among the apps. ReplicatorOf asks it.
 func (app *App) CanReplicate() bool {
-	_, ok := app.appProductMonitorFor()
-	return ok
+	m, ok := app.appProductMonitorFor()
+	if !ok {
+		return false
+	}
+	if a, isApp := m.(AppProductMonitorApplication); isApp && a.IsApplication() {
+		return false
+	}
+	return true
 }
 
 // ReplicationLinks: the replication-plugin links targeting the app, the CDC indexes of its

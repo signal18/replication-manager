@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -740,10 +741,18 @@ func (cluster *Cluster) isParentLinkOf(r Replication) bool {
 	return sc != nil && sc != cluster && sc.Name != cluster.Name
 }
 
-// MonitorRows are the rows of the cluster's servers table, in its order: each of its servers (a
-// child's master it follows for its failovers apart: its child shows it), the master followed by
-// the links into it from a parent, then the links out of it (its children's masters, its CDC links);
-// then the apps, each followed by the links into it.
+// MonitorRows are the rows of the cluster's servers table, in one order on every call (the
+// table is polled: a row never moves between two refreshes unless its role does):
+//   - the cluster's own servers: the master first, with the links into it from a parent under it,
+//     then the others by name, whatever their state (a replica in error, a standalone server);
+//   - then the rows of other clusters' objects it feeds: its children's masters and its CDC links,
+//     by name (the child clusters come from a map, their order changed at each tick);
+//   - then the apps of data products by name (Redis/Valkey, Memcached, Manticore...: the
+//     Replicator capability), each followed by the links into it; an application (php) is no row
+//     of this table, it keeps its place among the apps.
+//
+// A child's master the cluster also lists among its servers for its failovers is shown once, as
+// the child's row.
 func (cluster *Cluster) MonitorRows() []MonitorRow {
 	children := cluster.ChildServers
 	childURL := map[string]bool{}
@@ -763,25 +772,31 @@ func (cluster *Cluster) MonitorRows() []MonitorRow {
 			linked = append(linked, l.Row(cluster))
 		}
 	}
+	sortRowsByName(linked)
 	master := cluster.GetMaster()
-	rows := []MonitorRow{}
-	placed := false
+	var head, own []MonitorRow
 	for _, s := range cluster.Servers {
 		if s == nil || (s.SourceClusterName != "" && s.SourceClusterName != cluster.Name && childURL[s.URL]) {
 			continue
 		}
 		row := s.Row(cluster)
-		rows = append(rows, row)
 		if master != nil && s.Id == master.Id {
-			rows = append(rows, cluster.linkRowsOf(row, s.Replications)...)
-			rows = append(rows, linked...)
-			placed = true
+			head = append(append(head, row), cluster.linkRowsOf(row, s.Replications)...)
+			continue
 		}
+		own = append(own, row)
 	}
-	if !placed {
-		rows = append(rows, linked...)
-	}
-	for _, a := range cluster.GetAppsCopy() {
+	sortRowsByName(own)
+	rows := make([]MonitorRow, 0, len(head)+len(own)+len(linked))
+	rows = append(append(append(rows, head...), own...), linked...)
+	apps := cluster.GetAppsCopy()
+	sort.SliceStable(apps, func(i, j int) bool {
+		if apps[i] == nil || apps[j] == nil {
+			return apps[j] == nil && apps[i] != nil
+		}
+		return apps[i].Name < apps[j].Name
+	})
+	for _, a := range apps {
 		if a == nil || a.monitorRow() == nil {
 			continue
 		}
@@ -792,4 +807,15 @@ func (cluster *Cluster) MonitorRows() []MonitorRow {
 		}
 	}
 	return rows
+}
+
+// sortRowsByName orders rows by their full name (Title, host:port), then their id: the same
+// order on every call.
+func sortRowsByName(rows []MonitorRow) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].Title != rows[j].Title {
+			return rows[i].Title < rows[j].Title
+		}
+		return rows[i].Id < rows[j].Id
+	})
 }

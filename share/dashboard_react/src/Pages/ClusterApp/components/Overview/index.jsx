@@ -14,6 +14,7 @@ import Variables from "./Variables";
 import MonitorPanel from "./MonitorPanel";
 import TemplateConfig from "./TemplateConfig";
 import PropTypes from "prop-types";
+import { isOrchestrator } from '../../../../utility/orchestrator'
 
 const Overview = ({ clusterName, config, appId, appName, appHost, appConfig, user, routeStatus, monitor, templateDrift, states }) => {
     const dispatch = useDispatch();
@@ -23,7 +24,7 @@ const Overview = ({ clusterName, config, appId, appName, appHost, appConfig, use
     const dockerTemplates = useMemo(() => dockerTemplatesRaw || [], [dockerTemplatesRaw]);
     const opensvcPools = useSelector((state) => state.cluster?.opensvcPools || []);
     const isOpenSVCOrchestrator = useSelector(
-        (state) => state.cluster?.clusterData?.config?.provOrchestrator === "opensvc"
+        (state) => isOrchestrator(state.cluster?.clusterData, 'opensvc')
     );
     
     useEffect(() => {

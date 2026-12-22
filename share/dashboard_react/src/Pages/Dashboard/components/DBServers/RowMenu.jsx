@@ -2,6 +2,7 @@ import ServerMenu from './ServerMenu'
 import AppMenu from '../Apps/AppMenu'
 import RowActionMenu from './RowActionMenu'
 import { listOf } from './utils'
+import { orchestratorType } from '../../../../utility/orchestrator'
 
 // The ⋮ of a row (MONITOR_PLUGIN.md, the row of a monitored object), from its actions: a server's
 // own menu (server), an app's (app), else the row's actions (RowActionMenu). server, app: the
@@ -17,7 +18,6 @@ function RowMenu({ row, server, app, clusterName, clusterMasterId, user, isDeskt
         backupLogicalType={conf?.backupLogicalType}
         backupPhysicalType={conf?.backupPhysicalType}
         backupRestic={conf?.backupRestic}
-        orchestrator={conf?.provOrchestrator}
         row={server}
         user={user}
         isDesktop={isDesktop}
@@ -34,7 +34,7 @@ function RowMenu({ row, server, app, clusterName, clusterMasterId, user, isDeskt
         isDesktop={isDesktop}
         clusterName={clusterName}
         user={user}
-        orchestrator={conf?.provOrchestrator}
+        orchestrator={orchestratorType({ config: conf })}
         collectorAPI={conf?.opensvcUseCollectorApi}
         from={from}
         {...(colorScheme ? { colorScheme } : {})}

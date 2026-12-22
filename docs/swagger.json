@@ -28737,7 +28737,7 @@
                 }
             },
             "post": {
-                "description": "Creates the [orchestrator.\u003cname\u003e] block, or changes it: type, keys to set (the keys of the flat configuration of that type, under the same names; an empty secret keeps the one held), keys to clear. The name is lowercase letters, digits, - and _, never a type. A block of a configuration file is refused. The clusters using it take the change at once; the block is saved in the instance's default.toml, its secrets encrypted with the local key. Only the local admin account changes it.",
+                "description": "Creates the [orchestrator.\u003cname\u003e] block, or changes it: type, keys to set (the keys of the flat configuration of that type, under the same names; an empty secret keeps the one held), keys to clear. A block holds the infrastructure (access, templates and image, network and DNS, SSH port and scripts, host upgrade); the SSH identity (onpremise-ssh, onpremise-ssh-private-key, onpremise-ssh-credential) is the cluster's and is refused here (it may be cleared). The name is lowercase letters, digits, - and _, never a type. A block of a configuration file is refused. The clusters using it take the change at once; the block is saved in the instance's default.toml, its secrets encrypted with the local key. Only the local admin account changes it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -32692,19 +32692,24 @@
             "type": "object",
             "properties": {
                 "apu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "bau": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "bku": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "dbu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "gwu": {
-                    "type": "number"
+                    "type": "number",
+                    "format": "float64"
                 },
                 "overPct": {
                     "type": "integer"
@@ -33215,7 +33220,8 @@
                     "additionalProperties": {
                         "type": "array",
                         "items": {
-                            "type": "number"
+                            "type": "number",
+                            "format": "float64"
                         }
                     }
                 },
@@ -40479,7 +40485,8 @@
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "extension": {
                     "type": "string"
@@ -40514,7 +40521,8 @@
                     "type": "string"
                 },
                 "createAt": {
-                    "type": "integer"
+                    "type": "integer",
+                    "format": "int64"
                 },
                 "fileIds": {
                     "type": "array",
@@ -41782,6 +41790,13 @@
                         "type": "string"
                     }
                 },
+                "lockedKeys": {
+                    "description": "LockedKeys are the keys of a type entry set in the configuration file, the command line or\nthe environment of the instance: they win and are not changed here (T16)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "name": {
                     "type": "string"
                 },
@@ -41793,6 +41808,10 @@
                 },
                 "type": {
                     "type": "string"
+                },
+                "typeEntry": {
+                    "description": "TypeEntry: the type's own entry (named after the type), which every cluster of the type\ninherits; never removed (#2657)",
+                    "type": "boolean"
                 }
             }
         },

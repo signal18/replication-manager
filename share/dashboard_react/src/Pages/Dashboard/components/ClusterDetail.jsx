@@ -44,6 +44,7 @@ import RMIconButton from '../../../components/RMIconButton'
 import { HiCog } from 'react-icons/hi'
 import { clusterService } from '../../../services/clusterService'
 import { clearClusterRequest } from '../../../redux/commonSlice'
+import { orchestratorLabel } from '../../../utility/orchestrator'
 
 function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings }) {
   const dispatch = useDispatch()
@@ -554,7 +555,7 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
 
   const dataObject = [
     { key: 'Name', value: selectedCluster?.name },
-    { key: 'Orchestrator', value: selectedCluster?.config?.provOrchestrator },
+    { key: 'Orchestrator', value: orchestratorLabel(selectedCluster) },
     // its parent clusters: of this replication-manager (cluster head) or of another one, the
     // source of its S3 feed ("<cluster> on <uri>")
     ...(selectedCluster?.parents?.length > 0 ? [{ key: 'Parent', value: selectedCluster.parents.map((p) => p.label).join(', ') }] : []),
@@ -650,7 +651,7 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
         <NewClusterModal 
         plans={monitor?.servicePlans} 
         orchestrators={monitor?.serviceOrchestrators} 
-        defaultOrchestrator={monitor?.config.provOrchestrator} 
+        defaultOrchestrator={monitor?.defaultOrchestrator || monitor?.config?.provOrchestrator} 
         isOpen={isNewClusterModalOpen} 
         clusterHead={selectedCluster?.name}
         closeModal={() => setIsNewClusterModalOpen(false)} />

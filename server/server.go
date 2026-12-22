@@ -332,6 +332,10 @@ type ReplicationManager struct {
 	repmanv3.UnimplementedClusterPublicServiceServer `json:"-"`
 	repmanv3.UnimplementedClusterServiceServer       `json:"-"`
 	sync.Mutex
+
+	// DefaultOrchestrator is the orchestrator a cluster created without a choice deploys on
+	// (defaultOrchestrator, #2657): the new cluster dialog preselects it
+	DefaultOrchestrator string `json:"defaultOrchestrator"`
 }
 
 const (
@@ -2511,8 +2515,9 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 	clustImmuableMap := make(map[string]interface{})
 	clustDynamicMap := make(map[string]interface{})
 
-	//to copy default immuable flag in the immuable flag cluster map
-	for k, v := range config.CopyImmuableFlags(ImmuableMap) {
+	//to copy default immuable flag in the immuable flag cluster map; an instance-default key
+	// ([Default] prov-orchestrator) is not a pin of the cluster's own saved value (#2657)
+	for k, v := range config.ClusterImmutableFromDefault(config.CopyImmuableFlags(ImmuableMap)) {
 		clustImmuableMap[k] = v
 	}
 
@@ -2919,7 +2924,7 @@ func (repman *ReplicationManager) ReloadOpenSVCStats() {
 	repman.inFetchOpenSVCStats = true
 	defer func() { repman.inFetchOpenSVCStats = false }()
 
-	if repman.Conf.ProvOrchestrator == "opensvc" {
+	if repman.Conf.OrchestratorTypeOf(repman.Conf.ProvOrchestrator) == "opensvc" {
 		globalstat := make([]opensvc.DaemonNodeStats, 0)
 		fetched := false
 
@@ -3209,6 +3214,7 @@ func (repman *ReplicationManager) Run() error {
 	repman.TermsDT = time.Now()
 	repman.InitServicePlans()
 	repman.ServiceOrchestrators = repman.Conf.GetOrchestratorsProv()
+	repman.DefaultOrchestrator = repman.defaultOrchestrator()
 	repman.InitGrants()
 	repman.InitRoles()
 	repman.ReloadTerms()
@@ -3234,7 +3240,7 @@ func (repman *ReplicationManager) Run() error {
 	repman.BinlogParseList = config.GetBinlogParseMode()
 	repman.GraphiteTemplateList = repman.Conf.GetGraphiteTemplateList()
 
-	if repman.Conf.ProvOrchestrator == "opensvc" {
+	if repman.Conf.OrchestratorTypeOf(repman.Conf.ProvOrchestrator) == "opensvc" {
 		repman.Agents = []opensvc.Host{}
 		repman.OpenSVC.Host, repman.OpenSVC.Port = misc.SplitHostPort(repman.Conf.ProvHost)
 		repman.OpenSVC.User, repman.OpenSVC.Pass = misc.SplitPair(repman.Conf.ProvAdminUser)
@@ -3376,6 +3382,10 @@ func (repman *ReplicationManager) Run() error {
 		cluster.SetDeprecatedKeys(repman.DeprecatedKeys)
 		cluster.SetCarbonLogger(repman.clog)
 	}
+
+	// Phase 2b: the upgrade to the orchestrator entries (#2657), before any cluster runs:
+	// idempotent, a no-op once applied
+	repman.runOrchestratorMigration()
 
 	// Phase 3: gateway conflict detection.
 	// Both intra- and cross-cluster conflicts are cached in GatewayConflicts so
@@ -5275,7 +5285,9 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 		} else {
 			v, ok := repman.DefaultFlagMap[key]
 			if ok {
-				if fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) {
+				if fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) && !(key == "prov-orchestrator" && dynamic) {
+					// at its default: not written. The default orchestrator the admin marked is
+					// kept even at the setting's default: marked, a single block is not the default (#2657)
 					s.Delete(key)
 				} else {
 					if _, ok = repman.Conf.Secrets.Lookup(key); ok {

@@ -52,11 +52,13 @@ func (repman *ReplicationManager) selfServiceCapable() (bool, string) {
 	if !repman.Conf.Cloud18 {
 		return false, "this infrastructure is not registered with Cloud18"
 	}
-	switch repman.Conf.ProvOrchestrator {
+	// the type of the default orchestrator the self-service clusters deploy on (#2657): a block
+	// marked as the default is judged on its type
+	switch repman.defaultOrchestratorType() {
 	case config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes:
 		return true, ""
 	}
-	return false, fmt.Sprintf("self-service needs an OpenSVC or Kubernetes orchestrator, this infrastructure runs %q", repman.Conf.ProvOrchestrator)
+	return false, fmt.Sprintf("self-service needs an OpenSVC or Kubernetes orchestrator, this infrastructure runs %q", repman.defaultOrchestratorType())
 }
 
 // countSponsoredClusters counts the clusters where the identity is the sponsor.
@@ -252,7 +254,7 @@ func (repman *ReplicationManager) selfServiceStatusFor(identity string) SelfServ
 		remaining = 0
 	}
 	st := SelfServiceStatus{
-		Enabled: snap.capable, Reason: snap.reason, Orchestrator: repman.Conf.ProvOrchestrator,
+		Enabled: snap.capable, Reason: snap.reason, Orchestrator: repman.defaultOrchestratorType(),
 		MaxPerUser: repman.Conf.Cloud18SelfServiceMaxClustersPerUser,
 		Identity:   identity, Used: used, Clusters: names, Remaining: remaining,
 		DefaultDBU: repman.Conf.ProvDbDbu, DefaultAPU: repman.Conf.ProvServicePlanApu, DefaultBKU: repman.Conf.ProvServicePlanBku,
@@ -309,11 +311,12 @@ func (repman *ReplicationManager) runSelfServiceEnabledScript(identity string, s
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), selfServiceScriptTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, script, identity, repman.Conf.ProvOrchestrator)
+	// the veto script keeps its contract: the orchestrator TYPE, also when the default is a block
+	cmd := exec.CommandContext(ctx, script, identity, repman.defaultOrchestratorType())
 	f := func(v float64) string { return strconv.FormatFloat(v, 'f', 2, 64) }
 	cmd.Env = append(os.Environ(),
 		"REPMAN_IDENTITY="+identity,
-		"REPMAN_ORCHESTRATOR="+repman.Conf.ProvOrchestrator,
+		"REPMAN_ORCHESTRATOR="+repman.defaultOrchestratorType(),
 		"REPMAN_SPONSORED_CLUSTERS="+strconv.Itoa(sponsored),
 		"REPMAN_NEEDED_DBU="+f(needDbu),
 		"REPMAN_NEEDED_APU="+f(needApu),
