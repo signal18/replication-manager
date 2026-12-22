@@ -2245,3 +2245,23 @@ own files, and three sites for the maintainer: the MaxScale false-positive check
 (cluster_chk.go), and two assertions on the base `*Proxy` that never match, since no proxy is a bare
 `*Proxy` (cluster_has.go HasAllProxyUp, which therefore never sees a proxy down, and
 srv_log_plugins.go, which never adds a proxy version).
+
+### 16.1 The proxies describe themselves to the orchestrators (#2691)
+
+The orchestrator knows no product: the proxy gives its data, the orchestrator does the same
+gesture for every proxy.
+
+| Capability | What the proxy gives | Implemented by | Used by |
+|---|---|---|---|
+| `ContainerProxy` | `ProxyContainer`: its image variable, its mounts per storage layout (the service's volume or its pod directory), its run arguments, entrypoint and command, its environment | HAProxy, ProxySQL, MaxScale, sharding proxy, Sphinx | OpenSVC (`openSVCProxyContainerSection`, container#prx) |
+| `EnginesBundleProxy` | the engines its official database image needs and the image the bundle runs in | sharding proxy | OpenSVC (container#04, ENGINES_BUNDLE.md) |
+| `ScheduledTaskProxy` | `ProxyTask`: a script of its service run on a schedule | Sphinx (the reindex) | OpenSVC (task#01) |
+| `TemplatedProxy` | its placement (proxy, database or Sphinx agents), its server list separator, two push orderings, and its own whole service template, unchanged | HAProxy, ProxySQL, MaxScale, sharding proxy, Sphinx | OpenSVC v2 agent and collector API (opensvc-use-collector-api) |
+| `SelfServingProxy` | already answering, so not provisioned again | sharding proxy | OpenSVC v2 and collector API |
+| `HostProcessProxy` | its own process on the monitor's host: provision, unprovision, start, stop | HAProxy, ProxySQL, sharding proxy | localhost |
+
+`TestOpenSVCProxyKindSectionsGolden` (testdata/opensvc_proxy_sections.golden.json, 80 cases:
+every kind, container type, storage layout, HAProxy, MaxScale and Sphinx mode) was recorded from
+develop before the change and proves the rendered definitions unchanged. The on-premise backend
+comes after the pending on-premise HAProxy work, which rewrites the same files; the OpenSVC v2
+collector-API path (no future) keeps its templates, moved unchanged into the proxies' own files.
