@@ -85,7 +85,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/cluster_tst.go":               2,
 	"cluster/cluster_user_rotate.go":       2,
 	"cluster/configurator/configurator.go": 4,
-	"cluster/configurator/distribution.go": 2,
+	"cluster/configurator/configurator_get.go": 2, // isContainerOrchestrator, moved from distribution.go (#2684)
 	"cluster/prov.go":                      33, // step 2 (#2628): the provisioning, unprovisioning, start and stop of the databases, proxies and apps go through the interface
 	"cluster/prx.go":                       2,
 	"cluster/prx_get.go":                   4,
