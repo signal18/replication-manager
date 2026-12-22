@@ -357,26 +357,15 @@ func (cluster *Cluster) RotatePasswords() (err error) {
 
 	if rotateProxySQL {
 		for _, pri := range cluster.Proxies {
-			if prx, ok := pri.(*ProxySQLProxy); ok {
-				prx.RotateMonitoringPasswords(new_password_db)
-				prx.RotateProxyPasswords(new_password_proxysql)
-				prx.SetCredential(prx.User + ":" + new_password_proxysql)
+			if a, ok := pri.(AdminAccountHolder); ok {
+				a.RotateAdminAndMonitorPasswords(new_password_db, new_password_proxysql)
 			}
-
 		}
 	}
 	if rotateShardProxy {
 		for _, pri := range cluster.Proxies {
-			if prx, ok := pri.(*MariadbShardProxy); ok {
-				prx.RotateProxyPasswords(new_password_shard)
-				prx.SetCredential(prx.User + ":" + new_password_shard)
-				prx.ShardProxy.SetCredential(prx.ShardProxy.URL, prx.User, new_password_shard)
-				for _, u := range prx.ShardProxy.Users.ToNewMap() {
-					if u.User == prx.User {
-						dbhelper.SetUserPassword(prx.ShardProxy.Conn, prx.ShardProxy.DBVersion, u.Host, u.User, new_password_shard)
-					}
-
-				}
+			if d, ok := pri.(DatabaseUsersHolder); ok {
+				d.RotateDatabaseCredential(pri.GetUser() + ":" + new_password_shard)
 			}
 		}
 	}

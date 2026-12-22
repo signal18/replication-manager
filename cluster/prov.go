@@ -294,8 +294,8 @@ func (cluster *Cluster) InitProxyService(prx DatabaseProxy) error {
 		prx.SetProvisionCookie()
 		// Snapshot the live bootstrap-servers setting onto this proxy --
 		// see HaproxyProxy.BootstrapServersEnabled.
-		if hprx, ok := prx.(*HaproxyProxy); ok {
-			hprx.setProvisionedBootstrapServers(cluster.Conf.HaproxyAPIBootstrapServers)
+		if h, ok := prx.(ProvisionedSettingsHolder); ok {
+			h.SnapshotProvisionedSettings()
 		}
 	} else {
 		return err
@@ -364,8 +364,8 @@ func (cluster *Cluster) Unprovision() error {
 		} else {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Unprovision done for proxy %s", cluster.Name+"/svc/"+prx.GetName())
 			cluster.ForgetProxyInstance(prx) // clean slate: datadir (cookies included)
-			if hprx, ok := prx.(*HaproxyProxy); ok {
-				hprx.delProvisionedBootstrapServers()
+			if h, ok := prx.(ProvisionedSettingsHolder); ok {
+				h.DropProvisionedSettings()
 			}
 		}
 	}
@@ -434,8 +434,8 @@ func (cluster *Cluster) UnprovisionProxyService(prx DatabaseProxy) error {
 	}
 	if err == nil {
 		cluster.ForgetProxyInstance(prx) // clean slate: datadir (cookies included)
-		if hprx, ok := prx.(*HaproxyProxy); ok {
-			hprx.delProvisionedBootstrapServers()
+		if h, ok := prx.(ProvisionedSettingsHolder); ok {
+			h.DropProvisionedSettings()
 		}
 	}
 	return err

@@ -1316,8 +1316,8 @@ func (cluster *Cluster) SetDbServersMonitoringCredential(credential string) {
 			}
 		}
 		for _, pri := range cluster.Proxies {
-			if prx, ok := pri.(*ProxySQLProxy); ok {
-				prx.RotateMonitoringPasswords(cluster.GetDbPass())
+			if m, ok := pri.(MonitorAccountHolder); ok {
+				m.RotateMonitoringPasswords(cluster.GetDbPass())
 			}
 		}
 		err := cluster.ProvisionRotatePasswords(cluster.GetDbPass())
@@ -1338,19 +1338,8 @@ func (cluster *Cluster) SetProxyServersCredential(credential string, proxytype s
 		cluster.MarkSecretVersionStoreDirty()
 
 		for _, pri := range cluster.Proxies {
-			_, pass := misc.SplitPair(credential)
-			if prx, ok := pri.(*MariadbShardProxy); ok {
-
-				prx.RotateProxyPasswords(pass)
-				prx.SetCredential(credential)
-				prx.ShardProxy.SetCredential(prx.ShardProxy.URL, prx.User, pass)
-				for _, u := range prx.ShardProxy.Users.ToNewMap() {
-					if u.User == prx.User {
-						dbhelper.SetUserPassword(prx.ShardProxy.Conn, prx.ShardProxy.DBVersion, u.Host, u.User, pass)
-					}
-
-				}
-
+			if d, ok := pri.(DatabaseUsersHolder); ok {
+				d.RotateDatabaseCredential(credential)
 			}
 		}
 	case config.ConstProxySqlproxy:
@@ -1367,13 +1356,8 @@ func (cluster *Cluster) SetProxyServersCredential(credential string, proxytype s
 		}
 		cluster.MarkSecretVersionStoreDirty()
 		for _, pri := range cluster.Proxies {
-			if prx, ok := pri.(*ProxySQLProxy); ok {
-
-				prx.SetAdminCredentials(user, pass)
-				prx.SetCredential(credential)
-				pri.SetCredential(credential)
-				prx.SetRestartCookie()
-
+			if a, ok := pri.(AdminAccountHolder); ok {
+				a.SetAdminCredential(credential)
 			}
 		}
 	case config.ConstProxyMaxscale:
