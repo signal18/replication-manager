@@ -5,18 +5,88 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.0.4] - Unreleased
+## [4.0.6] - Unreleased
+
+A release of the 4.0 line: a dead master found through a child cluster's replica stays Failed, a reseed checks
+that the primary still covers the backup it restores, a returning old master holding data is never restored
+over automatically, and the configuration save hardened. Also the orchestrators (type entries, Proxmox and
+OpenStack VMs, the script contract), Vigie, the assistant of the GUI, and the retirement of the SSH monitoring
+tunnel.
+
+### Changed (dependencies and hardening)
+- `github.com/klauspost/compress` 1.18.7 to 1.20.2 in every Go module (#2650). The peer forwarder decodes an
+  answer in the request goroutine and reads at most 64 MiB of it; the MCP handlers run under the recovery of
+  mcp-go. No new setting.
+- Configuration save: a secret setting that the local key cannot encrypt is left out of the saved file and of
+  the config event log, and named (#2653, #2649, #2648); a credential change that cannot be stored encrypted is
+  refused (409); a key file that gives no key is an error line at start.
 
 ### Fixed
-- Switchover: the old master's read lock is taken and released on one pinned connection (#2553). The switchover
-  froze the old master with `FLUSH TABLES WITH READ LOCK` and released it with `UNLOCK TABLES` through the
-  connection pool; the lock belongs to its session, and when the pool gave `UNLOCK TABLES` another session (the
-  binary log check that the switchover's refresh starts on the same pool, since 2.3.37), the lock was released
-  only if a kill happened to end its session, else it stayed on an idle session of replication-manager: nothing
-  written passed on the old master, and the next switchover promoting it back waited behind it. The switchover
-  now pins one session of the old master's pool from its kills to the release: both kills, the read lock and the
-  binary log rotation run on it, `UNLOCK TABLES` too. Replaces the first fix, reverted (no new timeout, state or
-  parameter).
+- Topology: a dead master found through the replicas is kept Failed, never set Master (#2677, #2678). When a
+  cluster's master replicated into a child cluster and the master and its own replicas were down, the child's
+  server still named the dead master and the inference set it Master again at every pass: the GUI showed a
+  stopped master as Master, ERR00002 never opened and the automatic failover did not see the failure. A server
+  the replicas lead to is set Master only when it answers; one whose checks fail stays Failed. No new parameter,
+  no replication link changed.
+- Reseed: the default reseed checks that the current primary still holds the binary logs a backup needs before
+  restoring it (#2398, #2663). After a failover a replica could be restored from an old backup whose GTID the
+  primary no longer had, and stop on error 1236. A logical reseed takes the newest considered backup that passes,
+  a physical reseed checks the backup it resolves; with none, the request is refused with WARN0392 and its reason.
+  The job checks again before it stops the link and restores. WARN0111 reads the coverage against the primary.
+- Rejoin: an old master that comes back holding data with no crash record is restored automatically only when it
+  is proven fresh (#2579, #2620), the check the reseed already made (F1). Otherwise its result is
+  `restore-refused`, nothing is restored or attached, and WARN0186 stays open until it is attached (#2656).
+- Provisioning: the failover state is released on every way out; a provisioning that stops is a state (#2642,
+  #2644). A failed provisioning left the cluster unmonitored.
+- Galera: a provision right after an unprovision bootstraps one node (#2643, #2645); the provisioning removes the
+  bootstrap option once the cluster runs (#2636, #2640).
+- Orchestrators: the instance's OpenSVC-only values (`prov-orchestrator-cluster`, `prov-net-cni-cluster` of
+  `[Default]`) reach the clusters of the instance's own orchestrator type only; an empty value set on a cluster
+  stays empty (#2681, #2682).
+- GUI: an empty cluster list no longer flickers at every refresh (#2664, #2665).
+- Plugins: a pulled plugin of a family newer than the build is skipped quietly, no warning, no refusal state
+  (#2667, #2668).
+- Packages: the plugin signer is built for the build machine, not the package target (#2621, #2622).
+
+### Added
+- Orchestrators (#2634, #2658, #2657): named `[orchestrator.<name>]` blocks; one entry per type, inherited by its
+  clusters, extra instances of a type, edited by the instance admin in Setup, Orchestrators. At the first start
+  the upgrade migration creates each type's entry from the instance's values and attaches every cluster that ran
+  with them; a cluster with other values gets an extra instance of its own; nothing a cluster runs with changes
+  but `prov-orchestrator`. The script orchestrator contract with host actions (`prov-orchestrator-script`,
+  `-timeout`, `-env`).
+- Proxmox orchestrator: the database server's VM created from a template on the SDN network (#2624, #2625), VMs
+  for proxies and the template built from a cloud image when it does not exist (#2641, #2647)
+  (`prov-db-host-template`, `prov-proxy-host-template`, `prov-db-host-image-url`, `prov-db-host-image-checksum`).
+  The VM creation for Proxmox and OpenStack runs as enterprise orchestrator plugins.
+- Provisioning through the orchestrator interface: the common post-provision steps once, the replication user
+  created once in the common provisioning (#2627, #2628, #2629).
+- Vigie, the assistant of the GUI (#2661; #2660, #2666, #2673, #2675, #2679): answers from the release's
+  documentation and the cluster's tracked state, the catalogue, the creation windows, settings and actions
+  through MCP with the user's login; the start and stop of a cluster's services (REST, MCP, the cluster menu). An
+  enterprise plugin with its model delivered by the `-pull` repository; settings `assistant-enabled`,
+  `assistant-llm-provider`, `assistant-llm-endpoint`, `assistant-llm-model`, `assistant-llm-api-key`.
+- CDC: the schema changes (DDL) of a PostgreSQL source carried into MariaDB, one shared DDL capture, generic
+  replication plugin settings (`replication-plugin-capture-ddl` replaces `replication-pg-logical-ddl`, still
+  read) (#2630, #2631).
+- Cloud18: a partner instance hides chosen partners' offers (`cloud18-hidden-partners`,
+  `cloud18-hide-new-partners`, `cloud18-known-partners`) (#2646); sign in with a partner's identity provider
+  (`cloud18-login-idp`, `cloud18-login-idp-label`) (#2637); instance accounts on every cluster: an
+  `api-credentials-acl-allow` entry without a cluster list gives its roles on every cluster, the ACL settings are
+  instance settings (#2638).
+
+### Changed
+- The SSH monitoring tunnel is retired (#2669, #2670): `monitoring-tunnel-host`, `-credential`, `-key-path` are
+  read and ignored with a warning. It covered SQL only and stopped the whole monitor on any SSH error.
+- replication-manager no longer calls the CRM for the personal credit, the sign-in bootstrap, the reachability
+  probe (GWARN005 retired) or the old registration confirm (#2671, #2672).
+- Build: the plugin signer credentials are build secrets, never build arguments or URLs (#2662).
+
+## [4.0.5] - 2026-12-16
+
+A fix release of the 4.0 line for active/passive pairs: the standby sees the master the active sees, the active restarted after its peer failed over alone monitors the elected master, the arbitrator's SQLite store keeps answering under load, and the switchover releases its read lock on its own session. Also plugin delivery to running plugins, and a news panel on the cluster list.
+
+### Fixed
 - Active/passive: the active that starts again after its standby failed over alone monitors the master the
   standby elected (#2538). When the active instance stopped together with its master, the standby, alone, won the
   arbitration and failed over; the old active, started again while its old master was still down, took Active
@@ -48,28 +118,105 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the start and bootstraps at once, as before) and the staging switch
   (the post-detach script, read_only / read_write of the staging servers). They are the active's; the states
   those paths compute are kept on both.
-- Monitoring: the monitor no longer stops on a nil master during a split brain (#2560). In a split where it
-  cannot confirm authority, the minority fail-safe detaches the master while the monitoring tick reads it in
-  parallel: the variables comparison of the servers (every 30 ticks) read the master again as nil during its scan
-  and the whole process stopped, the standby of a pair in its peer's failover window included, so no failover
-  happened. The tick now drops the detached master between its phases, when none of its parallel readers runs,
-  and the readers read the master once.
 - Arbitrator, SQLite store: a busy store is no longer taken for a lost one (#2561). The check of the store,
   run on every request, waited behind the requests using its single connection; past its 3 s deadline the store
   was closed under them and opened again next to the old connection, and the arbitrator answered HTTP 500
   (`database is closed`, `SQLITE_BUSY`) for about 30 s while the standby needed it to fail over. A busy SQLite
   store is kept as it is, and it is opened in WAL mode with a busy timeout: `arbitrator.db-wal` and
   `arbitrator.db-shm` now sit next to `arbitrator.db` in the arbitrator's working directory.
-- Arbitrator request logging: one line with the request's fields. The arbitrator's log level is no longer raised
-  to debug by its first election.
-- Peer heartbeat: one answer for `/api/heartbeat` and the http port's `/heartbeat`. The arbitration unlock passes
-  from one instance of a pair to the other with a proof for the requester's challenge (`arbitrationProof`): both
-  instances need this version for it; an instance already unlocked stays unlocked.
+- Peer heartbeat: the arbitration unlock is taken with a proof; arbitrator request logging reduced.
+- Switchover: the old master's read lock is taken and released on one pinned connection (#2553). The switchover
+  froze the old master with `FLUSH TABLES WITH READ LOCK` and released it with `UNLOCK TABLES` through the
+  connection pool; the lock belongs to its session, and when the pool gave `UNLOCK TABLES` another session (the
+  binary log check that the switchover's refresh starts on the same pool, since 2.3.37), the lock was released
+  only if a kill happened to end its session, else it stayed on an idle session of replication-manager: nothing
+  written passed on the old master, and the next switchover promoting it back waited behind it. The switchover
+  now pins one session of the old master's pool from its kills to the release: both kills, the read lock and the
+  binary log rotation run on it, `UNLOCK TABLES` too. No new timeout, state or parameter.
+- Monitoring: a cluster list request (`GET /api/clusters`) that met a monitoring tick updating the cluster no
+  longer stops the monitor (#2598): the JSON of the cluster walked maps the tick rewrote (`fatal error: concurrent
+  map iteration and map write`, which nothing recovers). Every map that JSON reaches is now published whole,
+  marshaled under its owner's lock, or left out of it, and the cluster list no longer walks the live servers,
+  proxies, apps and configuration. Two SST jobs at once no longer stop it either (`concurrent map writes`).
+- Plugins: a delivered build replaces a running plugin (#2602). The pull sync rewrote the installed file in
+  place, which Linux refuses for a binary a process runs (`text file busy`): every plugin running at the pull, a
+  CDC link's process among them, stayed on its old build, with one warning per file and per pull. The new build is
+  written next to it and renamed over it, keeping its mode: a running process keeps the old file, its next start
+  runs the new one. A running replication plugin now restarts on a new build of its binary, cleanly at its
+  checkpoint and once no initial load, rebuild or restore would be lost, when that build speaks this
+  replication-manager's wire version (`-wire`); while it waits, CINF0044 says what for. The instance setting
+  `plugin-upgrade` chooses when: `auto` (default) at once, `restart` at its next restart.
+- Plugins: the plugin signer is built again at every build (#2592): a signer left by an older checkout failed to
+  sign after the plugins were rebuilt, every public plugin was left unsigned and no enterprise plugin was built.
+  A pulled copy of a plugin that is now built in (`plugin-enterprise-replication`, `-security`, `-workload`) is
+  skipped, never refused: it no longer opens WARN0206 on every cluster.
+- Log plugins: a binary whose manifest (`<binary>.manifest.json`) names another kind than a log plugin, an action
+  tool a job runs, is never run as a log plugin, and a manifest that cannot be read rejects its binary (WARN0206).
+  A log plugin of the enterprise tier runs only while the instance holds a licence, checked at each run: a licence
+  installed later starts it without a reload. The licence plugin always runs.
+- Capture files: the server texts they keep (replication status, processlist, InnoDB status) are masked before
+  they are written.
+- Archives (restic): the snapshot list is decoded while restic prints it and restic's error output keeps its
+  last 64 KiB, so neither grows with the archive (#2542). The error messages are unchanged.
+- Unit monitoring: a database's DBU is measured against its technical plan (#2562). A running server counts its
+  measured DBU rounded up, at least 1, a down server 0, an unprovisioned cluster 0 (its whole plan is unused-plan
+  credit), and a server not measured yet its share of the plan. The configured size is no longer read by unit
+  monitoring; the CPU configuration and the resize clamp are unchanged.
+- Monitoring: during a network cut, the server check and the candidate election wait no longer than
+  `db-servers-connect-timeout` (5 s by default) (#2615). The replica check of the candidate election had no
+  deadline of its own and waited up to `db-servers-read-timeout` (3600 s by default) on a server cut off by the
+  network: the tick stopped, and with it the minority side's protection of the master in split brain. The election
+  now skips a replica the last check could not connect to (ERR00040) instead of trying it again. The other calls of
+  the tick that can still wait on a cut server (ProxySQL administration, post-check calls) are left for a later
+  release (#2619).
 
 ### Added
 - ERR00147: while no master is known and the replicas lead to different servers, the state names each of
   those servers with its replicas (#2544). No master is designated then, as before; ERR00012 alone did not
   say which servers were in conflict.
+- News panel on the cluster list (#2607): Signal18 blog posts and partner announcements, from the panel shipped
+  in the binary or a newer one delivered in the `-pull` repository (no network call; a refused file keeps the
+  previous panel, GINF006). `GET /api/news` for signed-in users, instance setting `news` (Global Settings, on by
+  default). A card seen by a signed-in user is counted once per user and per day, counts only, in
+  `news-views.json` of the config repository; nothing is counted with `news` off.
+
+## [4.0.4] - 2026-12-14
+
+A fix release of the 4.0 line: the monitor no longer stops on a nil master during a split brain, a physical
+backup is completed only when its tool reports success, plugin delivery and Cloud18 registration. The failover,
+switchover and rejoin decisions are unchanged.
+
+### Fixed
+- Backups: a physical backup is completed only when the backup tool reports success, as before 3.1.30.
+- Monitoring: the monitor no longer stops on a nil master during a split brain (#2560). In a split where it
+  cannot confirm authority, the minority fail-safe detaches the master while the monitoring tick reads it in
+  parallel: the variables comparison of the servers (every 30 ticks) read the master again as nil during its scan
+  and the whole process stopped, the standby of a pair in its peer's failover window included, so no failover
+  happened. The tick now drops the detached master between its phases, when none of its parallel readers runs,
+  and the readers read the master once.
+- Every plugin built is published (#2549). The replication plugins (`replplugin-*`) and the archive plugins
+  (`archiveplugin-pbs`, `archiveplugin-plakar`) were built and signed but left out of the published set of 4.0.3.
+  The publish step now copies every signed family and fails the build when a built plugin is missing from the
+  set or differs from it, so a release can no longer ship a partial set.
+- A licence plugin delivered through the `-pull` git repository is accepted again (#2563). Its detached `.sig`
+  is read where the back office delivers it; since 4.0.3 such a licence plugin was refused as unsigned and
+  WARN0206 stayed open. The signature is still verified with the key built into the release.
+- A fresh package starts without a cluster section (#2563): the `[Default]` section is the cluster `default`
+  again, as the one-cluster configuration of the documentation expects, instead of a fatal error and a restart
+  loop. It serves the GUI and the API and can be registered before the first database is declared.
+- Cloud18 registration under a domain that belongs to someone else says that the URI is not available, instead
+  of GitLab's raw error (#2563).
+- No more one warning per unset credential at every start; an empty credential is a debug line (#2563).
+- Cloud18 login: an account whose realm token carries no subject takes it from the ID token of the same sign-in
+  (#2563); the in-app chat of a registered instance signs in through the realm, and GitLab's refusal of the chat
+  application is held once (GWARN028) instead of being asked again at each login.
+- Configuration: legacy key names are migrated to their current name on save.
+
+### Added
+- GWARN032: the plugin signing public key in use is not the official Signal18 key (#2549). A build that
+  publishes plugins fails with such a key; a development build prints a banner.
+- GWARN033: a plugin file delivered by `-pull` was refused while its installed copy still verifies and keeps
+  running; one instance-level warning naming the file replaces a WARN0206 on every cluster (#2549).
 
 ## [4.0.3] - 2026-12-13
 
