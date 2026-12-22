@@ -1840,3 +1840,81 @@ func isStopStillRunning(err error) bool {
 func openSVCAlreadyStarted(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "409") && strings.Contains(err.Error(), "already started")
 }
+
+// openSVCCurrentDatabaseImage reads env.docker_image from the service's current
+// configuration on the orchestrator: the image the service runs today.
+func (cluster *Cluster) openSVCCurrentDatabaseImage(server *ServerMonitor) string {
+	svc := cluster.OpenSVCConnect()
+	parts := strings.SplitN(server.ServiceName, "/", 3)
+	if len(parts) != 3 {
+		return ""
+	}
+	raw, err := svc.GetObjectConfigFileV3(parts[0], parts[1], parts[2])
+	if err != nil {
+		return ""
+	}
+	return openSVCConfigValue(string(raw), "env", "docker_image")
+}
+
+// openSVCConfigValue reads key under [section] of an om3 config file (INI, "key = value").
+// The keys above the first section header are DEFAULT's: om3 writes its DEFAULT section
+// without a header once it rewrote the file (a pg keyword set, a config update), so
+// "DEFAULT" matches both that leading block and an explicit [DEFAULT].
+func openSVCConfigValue(raw, section, key string) string {
+	in := section == "DEFAULT"
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			in = line == "["+section+"]"
+			continue
+		}
+		if !in || strings.HasPrefix(line, "#") {
+			continue
+		}
+		kv := strings.SplitN(line, "=", 2)
+		if len(kv) == 2 && strings.TrimSpace(kv[0]) == key {
+			return strings.TrimSpace(kv[1])
+		}
+	}
+	return ""
+}
+
+// openSVCFreezeDatabaseService holds the orchestrator off a database instance for the duration of
+// a rolling stop/start. On om3 rc40 a status refresh racing an instance stop clears the
+// stopped flag and the HA orchestration restarts the instance ~8 s later (opensvc/om3#1142,
+// curepipe 2026-10-01); a frozen instance stays down whatever the refresh sees (proven on
+// dev3). No-op on OpenSVC v2.
+func (cluster *Cluster) openSVCFreezeDatabaseService(server *ServerMonitor) error {
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return nil
+	}
+	svc := cluster.OpenSVCConnect()
+	if !svc.IsV3() {
+		return nil
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+		"OpenSVC V3 instance freeze for %s on node %s (rolling operation)", server.URL, server.placementNode())
+	if err := svc.FreezeInstanceV3(server.placementNode(), server.ServiceName); err != nil {
+		return err
+	}
+	// The freeze is an asynchronous daemon action: a stop posted right behind it races it
+	// (om3 logs "progress instance monitor for wrong session_id", the stop lands while the
+	// instance is still "freezing", the daemon then sees the instance up and idle and
+	// restarts the resources, opensvc/om3#1142). Let the freeze settle before the stop.
+	time.Sleep(5 * time.Second)
+	return nil
+}
+
+// openSVCUnfreezeDatabaseService gives the instance back to the orchestration after the start.
+func (cluster *Cluster) openSVCUnfreezeDatabaseService(server *ServerMonitor) error {
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return nil
+	}
+	svc := cluster.OpenSVCConnect()
+	if !svc.IsV3() {
+		return nil
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+		"OpenSVC V3 instance unfreeze for %s on node %s", server.URL, server.placementNode())
+	return svc.UnfreezeInstanceV3(server.placementNode(), server.ServiceName)
+}

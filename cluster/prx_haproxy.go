@@ -350,7 +350,7 @@ func (proxy *HaproxyProxy) Init() {
 	// GetProxyConfig() above already covers that one-time fetch) and then
 	// keep current via runtimeapi's own Runtime API calls or externalcheck's
 	// own remote check scripts -- never via a full local re-render.
-	if cluster.GetOrchestrator() != config.ConstOrchestratorLocalhost && cluster.Conf.HaproxyMode != "standby" {
+	if !cluster.serviceOrchestrator().Traits().HostIsLocal && cluster.Conf.HaproxyMode != "standby" {
 		return
 	}
 	//haproxysockFile := "haproxy.stats.sock"

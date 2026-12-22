@@ -188,12 +188,6 @@ func (cluster *Cluster) followAdminPassword(before string) {
 	if after == "" || after == before {
 		return
 	}
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		cluster.queueOrchestrator("REPLICATION_MANAGER_PASSWORD", after)
-	case config.ConstOrchestratorKubernetes:
-		if header := k8sAPIAuthHeaderValue(cluster); header != "" {
-			cluster.queueOrchestrator(k8sSecretKeyAPIAuthHeader, header)
-		}
-	}
+	// OpenSVC REPLICATION_MANAGER_PASSWORD, Kubernetes the API auth header
+	cluster.serviceOrchestrator().FollowAdminPassword(after)
 }

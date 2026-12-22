@@ -148,9 +148,7 @@ func (server *ServerMonitor) BinlogBudget() binlogBudget {
 
 // planDiskBytes is the plan's disk of a provisioned cluster (prov-db-disk-size), 0 otherwise.
 func (cluster *Cluster) planDiskBytes() int64 {
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes:
-	default:
+	if !cluster.serviceOrchestrator().Traits().HasPlanDisk {
 		return 0
 	}
 	gb, err := config.ParseUnitMeasurementToInt("G,bytes,required", cluster.Conf.ProvDisk, true)

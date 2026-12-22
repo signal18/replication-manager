@@ -272,3 +272,29 @@ func TestArmOpenSVCPGCap(t *testing.T) {
 		}
 	}
 }
+
+// The provisioning, start and restart arm the cap through the interface
+// (ArmDatabaseResourceCap, #2686): the same servers as ArmOpenSVCPGCap, and never on a
+// backend whose type was dispatched as on-premise (proxmox, script, openstack).
+func TestArmDatabaseResourceCapThroughInterface(t *testing.T) {
+	mk := func(orch string, dockerLimit bool) *ServerMonitor {
+		cl := &Cluster{Name: "t", Conf: &config.Config{ProvOrchestrator: orch, ProvDBDockerRunArgsLimit: dockerLimit}}
+		return &ServerMonitor{URL: "db:3306", ClusterGroup: cl, Datadir: t.TempDir()}
+	}
+	s := mk(config.ConstOrchestratorOpenSVC, false)
+	s.ClusterGroup.serviceOrchestrator().ArmDatabaseResourceCap(s)
+	if !s.hasCookie(cookiePGCapPending) {
+		t.Fatalf("om3 with the cap on the slice: the cookie must be armed")
+	}
+	for _, orch := range []string{config.ConstOrchestratorKubernetes, config.ConstOrchestratorOnPremise, config.ConstOrchestratorLocalhost,
+		config.ConstOrchestratorSlapOS, config.ConstOrchestratorProxmox, config.ConstOrchestratorScript, config.ConstOrchestratorOpenStack, "unknown"} {
+		s := mk(orch, false)
+		s.ClusterGroup.serviceOrchestrator().ArmDatabaseResourceCap(s)
+		if s.hasCookie(cookiePGCapPending) {
+			t.Fatalf("%s: never armed", orch)
+		}
+	}
+	if got := mk(config.ConstOrchestratorProxmox, false).ClusterGroup.serviceOrchestrator().Type(); got != config.ConstOrchestratorOnPremise {
+		t.Fatalf("proxmox: the service backend is %q, want the on-premise one (as GetOrchestrator)", got)
+	}
+}

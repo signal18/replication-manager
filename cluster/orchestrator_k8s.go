@@ -8,6 +8,7 @@ package cluster
 
 import (
 	"encoding/json"
+	"fmt"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
@@ -49,6 +50,8 @@ func (o *k8sOrchestrator) Traits() OrchestratorTraits {
 		HasTerminal:         false,
 		HasAtomicRestart:    true,
 		DefinitionReplaces:  true,
+		// a PVC keeps the owner its storage class gives it without prov-db-volume-uid
+		VolumeOwnedByStorage: true,
 	}
 }
 
@@ -134,15 +137,66 @@ func (o *k8sOrchestrator) StopProxyService(prx DatabaseProxy) error {
 
 func (o *k8sOrchestrator) SecretStore() orchestratorStore { return o.cluster.k8sStore() }
 
-func (o *k8sOrchestrator) ServerSecretStore(namespace string) (credstore.StoreWriter, error) {
-	return o.cluster.ServerOrchestratorStore(config.ConstSecretKvPluginKubernetes, namespace)
+// ServerSecretStore is the Secret repman-system in namespace.
+func (o *k8sOrchestrator) ServerSecretStore(plugin string, namespace string) (credstore.StoreWriter, error) {
+	if plugin != config.ConstSecretKvPluginKubernetes {
+		return nil, errServerStoreOrchestrator
+	}
+	return &k8sStore{cluster: o.cluster, namespace: namespace, secret: config.ConstSecretKvKubernetesServerSecret, prefixed: true}, nil
 }
 
-func (o *k8sOrchestrator) InitCredentials() []initCredential { return o.cluster.initCredentials() }
+// InitCredentials: the init containers' API auth header (k8sAPIAuthHeaderValue) and the jobs key.
+func (o *k8sOrchestrator) InitCredentials() []initCredential {
+	return []initCredential{
+		{key: k8sSecretKeyAPIAuthHeader, value: k8sAPIAuthHeaderValue(o.cluster), onlyIfPresent: true},
+		o.cluster.jobsKeyCredential(),
+	}
+}
+
+// FollowAdminPassword queues the API auth header the new password gives, when there is one.
+func (o *k8sOrchestrator) FollowAdminPassword(password string) error {
+	if header := k8sAPIAuthHeaderValue(o.cluster); header != "" {
+		o.cluster.queueOrchestrator(k8sSecretKeyAPIAuthHeader, header)
+	}
+	return nil
+}
+
+// RunsJobsContainer: every database Deployment carries the jobs container.
+func (o *k8sOrchestrator) RunsJobsContainer() bool { return true }
+
+// DatabaseResizer is the in-place Pod resize (prov_k8s_resize.go), memory and cpu in one patch,
+// selected only when the Pod carries the Requests == Limits pair (prov-db-docker-run-args-limit,
+// k8sDatabaseContainerResources): an uncapped Pod has nothing to resize and keeps the
+// script/restart path.
+func (o *k8sOrchestrator) DatabaseResizer() (ResourceResizer, error) {
+	if o.cluster.Conf.ProvDBDockerRunArgsLimit {
+		return k8sResizer{o.cluster}, nil
+	}
+	return scriptResizer{o.cluster}, nil
+}
+
+// ResizeDatabaseCPU: the Pod resize patch carries the whole prov-db-* pair, so the cpu step lands
+// with it; confirmation is asynchronous (completePendingK8sMemoryResize on the tick).
+func (o *k8sOrchestrator) ResizeDatabaseCPU(server *ServerMonitor, grow bool) error {
+	if _, err := o.cluster.resourceResizer().ConfigResize(server, grow); err != nil {
+		return fmt.Errorf("Live cpu Pod resize failed on %s (DB tuning applied, container cap unchanged): %s", server.URL, err)
+	}
+	return nil
+}
+
+// ServiceDomain: the headless Service's per-pod domain with prov-net-cni, none without (a bare
+// Service name resolves to a ClusterIP).
+func (o *k8sOrchestrator) ServiceDomain(clusterName string) (string, error) {
+	if o.cluster.Conf.ProvNetCNI {
+		return "." + k8sHeadlessServiceName + "." + clusterName + ".svc." + k8sClusterDomain(o.cluster), nil
+	}
+	return "", nil
+}
 
 func (o *k8sOrchestrator) RotateDatabasePassword(password string) error {
 	client, err := o.cluster.K8SConnectAPI()
 	if err != nil {
+		o.cluster.LogModulePrintf(o.cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "ProvisionRotatePasswords error: Cannot init Kubernetes client API %s ", err)
 		return err
 	}
 	return o.cluster.k8sRotatePasswordsWithClient(client, password)

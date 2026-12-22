@@ -49,6 +49,15 @@ func newScriptOrchestrator(cluster *Cluster, name string, typ string) *scriptOrc
 	return o
 }
 
+// DatabaseResizer is the on-premise resizer plus the live grow of the data volume by the
+// executable (resize-data-volume).
+func (o *scriptOrchestrator) DatabaseResizer() (ResourceResizer, error) {
+	return contractResizer{scriptResizer{o.cluster}, o}, nil
+}
+
+// serviceBase: the generic path of an exit 3 is the on-premise backend (serviceOrchestrator).
+func (o *scriptOrchestrator) serviceBase() Orchestrator { return o.onPremiseOrchestrator }
+
 func (o *scriptOrchestrator) Name() string { return o.name }
 func (o *scriptOrchestrator) Type() string { return o.typ }
 

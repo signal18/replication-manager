@@ -193,15 +193,15 @@ type computeSensorUnit struct {
 	agents []string
 }
 
-// ScrapeComputeSensors measures every app and proxy of the cluster from the om3 pg metrics
+// openSVCScrapeComputeSensors measures every app and proxy of the cluster from the om3 pg metrics
 // of their agents and records the reading through IngestAppConsumedAPU (the same path the
 // sidecar sensor pushed to). Runs every 10 ticks. The first scrape of a slice only seeds the
 // cpu delta; the reading comes with the next one.
-func (cluster *Cluster) ScrapeComputeSensors() {
-	if cluster == nil || cluster.resources == nil || !cluster.Conf.MonitoringSystemResources {
+func (cluster *Cluster) openSVCScrapeComputeSensors() {
+	if cluster.resources == nil || !cluster.Conf.MonitoringSystemResources {
 		return
 	}
-	if cluster.Conf.ProvOrchestrator != config.ConstOrchestratorOpenSVC || cluster.Conf.ProvOpensvcUseCollectorAPI {
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
 		return
 	}
 	units := make([]computeSensorUnit, 0, len(cluster.Apps)+len(cluster.Proxies))

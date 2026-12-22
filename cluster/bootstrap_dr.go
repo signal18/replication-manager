@@ -96,15 +96,16 @@ func (cluster *Cluster) writeBootstrapDRURL(url string) error {
 	if cluster.bootstrapDR.writer != nil {
 		return cluster.bootstrapDR.writer(bootstrapDRURLKey, url)
 	}
-	if cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC || cluster.Conf.ProvOpensvcUseCollectorAPI {
-		return errors.New("OpenSVC cluster API only")
+	err := cluster.serviceOrchestrator().WriteClusterConfigKey(bootstrapDRURLKey, url)
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return errBootstrapDRNoClusterKey
 	}
-	svc := cluster.OpenSVCConnect()
-	if svc.IsV3() {
-		return svc.CreateConfigKeyValue(cluster.Name, "env", bootstrapDRURLKey, url)
-	}
-	return svc.CreateConfigKeyValueV2(cluster.Name, "env", bootstrapDRURLKey, url)
+	return err
 }
+
+// errBootstrapDRNoClusterKey: the cluster's backend has no configuration object its services
+// read the DR URL from (the OpenSVC cluster env, through the cluster API).
+var errBootstrapDRNoClusterKey = errors.New("OpenSVC cluster API only")
 
 // bootstrapInitCommand fetches the bootstrap script from the main URL, then from
 // each DR URL not tried yet, and runs it with the URL that answered. busybox

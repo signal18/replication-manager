@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"hash/crc64"
 	"io"
 	"os"
@@ -23,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
@@ -199,7 +200,7 @@ func (server *ServerMonitor) GetReplicationUsingGtid() string {
 }
 
 func (server *ServerMonitor) GetBindAddress() string {
-	if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorSlapOS {
+	if server.ClusterGroup.Orchestrator().Traits().RunsInPartition {
 		return server.Host
 	}
 
@@ -1549,10 +1550,10 @@ func (server *ServerMonitor) GetTableDefinition(schema string, table string) (st
 
 func (server *ServerMonitor) GetDatabaseBasedir() string {
 
-	if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorLocalhost {
+	if server.ClusterGroup.Orchestrator().Traits().HostIsLocal {
 		return server.Datadir
 
-	} else if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorSlapOS {
+	} else if server.ClusterGroup.Orchestrator().Traits().RunsInPartition {
 		return server.SlapOSDatadir
 	}
 	return server.Datadir

@@ -14,12 +14,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
@@ -1187,8 +1188,7 @@ func (server *ServerMonitor) ReplicationTLSFor(host, port string, useSSL bool) R
 	}
 	// Only the orchestrators that deploy the configurator's init bundle ship the CA at
 	// that path; on-premise and local servers carry their own certificates.
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes:
+	if cluster.serviceOrchestrator().Traits().IsContainer {
 		if cluster.Configurator.HaveTag(configurator.TypeDB, "ssl") {
 			return ReplicationTLS{CA: ReplicationSSLCaProvisioned}
 		}

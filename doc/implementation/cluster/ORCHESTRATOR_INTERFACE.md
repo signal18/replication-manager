@@ -2112,3 +2112,84 @@ The design is `doc/implementation/cluster/ONPREMISE_REMOTE_TUNNEL.md`. The maint
 - it is enterprise by default.
 
 Its new keys and open questions wait for his approval there.
+
+## 15. The common code calls the interface only (#2686)
+
+### 15.1 The rule
+
+The common code of the `cluster` package (every file but `orchestrator_<backend>.go` and
+`prov_<backend>*.go`) names no backend: no `GetOrchestrator()` or `config.ConstOrchestrator*`
+comparison, no `switch` on the type, no call to an `OpenSVC*`, `K8S*`, `Localhost*`,
+`OnPremise*`, `SlapOS*` function. It calls the interface:
+
+```go
+func (cluster *Cluster) ProvisionDatabaseServer(server *ServerMonitor) error {
+	return cluster.orchestrator(server).ProvisionDatabaseService(server)
+}
+```
+
+and reads a fact about the backend from `Traits()`. Under the interface an implementation can be
+a plugin (the script contract). `TestNoOrchestratorDispatchOutsideRegistry` keeps the count of
+the dispatch lines per file and only lets it shrink.
+
+What the common code may call:
+
+| Call | When |
+|---|---|
+| `cluster.orchestrator(server)`, `cluster.Orchestrator()` | an operation the configured backend runs, the script contract's actions included (provision, start, stop, upgrade, the host facet, the resizer) |
+| `cluster.serviceOrchestrator()` | an operation that dispatched on `GetOrchestrator()`: the backend whose own service operations the type reuses (proxmox, script, openstack: the on-premise one, as `serviceOrchestratorType`). The path keeps the backend it ran before this change |
+| `cluster.proxyOrchestrator(prx)`, `cluster.proxyServiceOrchestrator(prx)` | the same for a proxy (the localhost backend for an HAProxy in standby mode) |
+| `.Traits()` | a fact: `IsContainer`, `HasDNS`, `HasPlanDisk`, `UpgradesByScript`, `HostIsLocal`, `AlwaysProvisioned`, `RunsInPartition`, `StartAppliesConfig`, `VolumeOwnedByStorage`, `DefinitionPushedBeforeRestart`, `HasServiceConfigKeys`... |
+
+A method returns `ErrOrchestratorNotSupported` where the concept does not exist; the caller maps
+it to what its old default branch did (nothing, nil, the generic path), so the behaviour of each
+backend stays the one it had.
+
+### 15.2 What moved
+
+- `prov.go`: the configuration update, the upgrade (`UpgradesByScript`), the deployment refresh
+  on start (`RefreshDatabaseServiceDefinition`), the restart (`RestartDatabaseService`, then the
+  generic stop, wait, start), the password rotation (`RotateDatabasePassword`), the freeze, the
+  test bootstrap (`PrepareTestDatabase`), the pg cap of OpenSVC (`ArmDatabaseResourceCap`); the
+  OpenSVC and Kubernetes helpers left `prov.go` for `prov_opensvc_db.go`, `prov_k8s_db.go`.
+- New interface methods: `ArmDatabaseResourceCap`, `ApplyDatabaseResourceCap`,
+  `PrepareTestDatabase`, `DatabaseResizer`, `ResizeDatabaseCPU`, `PushDatabaseServiceDefinition`,
+  `RunsJobsContainer`, `ApplyDatabaseTagDefaults`, `FreeServicePort`, `ServiceDomain`,
+  `RefreshProxyWorkingAgent`, `AppResourceCap`, `ApplyAppResourceCap`, `AppConfigKey`,
+  `SetAppConfigKey`, `WithdrawDroppedApp`, `FollowAdminPassword`, `WriteClusterConfigKey`,
+  `CheckDatabaseSecret`, `ScrapeResourceSensors`; `ServerSecretStore` takes the plugin. Each has
+  its row in `TestOrchestratorMatrix`.
+- The OpenSVC code of the common files moved to `prov_opensvc_resize.go`,
+  `prov_opensvc_app_resize.go`, `prov_opensvc_store.go`, `prov_opensvc_secret.go`,
+  `prov_opensvc_db_node.go`, `prov_opensvc_prx_node.go`, `prov_opensvc_compute_sensor.go`; the
+  Kubernetes resizer and store were renamed `prov_k8s_resize.go`, `prov_k8s_store.go`.
+
+### 15.3 Left for the maintainer
+
+- `cluster.go` StateProcessing (the service plan DBU seeded on on-premise, localhost or an empty
+  type) and `cluster_sec_galera_sst.go` (the SST account check skipped on on-premise or an empty
+  type): monitoring tick code that tells an empty type from an unknown one, which no trait says.
+- `cluster_chk.go` CheckOnPremiseSSHKey and CheckOnPremiseSSHConnect, `srv_job.go`,
+  `srv_job_backup.go`, `srv_volume_snapshot.go` (`OnPremiseConnect`): the SSH session to a
+  database host, used by the jobs whatever the backend when onpremise-ssh is on; it belongs to a
+  host session helper, not to a backend, and its place is a choice.
+- `app_resize_dynamic.go` ResizeAppDynamicResources: the app live resize is not gated on the
+  backend and reaches the OpenSVC reload on any (reloadAppConfiguration, now in
+  `prov_opensvc_app_resize.go`); gating it changes behaviour.
+- The script contract's `update-service-config`, `refresh-service-definition`, `restart`,
+  `freeze`, `unfreeze`, `nodes`, `working-node` actions: the common code never called them, it
+  keeps the on-premise path there (`serviceOrchestrator`); which of them the common code should
+  reach is a product choice.
+- `prov_host_guest.go`: left to the pending on-premise HAProxy work that changes the file.
+
+### 15.4 Phase 2: one package per backend
+
+The boundary becomes the compiler's: `cluster/orchestrator` holds the interface and the types it
+names (traits, layout, terminal, host status, storage, service instance); each backend is its own
+package (`cluster/orchestrator/opensvc`, `/k8s`, `/onpremise`, `/localhost`, `/slapos`,
+`/proxmox`, `/script`) that imports `cluster/orchestrator` and never `cluster`; `cluster` imports
+the backends only in its registry. The backends reach the cluster through narrow interfaces
+defined in `cluster/orchestrator` (the cluster's settings, its log, its states, its servers'
+identity and cookies, the credentials it serves), which `*Cluster`, `*ServerMonitor`, `*App` and
+the proxies implement. The plan, the method sets and the import graph are in the pull request
+of #2686.

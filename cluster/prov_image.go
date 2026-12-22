@@ -47,7 +47,8 @@ func (cluster *Cluster) deployImage() string {
 // An explicit declaration needs no record. On failure the record is left as is and
 // the error returned: a provision renders the declared name, an upgrade stops.
 func (cluster *Cluster) ResolveDatabaseImage(force bool) error {
-	if cluster.GetOrchestrator() == config.ConstOrchestratorOnPremise {
+	// an upgrade by the backend's script runs no image (on-premise)
+	if cluster.serviceOrchestrator().Traits().UpgradesByScript {
 		return nil
 	}
 	declared := strings.TrimSpace(cluster.Conf.ProvDbImg)

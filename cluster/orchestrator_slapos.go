@@ -30,7 +30,12 @@ func (o *slapOSOrchestrator) Name() string { return o.name }
 func (o *slapOSOrchestrator) Type() string { return config.ConstOrchestratorSlapOS }
 
 func (o *slapOSOrchestrator) Traits() OrchestratorTraits {
-	return OrchestratorTraits{HasImage: true}
+	return OrchestratorTraits{HasImage: true, RunsInPartition: true}
+}
+
+// DatabaseResizer: the client change-script, a restart when none is set.
+func (o *slapOSOrchestrator) DatabaseResizer() (ResourceResizer, error) {
+	return scriptResizer{o.cluster}, nil
 }
 
 func (o *slapOSOrchestrator) Layout(server *ServerMonitor) ServiceLayout {
