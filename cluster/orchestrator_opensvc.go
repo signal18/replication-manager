@@ -49,6 +49,9 @@ func (o *openSVCOrchestrator) Traits() OrchestratorTraits {
 		HasAtomicRestart:    true,
 		AppResourceSensor:   true,
 		MakesDiskFS:         true,
+		// the rolling upgrade pushes each definition first (update-opensvc-template)
+		DefinitionPushedBeforeRestart: true,
+		HasServiceConfigKeys:          true,
 	}
 }
 
@@ -113,11 +116,11 @@ func (o *openSVCOrchestrator) RestartDatabaseService(server *ServerMonitor, node
 // FreezeDatabaseService and UnfreezeDatabaseService are the v3 instance freeze; on the
 // collector API (v2) they do nothing, as prov.go's today.
 func (o *openSVCOrchestrator) FreezeDatabaseService(server *ServerMonitor) error {
-	return o.cluster.FreezeDatabaseService(server)
+	return o.cluster.openSVCFreezeDatabaseService(server)
 }
 
 func (o *openSVCOrchestrator) UnfreezeDatabaseService(server *ServerMonitor) error {
-	return o.cluster.UnfreezeDatabaseService(server)
+	return o.cluster.openSVCUnfreezeDatabaseService(server)
 }
 
 func (o *openSVCOrchestrator) UpdateDatabaseServiceConfig(server *ServerMonitor, forcePull bool) error {
@@ -144,6 +147,60 @@ func (o *openSVCOrchestrator) RefreshDatabaseServiceDefinition(server *ServerMon
 	return o.cluster.OpenSVCUpdateDatabaseTemplate(server)
 }
 
+// ArmDatabaseResourceCap arms the pg update of the PG slice (ArmOpenSVCPGCap).
+func (o *openSVCOrchestrator) ArmDatabaseResourceCap(server *ServerMonitor) error {
+	server.ArmOpenSVCPGCap()
+	return nil
+}
+
+// ApplyDatabaseResourceCap runs the armed pg update and the cap reconciliation, off the tick.
+func (o *openSVCOrchestrator) ApplyDatabaseResourceCap(server *ServerMonitor) error {
+	server.ApplyOpenSVCPGCapIfPending()
+	return nil
+}
+
+// PrepareTestDatabase creates the jobs table the dbjobs container reads.
+func (o *openSVCOrchestrator) PrepareTestDatabase(server *ServerMonitor) error {
+	return server.JobsCreateTable()
+}
+
+// DatabaseResizer is the live pg update of the container cgroup.
+func (o *openSVCOrchestrator) DatabaseResizer() (ResourceResizer, error) {
+	return openSVCResizer{o.cluster}, nil
+}
+
+// ResizeDatabaseCPU moves pg_cpu_quota on the PG slice, v3 only, when the cap lives on the
+// slice (prov-db-docker-run-args-limit off).
+func (o *openSVCOrchestrator) ResizeDatabaseCPU(server *ServerMonitor, grow bool) error {
+	if o.cluster.Conf.ProvDBDockerRunArgsLimit {
+		return notSupported("ResizeDatabaseCPU", o)
+	}
+	if svc := o.cluster.OpenSVCConnect(); svc.IsV3() {
+		if err := o.cluster.openSVCResizeCPU(server); err != nil {
+			return fmt.Errorf("Live cpu cgroup resize failed on %s (DB tuning applied, container cap unchanged): %s", server.URL, err)
+		}
+	}
+	return nil
+}
+
+// PushDatabaseServiceDefinition is update-opensvc-template (OpenSVCUpdateDatabaseTemplate).
+func (o *openSVCOrchestrator) PushDatabaseServiceDefinition(server *ServerMonitor) error {
+	return o.cluster.OpenSVCUpdateDatabaseTemplate(server)
+}
+
+// RunsJobsContainer: the jobs container of a docker or podman service.
+func (o *openSVCOrchestrator) RunsJobsContainer() bool {
+	return o.cluster.Conf.ProvType == "docker" || o.cluster.Conf.ProvType == "podman"
+}
+
+// ServiceDomain: <cluster>.svc.<prov-orchestrator-cluster> with prov-net-cni.
+func (o *openSVCOrchestrator) ServiceDomain(clusterName string) (string, error) {
+	if !o.cluster.Conf.ProvNetCNI {
+		return "", notSupported("ServiceDomain", o)
+	}
+	return "." + clusterName + ".svc." + o.cluster.Conf.ProvOrchestratorCluster, nil
+}
+
 func (o *openSVCOrchestrator) DatabaseServiceDefinition(server *ServerMonitor) ([]byte, error) {
 	return o.cluster.GetDatabaseServiceConfig(server), nil
 }
@@ -168,7 +225,7 @@ func (o *openSVCOrchestrator) DatabaseServiceImage(server *ServerMonitor) (strin
 }
 
 func (o *openSVCOrchestrator) DatabaseWorkingNode(server *ServerMonitor) (string, error) {
-	if err := server.GetWorkingOrchestratorNode(); err != nil {
+	if err := o.cluster.openSVCRefreshWorkingAgent(server); err != nil {
 		return "", err
 	}
 	return server.GetWorkingAgent(), nil
@@ -216,6 +273,10 @@ func (o *openSVCOrchestrator) StartProxyService(prx DatabaseProxy) error {
 
 func (o *openSVCOrchestrator) StopProxyService(prx DatabaseProxy) error {
 	return o.cluster.OpenSVCStopProxyService(prx)
+}
+
+func (o *openSVCOrchestrator) RefreshProxyWorkingAgent(proxy *Proxy) error {
+	return o.cluster.openSVCRefreshProxyWorkingAgent(proxy)
 }
 
 func (o *openSVCOrchestrator) ProxyWorkingNode(prx DatabaseProxy) (string, error) {
@@ -281,6 +342,53 @@ func (o *openSVCOrchestrator) ClearAppInstanceState(app *App, node string) error
 	return openSVCNotSupported(o.cluster.OpenSVCClearAppInstanceState(app, node))
 }
 
+func (o *openSVCOrchestrator) AppResourceCap(app *App) (int, int, error) {
+	return o.cluster.openSVCAppResourceCap(app)
+}
+
+func (o *openSVCOrchestrator) ApplyAppResourceCap(app *App) error {
+	app.ApplyOpenSVCPGCapIfPending()
+	return nil
+}
+
+func (o *openSVCOrchestrator) AppConfigKey(app *App, key string) ([]byte, error) {
+	svc := o.cluster.OpenSVCConnect()
+	return svc.GetConfigKeyValueV3(o.cluster.Name, app.Name, key)
+}
+
+func (o *openSVCOrchestrator) SetAppConfigKey(app *App, key string, value string) error {
+	svc := o.cluster.OpenSVCConnect()
+	return svc.CreateConfigKeyValue(o.cluster.Name, app.Name, key, value)
+}
+
+// WithdrawDroppedApp withdraws the app's gateway routes and the managed CNAMEs of its routes
+// (curepipe 2026-10-02: a dropped app kept its HAProxy fragment and its CNAME).
+func (o *openSVCOrchestrator) WithdrawDroppedApp(app *App, appcnf *config.AppConfig) error {
+	cluster := o.cluster
+	if err := cluster.withdrawGatewayRoutes(app); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Drop app %s: gateway routes not withdrawn: %s", app.GetName(), err)
+	}
+	if appcnf != nil && appcnf.Deployment != nil {
+		for _, route := range appcnf.Deployment.Routes {
+			if route.CName == "" {
+				continue
+			}
+			if _, managed := cluster.ManagedHostCNAME(route.CName); managed {
+				if err := cluster.BashScriptDeprovDNS(route.CName); err != nil {
+					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Drop app %s: CNAME %s not removed: %s", app.GetName(), route.CName, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// ScrapeResourceSensors reads the om3 pg metrics of the agents (openSVCScrapeComputeSensors).
+func (o *openSVCOrchestrator) ScrapeResourceSensors() error {
+	o.cluster.openSVCScrapeComputeSensors()
+	return nil
+}
+
 // ReloadAppService runs the app's task#reload on each node (reloadAppTask).
 func (o *openSVCOrchestrator) ReloadAppService(app *App) error {
 	return o.cluster.reloadAppTask(app)
@@ -331,11 +439,47 @@ func (o *openSVCOrchestrator) ServiceInstances(serviceName string) ([]ServiceIns
 
 func (o *openSVCOrchestrator) SecretStore() orchestratorStore { return o.cluster.openSVCStore() }
 
-func (o *openSVCOrchestrator) ServerSecretStore(namespace string) (credstore.StoreWriter, error) {
-	return o.cluster.ServerOrchestratorStore(config.ConstSecretKvPluginOpenSVC, namespace)
+// ServerSecretStore is system/sec/repman reached through this cluster's agent; the namespace is
+// the server level's own.
+func (o *openSVCOrchestrator) ServerSecretStore(plugin string, namespace string) (credstore.StoreWriter, error) {
+	if plugin != config.ConstSecretKvPluginOpenSVC {
+		return nil, errServerStoreOrchestrator
+	}
+	return &openSVCStore{cluster: o.cluster, namespace: config.ConstSecretKvOpenSVCServerNamespace, object: config.ConstSecretKvOpenSVCServerObject, prefixed: true}, nil
 }
 
-func (o *openSVCOrchestrator) InitCredentials() []initCredential { return o.cluster.initCredentials() }
+// InitCredentials: the init containers' admin login (seedOrchestratorPasswords) and the jobs key.
+func (o *openSVCOrchestrator) InitCredentials() []initCredential {
+	return []initCredential{
+		{key: "REPLICATION_MANAGER_PASSWORD", value: o.cluster.GetAPIUsers()["admin"].Password, onlyIfPresent: true},
+		o.cluster.jobsKeyCredential(),
+	}
+}
+
+// FollowAdminPassword queues the admin password to REPLICATION_MANAGER_PASSWORD of the env secret.
+func (o *openSVCOrchestrator) FollowAdminPassword(password string) error {
+	o.cluster.queueOrchestrator("REPLICATION_MANAGER_PASSWORD", password)
+	return nil
+}
+
+// WriteClusterConfigKey writes the key in the cluster's env config object, through the cluster
+// API (v3 or v2); the collector API has none.
+func (o *openSVCOrchestrator) WriteClusterConfigKey(key string, value string) error {
+	if o.cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return errBootstrapDRNoClusterKey
+	}
+	svc := o.cluster.OpenSVCConnect()
+	if svc.IsV3() {
+		return svc.CreateConfigKeyValue(o.cluster.Name, "env", key, value)
+	}
+	return svc.CreateConfigKeyValueV2(o.cluster.Name, "env", key, value)
+}
+
+// CheckDatabaseSecret is the WARN0275 check of the env secret's MYSQL_ROOT_PASSWORD.
+func (o *openSVCOrchestrator) CheckDatabaseSecret() error {
+	o.cluster.checkOpenSVCRootPassword()
+	return nil
+}
 
 func (o *openSVCOrchestrator) RotateDatabasePassword(password string) error {
 	return o.cluster.writeOpenSVCRootPassword(o.cluster.OpenSVCConnect(), password)

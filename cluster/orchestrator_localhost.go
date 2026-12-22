@@ -36,7 +36,27 @@ func (o *localhostOrchestrator) Traits() OrchestratorTraits {
 		HasImage:           true,
 		StartFetchesConfig: true,
 		HostIsLocal:        true,
+		// the processes render and apply their configuration at each start
+		StartAppliesConfig: true,
 	}
+}
+
+// ApplyDatabaseTagDefaults: packages on the monitor's host, no docker, no threadpool.
+func (o *localhostOrchestrator) ApplyDatabaseTagDefaults() error {
+	o.cluster.DropDBTagConfig("docker")
+	o.cluster.DropDBTagConfig("threadpool")
+	o.cluster.AddDBTagConfig("pkg")
+	return nil
+}
+
+// FreeServicePort is a free port on the monitor's host.
+func (o *localhostOrchestrator) FreeServicePort() (string, error) {
+	return o.cluster.LocalhostGetFreePort()
+}
+
+// DatabaseResizer: the client change-script, a restart when none is set.
+func (o *localhostOrchestrator) DatabaseResizer() (ResourceResizer, error) {
+	return scriptResizer{o.cluster}, nil
 }
 
 func (o *localhostOrchestrator) Layout(server *ServerMonitor) ServiceLayout {
