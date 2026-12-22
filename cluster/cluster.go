@@ -2717,7 +2717,9 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 			cluster.writeSecretLine(&buf, key, &withheld)
 		} else {
 			v, ok := cluster.Conf.DefaultFlagMap[key]
-			if ok && fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) {
+			if ok && fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) && !cluster.Conf.InstanceOrchestratorValueDiffers(key, s.Get(key)) {
+				// at the setting's default: left out, unless the instance would give the
+				// cluster another value at the next load (an empty value is empty, #2681)
 				s.Delete(key)
 			} else if !ok {
 				s.Delete(key)

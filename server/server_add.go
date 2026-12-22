@@ -55,6 +55,13 @@ func (repman *ReplicationManager) AddCluster(clusterName string, clusterHead str
 	// value, not a pin: its own choice is saved and kept (#2657)
 	repman.ImmuableFlagMaps[clusterName] = config.ClusterImmutableFromDefault(repman.ImmuableFlagMaps["default"])
 	repman.DynamicFlagMaps[clusterName] = maps.Clone(repman.DynamicFlagMaps["default"])
+	// the instance's values of the type-scoped keys: kept while the new cluster is of the
+	// instance's type, dropped when it starts on, or later chooses, another type (#2681)
+	newConf := repman.Confs[clusterName]
+	newConf.ScopeInstanceOrchestratorKeysAtLoad(repman.Conf.InstanceOrchestratorType(),
+		repman.Conf.OrchestratorTypeOf(repman.Conf.ConfiguredOrchestrator()),
+		repman.ImmuableFlagMaps[clusterName], repman.DynamicFlagMaps[clusterName], nil)
+	repman.Confs[clusterName] = newConf
 
 	repman.Unlock()
 

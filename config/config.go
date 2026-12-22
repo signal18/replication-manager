@@ -731,6 +731,12 @@ type Config struct {
 	// identity) a block written before still holds: its value stands in for a cluster without one
 	orchestratorDefaultKeys    []string
 	orchestratorDefaultSecrets map[string]string
+	// instanceOrchestratorType and instanceOrchestratorValues: the type the instance's own
+	// settings describe, and the instance's values of its type-scoped keys this cluster does not
+	// set itself (IsOrchestratorInstanceKey, #2681). A cluster of that type inherits them, one of
+	// another type does not (ScopeInstanceOrchestratorKeys).
+	instanceOrchestratorType   string
+	instanceOrchestratorValues map[string]InstanceOrchestratorValue
 	// the script contract (ORCHESTRATOR_INTERFACE.md section 4.1)
 	ProvOrchestratorScript        string `mapstructure:"prov-orchestrator-script" toml:"prov-orchestrator-script" json:"provOrchestratorScript"`
 	ProvOrchestratorScriptTimeout int    `mapstructure:"prov-orchestrator-script-timeout" toml:"prov-orchestrator-script-timeout" json:"provOrchestratorScriptTimeout"`
