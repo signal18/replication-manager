@@ -288,3 +288,24 @@ Leftovers, named, not forced into the model:
 The per-kind method families collapse into `Service` in this pull request, not in a second pass:
 the thin adapters in cluster/orchestrator_<name>.go exist only during the work and are deleted
 before the final review. The goldens (section 5) are the safety net of every step.
+
+## 9. State of the work
+
+Done on develop, each step with the goldens byte-identical (cluster/testdata/render, recorded on
+00ffa35c3 before the move, cluster/orchestrator_render_golden_test.go):
+
+- the goldens themselves: OpenSVC v3 and v2 definitions and Kubernetes manifests of the database,
+  proxy and app fixtures, the service paths of every backend, the agent calls and the Kubernetes
+  actions of the lifecycle;
+- the configuration bootstrap on a host as a configurator step (cluster/configurator/host_bootstrap.go);
+- the description types (plugins/orchestrators/service.go) and their builders
+  (cluster/prov_describe.go: describeDatabase, describeProxy, describeApp, the identity ones);
+- the OpenSVC definitions of databases, proxies and apps translated by plugins/orchestrators/opensvc;
+- SlapOS in plugins/orchestrators/slapos: its lifecycle takes the description and a handle of the
+  service (orchestrators.ServiceHandle: the cookies, the SQL shutdown), delivery software release.
+
+Left, in this order: the OpenSVC lifecycle actions (provision, start, stop, restart, freeze, abort,
+refresh, resize) and its connection moved into the backend; Kubernetes (its manifests from the
+description, divergences of section 6 kept explicit, then its actions); localhost; then the
+per-kind method families collapsed into the two-level interface of section 8 and the adapters of
+cluster/orchestrator_<name>.go reduced to the description and the handle.

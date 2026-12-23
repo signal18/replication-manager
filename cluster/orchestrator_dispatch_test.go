@@ -38,7 +38,6 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/orchestrator_proxmox.go":   2,  // step 3b: its Type(); the delivered orchestrator-proxmox of the VM creation
 	"cluster/orchestrator_registry.go":  12, // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
 	"cluster/orchestrator_script.go":    1,  // the script contract: the client's executable for type script, a delivered one otherwise
-	"cluster/orchestrator_slapos.go":    8,
 	// the backends themselves, until they move behind the adapters
 	"cluster/prov_k8s_resize.go":         10,
 	"cluster/prov_k8s.go":                2,

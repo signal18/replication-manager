@@ -25,6 +25,7 @@ const orchestratorPluginPrefix = "github.com/signal18/replication-manager/plugin
 var orchestratorBackendAdapters = map[string]string{
 	"onpremise": "cluster/orchestrator_onpremise.go",
 	"opensvc":   "cluster/orchestrator_opensvc.go",
+	"slapos":    "cluster/orchestrator_slapos.go",
 }
 
 // TestOrchestratorBackendImportedByItsAdapterOnly: no non-test file of cluster, its subpackages,

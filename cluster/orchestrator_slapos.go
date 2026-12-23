@@ -6,32 +6,32 @@
 
 package cluster
 
-import "github.com/signal18/replication-manager/config"
+import (
+	"github.com/signal18/replication-manager/plugins/orchestrators"
+	"github.com/signal18/replication-manager/plugins/orchestrators/slapos"
+)
 
-// slapOSOrchestrator is the SlapOS backend of the Orchestrator interface. Migration step 1:
-// the database methods call the SlapOS* methods of prov_slapos*.go (cookies and a SQL
-// shutdown, nothing is deployed). The proxy provision and unprovision of prov_slapos_prx.go
-// are empty: the adapter answers ErrOrchestratorNotSupported.
+// slapOSOrchestrator is the adapter of the SlapOS backend (plugins/orchestrators/slapos) to the
+// Orchestrator interface: the only file of the cluster package that imports it. Each call
+// describes the service and hands the backend a handle of it (its cookies, the SQL shutdown).
+// The proxy provision and unprovision were empty: the adapter answers ErrOrchestratorNotSupported.
 type slapOSOrchestrator struct {
 	unsupportedOrchestrator
 	cluster *Cluster
-	name    string
+	backend *slapos.Backend
 }
 
 var _ Orchestrator = (*slapOSOrchestrator)(nil)
 
 func newSlapOSOrchestrator(cluster *Cluster, name string) *slapOSOrchestrator {
-	o := &slapOSOrchestrator{cluster: cluster, name: name}
+	o := &slapOSOrchestrator{cluster: cluster, backend: slapos.New(name)}
 	o.unsupportedOrchestrator.orch = o
 	return o
 }
 
-func (o *slapOSOrchestrator) Name() string { return o.name }
-func (o *slapOSOrchestrator) Type() string { return config.ConstOrchestratorSlapOS }
-
-func (o *slapOSOrchestrator) Traits() OrchestratorTraits {
-	return OrchestratorTraits{HasImage: true, RunsInPartition: true}
-}
+func (o *slapOSOrchestrator) Name() string               { return o.backend.Name() }
+func (o *slapOSOrchestrator) Type() string               { return o.backend.Type() }
+func (o *slapOSOrchestrator) Traits() OrchestratorTraits { return o.backend.Traits() }
 
 // DatabaseResizer: the client change-script, a restart when none is set.
 func (o *slapOSOrchestrator) DatabaseResizer() (ResourceResizer, error) {
@@ -46,34 +46,80 @@ func (o *slapOSOrchestrator) ProxyLayout(prx DatabaseProxy) ServiceLayout {
 	return o.cluster.proxyLayout(prx)
 }
 
-// Check lists the partitions the configuration declares.
+// Check: the partitions are listed by SlapOS (none here), as before.
 func (o *slapOSOrchestrator) Check() error {
 	_, err := o.Nodes()
 	return err
 }
 
-func (o *slapOSOrchestrator) Nodes() ([]Agent, error) { return o.cluster.SlapOSGetNodes() }
+func (o *slapOSOrchestrator) Nodes() ([]Agent, error) { return o.backend.Nodes() }
 
 func (o *slapOSOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.SlapOSProvisionDatabaseService(server)
+	return o.backend.Provision(o.describe(server), databaseHandle{server})
 }
 
 func (o *slapOSOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.SlapOSUnprovisionDatabaseService(server)
+	return o.backend.Unprovision(o.describe(server), databaseHandle{server})
 }
 
 func (o *slapOSOrchestrator) StartDatabaseService(server *ServerMonitor) error {
-	return o.cluster.SlapOSStartDatabaseService(server)
+	return o.backend.Start(o.describe(server), databaseHandle{server})
 }
 
 func (o *slapOSOrchestrator) StopDatabaseService(server *ServerMonitor) error {
-	return o.cluster.SlapOSStopDatabaseService(server)
+	return o.backend.Stop(o.describe(server), databaseHandle{server})
 }
 
 func (o *slapOSOrchestrator) StartProxyService(prx DatabaseProxy) error {
-	return o.cluster.SlapOSStartProxyService(prx)
+	return o.backend.Start(o.describeProxy(prx), proxyHandle{prx})
 }
 
 func (o *slapOSOrchestrator) StopProxyService(prx DatabaseProxy) error {
-	return o.cluster.SlapOSStopProxyService(prx)
+	return o.backend.Stop(o.describeProxy(prx), proxyHandle{prx})
 }
+
+// describe is the server's identity, delivered by a software release (SERVICE_DESCRIPTION.md
+// section 8: what differs on SlapOS is the delivery).
+func (o *slapOSOrchestrator) describe(server *ServerMonitor) ServiceDescription {
+	d := o.cluster.describeServiceIdentity(server)
+	d.Delivery.Kind = orchestrators.DeliverySoftwareRelease
+	return d
+}
+
+func (o *slapOSOrchestrator) describeProxy(prx DatabaseProxy) ServiceDescription {
+	d := o.cluster.describeProxyIdentity(prx)
+	d.Delivery.Kind = orchestrators.DeliverySoftwareRelease
+	return d
+}
+
+// databaseHandle is a database server as a backend may act on it (orchestrators.ServiceHandle).
+type databaseHandle struct{ server *ServerMonitor }
+
+func (h databaseHandle) SetCookie(c orchestrators.Cookie) {
+	switch c {
+	case orchestrators.CookieProvision:
+		h.server.SetProvisionCookie()
+	case orchestrators.CookieUnprovision:
+		h.server.SetUnprovisionCookie()
+	case orchestrators.CookieWaitStart:
+		h.server.SetWaitStartCookie()
+	case orchestrators.CookieWaitStop:
+		h.server.SetWaitStopCookie()
+	}
+}
+
+func (h databaseHandle) Shutdown() error { return h.server.Shutdown() }
+
+// proxyHandle is a proxy as a backend may act on it (orchestrators.ServiceHandle).
+type proxyHandle struct{ prx DatabaseProxy }
+
+func (h proxyHandle) SetCookie(c orchestrators.Cookie) {
+	switch c {
+	case orchestrators.CookieWaitStart:
+		h.prx.SetWaitStartCookie()
+	case orchestrators.CookieWaitStop:
+		h.prx.SetWaitStopCookie()
+	}
+}
+
+func (h proxyHandle) Shutdown() error { return nil }

@@ -278,3 +278,21 @@ type ServiceDescription struct {
 	Proxy    *ProxyService
 	App      *AppService
 }
+
+// Cookie is a state marker of a service the common code tracks its lifecycle with.
+type Cookie string
+
+const (
+	CookieProvision   Cookie = "provision"
+	CookieUnprovision Cookie = "unprovision"
+	CookieWaitStart   Cookie = "waitstart"
+	CookieWaitStop    Cookie = "waitstop"
+)
+
+// ServiceHandle is what a backend may do to the service a description describes, besides its
+// orchestrator's own calls: mark its lifecycle state, stop a database with a SQL shutdown.
+type ServiceHandle interface {
+	SetCookie(c Cookie)
+	// Shutdown stops a database with a SQL SHUTDOWN; nothing for another kind.
+	Shutdown() error
+}
