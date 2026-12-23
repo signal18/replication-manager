@@ -7,12 +7,16 @@
 package cluster
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/signal18/replication-manager/share"
@@ -1604,4 +1608,1281 @@ func (cluster *Cluster) openSVCRefreshProxyWorkingAgent(proxy *Proxy) error {
 		proxy.SetWorkingAgent(proxy.GetAgent())
 	}
 	return nil
+}
+
+const defaultOpenSVCPoolInfoCacheTTL = 5 * time.Minute
+
+func (cluster *Cluster) GetGottyServer(srv string, rid string, agent string) (string, string, string) {
+	return cluster.openSVCBackend().Terminal(srv, rid, agent)
+}
+
+func (cluster *Cluster) OpenSVCGetNodes() ([]Agent, error) {
+	agents, err := cluster.openSVCBackend().Nodes()
+	// the agent answered (an empty list included): the nodes can be initialised
+	cluster.CanInitNodes = err == nil || errors.Is(err, errOpenSVCNoNodes)
+	return agents, err
+}
+
+func (cluster *Cluster) OpenSVCGetPoolList() ([]string, error) {
+	pools, err := cluster.OpenSVCGetPoolInfoList()
+	if err != nil {
+		return nil, err
+	}
+
+	names := make([]string, 0, len(pools))
+	for _, pool := range pools {
+		if pool.Name == "" {
+			continue
+		}
+		names = append(names, pool.Name)
+	}
+
+	return names, nil
+}
+
+func (cluster *Cluster) OpenSVCGetPoolInfoList() ([]opensvc.PoolInfo, error) {
+	return cluster.openSVCGetPoolInfoList(defaultOpenSVCPoolInfoCacheTTL, false)
+}
+
+func (cluster *Cluster) OpenSVCGetPoolInfoListFresh() ([]opensvc.PoolInfo, error) {
+	return cluster.openSVCGetPoolInfoList(defaultOpenSVCPoolInfoCacheTTL, true)
+}
+
+func cloneOpenSVCPoolInfoList(pools []opensvc.PoolInfo) []opensvc.PoolInfo {
+	if len(pools) == 0 {
+		return nil
+	}
+
+	cloned := make([]opensvc.PoolInfo, len(pools))
+	for i, p := range pools {
+		caps := make([]string, len(p.Capabilities))
+		copy(caps, p.Capabilities)
+		p.Capabilities = caps
+		cloned[i] = p
+	}
+	return cloned
+}
+
+func (cluster *Cluster) openSVCGetPoolInfoList(ttl time.Duration, forceRefresh bool) ([]opensvc.PoolInfo, error) {
+	if !forceRefresh && ttl > 0 {
+		cluster.opensvcPoolInfoCacheMu.RLock()
+		cacheFresh := !cluster.opensvcPoolInfoCacheAt.IsZero() && time.Since(cluster.opensvcPoolInfoCacheAt) < ttl
+		if cacheFresh {
+			cached := cloneOpenSVCPoolInfoList(cluster.opensvcPoolInfoCache)
+			cluster.opensvcPoolInfoCacheMu.RUnlock()
+			return cached, nil
+		}
+		cluster.opensvcPoolInfoCacheMu.RUnlock()
+	}
+
+	// Multiple goroutines may reach here concurrently after the read-lock window.
+	// The last writer wins; results are deterministic, so this is benign for a long TTL.
+	svc := cluster.OpenSVCConnect()
+	pools, err := svc.GetPoolInfoList()
+	if err != nil {
+		return nil, err
+	}
+
+	cluster.opensvcPoolInfoCacheMu.Lock()
+	cluster.opensvcPoolInfoCache = cloneOpenSVCPoolInfoList(pools)
+	cluster.opensvcPoolInfoCacheAt = time.Now()
+	cluster.opensvcPoolInfoCacheMu.Unlock()
+
+	return cloneOpenSVCPoolInfoList(pools), nil
+}
+
+// OpenSVCCreateMaps creates the cluster's namespace on the agent (the backend's CreateNamespace):
+// its env secret, the password seeds through the store writer, the sensor's API key, its env
+// config with the monitor's login and URL and the cluster's name.
+func (cluster *Cluster) OpenSVCCreateMaps(agent string) error {
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return errors.New("No support of Maps in Collector API")
+	}
+	b := cluster.openSVCBackend()
+	return b.CreateNamespace(cluster.openSVCNamespace(agent), func() map[string]error {
+		// the password seeds go through the store writer, the single writer of these keys
+		// (#2356): a direct write first left the queue nothing to save, so a reprovision lost
+		// <KEY>_OLD
+		return cluster.seedOrchestratorPasswords(b.Svc)
+	})
+}
+
+// OpenSVCSeviceStatus 0 not provision , 1 prov and up ,2 on error error
+func (cluster *Cluster) GetOpenSVCSeviceStatus() (int, error) {
+
+	svc := cluster.OpenSVCConnect()
+	srvStatus, err := svc.GetServiceStatus(cluster.GetName())
+	if err != nil {
+		return 0, err
+	}
+	return srvStatus, nil
+}
+
+func (cluster *Cluster) OpenSVCUnprovisionSecret() {
+	if err := cluster.openSVCBackend().RemoveNamespace(cluster.openSVCNamespace("")); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision the cluster's secret and config:  %s ", err)
+	}
+}
+
+func (cluster *Cluster) ReloadOpenSVCDaemonNodeStats() error {
+	if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
+		svc := cluster.OpenSVCConnect()
+		stats, err := svc.GetDaemonNodeStats()
+		if err != nil {
+			return err
+		}
+
+		cluster.OpenSVCStats.Swap(stats)
+	}
+	return nil
+}
+
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2021 SIGNAL18 CLOUD SAS
+// Authors: Guillaume Lefranc <guillaume@signal18.io>
+//          Stephane Varoqui  <svaroqui@gmail.com>
+// This source code is licensed under the GNU General Public License, version 3.
+
+func (cluster *Cluster) OpenSVCUnprovisionAppService(app *App) error {
+	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
+		return err
+	}
+	d := cluster.describeOpenSVCApp(app)
+	d.App.Volumes = app.GetVolumes(true)
+	return cluster.openSVCBackend().Unprovision(d, cluster.openSVCAppHandle(app))
+}
+
+func (cluster *Cluster) OpenSVCStopAppService(app *App, node string) error {
+	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
+		return err
+	}
+	return cluster.openSVCBackend().Stop(cluster.describeOpenSVCApp(app), cluster.openSVCAppHandle(app), node)
+}
+
+func (cluster *Cluster) OpenSVCStartAppService(app *App, node string) error {
+	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
+		return err
+	}
+	return cluster.openSVCBackend().Start(cluster.describeOpenSVCApp(app), cluster.openSVCAppHandle(app), node)
+}
+
+// OpenSVCUpdateAppTemplate regenerates the service definition of an app and pushes it to
+// OpenSVC in place (UpdateObjectV3), as OpenSVCUpdateDatabaseTemplate does for a database
+// server before a rolling restart: a changed mount, environment or container reaches the
+// live object without a reprovisioning, the next restart runs the new definition. Returns
+// once the node has loaded it (#1792).
+func (cluster *Cluster) OpenSVCUpdateAppTemplate(app *App) error {
+	// a monitor-only app's service is not ours: replacing its definition with our template
+	// would break it (it was written by hand, with containers our template does not have)
+	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
+		return err
+	}
+	svc := cluster.OpenSVCConnect()
+	if !svc.IsV3() {
+		return fmt.Errorf("the service definition update requires the OpenSVC v3 API")
+	}
+	// the refreshed definition carries the sensor sidecar, whose keys only the
+	// provisioning published: lapasse/phpmyadmin (sagacita, 2026-10-09) got a sidecar
+	// without SENSOR_API_KEY nor its APP_JOB_SCRIPT key and the instance ended warn (#1944)
+	cluster.openSVCEnsureSensorPrerequisitesLogged(svc, app.ServiceName)
+	res, err := cluster.OpenSVCGetAppTemplateV3(app)
+	if err != nil {
+		return err
+	}
+	// pushed in place, returned once the node loaded it; its volume objects follow the sizes it
+	// declares (the backend's PushDefinition)
+	d := cluster.describeOpenSVCApp(app)
+	d.ServiceName, d.Placement.Agent = app.ServiceName, app.Agent // the object the template was rendered for
+	return cluster.openSVCBackendWith(svc).PushDefinition(d, res, app.Name, app.GetId(), false,
+		func() { app.TemplateMD5 = misc.GetMD5HashFromBytes(res) })
+}
+
+// OpenSVCRestartAppService restarts an app: on OpenSVC v3, its definition refreshed first (like
+// the database rolling restart), then the instance on node when one is given (#2223), else every
+// instance, which the orchestrator restarts one at a time.
+func (cluster *Cluster) OpenSVCRestartAppService(app *App, node string, rid string) error {
+	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
+		return err
+	}
+	if err := ValidateAppRestartRid(rid); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "App restart validation failed: %s", err)
+		return err
+	}
+	b := cluster.openSVCBackend()
+	if b.Svc.IsV3() {
+		if err := cluster.OpenSVCUpdateAppTemplate(app); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "App %s restarts on its current definition, the refresh failed: %s", app.Name, err)
+		}
+	}
+	return b.Restart(cluster.describeOpenSVCApp(app), cluster.openSVCAppHandle(app), node, rid)
+}
+
+func (cluster *Cluster) OpenSVCAbortAppService(app *App) error {
+	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
+		return err
+	}
+	return cluster.openSVCBackend().Abort(cluster.describeOpenSVCApp(app))
+}
+
+func (cluster *Cluster) OpenSVCClearAppInstanceState(app *App, node string) error {
+	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
+		return err
+	}
+	return cluster.openSVCBackend().ClearInstanceState(cluster.describeOpenSVCApp(app), node)
+}
+
+func (cluster *Cluster) OpenSVCProvisionAppV3(app *App, svc opensvc.Collector, agent opensvc.Host) error {
+	if err := validateAppVolumeSizes(app); err != nil {
+		return err
+	}
+
+	// a database engine app that is a monitored server brings the cluster its credential
+	cluster.adoptEngineAppCredential(app)
+	err := cluster.OpenSVCCreateAppVariableMaps(agent.Node_name, app)
+	if err != nil {
+		return err
+	}
+	cluster.openSVCEnsureAppNamespaceEnv(svc, agent.Node_name)
+	if err := cluster.openSVCEnsureSensorPrerequisites(svc); err != nil {
+		// The sidecar is monitoring, never a reason to refuse the app: log and go on, a
+		// later provision publishes what is missing.
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "App %s sensor prerequisites not published: %s", app.Name, err)
+	}
+
+	res, err := cluster.OpenSVCGetAppTemplateV3(app)
+	if err != nil {
+		return err
+	}
+
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", templateForLog(string(res)))
+
+	templatefile := filepath.Join(app.Datadir, "opensvc_template.ini")
+	if err := os.WriteFile(templatefile, res, 0600); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Failed to write template file %s: %s", templatefile, err)
+	}
+
+	app.TemplateMD5Prov = misc.GetMD5HashFromBytes(res)
+	app.TemplateMD5 = app.TemplateMD5Prov
+
+	// the creation waits out an orchestration in progress (the backend's CreateAndProvision)
+	d := cluster.describeOpenSVCApp(app)
+	d.ServiceName, d.Placement.Agent = app.ServiceName, app.Agent // the object the template was rendered for
+	return cluster.openSVCBackendWith(svc).CreateAndProvision(d, res)
+}
+
+func (cluster *Cluster) OpenSVCProvisionAppService(app *App) error {
+	svc := cluster.OpenSVCConnect()
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlDbg, "Provisioning app %s on OpenSVC", app.GetId())
+	agent, err := cluster.OpenSVCFoundAppAgent(app)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not find app agent:  %s ", err)
+		return err
+	}
+
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlDbg, "Found app agent %s. Creating maps", agent.Node_name)
+
+	// Database auto-create (#1870): the schema and the user exist before the service runs;
+	// a refusal (foreign schema or user) aborts the provision.
+	if err := cluster.ProvisionAppDatabase(app); err != nil {
+		return err
+	}
+	// API token (#2158): renewed before the variables are pushed when close to expiry; a
+	// failure keeps the current token (still valid) and the provision goes on.
+	if _, err := cluster.RenewAppAPIToken(app); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: API token not renewed: %s", app.Name, err)
+	}
+
+	if !cluster.Conf.ProvOpensvcUseCollectorAPI && svc.IsV3() {
+		err = cluster.OpenSVCProvisionAppV3(app, svc, agent)
+		if err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision app:  %s ", err)
+			return err
+		}
+		if err = cluster.OpenSVCProvisionRoute(app); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr,
+				"App %s service provisioned but route publication failed: %s — retry via update-routes when DNS and gateway are ready", app.GetId(), err)
+		}
+		// om3 applies the pg keywords on a pg update only: armed here like after a start,
+		// or a new app runs uncapped until its first restart
+		app.ArmOpenSVCPGCap()
+		return nil
+	}
+
+	if err := validateAppVolumeSizes(app); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision app: %s", err)
+		return err
+	}
+
+	err = cluster.OpenSVCCreateAppVariableMaps(agent.Node_name, app)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not create maps:  %s ", err)
+		return err
+	}
+
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlDbg, "Getting app template %s for OpenSVC", app.GetId())
+
+	res, err := cluster.OpenSVCGetAppTemplateV2(app)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not get app template:  %s ", err)
+		return err
+	}
+
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlDbg, "Creating app template %s on OpenSVC", app.GetId())
+
+	templatefile := filepath.Join(app.Datadir, "opensvc_template.json")
+	_ = os.WriteFile(templatefile, res, 0644)
+
+	app.TemplateMD5Prov = misc.GetMD5HashFromBytes(res)
+	app.TemplateMD5 = app.TemplateMD5Prov
+
+	err = svc.CreateTemplateV2(cluster.Name, app.ServiceName, app.Agent, res)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not create app template:  %s ", err)
+		return err
+	}
+	if err = cluster.OpenSVCProvisionRoute(app); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr,
+			"App %s service provisioned but route publication failed: %s — retry via update-routes when DNS and gateway are ready", app.GetId(), err)
+	}
+	app.ArmOpenSVCPGCap()
+	return nil
+}
+
+func (cluster *Cluster) OpenSVCFoundAppAgent(app *App) (opensvc.Host, error) {
+	svc := cluster.OpenSVCConnect()
+	svc.ProvAppAgents = cluster.GetAppAgents(app.AppConfig)
+
+	agents, err := svc.GetNodes()
+	if err != nil {
+		cluster.SetState("ERR00082", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00082"], err), ErrFrom: "TOPO"})
+	}
+	var clusteragents []opensvc.Host
+	var agent opensvc.Host
+	for _, node := range agents {
+		if strings.Contains(svc.ProvAppAgents, node.Node_name) {
+			clusteragents = append(clusteragents, node)
+		}
+	}
+	if len(clusteragents) == 0 {
+		return agent, errors.New("Indice not found in apps agent list")
+	}
+	for i, srv := range cluster.Apps {
+		if srv.GetId() == app.GetId() {
+			return clusteragents[i%len(clusteragents)], nil
+		}
+	}
+	return agent, errors.New("Indice not found in apps agent list")
+}
+
+func (cluster *Cluster) FoundAllAppAgents(app *App) ([]opensvc.Host, error) {
+	svc := cluster.OpenSVCConnect()
+	svc.ProvAppAgents = cluster.GetAppAgents(app.AppConfig)
+
+	agents, err := svc.GetNodes()
+	if err != nil {
+		cluster.SetState("ERR00082", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00082"], err), ErrFrom: "TOPO"})
+	}
+	var clusteragents []opensvc.Host
+	for _, node := range agents {
+		if strings.Contains(svc.ProvAppAgents, node.Node_name) {
+			clusteragents = append(clusteragents, node)
+		}
+	}
+	if len(clusteragents) == 0 {
+		return nil, errors.New("Indice not found in apps agent list")
+	}
+
+	return clusteragents, nil
+}
+
+func (cluster *Cluster) GetDatabaseServiceConfig(s *ServerMonitor) []byte {
+	agent, err := cluster.OpenSVCFoundDatabaseAgent(s)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't OpenSVCFoundDatabaseAgent in service config %s", err)
+		return []byte("")
+	}
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		svc := cluster.OpenSVCConnect()
+		res, err := s.GenerateDBTemplate(svc, []string{s.Host}, []string{s.Port}, []opensvc.Host{agent}, s.Id, agent.Node_name)
+		if err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't create OpenSVC config template %s", err)
+			return []byte("")
+		}
+		return []byte(res)
+	} else {
+		res, err := s.GenerateDBTemplateV2()
+		if err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't create OpenSVC config template  %s", err)
+			return []byte("")
+		}
+		return res
+	}
+}
+
+func (cluster *Cluster) OpenSVCProvisionDatabaseV2(s *ServerMonitor, svc opensvc.Collector, agent opensvc.Host) error {
+	err := cluster.OpenSVCCreateMaps(s.Agent)
+	if err != nil {
+		return err
+	}
+	if err := cluster.openSVCPublishJobsKey(svc); err != nil {
+		return err
+	}
+	res, err := s.GenerateDBTemplateV2()
+	if err != nil {
+		return err
+	}
+
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", templateForLog(string(res)))
+	err = svc.CreateTemplateV2(cluster.Name, s.ServiceName, s.Agent, res)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision database:  %s ", err)
+	}
+
+	return nil
+}
+
+func (cluster *Cluster) OpenSVCProvisionDatabaseV3(s *ServerMonitor, svc opensvc.Collector, agent opensvc.Host) error {
+	err := cluster.OpenSVCCreateMaps(s.Agent)
+	if err != nil {
+		return err
+	}
+	if err := cluster.openSVCPublishJobsKey(svc); err != nil {
+		return err
+	}
+	res, err := s.GenerateDBTemplateV3()
+	if err != nil {
+		return err
+	}
+
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", templateForLog(string(res)))
+	// a failover service is started after its provision (the backend's CreateAndProvision)
+	d := cluster.describeServiceIdentity(s)
+	d.Placement.Failover = cluster.dbFailoverPlacement()
+	return cluster.openSVCBackendWith(svc).CreateAndProvision(d, res)
+}
+
+// OpenSVCUpdateDatabaseTemplate regenerates the service config for a single
+// server and pushes it to OpenSVC via UpdateObjectV3.  It does not trigger
+// provisioning or wait for the service to start — safe to run on a live node.
+func (cluster *Cluster) OpenSVCUpdateDatabaseTemplate(s *ServerMonitor) error {
+	svc := cluster.OpenSVCConnect()
+	if !svc.IsV3() {
+		return fmt.Errorf("update-opensvc-template requires OpenSVC v3 API")
+	}
+	// the refreshed definition maps the sensor keys; a namespace provisioned before
+	// the sensor existed has none of them (#1944)
+	cluster.openSVCEnsureSensorPrerequisitesLogged(svc, s.ServiceName)
+	// the refreshed jobs volume maps JOBS_API_KEY: published before, never a definition
+	// naming a key the secret does not hold
+	if err := cluster.openSVCPublishJobsKey(svc); err != nil {
+		return err
+	}
+	var res []byte
+	var err error
+	if app := cluster.engineAppOfServer(s); app != nil {
+		// an engine server: its definition is the one its template renders (the same
+		// object, the server's service); refreshed here like any server's, so the rolling
+		// restart and the restart carry a changed mount or container without reprovisioning
+		res, err = cluster.OpenSVCGetAppTemplateV3(app)
+		if err != nil {
+			return err
+		}
+		// and the scripts its containers run from config keys: the start script and the
+		// configurator render, written at provision, follow the build like the definition
+		// (pg1 of pg-active-passive restarted on an old start script, 2026-10-06); the
+		// jobs script has its own upgrade (checkPostgresJobsVersion)
+		if script := appStartScript(app); script != "" {
+			if err := svc.CreateConfigKeyValue(cluster.Name, app.Name, appStartScriptKey, script); err != nil { // create updates an existing key
+				return fmt.Errorf("config key %s of %s: %w", appStartScriptKey, app.Name, err)
+			}
+		}
+		// the configurator of the type its monitor declares (App.ConfiguratorType)
+		if app.ConfiguratorType() != "" {
+			script, err := cluster.AppConfiguratorScript(app)
+			if err != nil {
+				return err
+			}
+			if err := svc.CreateConfigKeyValue(cluster.Name, app.Name, appConfiguratorScriptKey, script); err != nil {
+				return fmt.Errorf("config key %s of %s: %w", appConfiguratorScriptKey, app.Name, err)
+			}
+		}
+	} else {
+		if _, err = cluster.OpenSVCFoundDatabaseAgent(s); err != nil {
+			return err
+		}
+		// the live placement is kept: a service provisioned pinned to one node stays
+		// pinned, its data is on that node only (#2004)
+		var liveNodes []string
+		if cluster.dbFailoverPlacement() {
+			if liveNodes, err = cluster.openSVCServiceNodes(svc, s.ServiceName); err != nil {
+				return err
+			}
+		}
+		res, err = s.generateDBTemplateV3(len(liveNodes) > 1, liveNodes)
+		if err != nil {
+			return err
+		}
+	}
+	// pushed in place, returned once the node loaded it (#1792); its volume objects follow the
+	// sizes it declares (a ColumnStore /dev/shm made at 512m)
+	return cluster.openSVCBackendWith(svc).PushDefinition(cluster.describeServiceIdentity(s), res, s.URL, s.URL, true, nil)
+}
+
+func (cluster *Cluster) OpenSVCProvisionDatabaseService(s *ServerMonitor) error {
+	if app := cluster.engineAppOfServer(s); app != nil {
+		// An engine server (PostgreSQL member rendered from an app template): its service
+		// is the app's, provisioned from that template; the database template would deploy
+		// the cluster's default image under the member's name (MariaDB 13 answering on
+		// pg1:5432, pg-logical 2026-10-08). The app provision's result is the server's.
+		return cluster.OpenSVCProvisionAppService(app)
+	}
+	cluster.warnDBRunAsVolumeMismatch()
+	svc := cluster.OpenSVCConnect()
+	agent, err := cluster.OpenSVCFoundDatabaseAgent(s)
+	if err != nil {
+		return err
+	}
+	cluster.ResolveDatabaseImage(false) // the service definition carries a release, not a pointer (#1862)
+
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		err = cluster.OpenSVCProvisionDatabaseV1(s, svc, agent)
+	} else if svc.IsV3() {
+		err = cluster.OpenSVCProvisionDatabaseV3(s, svc, agent)
+	} else {
+		err = cluster.OpenSVCProvisionDatabaseV2(s, svc, agent)
+	}
+	if err != nil {
+		return err
+	}
+	cluster.WaitDatabaseStart(s)
+
+	return nil
+}
+
+// OpenSVCUpdateDatabaseServiceConfig is the pull phase of an upgrade on the live definition (the
+// backend's SetPullPolicy), once the service's agent is found.
+func (cluster *Cluster) OpenSVCUpdateDatabaseServiceConfig(s *ServerMonitor, forcePull bool) error {
+	b := cluster.openSVCBackend()
+	if _, err := cluster.OpenSVCFoundDatabaseAgent(s); err != nil {
+		return err
+	}
+	d := cluster.describeServiceIdentity(s)
+	d.Delivery.Image = cluster.deployImage()
+	return b.SetPullPolicy(d, forcePull)
+}
+
+func (cluster *Cluster) OpenSVCStopDatabaseService(server *ServerMonitor) error {
+	return cluster.openSVCBackend().Stop(cluster.describeOpenSVCDatabase(server), openSVCDatabaseHandle(server), "")
+}
+
+// openSVCRemoveGaleraBootstrapCommandV3 removes the bootstrap option from the live service config
+// of a Galera node that runs in its cluster (OpenSVC v3, #2636): the backend's
+// RemoveGaleraBootstrapCommand. Nothing restarts.
+func (cluster *Cluster) openSVCRemoveGaleraBootstrapCommandV3(svc opensvc.Collector, server *ServerMonitor) error {
+	d := cluster.describeServiceIdentity(server)
+	d.Database.Galera = cluster.GetTopologyTarget() == config.TopoMultiMasterWsrep
+	return cluster.openSVCBackendWith(svc).RemoveGaleraBootstrapCommand(d)
+}
+
+func (cluster *Cluster) OpenSVCStartDatabaseService(server *ServerMonitor) error {
+	return cluster.openSVCBackend().Start(cluster.describeOpenSVCDatabase(server), openSVCDatabaseHandle(server), "")
+}
+
+func (cluster *Cluster) OpenSVCRestartDatabaseService(server *ServerMonitor, node string, rid string) error {
+	b := cluster.openSVCBackend()
+	if err := validateRestartRid(rid); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Database restart validation failed: %s", err)
+		return err
+	}
+	return b.Restart(cluster.describeServiceIdentity(server), openSVCDatabaseHandle(server), node, rid)
+}
+
+func (cluster *Cluster) OpenSVCAbortDatabaseService(server *ServerMonitor) error {
+	return cluster.openSVCBackend().Abort(cluster.describeServiceIdentity(server))
+}
+
+func (cluster *Cluster) OpenSVCClearDatabaseInstanceState(server *ServerMonitor, node string) error {
+	return cluster.openSVCBackend().ClearInstanceState(cluster.describeServiceIdentity(server), node)
+}
+
+func (cluster *Cluster) OpenSVCUnprovisionDatabaseService(server *ServerMonitor) error {
+	if app := cluster.engineAppOfServer(server); app != nil {
+		// An engine server: the app unprovision purges its service and the volume objects
+		// of its template (pg1-drbd, not a database volume named pg1 that answers 404 and
+		// leaves the member's DRBD volumes provisioned on every node, 2026-10-08).
+		return cluster.OpenSVCUnprovisionAppService(app)
+	}
+	return cluster.openSVCBackend().Unprovision(cluster.describeOpenSVCUnprovision(server), openSVCDatabaseHandle(server))
+}
+
+func (cluster *Cluster) OpenSVCFoundDatabaseAgent(server *ServerMonitor) (opensvc.Host, error) {
+	var clusteragents []opensvc.Host
+	var agent opensvc.Host
+	svc := cluster.OpenSVCConnect()
+	agents, err := svc.GetNodes()
+	if err != nil {
+		cluster.SetState("ERR00082", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00082"], err), ErrFrom: "TOPO"})
+	}
+	if agents == nil {
+		return agent, errors.New("Error getting OpenSVC node list")
+	}
+	names := cluster.GetDatabaseAgentNames(server)
+	for _, node := range agents {
+		// the server's agent list (engine app, prov-db-agents), every node when none
+		if len(names) == 0 {
+			clusteragents = append(clusteragents, node)
+			continue
+		}
+		for _, n := range names {
+			if n == node.Node_name {
+				clusteragents = append(clusteragents, node)
+				break
+			}
+		}
+	}
+	for i, srv := range cluster.Servers {
+
+		if srv.Id == server.Id {
+			if len(clusteragents) == 0 {
+				return agent, errors.New("Indice not found in database node list")
+			}
+			return clusteragents[i%len(clusteragents)], nil
+		}
+	}
+	return agent, errors.New("Indice not found in database node list")
+}
+
+// Start priority of the services in the orchestrator (DEFAULT.priority, smaller first,
+// default 50): when a node boots and hits node.max_parallel, databases are served before
+// the proxies that route to them and before the apps that connect through the proxies;
+// the cluster's system services (dns at 5) keep going first. An engine server rendered
+// from an app template is a database. The key is honoured only for an API identity holding
+// the orchestrator's "prioritizer" grant (silently dropped otherwise).
+const openSVCPriorityApp = "30"
+
+/*func (cluster *Cluster) OpenSVCGetVolumeSystemSection() map[string]string {
+	svcvol := make(map[string]string)
+	svcvol["name"] = "{name}-system"
+	svcvol["pool"] = cluster.Conf.ProvVolumeSystem
+	svcvol["size"] = cluster.Conf.ProvDiskSystemSize + "g"
+	return svcvol
+}*/
+
+// openSVCCurrentDatabaseImage reads env.docker_image from the service's current
+// configuration on the orchestrator: the image the service runs today.
+func (cluster *Cluster) openSVCCurrentDatabaseImage(server *ServerMonitor) string {
+	return cluster.openSVCBackend().CurrentImage(cluster.describeServiceIdentity(server))
+}
+
+// openSVCFreezeDatabaseService holds the orchestrator off a database instance for the duration of
+// a rolling stop/start (the backend's Freeze).
+func (cluster *Cluster) openSVCFreezeDatabaseService(server *ServerMonitor) error {
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return nil
+	}
+	return cluster.openSVCBackend().Freeze(cluster.describeServiceIdentity(server), openSVCDatabaseHandle(server))
+}
+
+// openSVCUnfreezeDatabaseService gives the instance back to the orchestration after the start.
+func (cluster *Cluster) openSVCUnfreezeDatabaseService(server *ServerMonitor) error {
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return nil
+	}
+	return cluster.openSVCBackend().Unfreeze(cluster.describeServiceIdentity(server), openSVCDatabaseHandle(server))
+}
+
+func (cluster *Cluster) OpenSVCUnprovisionProxyService(prx DatabaseProxy) error {
+	return cluster.openSVCBackend().Unprovision(cluster.describeOpenSVCProxy(prx), cluster.openSVCProxyHandle(prx))
+}
+
+func (cluster *Cluster) OpenSVCStopProxyService(server DatabaseProxy) error {
+	return cluster.openSVCBackend().Stop(cluster.describeOpenSVCProxy(server), cluster.openSVCProxyHandle(server), "")
+}
+
+func (cluster *Cluster) OpenSVCStartProxyService(server DatabaseProxy) error {
+	return cluster.openSVCBackend().Start(cluster.describeOpenSVCProxy(server), cluster.openSVCProxyHandle(server), "")
+}
+
+func (cluster *Cluster) OpenSVCAbortProxyService(server DatabaseProxy) error {
+	return cluster.openSVCBackend().Abort(cluster.describeOpenSVCProxy(server))
+}
+
+func (cluster *Cluster) OpenSVCClearProxyInstanceState(server DatabaseProxy, node string) error {
+	return cluster.openSVCBackend().ClearInstanceState(cluster.describeOpenSVCProxy(server), node)
+}
+
+func (cluster *Cluster) OpenSVCProvisionProxyV3(pri DatabaseProxy, svc opensvc.Collector, agent opensvc.Host) error {
+	err := cluster.OpenSVCCreateMaps(agent.Node_name)
+	if perr := cluster.openSVCEnsureSensorPrerequisites(svc); perr != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Proxy %s sensor prerequisites not published: %s", pri.GetName(), perr)
+	}
+	if err != nil {
+		return err
+	}
+
+	srvlist := make([]string, len(cluster.Servers))
+	for i, s := range cluster.Servers {
+		srvlist[i] = s.Host
+	}
+
+	res, err := cluster.OpenSVCGetProxyTemplateV3(strings.Join(srvlist, " "), pri)
+	if err != nil {
+		return err
+	}
+
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", templateForLog(string(res)))
+
+	templatefile := filepath.Join(pri.GetDatadir(), "opensvc_template.ini")
+	if werr := os.WriteFile(templatefile, res, 0600); werr != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Failed to write template file %s: %s", templatefile, werr)
+	}
+
+	pri.SetTemplateMD5(misc.GetMD5HashFromBytes(res))
+
+	return cluster.openSVCBackendWith(svc).CreateAndProvision(cluster.describeOpenSVCProxy(pri), res)
+}
+
+func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
+	svc := cluster.OpenSVCConnect()
+	agent, err := cluster.FoundProxyAgent(pri)
+	if err != nil {
+		return err
+	}
+
+	if !cluster.Conf.ProvOpensvcUseCollectorAPI && svc.IsV3() {
+		err = cluster.OpenSVCProvisionProxyV3(pri, svc, agent)
+		if err != nil {
+			return err
+		}
+		return nil
+	}
+
+	// Unprovision if already in OpenSVC
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		if err := cluster.openSVCBackendWith(svc).CollectorProxyService(cluster.Name, pri.GetName()); err != nil {
+			return err
+		}
+	}
+	cluster.OpenSVCCreateMaps(agent.Node_name)
+	srvlist := make([]string, len(cluster.Servers))
+	for i, s := range cluster.Servers {
+		srvlist[i] = s.Host
+	}
+	return cluster.openSVCProvisionTemplatedProxy(pri, svc, agent, srvlist)
+}
+
+// openSVCProvisionTemplatedProxy pushes a proxy's definition on a v2 agent, or its own service
+// template through the collector API (opensvc-use-collector-api), the same way for every proxy:
+// what differs, its placement, its server list, its template, the proxy describes
+// (TemplatedProxy). A proxy with no template of its own is not provisioned there.
+func (cluster *Cluster) openSVCProvisionTemplatedProxy(pri DatabaseProxy, svc opensvc.Collector, agent opensvc.Host, srvlist []string) error {
+	t, ok := pri.(TemplatedProxy)
+	if !ok {
+		return nil
+	}
+	p := t.TemplateProvisioning()
+	agents := svc.ProvProxAgents
+	switch p.Placement {
+	case PlaceOnDatabaseAgents:
+		agents = svc.ProvAgents
+	case PlaceOnSphinxAgents:
+		agents = cluster.Conf.ProvSphinxAgents
+	}
+	placed := strings.Contains(agents, agent.Node_name)
+	if p.PlacementGatesDefinition {
+		if !placed {
+			return nil
+		}
+		if s, ok := pri.(SelfServingProxy); ok && s.AlreadyServing() {
+			return nil
+		}
+	}
+	pushDefinition := func() error {
+		res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), pri)
+		if err != nil {
+			// reported like every other path: the provisioning waits for one result (#2628)
+			return err
+		}
+		return svc.CreateTemplateV2(cluster.Name, p.ServiceName, pri.GetAgent(), res)
+	}
+	if !cluster.Conf.ProvOpensvcUseCollectorAPI {
+		if !p.DefinitionWithTemplate {
+			return pushDefinition()
+		}
+		return nil
+	}
+	if p.DefinitionWithTemplate {
+		if err := pushDefinition(); err != nil {
+			return err
+		}
+	}
+	if !placed {
+		return nil
+	}
+	res, err := t.ServiceTemplate(svc, strings.Join(srvlist, p.ServerSeparator), agent)
+	if err != nil {
+		return err
+	}
+	return cluster.openSVCBackendWith(svc).ProvisionCollectorTemplate(pri.GetServiceName(), res, agent.Node_id)
+}
+
+func (cluster *Cluster) FoundProxyAgent(proxy DatabaseProxy) (opensvc.Host, error) {
+	svc := cluster.OpenSVCConnect()
+	agents, err := svc.GetNodes()
+	if err != nil {
+		cluster.SetState("ERR00082", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00082"], err), ErrFrom: "TOPO"})
+	}
+	var clusteragents []opensvc.Host
+	var agent opensvc.Host
+	for _, node := range agents {
+		if strings.Contains(svc.ProvProxAgents, node.Node_name) {
+			clusteragents = append(clusteragents, node)
+		}
+	}
+	if len(clusteragents) == 0 {
+		return agent, errors.New("Indice not found in proxies agent list")
+	}
+	for i, srv := range cluster.Proxies {
+		if srv.GetId() == proxy.GetId() {
+			return clusteragents[i%len(clusteragents)], nil
+		}
+	}
+	return agent, errors.New("Indice not found in proxies agent list")
+}
+
+// openSVCResizer resizes the container cgroup live through the OpenSVC PG update
+// API (om3 v3). The client can-change script (if any) still gates feasibility.
+type openSVCResizer struct{ cluster *Cluster }
+
+func (r openSVCResizer) CanConfigResize(server *ServerMonitor, grow bool) (ResizeFeasibility, error) {
+	return r.cluster.RunDynamicResourceCanChangeScript(server, grow)
+}
+
+func (r openSVCResizer) ConfigResize(server *ServerMonitor, grow bool) (bool, error) {
+	return r.cluster.openSVCResize(server, grow)
+}
+
+func (r openSVCResizer) ConfigResizeApp(app *App, grow bool) (bool, error) {
+	return r.cluster.openSVCResizeApp(app)
+}
+
+func (r openSVCResizer) ResizeDisk(server *ServerMonitor, gb int) (bool, error) {
+	return r.cluster.openSVCResizeDisk(server, gb)
+}
+
+func (r openSVCResizer) ResizeAppDisk(app *App, gb int) (bool, error) {
+	return r.cluster.openSVCResizeAppDisk(app, gb)
+}
+
+// openSVCApplyPGKeywords writes process-group (cgroup) keywords into the service
+// DEFAULT section, waits for the node to LOAD the new config, then re-applies the
+// limits live via the om3 pg update action -- no restart. Shared by the memory and
+// cpu live resizes. v3 only (the caller checks IsV3).
+func (cluster *Cluster) openSVCApplyPGKeywords(server *ServerMonitor, kv map[string]string) error {
+	return cluster.openSVCApplyServicePGKeywords(server.ServiceName, []string{server.Agent}, kv)
+}
+
+// openSVCApplyServicePGKeywords writes the pg keywords of a service and runs its pg update on
+// each node (the backend's ApplyPGKeywords).
+func (cluster *Cluster) openSVCApplyServicePGKeywords(serviceName string, nodes []string, kv map[string]string) error {
+	return cluster.openSVCBackend().ApplyPGKeywords(serviceName, nodes, kv)
+}
+
+func (cluster *Cluster) openSVCSettleAndPGUpdate(svc opensvc.Collector, ns, kind, svcname, node string) error {
+	return cluster.openSVCBackendWith(svc).SettleAndPGUpdate(ns, kind, svcname, node)
+}
+
+// openSVCWriteServiceKeywords rewrites keywords of one section of the server's service
+// config and PUTs it back (the om3 config is the source of truth; the daemon reloads it).
+// Returns the namespace, kind and name of the service for the caller's next action.
+func (cluster *Cluster) openSVCWriteServiceKeywords(server *ServerMonitor, section string, kv map[string]string) (ns, kind, svcname string, err error) {
+	return cluster.openSVCWriteObjectKeywords(server.ServiceName, section, kv)
+}
+
+func (cluster *Cluster) openSVCWriteObjectKeywords(serviceName string, section string, kv map[string]string) (ns, kind, svcname string, err error) {
+	return cluster.openSVCBackend().WriteObjectKeywords(serviceName, section, kv)
+}
+
+// openSVCResizeDisk moves the server's data volume live (#1854): env.size on the service
+// (what volume#01 declares, so a later provision agrees) then the om3 resize action on the
+// volume object <ns>/vol/<svcname>, which writes the size into the volume config and moves
+// the chain down to the head dataset. Up or down: rc40 grows only, so a shrink comes back
+// with the volume untouched and is tracked (WARN0221) until the om3 release that lowers a
+// quota down to the used data. The cap that the tree really gets follows the zfs quota
+// keyword and moves with that same release; until then the action moves the head's
+// refquota. v3 only: v2 has no resize action, reprovision instead.
+func (cluster *Cluster) openSVCResizeDisk(server *ServerMonitor, gb int) (bool, error) {
+	svc := cluster.OpenSVCConnect()
+	if !svc.IsV3() {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+			"OpenSVC v2 has no volume resize, scheduling reprovision on %s", server.URL)
+		server.SetReprovCookieFor(ReprovReasonDiskSize)
+		return false, nil
+	}
+	size := strconv.Itoa(gb) + "g"
+	ns, _, svcname, err := cluster.openSVCWriteServiceKeywords(server, "env", map[string]string{"size": size})
+	if err != nil {
+		return false, err
+	}
+	applied, above, err := cluster.openSVCResizeVolume(svc, ns, svcname, gb, server.URL)
+	if err != nil {
+		return false, err
+	}
+	if above != 0 {
+		// rc40 grows only: the declaration moved (env.size), the volume did not -- tracked as
+		// WARN0221 until the om3 release that lowers a quota down to the used data
+		server.DiskResizeRefused = nil
+		server.DiskQuotaAbove = &DiskQuotaAbove{DeclaredGB: gb, VolumeBytes: above, Since: time.Now()}
+		return false, nil
+	}
+	if applied {
+		server.DiskQuotaAbove = nil
+	}
+	return applied, nil
+}
+
+func (cluster *Cluster) openSVCResizeVolume(svc opensvc.Collector, ns, volname string, gb int, who string) (applied bool, above int64, err error) {
+	return cluster.openSVCBackendWith(svc).ResizeVolume(ns, volname, gb, who)
+}
+
+// openSVCResize moves the container MEMORY cap on the om3 PG slice live (pg_mem_limit
+// + pg update) — no restart. Only available on OpenSVC v3 (pg update is a v3 action);
+// on v2 it falls back to a restart. Grow safety is enforced by the caller ordering
+// (infra before the DB memory raise).
+func (cluster *Cluster) openSVCResize(server *ServerMonitor, grow bool) (bool, error) {
+	if cluster.Conf.ProvDBDockerRunArgsLimit {
+		// the container is capped at the docker scope (--memory in its run args, WARN0214): a
+		// pg_mem_limit on the om3 slice would not raise that cap, and reporting the resize applied
+		// would grow the database's buffers (innodb_buffer_pool_size) inside the unchanged cap: an
+		// OOM. Not applied: the new size takes effect at a restart (the run args rendered again),
+		// as the cpu path does (ResizeDynamicResources: OpenSVC && !ProvDBDockerRunArgsLimit).
+		cluster.CheckDynamicResourceDeploymentReady()
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
+			"Live memory resize not applied on %s: the container's memory is capped by its docker run args (prov-db-docker-run-args-limit), which a live cgroup change does not move; the database memory is kept as it is and a restart is scheduled to apply the new size", server.URL)
+		server.SetRestartCookie()
+		return false, nil
+	}
+	svc := cluster.OpenSVCConnect()
+	if !svc.IsV3() {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+			"OpenSVC v2 has no live pg update, scheduling restart on %s", server.URL)
+		server.SetRestartCookie()
+		return false, nil
+	}
+	memMB, err := config.ParseUnitMeasurementToInt("M,bytes,required", cluster.Conf.ProvMem, true)
+	if err != nil {
+		return false, err
+	}
+	kv := map[string]string{"pg_mem_limit": strconv.FormatInt(int64(memMB)*1024*1024, 10)}
+	if err := cluster.openSVCApplyPGKeywords(server, kv); err != nil {
+		return false, err
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+		"OpenSVC live cgroup resize applied on %s (pg_mem_limit=%dMB)", server.URL, memMB)
+	return true, nil
+}
+
+// openSVCResizeCPU moves the container CPU cap on the om3 PG slice live (pg_cpu_quota
+// + pg update), the cpu twin of openSVCResize. Only meaningful when the cap lives on
+// the slice (prov-db-docker-run-args-limit off, see WARN0214): under a docker --cpus
+// cap the tighter docker scope binds and the slice change has no effect.
+func (cluster *Cluster) openSVCResizeCPU(server *ServerMonitor) error {
+	if _, err := strconv.ParseFloat(cluster.Conf.ProvCores, 64); err != nil {
+		return fmt.Errorf("invalid prov-db-cpu-cores %q", cluster.Conf.ProvCores)
+	}
+	// the slice cap is the plan's contract (tier x cores per DBU), never below the
+	// technical cores the resize just moved (GetDBContainerCPUCapCores)
+	// in logical CPUs on the server's node: an SMT node gets threads-per-core/gain per core (smt.go)
+	cores := cluster.cpuQuotaCoresOnNode(serverNode(server), cluster.GetDBContainerCPUCapCores())
+	q := OpenSVCCPUQuotaKeyword(cores)
+	if err := cluster.openSVCApplyPGKeywords(server, map[string]string{"pg_cpu_quota": q}); err != nil {
+		return err
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+		"OpenSVC live cgroup resize applied on %s (pg_cpu_quota=%s = %.2f cores)", server.URL, q, cores)
+	return nil
+}
+
+// The container cap on the om3 PG slice (prov-db-docker-run-args-limit = false) is written
+// as pg_cpu_quota/pg_mem_limit keywords, but om3 (rc43) applies them to the systemd slice
+// ONLY on an `instance pg update`, never at instance start: belair and mahebourg ran with
+// CPUQuotaPerSecUSec=infinity on preprod although their definitions carried the keywords
+// (2026-10-06). A start or provision therefore arms this cookie, and the first tick that
+// sees the server connected runs the pg update on its node.
+const cookiePGCapPending = "cookie_pgcap"
+
+// ArmOpenSVCPGCap marks the server for a pg update once it is up (no-op when the cap lives
+// in the docker run args or outside OpenSVC v3).
+func (server *ServerMonitor) ArmOpenSVCPGCap() {
+	cluster := server.ClusterGroup
+	if cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC || cluster.Conf.ProvOpensvcUseCollectorAPI || cluster.Conf.ProvDBDockerRunArgsLimit {
+		return
+	}
+	server.createCookie(cookiePGCapPending)
+}
+
+// ApplyOpenSVCPGCapIfPending runs the pg update armed by ArmOpenSVCPGCap on a connected
+// server, then drops the cookie; a failure keeps it for the next tick. It also reconciles
+// the keywords themselves: when the object's pg_cpu_quota/pg_mem_limit differ from what
+// prov-db-* say (a renderer change, a plan change applied elsewhere, a hand edit), they are
+// rewritten and applied -- no definition stays stale until the next restart (mahebourg kept
+// "200%@all" = 64 cores after the quota unit fix, 2026-10-07). Checked once a minute.
+func (server *ServerMonitor) ApplyOpenSVCPGCapIfPending() {
+	cluster := server.ClusterGroup
+	if cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC || cluster.Conf.ProvOpensvcUseCollectorAPI || server.IsDown() {
+		return
+	}
+	if !server.hasCookie(cookiePGCapPending) {
+		if cluster.StateMachine.GetHeartbeats()%30 == 0 && atomic.CompareAndSwapInt32(&server.pgCapInFlight, 0, 1) {
+			go func() {
+				defer atomic.StoreInt32(&server.pgCapInFlight, 0)
+				server.reconcileOpenSVCPGCap()
+			}()
+		}
+		return
+	}
+	// Off the monitor tick: the om3 calls are bounded by the client's context timeout but a
+	// slow daemon must not stall this server's refresh (PR #1899 review); one run at a time.
+	if !atomic.CompareAndSwapInt32(&server.pgCapInFlight, 0, 1) {
+		return
+	}
+	go func() {
+		defer atomic.StoreInt32(&server.pgCapInFlight, 0)
+		server.applyOpenSVCPGCap()
+	}()
+}
+
+// applyOpenSVCPGCap is the pg update of a pending cap, run off the tick.
+func (server *ServerMonitor) applyOpenSVCPGCap() {
+	cluster := server.ClusterGroup
+	svc := cluster.OpenSVCConnect()
+	if !svc.IsV3() {
+		server.delCookie(cookiePGCapPending)
+		return
+	}
+	node := server.placementNode()
+	if err := svc.PGUpdateInstanceV3(node, server.ServiceName, ""); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "OpenSVC pg update after start failed on %s (node %s), retried next tick: %s", server.URL, node, err)
+		return
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OpenSVC pg update after start on %s (node %s): container cap applied on the PG slice", server.URL, node)
+	server.delCookie(cookiePGCapPending)
+}
+
+// openSVCDesiredPGCap is the cap the server's definition must carry when it lives on the
+// PG slice: the same values GenerateDBTemplateV3 and the engine app template render.
+func (cluster *Cluster) openSVCDesiredPGCap(server *ServerMonitor) map[string]string {
+	kv := map[string]string{"pg_mem_limit": strconv.FormatInt(int64(cluster.GetDBContainerMemoryCapMB())*1024*1024, 10)}
+	if q := OpenSVCCPUQuotaKeyword(cluster.cpuQuotaCoresOnNode(serverNode(server), cluster.GetDBContainerCPUCapCores())); q != "" {
+		kv["pg_cpu_quota"] = q
+	}
+	return kv
+}
+
+// reconcileOpenSVCPGCap compares the object's pg keywords with the desired cap and, when
+// they differ, writes and applies them live (openSVCApplyPGKeywords). Servers whose cap is
+// a docker limit (plain database servers with prov-db-docker-run-args-limit) are left alone.
+func (server *ServerMonitor) reconcileOpenSVCPGCap() {
+	cluster := server.ClusterGroup
+	if cluster.Conf.ProvDBDockerRunArgsLimit && cluster.engineAppOfServer(server) == nil {
+		return
+	}
+	b := cluster.openSVCBackend()
+	if !b.Svc.IsV3() {
+		return
+	}
+	desired := cluster.openSVCDesiredPGCap(server)
+	keys := make([]string, 0, len(desired))
+	for k := range desired {
+		keys = append(keys, k)
+	}
+	current := b.DefinitionKeywords(server.ServiceName, "DEFAULT", keys)
+	if current == nil {
+		return
+	}
+	stale := map[string]string{}
+	for k, v := range desired {
+		if cur := current[k]; cur != v {
+			stale[k] = cur
+		}
+	}
+	if len(stale) == 0 {
+		return
+	}
+	if err := cluster.openSVCApplyPGKeywords(server, desired); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "OpenSVC PG cap of %s could not be reconciled: %s", server.URL, err)
+		return
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OpenSVC PG cap of %s reconciled to %v (was %v)", server.URL, desired, stale)
+}
+
+// writeOpenSVCRootPassword writes the database root password in the cluster's OpenSVC env
+// secret, through the v2 or v3 API the agent speaks, and reports it to the stores. A failure
+// keeps WARN0275 open (checkOpenSVCRootPassword writes the key again), a success closes it:
+// a reprovision would otherwise start the databases with the old password (#2255). A write
+// overlapped by a later one (a rotation during a retry) leaves the state open: which value
+// the agent kept is unknown, the retry writes the current one.
+func (cluster *Cluster) writeOpenSVCRootPassword(svc opensvc.Collector, password string) error {
+	c := &cluster.secretKv
+	c.mu.Lock()
+	c.orchestratorWrites++
+	write := c.orchestratorWrites
+	c.mu.Unlock()
+	// through the store writer: it saves the superseded value to MYSQL_ROOT_PASSWORD_OLD before
+	// it overwrites the key, within one bounded budget (#2356). A direct write here would leave the
+	// queue nothing to save: the old password would be lost.
+	_, err := cluster.openSVCStore().WriteWith(context.Background(), svc, []credstore.StoreItem{{
+		Entry: orchestratorStoreEntry, Key: "MYSQL_ROOT_PASSWORD", Version: cluster.selfVersion(password),
+	}}, cluster.storeTimeout())
+	c.mu.Lock()
+	wasBehind := c.orchestratorBehind != ""
+	c.orchestratorTried = time.Now()
+	switch {
+	case err != nil:
+		c.orchestratorBehind = err.Error()
+	case write != c.orchestratorWrites:
+		c.orchestratorBehind = "a later write overlapped this one"
+	default:
+		c.orchestratorBehind = ""
+	}
+	c.mu.Unlock()
+	if err != nil {
+		// once per state: the retries of an open WARN0275 log at debug
+		level := config.LvlErr
+		if wasBehind {
+			level = config.LvlDbg
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, level, "Can not write MYSQL_ROOT_PASSWORD in the OpenSVC secret %s/sec/env: %s", cluster.Name, err)
+		return err
+	}
+	cluster.reportOrchestratorSecret("env", "MYSQL_ROOT_PASSWORD", password)
+	return nil
+}
+
+// checkOpenSVCRootPassword runs at each tick on the active monitor. After the start it reads
+// the env secret (v3 agents), every secret-kv-retry-interval until the agent answers, and
+// opens WARN0275 when it holds another password than the current one: a state lost at a
+// restart or a failover is found again. While the secret is
+// behind, WARN0275 is raised and, every secret-kv-retry-interval, the current database
+// password is written again. Both run in the background: never blocks the tick.
+func (cluster *Cluster) checkOpenSVCRootPassword() {
+	c := &cluster.secretKv
+	c.mu.Lock()
+	why, tried, checked := c.orchestratorBehind, c.orchestratorTried, c.orchestratorChecked
+	c.mu.Unlock()
+	retry := time.Duration(cluster.Conf.SecretKvRetryInterval) * time.Second
+	if retry <= 0 {
+		retry = time.Minute
+	}
+	if !checked {
+		// read again every interval until the agent answers: after a failover it may not yet
+		if time.Since(tried) >= retry && c.orchestratorWriting.CompareAndSwap(false, true) {
+			go func() {
+				defer c.orchestratorWriting.Store(false)
+				answered := cluster.verifyOpenSVCRootPassword(cluster.OpenSVCConnect())
+				c.mu.Lock()
+				if answered {
+					c.orchestratorChecked = true
+				} else if c.orchestratorBehind == "" {
+					c.orchestratorTried = time.Now()
+				}
+				c.mu.Unlock()
+			}()
+		}
+	}
+	if why == "" {
+		return
+	}
+	cluster.SecurityStateMachine.AddState("WARN0275", state.State{ErrType: "WARNING", ErrFrom: "SECURITY",
+		ErrDesc: fmt.Sprintf(clusterError["WARN0275"], cluster.Name, why)})
+	if time.Since(tried) < retry || !c.orchestratorWriting.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer c.orchestratorWriting.Store(false)
+		cluster.writeOpenSVCRootPassword(cluster.OpenSVCConnect(), cluster.GetDbPass())
+	}()
+}
+
+// verifyOpenSVCRootPassword compares the env secret's MYSQL_ROOT_PASSWORD with the current
+// database password and marks the secret behind when they differ (the next tick writes it).
+// It returns whether the agent answered: false on a v2 agent until the version is known, or
+// when the agent is unreachable, so the caller reads again. A v2 agent has no read of a key:
+// nothing is checked. A missing secret raises nothing: a cluster monitored, not provisioned,
+// on OpenSVC has none.
+func (cluster *Cluster) verifyOpenSVCRootPassword(svc opensvc.Collector) bool {
+	if !svc.IsV3() {
+		return cluster.GetOrchestratorVersion() == "v2" || svc.UseCollectorAPI
+	}
+	cur, err := svc.GetSecretKeyValueV3(cluster.Name, "env", "MYSQL_ROOT_PASSWORD")
+	var se *opensvc.StatusError
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlDbg, "Can not read MYSQL_ROOT_PASSWORD of the OpenSVC secret %s/sec/env: %s", cluster.Name, err)
+		return errors.As(err, &se) && se.StatusCode == http.StatusNotFound
+	}
+	if string(cur) == cluster.GetDbPass() {
+		return true
+	}
+	c := &cluster.secretKv
+	c.mu.Lock()
+	if c.orchestratorBehind == "" {
+		c.orchestratorBehind = "found at start: it differs from the current password"
+		c.orchestratorTried = time.Time{}
+	}
+	c.mu.Unlock()
+	return true
+}
+
+// seedOrchestratorPasswords writes the provisioning's password keys of the env secret through
+// the store writer (#2356): REPLICATION_MANAGER_PASSWORD (the admin API password, copied to the
+// orchestrator secret only, never to the Chain/Vault, rule 6), MYSQL_ROOT_PASSWORD and
+// SHARDPROXY_ROOT_PASSWORD. A reprovision over an existing secret keeps the superseded value in
+// <KEY>_OLD, as a rotation does. The database and proxy passwords then go to the stores as a
+// version (reportOrchestratorSecret). It returns the error of each key it could not write.
+func (cluster *Cluster) seedOrchestratorPasswords(svc opensvc.Collector) map[string]error {
+	values := []struct{ key, value string }{
+		{"REPLICATION_MANAGER_PASSWORD", cluster.GetAPIUsers()["admin"].Password},
+		{"MYSQL_ROOT_PASSWORD", cluster.GetDbPass()},
+		{"SHARDPROXY_ROOT_PASSWORD", cluster.GetShardPass()},
+	}
+	items := make([]credstore.StoreItem, 0, len(values))
+	for _, kv := range values {
+		// written even when empty, as before: a service template may reference the key
+		items = append(items, credstore.StoreItem{Entry: orchestratorStoreEntry, Key: kv.key, Version: cluster.selfVersion(kv.value)})
+	}
+	// one budget for the three keys, as a queue pass (#2357 review)
+	failed, err := cluster.openSVCStore().WriteWith(context.Background(), svc, items, cluster.storeTimeout())
+	errs := make(map[string]error)
+	for _, it := range failed {
+		errs[it.Key] = err
+	}
+	for _, kv := range values {
+		if _, ko := errs[kv.key]; ko {
+			// not written: the version queue retries it, as it does a Vault entry; the direct
+			// write it replaced was followed by an unconditional queue push (#2357 review)
+			cluster.queueOrchestrator(kv.key, kv.value)
+			continue
+		}
+		if kv.key != "REPLICATION_MANAGER_PASSWORD" {
+			cluster.reportOrchestratorSecret("env", kv.key, kv.value)
+		}
+	}
+	return errs
+}
+
+// openSVCCertFailed reports whether the last p12 load failed.
+func (cluster *Cluster) openSVCCertFailed() bool {
+	return cluster.openSVCCert.Failed()
+}
+
+func (cluster *Cluster) OpenSVCProvisionReloadHaproxyConf(Conf string) string {
+	svc := cluster.OpenSVCConnect()
+	svc.SetRulesetVariableValue("mariadb.svc.mrm.proxy.cnf.haproxy", "proxy_cnf_haproxy", Conf)
+	return ""
+}
+
+// openSVCGrowDefinitionVolumes grows the volume objects of a pushed definition (the backend's
+// GrowDefinitionVolumes) through the push's connection.
+func (cluster *Cluster) openSVCGrowDefinitionVolumes(svc opensvc.Collector, serviceName, node string, definition []byte, owner, ownerID string, server bool) {
+	cluster.openSVCBackendWith(svc).GrowDefinitionVolumes(serviceName, node, definition, owner, ownerID, server)
 }

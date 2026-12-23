@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -80,10 +79,4 @@ func (cluster *Cluster) checkVolumeResizeRefusals() {
 		ErrDesc: fmt.Sprintf(clusterError[ErrVolumeResizeRefused], strings.Join(descs, "; ")),
 		ErrFrom: "CONFIG",
 	})
-}
-
-// openSVCGrowDefinitionVolumes grows the volume objects of a pushed definition (the backend's
-// GrowDefinitionVolumes) through the push's connection.
-func (cluster *Cluster) openSVCGrowDefinitionVolumes(svc opensvc.Collector, serviceName, node string, definition []byte, owner, ownerID string, server bool) {
-	cluster.openSVCBackendWith(svc).GrowDefinitionVolumes(serviceName, node, definition, owner, ownerID, server)
 }
