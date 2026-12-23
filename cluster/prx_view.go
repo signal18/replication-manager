@@ -7,6 +7,7 @@ package cluster
 import (
 	"fmt"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/plugins/proxies"
@@ -191,3 +192,113 @@ func (server *ServerMonitor) GetVariableValue(name string) string { return serve
 
 // GetStatusValue is a status value of the server as its monitor last read it.
 func (server *ServerMonitor) GetStatusValue(name string) string { return server.Status.Get(name) }
+
+// The cluster as the sharding proxy sees it (proxies.ShardingCluster).
+
+var _ proxies.ShardingCluster = (*Cluster)(nil)
+
+// serverHandle is server as a handle; a nil server is a nil handle (an interface holding a nil
+// pointer is not nil).
+func serverHandle(server *ServerMonitor) proxies.ServerHandle {
+	if server == nil {
+		return nil
+	}
+	return server
+}
+
+// serverHandles are servers as handles.
+func serverHandles(servers []*ServerMonitor) []proxies.ServerHandle {
+	if servers == nil {
+		return nil
+	}
+	out := make([]proxies.ServerHandle, len(servers))
+	for i, s := range servers {
+		out[i] = serverHandle(s)
+	}
+	return out
+}
+
+// serverOfHandle is the server monitor behind a handle: every handle the cluster gives is one.
+func serverOfHandle(h proxies.ServerHandle) *ServerMonitor {
+	server, _ := h.(*ServerMonitor)
+	return server
+}
+
+func (cluster *Cluster) GetElectedMasterHandle() proxies.ServerHandle {
+	return serverHandle(cluster.master)
+}
+
+func (cluster *Cluster) GetMasterHandle() proxies.ServerHandle {
+	return serverHandle(cluster.GetMaster())
+}
+
+func (cluster *Cluster) GetSlaveHandles() []proxies.ServerHandle {
+	slaves := cluster.GetSlaves()
+	out := make([]proxies.ServerHandle, 0, len(slaves))
+	for _, s := range slaves {
+		out = append(out, serverHandle(s))
+	}
+	return out
+}
+
+func (cluster *Cluster) RunServerQueryWithLog(server proxies.ServerHandle, query string) error {
+	return cluster.RunQueryWithLog(serverOfHandle(server), query)
+}
+
+func (cluster *Cluster) GetServerTableDLLNoFK(schema string, table string, server proxies.ServerHandle) (string, error) {
+	return cluster.GetTableDLLNoFK(schema, table, serverOfHandle(server))
+}
+
+func (cluster *Cluster) ShardProxyGetShardingClusters() map[string]proxies.ShardingCluster {
+	return shardingClusters(cluster.ShardProxyGetShardClusters())
+}
+
+// ShardingClusters are the clusters as the sharding proxy sees them (the API's reshard).
+func ShardingClusters(clusters map[string]*Cluster) map[string]proxies.ShardingCluster {
+	return shardingClusters(clusters)
+}
+
+func shardingClusters(clusters map[string]*Cluster) map[string]proxies.ShardingCluster {
+	if clusters == nil {
+		return nil
+	}
+	out := make(map[string]proxies.ShardingCluster, len(clusters))
+	for name, cl := range clusters {
+		out[name] = cl
+	}
+	return out
+}
+
+func (cluster *Cluster) GetClusterGComm() string { return cluster.GetGComm(nil) }
+
+func (cluster *Cluster) LocalhostProvisionServer(server proxies.ServerHandle) error {
+	return cluster.localhostProvisionDatabase(serverOfHandle(server))
+}
+
+func (cluster *Cluster) LocalhostUnprovisionServer(server proxies.ServerHandle) error {
+	return cluster.localhostUnprovisionDatabase(serverOfHandle(server))
+}
+
+// The server monitor as a handle (proxies.ServerHandle): the accessors the handle adds.
+
+func (server *ServerMonitor) GetUser() string { return server.User }
+
+func (server *ServerMonitor) GetPass() string { return server.Pass }
+
+func (server *ServerMonitor) GetConn() *sqlx.DB { return server.Conn }
+
+func (server *ServerMonitor) GetUsersMap() map[string]*dbhelper.Grant {
+	if server.Users == nil {
+		return nil
+	}
+	return server.Users.ToNewMap()
+}
+
+func (server *ServerMonitor) SetSlapOSDatadir(dir string) { server.SlapOSDatadir = dir }
+
+func (server *ServerMonitor) GetShardingCluster() proxies.ShardingCluster {
+	if server.ClusterGroup == nil {
+		return nil
+	}
+	return server.ClusterGroup
+}

@@ -12,12 +12,12 @@ import (
 	"strconv"
 	"strings"
 
-	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/proxies"
 )
 
-func GetShardproxyTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, servers string, agent opensvc.Host, prx *MariadbShardProxy) (string, error) {
+func GetShardproxyTemplate(cluster proxies.ShardingCluster, collector opensvc.Collector, servers string, agent opensvc.Host, prx *MariadbShardProxy) (string, error) {
 
 	ipPods := ""
 
@@ -29,7 +29,7 @@ topology = flex
 rollback = false
 orchestrate = start
 `
-	conf += "app = " + cluster.Conf.ProvCodeApp
+	conf += "app = " + cluster.GetConf().ProvCodeApp
 	conf = conf + cluster.GetDockerDiskTemplate(collector)
 	i := 0
 	pod := fmt.Sprintf("%02d", i+1)
@@ -70,8 +70,8 @@ max_iops = ` + collector.ProvIops + `
 max_mem = ` + collector.ProvMem + `
 max_cores = ` + collector.ProvCores + `
 micro_srv = ` + collector.ProvMicroSrv + `
-gcomm	 = ` + cluster.GetGComm(nil) + `
-mrm_api_addr = ` + cluster.Conf.MonitorAddress + ":" + cluster.Conf.HttpPort + `
+gcomm	 = ` + cluster.GetClusterGComm() + `
+mrm_api_addr = ` + cluster.GetConf().MonitorAddress + ":" + cluster.GetConf().HttpPort + `
 mrm_cluster_name = ` + cluster.GetClusterName() + `
 server_id = ` + string(prx.Id[2:10]) + `
 
@@ -80,7 +80,7 @@ server_id = ` + string(prx.Id[2:10]) + `
 	return conf, nil
 }
 
-func GetPodDockerShardproxyTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, pod string) string {
+func GetPodDockerShardproxyTemplate(cluster proxies.Cluster, collector opensvc.Collector, pod string) string {
 	var vm string
 	if collector.ProvMicroSrv == "docker" {
 		vm = vm + `
@@ -106,7 +106,7 @@ run_args = -e SHARDPROXY_ROOT_PASSWORD={env.mysql_root_password}
  -v {env.base_dir}/pod` + pod + `/init:/docker-entrypoint-initdb.d:rw
 `
 
-		if rmcluster.DockerMinusRm() {
+		if cluster.GetDockerMinusRm() {
 			vm = vm + ` --rm
 `
 		}
@@ -115,27 +115,27 @@ run_args = -e SHARDPROXY_ROOT_PASSWORD={env.mysql_root_password}
 }
 
 // TemplateProvisioning: how the collector API provisions it (TemplatedProxy).
-func (proxy *MariadbShardProxy) TemplateProvisioning() rmcluster.ProxyTemplateProvisioning {
-	return rmcluster.ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " ", PlacementGatesDefinition: true}
+func (proxy *MariadbShardProxy) TemplateProvisioning() proxies.ProxyTemplateProvisioning {
+	return proxies.ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " ", PlacementGatesDefinition: true}
 }
 
 // ServiceTemplate is its collector-API service template (GetShardproxyTemplate).
 func (proxy *MariadbShardProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
-	return GetShardproxyTemplate(rmcluster.ClusterOf(proxy.ClusterGroup), collector, servers, agent, proxy)
+	return GetShardproxyTemplate(proxy.shardingCluster(), collector, servers, agent, proxy)
 }
 
 // AlreadyServing: a sharding proxy can be declared in several clusters; one that already answers
 // is not provisioned again (SelfServingProxy).
 func (proxy *MariadbShardProxy) AlreadyServing() bool {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	// Source name will equal to cluster name
-	srv, _ := cluster.NewServerMonitor(proxy.GetHost()+":"+proxy.GetPort(), proxy.User, proxy.Pass, true, cluster.GetDomain(), cluster.Name)
+	srv, _ := cluster.NewProxyDatabaseServer(proxy.GetHost()+":"+proxy.GetPort(), proxy.User, proxy.Pass, proxy.shardingCluster().GetDomain())
 	err := srv.Refresh()
 	if err == nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")
 		//that's ok a sharding proxy can be decalre in multiple cluster , should not block provisionning
 		return true
 	}
-	srv.ClusterGroup = cluster
+	// the monitor is the cluster's already (NewProxyDatabaseServer)
 	return false
 }

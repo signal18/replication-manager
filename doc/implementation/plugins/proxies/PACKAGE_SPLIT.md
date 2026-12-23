@@ -24,7 +24,11 @@ No concrete proxy type is left in the cluster package. There is no MySQL Router 
 are registered by no build (#2444). `prx_gobetween.go` held two empty functions nobody called: it
 is deleted.
 
-## The seam: the implementation imports the cluster, the cluster never imports it
+## The seam before the view (history): the implementation imported the cluster
+
+Superseded by "The cluster view" below: no implementation imports the cluster package any more;
+this section records how the split was first made.
+
 
 A moved proxy imports `cluster` and registers its kind at init:
 
@@ -372,6 +376,28 @@ the named operation `DuplicateServerUserPassword(url, user, host, newUser)`; `Lo
 `NewProxyDatabaseServer` (the cluster's `newServerMonitor`, a nil handle when it cannot be built);
 the handle gives `Ping`, `Refresh`, `GetVersion`, `GetVariableValue` and `GetStatusValue`.
 
+### Step 4c, done: the sharding proxy; no proxy imports the cluster any more
+
+The sharding proxy's operations work on several clusters and on their servers' connections:
+they take `proxies.ShardingCluster`, the view plus the sharding's own calls (the masters and
+replicas as `ServerHandle`s, `RunServerQueryWithLog`, `GetServerTableDLLNoFK`, the clusters of the
+sharding, the Spider engines bundle, the localhost provisioning of its own server). The cluster
+implements it; the proxy gets it by a type assertion on its view (`shardingCluster()`), so no
+other proxy sees it. `TableSharder` (`AddShardTable(duplicates []ServerHandle)`,
+`ReshardTable(map[string]ShardingCluster)`, `MoveTable(ShardingCluster)`) and
+`DatabaseServerProxy` (`DatabaseServer() ServerHandle`) moved to plugins/proxies; the cluster's
+callers pass handles (`serverHandles`), the API's reshard `cluster.ShardingClusters(...)`, and the
+on-premise path takes the monitor back from the handle (`serverOfHandle`). The proxy's own server
+is the base's `ShardProxy.Server` handle; its accessors (`GetConn`, `GetUser`, `GetPass`,
+`GetUsersMap`, `SetSlapOSDatadir`, `GetShardingCluster`) are methods of `ServerMonitor`.
+
+Proof: `go list -deps ./plugins/proxies/... | grep -x github.com/signal18/replication-manager/cluster`
+prints nothing. The exports that only the unconverted kinds used are gone from
+cluster/prx_registry.go (NewServerMonitor, GetElectedMaster, GetOldMaster, the Localhost*Database
+wrappers, ShellExport, CredentialUserLabel, DockerImageRepository, DockerMinusRm); the state
+aliases, the *ForTesting setters and `ProxyServerOf` stay for the tests, which may build a real
+cluster.
+
 ### Order, and what stays the same
 
 1. This section. 2. The base, the interface, the capabilities and the registry move, with the
@@ -390,6 +416,8 @@ Not touched: the configuration keys, the API (its JSON included), the states, th
 `prx_postgres.go` is no proxy kind but the cluster's checks of the proxies of a PostgreSQL
 cluster; it stays common code (its SQL to `dbhelper`, T1).
 
-`DatabaseProxy` and the capability interfaces move to `plugins/proxies` with the cluster view
-(section above); a commercial implementation can then live in the signer repository as
-`source/proxies/<name>` like any other family.
+A commercial implementation can now live in the signer repository as `source/proxies/<name>`
+like any other family: it imports `plugins/proxies` only. Left for later, noted and not on the
+path: the *ForTesting setters are ordinary exported methods (a review suggested a test-only
+helper package); the API's reshard handler writes into a nil map when a cluster list is given
+(old behaviour, kept).

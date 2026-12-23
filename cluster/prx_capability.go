@@ -29,6 +29,8 @@ type (
 	ReadOnMasterPusher           = proxies.ReadOnMasterPusher
 	OwnHostProxy                 = proxies.OwnHostProxy
 	FailoverFalsePositiveChecker = proxies.FailoverFalsePositiveChecker
+	TableSharder                 = proxies.TableSharder
+	DatabaseServerProxy          = proxies.DatabaseServerProxy
 )
 
 const (
@@ -36,29 +38,3 @@ const (
 	PlaceOnDatabaseAgents = proxies.PlaceOnDatabaseAgents
 	PlaceOnSphinxAgents   = proxies.PlaceOnSphinxAgents
 )
-
-// The capabilities that still name the cluster's own types; they move to plugins/proxies when
-// their proxies are converted to the cluster view (PACKAGE_SPLIT.md).
-
-// TableSharder spreads a table over several servers. MariadbShardProxy.
-type TableSharder interface {
-	// AddShardTable declares a table found on several servers (a spider vtable).
-	AddShardTable(schema string, table string, duplicates []*ServerMonitor)
-	// SetUniversalTable federates a table to every master of the sharding (the API).
-	SetUniversalTable(schema string, table string) error
-	// ReshardTable spreads a table over clusters (the API).
-	ReshardTable(schema string, table string, clusters map[string]*Cluster) error
-	// MoveTable moves a table to another cluster of the sharding (the API).
-	MoveTable(schema string, table string, destCluster *Cluster) error
-}
-
-// DatabaseServerProxy runs on a database server of its own, which the on-premise path provisions,
-// starts and stops as a database (prov_onpremise_prx.go) before it bootstraps the sharding. The
-// sharding proxy.
-type DatabaseServerProxy interface {
-	DatabaseProxy
-	// DatabaseServer is the monitor of its database server.
-	DatabaseServer() *ServerMonitor
-	// BootstrapSharding creates its system tables and its links to the shards.
-	BootstrapSharding() error
-}

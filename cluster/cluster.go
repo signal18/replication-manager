@@ -3791,7 +3791,7 @@ func (cluster *Cluster) MonitorMasterTableSchema() error {
 			if haschanged {
 				for _, pri := range cluster.Proxies {
 					if sh, ok := pri.(TableSharder); ok {
-						sh.AddShardTable(t.TableSchema, t.TableName, duplicates)
+						sh.AddShardTable(t.TableSchema, t.TableName, serverHandles(duplicates))
 					}
 				}
 			}

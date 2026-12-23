@@ -9328,7 +9328,7 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaReshardTable(w http.Res
 			if pr, ok := pri.(cluster.TableSharder); ok {
 				clusters := mycluster.GetClusterListFromShardProxy(mycluster.Conf.MdbsProxyHosts)
 				if vars["clusterList"] == "" {
-					pr.ReshardTable(vars["schemaName"], vars["tableName"], clusters)
+					pr.ReshardTable(vars["schemaName"], vars["tableName"], cluster.ShardingClusters(clusters))
 				} else {
 					var clustersFilter map[string]*cluster.Cluster
 					for _, c := range clusters {
@@ -9336,7 +9336,7 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaReshardTable(w http.Res
 							clustersFilter[c.GetName()] = c
 						}
 					}
-					pr.ReshardTable(vars["schemaName"], vars["tableName"], clustersFilter)
+					pr.ReshardTable(vars["schemaName"], vars["tableName"], cluster.ShardingClusters(clustersFilter))
 				}
 			}
 		}

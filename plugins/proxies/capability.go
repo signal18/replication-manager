@@ -177,3 +177,26 @@ type FailoverFalsePositiveChecker interface {
 	// master is the cluster's master, read at each use (it may change during the check's wait)
 	CheckFailoverFalsePositive(master func() *Server) bool
 }
+
+// TableSharder spreads a table over several servers. MariadbShardProxy.
+type TableSharder interface {
+	// AddShardTable declares a table found on several servers (a spider vtable).
+	AddShardTable(schema string, table string, duplicates []ServerHandle)
+	// SetUniversalTable federates a table to every master of the sharding (the API).
+	SetUniversalTable(schema string, table string) error
+	// ReshardTable spreads a table over clusters (the API).
+	ReshardTable(schema string, table string, clusters map[string]ShardingCluster) error
+	// MoveTable moves a table to another cluster of the sharding (the API).
+	MoveTable(schema string, table string, destCluster ShardingCluster) error
+}
+
+// DatabaseServerProxy runs on a database server of its own, which the on-premise path provisions,
+// starts and stops as a database (prov_onpremise_prx.go) before it bootstraps the sharding. The
+// sharding proxy.
+type DatabaseServerProxy interface {
+	DatabaseProxy
+	// DatabaseServer is the monitor of its database server.
+	DatabaseServer() ServerHandle
+	// BootstrapSharding creates its system tables and its links to the shards.
+	BootstrapSharding() error
+}

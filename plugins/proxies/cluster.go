@@ -6,23 +6,20 @@ package proxies
 
 import (
 	"encoding/json"
-	"sync"
-
-	"github.com/signal18/replication-manager/utils/version"
-
 	"hash/crc64"
+	"sync"
 	"time"
 
 	"github.com/helloyi/go-sshclient"
-	"github.com/signal18/replication-manager/opensvc"
-	"github.com/signal18/replication-manager/utils/dbhelper"
-
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/graphite"
+	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/state"
+	"github.com/signal18/replication-manager/utils/version"
 )
 
 // Cluster is the cluster as a proxy sees it: the only way an implementation reaches its cluster
@@ -265,6 +262,59 @@ type ServerHandle interface {
 	// monitor last read them.
 	GetVariableValue(name string) string
 	GetStatusValue(name string) string
+	GetHost() string
+	GetPort() string
+	// GetUser and GetPass are the server's login (never logged, F10).
+	GetUser() string
+	GetPass() string
+	// GetConn is the monitor's connection to the server, nil before it connects.
+	GetConn() *sqlx.DB
+	// GetNewDBConn opens a new connection to the server.
+	GetNewDBConn() (*sqlx.DB, error)
+	Close()
+	Shutdown() error
+	IsRunning() bool
+	CertificatesReload() error
+	SetCredential(url string, user string, pass string)
+	GetDatabaseConfig() error
+	GetSchemas() ([]string, string, error)
+	// GetUsersMap are the server's database users as its monitor last read them.
+	GetUsersMap() map[string]*dbhelper.Grant
+	SetSlapOSDatadir(dir string)
+	// GetShardingCluster is the cluster the server belongs to, as the sharding proxy sees it.
+	GetShardingCluster() ShardingCluster
+}
+
+// ShardingCluster is a cluster as the sharding proxy sees it: the view, and what its sharding
+// operations do on the clusters of the sharding (their masters, their replicas, the SQL they
+// run there). *cluster.Cluster implements it; only the sharding proxy asks it (a type
+// assertion on its view, shardingCluster).
+type ShardingCluster interface {
+	Cluster
+	// GetElectedMasterHandle, GetMasterHandle and GetSlaveHandles are the cluster's servers as
+	// handles; a nil handle when there is none.
+	GetElectedMasterHandle() ServerHandle
+	GetMasterHandle() ServerHandle
+	GetSlaveHandles() []ServerHandle
+	// RunServerQueryWithLog runs query on server and logs it (RunQueryWithLog).
+	RunServerQueryWithLog(server ServerHandle, query string) error
+	// GetServerTableDLLNoFK is the definition of schema.table on server, foreign keys removed.
+	GetServerTableDLLNoFK(schema string, table string, server ServerHandle) (string, error)
+	// ShardProxyGetShardingClusters are the clusters of the sharding this cluster heads or is in.
+	ShardProxyGetShardingClusters() map[string]ShardingCluster
+	GetDomain() string
+	GetDomainHeadCluster() string
+	GetClusterName() string
+	GetErrorList() map[string]string
+	// GetClusterGComm is the Galera address of the cluster's servers (GetGComm of none).
+	GetClusterGComm() string
+	AddShardingQueryRules(schema string, table string) error
+	AddShardingHostGroup(proxy DatabaseProxy) error
+	ShardProxyEnginesBundle() []string
+	// LocalhostProvisionServer and LocalhostUnprovisionServer provision a database server on the
+	// monitor's host (the sharding proxy's own server).
+	LocalhostProvisionServer(server ServerHandle) error
+	LocalhostUnprovisionServer(server ServerHandle) error
 }
 
 // OwnServer holds the proxy's own database server; its JSON is the server's (null when none).

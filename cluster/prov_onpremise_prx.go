@@ -115,7 +115,7 @@ func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) erro
 func (cluster *Cluster) OnPremiseStartProxyService(pri DatabaseProxy) error {
 	var err error
 	if prx, ok := pri.(DatabaseServerProxy); ok {
-		err = cluster.onPremiseServices().StartDatabaseService(prx.DatabaseServer())
+		err = cluster.onPremiseServices().StartDatabaseService(serverOfHandle(prx.DatabaseServer()))
 	}
 
 	if prx, ok := pri.(HostInstalledProxy); ok {
@@ -128,7 +128,7 @@ func (cluster *Cluster) OnPremiseStartProxyService(pri DatabaseProxy) error {
 func (cluster *Cluster) OnPremiseStopProxyService(pri DatabaseProxy) error {
 	var err error
 	if prx, ok := pri.(DatabaseServerProxy); ok {
-		err = prx.DatabaseServer().Shutdown()
+		err = serverOfHandle(prx.DatabaseServer()).Shutdown()
 	}
 
 	if prx, ok := pri.(HostInstalledProxy); ok {
