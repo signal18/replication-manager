@@ -11,10 +11,6 @@ import (
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 
-	appsv1 "k8s.io/api/apps/v1"
-	apiv1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
-
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -36,9 +32,6 @@ const enginesBundleMount = orchestrators.EnginesBundleMount
 
 // enginesBundleVolumeDir is the bundle's directory in the service volume (OpenSVC).
 const enginesBundleVolumeDir = orchestrators.EnginesBundleVolumeDir
-
-// enginesBundleSizeLimit bounds the Kubernetes emptyDir (the script bounds the fetch itself).
-const enginesBundleSizeLimit = "1Gi"
 
 // enginesBundleTagEngines are the db tags that load an engine the official images lack, the
 // engine's plugin name as SHOW PLUGINS gives it, and the packages its package needs without
@@ -187,57 +180,6 @@ func enginesBundleSpec(engines []string) string {
 		out = append(out, spec)
 	}
 	return strings.Join(out, " ")
-}
-
-// k8sAddEnginesBundle adds the bundle's emptyDir, its init container and, on the database
-// container, the read-only mount, the plugin directory and the library path. An emptyDir lives with
-// the pod: a new pod fetches the engines again.
-func (cluster *Cluster) k8sAddEnginesBundle(dep *appsv1.Deployment, s *ServerMonitor) {
-	// ColumnStore needs its processes started before the server, its volumes and its /dev/shm:
-	// OpenSVC only so far, a Kubernetes server is not given an engine it could not start
-	var engines []string
-	for _, e := range cluster.enginesBundleEngines() {
-		if e != "columnstore" {
-			engines = append(engines, e)
-		}
-	}
-	if len(engines) == 0 {
-		return
-	}
-	command, err := cluster.enginesBundleCommand(engines)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s; the engines bundle is not rendered", err)
-		return
-	}
-	volume := s.Name + "-engines"
-	limit := resource.MustParse(enginesBundleSizeLimit)
-	root := int64(0)
-	spec := &dep.Spec.Template.Spec
-	spec.Volumes = append(spec.Volumes, apiv1.Volume{
-		Name:         volume,
-		VolumeSource: apiv1.VolumeSource{EmptyDir: &apiv1.EmptyDirVolumeSource{SizeLimit: &limit}},
-	})
-	spec.InitContainers = append(spec.InitContainers, apiv1.Container{
-		Name:            s.Name + "-engines",
-		Image:           cluster.deployImage(),
-		ImagePullPolicy: k8sImagePullPolicy(cluster),
-		Command:         []string{"/bin/sh", "-c", command},
-		SecurityContext: &apiv1.SecurityContext{RunAsUser: &root, RunAsGroup: &root},
-		VolumeMounts:    []apiv1.VolumeMount{{Name: volume, MountPath: "/bundle"}},
-	})
-	for i := range spec.Containers {
-		if spec.Containers[i].Name == s.Name {
-			c := &spec.Containers[i]
-			c.VolumeMounts = append(c.VolumeMounts, apiv1.VolumeMount{Name: volume, MountPath: enginesBundleMount, ReadOnly: true})
-			c.Env = append(c.Env, apiv1.EnvVar{Name: "LD_LIBRARY_PATH", Value: orchestrators.EnginesBundleLibraryPath()})
-			c.Args = append(c.Args, orchestrators.EnginesBundleServerArgs())
-		}
-		if spec.Containers[i].Name == s.Name+"-dbjobs" {
-			// the config check of the jobs (openSVCAddEnginesBundleToJobsContainer)
-			c := &spec.Containers[i]
-			c.VolumeMounts = append(c.VolumeMounts, apiv1.VolumeMount{Name: volume, MountPath: enginesBundleMount, ReadOnly: true})
-		}
-	}
 }
 
 // checkEnginesBundle opens WARN0369 (configuration domain, server level) for each engine the

@@ -9,10 +9,15 @@ package cluster
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	k8sbackend "github.com/signal18/replication-manager/plugins/orchestrators/kubernetes"
+	"github.com/signal18/replication-manager/utils/state"
+	appsv1 "k8s.io/api/apps/v1"
+	apiv1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -226,7 +231,6 @@ func (cluster *Cluster) k8sSettings() k8sbackend.Settings {
 		Namespace:             cluster.Name,
 		KubeConfig:            conf.KubeConfig,
 		ClusterDomain:         k8sClusterDomain(cluster),
-		Domain:                cluster.GetDomain(),
 		ImageForcePull:        conf.ProvKubeImageForcePull,
 		PVCLayout:             conf.ProvKubePVCLayout,
 		StorageClass:          conf.ProvKubeStorageClass,
@@ -270,6 +274,13 @@ func (cluster *Cluster) k8sProxySettings() k8sbackend.Settings {
 	return s
 }
 
+// k8sDatabaseSettings add the per-pod domain the database servers are known by (GetDomain).
+func (cluster *Cluster) k8sDatabaseSettings() k8sbackend.Settings {
+	s := cluster.k8sSettings()
+	s.Domain = cluster.GetDomain()
+	return s
+}
+
 // k8sLog is the orchestrator module's logger the backend writes with.
 func (cluster *Cluster) k8sLog(level string, format string, args ...interface{}) {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, level, format, args...)
@@ -278,6 +289,10 @@ func (cluster *Cluster) k8sLog(level string, format string, args ...interface{})
 // k8sBackend is the backend of one call.
 func (cluster *Cluster) k8sBackend() *k8sbackend.Backend {
 	return k8sbackend.New(cluster.k8sSettings(), cluster.k8sLog)
+}
+
+func (cluster *Cluster) k8sDatabaseBackend() *k8sbackend.Backend {
+	return k8sbackend.New(cluster.k8sDatabaseSettings(), cluster.k8sLog)
 }
 
 func (cluster *Cluster) k8sProxyBackend() *k8sbackend.Backend {
@@ -362,4 +377,269 @@ func (cluster *Cluster) k8sDatabaseManifestsFromClient(client kubernetes.Interfa
 
 func (cluster *Cluster) K8SGetDatabaseManifests(s *ServerMonitor) K8SDatabaseManifests {
 	return cluster.k8sBackend().GetDatabaseManifests(s.Name)
+}
+
+// The names of the backend the cluster's code and tests use.
+const (
+	k8sHeadlessServiceName         = k8sbackend.HeadlessServiceName
+	k8sRoleLabel                   = k8sbackend.RoleLabel
+	k8sRoleDB                      = k8sbackend.RoleDB
+	k8sConfPersistSubPath          = k8sbackend.ConfPersistSubPath
+	k8sInitPersistSubPath          = k8sbackend.InitPersistSubPath
+	k8sPVCLayoutAnnotation         = k8sbackend.PVCLayoutAnnotation
+	k8sPVCLayoutServiceDirsValue   = k8sbackend.PVCLayoutServiceDirsValue
+	k8sPVCLayoutLegacyValue        = k8sbackend.PVCLayoutLegacyValue
+	k8sSvcDataSubPath              = k8sbackend.SvcDataSubPath
+	k8sSvcEtcMysqlSubPath          = k8sbackend.SvcEtcMysqlSubPath
+	k8sSvcInitSubPath              = k8sbackend.SvcInitSubPath
+	k8sLayoutLegacy                = k8sbackend.LayoutLegacy
+	k8sLayoutServiceDirs           = k8sbackend.LayoutServiceDirs
+	k8sSecretKeyRootPassword       = k8sbackend.SecretKeyRootPassword
+	k8sSecretKeyAPIAuthHeader      = k8sbackend.SecretKeyAPIAuthHeader
+	k8sSecretKeyJobsKey            = k8sbackend.SecretKeyJobsKey
+	k8sJobsKeyVolumeName           = k8sbackend.JobsKeyVolumeName
+	k8sJobsKeyDir                  = k8sbackend.JobsKeyDir
+	k8sInitCLIPath                 = k8sbackend.InitCLIPath
+	k8sAPICallTimeout              = k8sbackend.APICallTimeout
+	k8sProxyTypeLabel              = k8sbackend.ProxyTypeLabel
+	k8sProxyConfPersistSubPath     = k8sbackend.ProxyConfPersistSubPath
+	k8sProxySSLPersistSubPath      = k8sbackend.ProxySSLPersistSubPath
+	k8sHaproxyConfPersistSubPath   = k8sbackend.HaproxyConfPersistSubPath
+	k8sMaxscaleConfPersistSubPath  = k8sbackend.MaxscaleConfPersistSubPath
+	k8sMaxscaleConfPersistDir      = k8sbackend.MaxscaleConfPersistDir
+	k8sMaxscaleCachePersistSubPath = k8sbackend.MaxscaleCachePersistSubPath
+)
+
+type (
+	k8sPVCLayout          = k8sbackend.PVCLayout
+	k8sProxyPortSpec      = k8sbackend.ProxyPortSpec
+	k8sProxyNameCollision = k8sbackend.ProxyNameCollision
+)
+
+var (
+	k8sConfiguredPVCLayout           = k8sbackend.ConfiguredPVCLayout
+	k8sPVCLayoutOf                   = k8sbackend.PVCLayoutOf
+	k8sClusterSecretName             = k8sbackend.ClusterSecretName
+	k8sDatabasePVCName               = k8sbackend.DatabasePVCName
+	k8sDatabaseVolumeName            = k8sbackend.DatabaseVolumeName
+	k8sDatabaseRunVolumeName         = k8sbackend.DatabaseRunVolumeName
+	k8sDiskQuantity                  = k8sbackend.DiskQuantity
+	k8sDatadirChown                  = k8sbackend.DatadirChown
+	k8sDBJobsContainerName           = k8sbackend.DBJobsContainerName
+	k8sInitUsesJobsKey               = k8sbackend.InitUsesJobsKey
+	k8sProxyDeploymentName           = k8sbackend.ProxyDeploymentName
+	k8sLegacyProxyDeploymentName     = k8sbackend.LegacyProxyDeploymentName
+	k8sProxyPVCName                  = k8sbackend.ProxyPVCName
+	k8sProxyVolumeName               = k8sbackend.ProxyVolumeName
+	k8sProxyTypeHasPersistentStorage = k8sbackend.ProxyTypeHasPersistentStorage
+	k8sDockerParityUlimitShellPrefix = k8sbackend.DockerParityUlimitShellPrefix
+	k8sUnsupportedProxyTypeErr       = k8sbackend.UnsupportedProxyTypeErr
+	k8sSupportedProxyTypes           = k8sbackend.SupportedProxyTypes
+)
+
+// The database render: the description of the server, translated by the backend.
+
+func k8sImagePullPolicy(cluster *Cluster) apiv1.PullPolicy {
+	return cluster.k8sBackend().ImagePullPolicy()
+}
+
+func k8sDBAllocatorEnv(cluster *Cluster) []apiv1.EnvVar {
+	return k8sbackend.DBAllocatorEnv(cluster.describeDatabaseBaseForKubernetes(nil).Database)
+}
+
+func (cluster *Cluster) k8sDiskQuantityOrDefault(setting, value string) resource.Quantity {
+	return cluster.k8sBackend().DiskQuantityOrDefault(setting, value)
+}
+
+func (cluster *Cluster) k8sDatabasePVC(s *ServerMonitor) *apiv1.PersistentVolumeClaim {
+	return cluster.k8sBackend().DatabasePVC(s.Name)
+}
+
+func (cluster *Cluster) k8sEnsureNamespace(client kubernetes.Interface, name string) {
+	cluster.k8sBackend().EnsureNamespace(client, name)
+}
+
+func (cluster *Cluster) k8sEnsureHeadlessService(client kubernetes.Interface, port int) {
+	cluster.k8sBackend().EnsureHeadlessService(client, port)
+}
+
+// k8sDatabaseDeployment renders the legacy PVC layout only, the Deployment this function produced
+// before #2395, and is the reference the tests compare the other layouts with. Provisioning
+// renders the layout k8sEnsureDatabasePVC read from the claim.
+func (cluster *Cluster) k8sDatabaseDeployment(s *ServerMonitor, port int, nodeHostnameLabel string) *appsv1.Deployment {
+	return cluster.k8sDatabaseDeploymentWithLayout(s, port, nodeHostnameLabel, k8sLayoutLegacy)
+}
+
+func (cluster *Cluster) k8sDatabaseDeploymentWithLayout(s *ServerMonitor, port int, nodeHostnameLabel string, layout k8sPVCLayout) *appsv1.Deployment {
+	return cluster.k8sDatabaseBackend().DatabaseDeployment(cluster.describeDatabaseForKubernetes(s), port, nodeHostnameLabel, layout)
+}
+
+func (cluster *Cluster) k8sDBIdentity() (db *apiv1.SecurityContext, chown string, jobs *apiv1.SecurityContext) {
+	return k8sbackend.DBIdentity(cluster.describeDatabaseBaseForKubernetes(nil))
+}
+
+func (cluster *Cluster) k8sDatabaseMemoryMiB() (int, bool) {
+	return k8sbackend.DatabaseMemoryMiB(cluster.describeContainerResources())
+}
+
+func (cluster *Cluster) k8sDatabaseCPUTargetMilli() (int64, bool) {
+	return k8sbackend.DatabaseCPUTargetMilli(cluster.describeContainerResources())
+}
+
+func (cluster *Cluster) k8sDatabaseContainerResources() apiv1.ResourceRequirements {
+	return k8sbackend.DatabaseContainerResources(cluster.describeContainerResources())
+}
+
+func (cluster *Cluster) k8sDBJobsContainerResources() apiv1.ResourceRequirements {
+	return k8sbackend.DBJobsContainerResources()
+}
+
+func (cluster *Cluster) k8sAddEnginesBundle(dep *appsv1.Deployment, s *ServerMonitor) {
+	cluster.k8sBackend().AddEnginesBundle(dep, cluster.describeDatabaseForKubernetes(s))
+}
+
+func (cluster *Cluster) k8sAddXtrabackupBundle(dep *appsv1.Deployment, s *ServerMonitor) {
+	cluster.k8sBackend().AddXtrabackupBundle(dep, cluster.describeDatabaseForKubernetes(s))
+}
+
+// k8sJobsKeyInUse says whether the database Deployment maps the jobs key: as OpenSVC, when
+// replication-manager has a persistent key.
+func (cluster *Cluster) k8sJobsKeyInUse() bool { return cluster.GetJobsKey() != "" }
+
+func (cluster *Cluster) k8sAddJobsKey(dep *appsv1.Deployment, s *ServerMonitor) {
+	cluster.k8sBackend().AddJobsKey(dep, cluster.describeDatabaseForKubernetes(s))
+}
+
+func (cluster *Cluster) k8sJobsKeyVolume() apiv1.Volume { return cluster.k8sBackend().JobsKeyVolume() }
+
+func (cluster *Cluster) k8sDeploymentInEffect(client kubernetes.Interface, created *appsv1.Deployment, name string, alreadyExists bool) *appsv1.Deployment {
+	return cluster.k8sBackend().DeploymentInEffect(client, created, name, alreadyExists)
+}
+
+func (cluster *Cluster) k8sAdminGrantWarning(s *ServerMonitor, dep *appsv1.Deployment) string {
+	return cluster.k8sBackend().AdminGrantWarning(s.Name, dep)
+}
+
+// The proxies: the description of the proxy, translated by the backend.
+
+func k8sProxyCluster(prx DatabaseProxy) *Cluster { return ClusterOf(prx.GetCluster()) }
+
+func (cluster *Cluster) k8sProxyImage(prx DatabaseProxy) (string, error) {
+	return cluster.k8sProxyBackend().ProxyImage(cluster.describeProxyForKubernetes(prx))
+}
+
+func k8sProxyPortSpecs(prx DatabaseProxy) ([]k8sProxyPortSpec, error) {
+	cl := k8sProxyCluster(prx)
+	return cl.k8sProxyBackend().ProxyPortSpecs(cl.describeProxyForKubernetes(prx))
+}
+
+func k8sProxyContainerPorts(prx DatabaseProxy) ([]apiv1.ContainerPort, error) {
+	cl := k8sProxyCluster(prx)
+	return cl.k8sProxyBackend().ProxyContainerPorts(cl.describeProxyForKubernetes(prx))
+}
+
+func k8sProxyServicePorts(prx DatabaseProxy) ([]apiv1.ServicePort, error) {
+	cl := k8sProxyCluster(prx)
+	return cl.k8sProxyBackend().ProxyServicePorts(cl.describeProxyForKubernetes(prx))
+}
+
+func k8sProxyServiceName(prx DatabaseProxy) string { return prx.GetName() }
+
+func k8sMaxscaleBootstrapCommand(cluster *Cluster, prx DatabaseProxy) ([]string, []apiv1.EnvVar) {
+	return cluster.k8sProxyBackend().MaxscaleBootstrapCommand(cluster.describeProxyForKubernetes(prx))
+}
+
+func (cluster *Cluster) k8sProxyPVC(prx DatabaseProxy) *apiv1.PersistentVolumeClaim {
+	return cluster.k8sProxyBackend().ProxyPVC(cluster.describeProxyForKubernetes(prx))
+}
+
+func (cluster *Cluster) k8sProxyDeployment(prx DatabaseProxy) (*appsv1.Deployment, error) {
+	return cluster.k8sProxyBackend().ProxyDeployment(cluster.describeProxyForKubernetes(prx))
+}
+
+func (cluster *Cluster) k8sProxyService(prx DatabaseProxy) (*apiv1.Service, error) {
+	return cluster.k8sProxyBackend().ProxyService(cluster.describeProxyForKubernetes(prx))
+}
+
+func (cluster *Cluster) k8sProxyNameOwnedByDifferentType(client kubernetes.Interface, prx DatabaseProxy) (*k8sProxyNameCollision, error) {
+	return cluster.k8sProxyBackend().ProxyNameOwnedByDifferentType(client, cluster.describeProxyForKubernetes(prx))
+}
+
+func (cluster *Cluster) k8sWarnIfLegacyProxyDeploymentExists(client kubernetes.Interface) {
+	cluster.k8sBackend().WarnIfLegacyProxyDeploymentExists(client)
+}
+
+// k8sProxyHandle is what the proxy provisioning asks the cluster: the states of a refused name,
+// and the API auth header the init container logs in with.
+type k8sProxyHandle struct {
+	cluster *Cluster
+	prx     DatabaseProxy
+}
+
+func (h k8sProxyHandle) Refused(err error) error {
+	cluster, prx := h.cluster, h.prx
+	var code string
+	switch e := err.(type) {
+	case *k8sbackend.ProxyNameError:
+		code = "ERR00110"
+		err = fmt.Errorf(clusterError[code], prx.GetName(), strings.Join(e.Errs, "; "))
+	case *k8sbackend.ProxyCollisionError:
+		code = "ERR00109"
+		c := e.Collision
+		err = fmt.Errorf(clusterError[code], prx.GetType(), prx.GetName(), c.ObjectKind, c.ObjectName, c.OwnerType, c.RecoveryHint(cluster.Name))
+	default:
+		return err
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
+	if cluster.StateMachine != nil {
+		cluster.StateMachine.AddState(code, state.State{ErrType: "ERROR", ErrDesc: err.Error(), ErrFrom: "PROXY", ServerUrl: prx.GetName()})
+	}
+	return err
+}
+
+func (h k8sProxyHandle) PublishAuthHeader(client kubernetes.Interface) error {
+	if authHeaderValue := k8sAPIAuthHeaderValue(h.cluster); authHeaderValue != "" {
+		return h.cluster.k8sPatchSecretValues(client, map[string]string{k8sSecretKeyAPIAuthHeader: authHeaderValue})
+	}
+	return nil
+}
+
+func (cluster *Cluster) k8sProvisionProxyServiceWithClient(client kubernetes.Interface, prx DatabaseProxy) error {
+	return cluster.k8sProxyBackend().ProvisionProxy(client, cluster.describeProxyForKubernetes(prx), k8sProxyHandle{cluster: cluster, prx: prx})
+}
+
+func (cluster *Cluster) K8SProvisionProxyService(prx DatabaseProxy) error {
+	client, err := cluster.k8sBackend().Connect()
+	if err != nil {
+		return err
+	}
+	return cluster.k8sProvisionProxyServiceWithClient(client, prx)
+}
+
+func (cluster *Cluster) k8sUnprovisionProxyServiceWithClient(client kubernetes.Interface, prx DatabaseProxy) error {
+	return cluster.k8sBackend().UnprovisionProxy(client, cluster.describeProxyForKubernetes(prx))
+}
+
+func (cluster *Cluster) K8SUnprovisionProxyService(prx DatabaseProxy) error {
+	client, err := cluster.k8sBackend().Connect()
+	if err != nil {
+		return err
+	}
+	return cluster.k8sUnprovisionProxyServiceWithClient(client, prx)
+}
+
+func (cluster *Cluster) k8sStopProxyServiceWithClient(client kubernetes.Interface, name string) error {
+	return cluster.k8sBackend().StopProxyDeployment(client, name)
+}
+
+func (cluster *Cluster) K8SStopProxyService(prx DatabaseProxy) error {
+	return cluster.k8sBackend().StopProxy(cluster.describeProxyForKubernetes(prx))
+}
+
+func (cluster *Cluster) k8sStartProxyServiceWithClient(client kubernetes.Interface, name string) error {
+	return cluster.k8sBackend().StartProxyDeployment(client, name)
+}
+
+func (cluster *Cluster) K8SStartProxyService(prx DatabaseProxy) error {
+	return cluster.k8sBackend().StartProxy(cluster.describeProxyForKubernetes(prx))
 }

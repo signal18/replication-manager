@@ -341,3 +341,81 @@ func (cluster *Cluster) describeProxyIdentity(prx DatabaseProxy) ServiceDescript
 	}
 	return d
 }
+
+// describeDatabaseBaseForKubernetes is a database server's description as the Kubernetes backend
+// reads it, the bundles aside (describeDatabaseForKubernetes): its identity (describeServiceIdentity), the image of the cluster's release, the
+// container caps, the identity and volume owner, the environment, the jobs key and the bundles.
+// It is not describeDatabase: that one places the service (the Galera bootstrap node it records,
+// the agent lookup it logs, the OpenSVC size in gigabytes), which a Kubernetes render never did.
+// The engines are the ones a Kubernetes server is given: all but ColumnStore, which needs its
+// processes started before the server, its volumes and its /dev/shm (OpenSVC only so far).
+func (cluster *Cluster) describeDatabaseBaseForKubernetes(server *ServerMonitor) ServiceDescription {
+	conf := cluster.Conf
+	d := cluster.describeServiceIdentity(server)
+	if d.Database == nil {
+		d.Database = &orchestrators.DatabaseService{}
+	}
+	db := d.Database
+	d.Delivery = orchestrators.Delivery{Kind: orchestrators.DeliveryImage, Image: cluster.deployImage(), ForcePull: conf.ProvKubeImageForcePull}
+	d.Resources = cluster.describeContainerResources()
+	db.RunAsUID, db.RunAsGID, db.RunAsSet = cluster.dbRunAs()
+	d.Volume.User, d.Volume.Group, db.VolumeOwnerManaged = cluster.dbVolumeOwner()
+	db.IdentityManaged = cluster.dbIdentityManaged()
+	db.AutoUpgrade = cluster.DBImageAutoUpgradeEnv()
+	db.AllocatorPreload, db.AllocatorArenaMax = cluster.GetDBAllocatorEnv()
+	db.JobsKey = cluster.GetJobsKey() != ""
+	return d
+}
+
+// describeDatabaseForKubernetes is describeDatabaseBaseForKubernetes with the bundles.
+func (cluster *Cluster) describeDatabaseForKubernetes(server *ServerMonitor) ServiceDescription {
+	conf := cluster.Conf
+	d := cluster.describeDatabaseBaseForKubernetes(server)
+	db := d.Database
+	if image := cluster.xtrabackupBundleImage(); image != "" {
+		command, err := cluster.xtrabackupBundleCommandForImage(image)
+		if err != nil {
+			cluster.LogModulePrintf(conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s; the xtrabackup bundle is not rendered", err)
+		} else {
+			db.XtrabackupImage, db.XtrabackupCommand, db.XtrabackupPath = image, command, cluster.xtrabackupBundlePathForImage(image)
+		}
+	}
+	for _, e := range cluster.enginesBundleEngines() {
+		if e != "columnstore" {
+			db.Engines = append(db.Engines, e)
+		}
+	}
+	if len(db.Engines) > 0 {
+		command, err := cluster.enginesBundleCommand(db.Engines)
+		if err != nil {
+			cluster.LogModulePrintf(conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s; the engines bundle is not rendered", err)
+		}
+		db.EnginesCommand = command
+	}
+	return d
+}
+
+// describeContainerResources are the database container's caps as a container backend renders
+// them on the container itself: prov-db-docker-run-args-limit, the memory cap
+// (GetDBContainerMemoryCapMB) and prov-db-cpu-cores.
+func (cluster *Cluster) describeContainerResources() orchestrators.Resources {
+	r := orchestrators.Resources{OnContainer: cluster.Conf.ProvDBDockerRunArgsLimit, MemoryMB: cluster.GetDBContainerMemoryCapMB()}
+	if cores, err := strconv.ParseFloat(cluster.Conf.ProvCores, 64); err == nil && cores > 0 {
+		r.CPURequestCores = cores
+	}
+	return r
+}
+
+// describeProxyForKubernetes is what the Kubernetes backend renders a proxy from: its name,
+// type, host and listeners, read from the proxy alone (no service name, agent nor URL: a
+// Kubernetes render never read them).
+func (cluster *Cluster) describeProxyForKubernetes(prx DatabaseProxy) ServiceDescription {
+	d := ServiceDescription{Kind: orchestrators.KindProxy, Namespace: cluster.Name}
+	if prx != nil {
+		d.Name, d.Host = prx.GetName(), prx.GetHost()
+		d.Delivery = orchestrators.Delivery{Kind: orchestrators.DeliveryImage, ForcePull: cluster.Conf.ProvKubeImageForcePull}
+		d.Proxy = &orchestrators.ProxyService{Type: prx.GetType(), Port: prx.GetPort(),
+			WritePort: prx.GetWritePort(), ReadWritePort: prx.GetReadWritePort(), ReadPort: prx.GetReadPort()}
+	}
+	return d
+}

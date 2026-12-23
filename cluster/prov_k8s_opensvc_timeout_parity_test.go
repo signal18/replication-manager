@@ -7,6 +7,7 @@ package cluster
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,22 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
+
+// k8sBackendSource is the Kubernetes backend's source: plugins/orchestrators/kubernetes and
+// what is left of it in cluster/prov_k8s*.go (non-test files).
+func k8sBackendSource(t *testing.T) string {
+	t.Helper()
+	var src strings.Builder
+	for _, pattern := range []string{"../plugins/orchestrators/kubernetes/*.go", "prov_k8s*.go"} {
+		files, _ := filepath.Glob(pattern)
+		for _, f := range files {
+			if !strings.HasSuffix(f, "_test.go") {
+				src.WriteString(readSource(t, f))
+			}
+		}
+	}
+	return src.String()
+}
 
 func readSource(t *testing.T, name string) string {
 	t.Helper()
@@ -39,12 +56,12 @@ func TestK8SParity_NoExplicitStopTimeoutWhereOpenSVCHasNone(t *testing.T) {
 	}
 	// HasColumnstore is true with the engines bundle's mcs tag on any topology: the Kubernetes side of
 	// the bundle must keep ColumnStore out, or its Pod needs OpenSVC's explicit stop timeout
-	bundle := readSource(t, "prov_engines_bundle.go")
-	j := strings.Index(bundle, "func (cluster *Cluster) k8sAddEnginesBundle(")
-	if j < 0 || !strings.Contains(bundle[j:min(len(bundle), j+600)], `e != "columnstore"`) {
+	bundle := readSource(t, "prov_describe.go")
+	j := strings.Index(bundle, "func (cluster *Cluster) describeDatabaseForKubernetes(")
+	if j < 0 || !strings.Contains(bundle[j:min(len(bundle), j+1500)], `e != "columnstore"`) {
 		t.Error("the Kubernetes engines bundle may load ColumnStore now: apply OpenSVC's explicit stop_timeout for it")
 	}
-	k8s := readSource(t, "prov_k8s_db.go")
+	k8s := k8sBackendSource(t)
 	if strings.Contains(strings.ToLower(k8s), "columnstore") {
 		t.Error("Kubernetes provisioning handles ColumnStore now: apply OpenSVC's explicit stop_timeout for it")
 	}
@@ -97,7 +114,7 @@ func TestK8SParity_StartAndEventTimeoutsAreNotInventedOnKubernetes(t *testing.T)
 			t.Errorf("OpenSVC no longer writes %s: re-check the Kubernetes mapping", kw)
 		}
 	}
-	k8s := readSource(t, "prov_k8s_db.go")
+	k8s := k8sBackendSource(t)
 	for _, forbidden := range []string{"ProvDbStartTimeout", "dbStartTimeout(", "ProvEventTimeout", "ProgressDeadlineSeconds", "k8sWaitDatabaseContainerStarted"} {
 		if strings.Contains(k8s, forbidden) {
 			t.Errorf("Kubernetes provisioning uses %s: OpenSVC has no equivalent failure condition for it", forbidden)

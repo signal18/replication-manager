@@ -13,10 +13,6 @@ import (
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/utils/misc"
 
-	appsv1 "k8s.io/api/apps/v1"
-	apiv1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
-
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/share"
 )
@@ -35,9 +31,6 @@ import (
 
 // xtrabackupBundleMount is where the jobs container sees the bundle volume.
 const xtrabackupBundleMount = orchestrators.XtrabackupBundleMount
-
-// xtrabackupBundleSizeLimit bounds the Kubernetes emptyDir; the script refuses a bundle over the same size.
-const xtrabackupBundleSizeLimit = "256Mi"
 
 // xtrabackupImageAuto asks repman to derive the xtrabackup image from the database image.
 const xtrabackupImageAuto = "auto"
@@ -319,44 +312,4 @@ func (cluster *Cluster) xtrabackupServerSeries() string {
 		return m[1] + "." + m[2]
 	}
 	return ""
-}
-
-// k8sAddXtrabackupBundle adds, when the injection is on, the bundle emptyDir, the helper init container (the only one
-// that can write it) and the read-only mount in the dbjobs sidecar. Called on the finished Deployment so that the
-// pod without the setting is untouched.
-func (cluster *Cluster) k8sAddXtrabackupBundle(dep *appsv1.Deployment, s *ServerMonitor) {
-	image := cluster.xtrabackupBundleImage()
-	if image == "" {
-		return
-	}
-	command, err := cluster.xtrabackupBundleCommandForImage(image)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s; the xtrabackup bundle is not rendered", err)
-		return
-	}
-	volume := s.Name + "-xtrabackup"
-	limit := resource.MustParse(xtrabackupBundleSizeLimit)
-	root := int64(0)
-	spec := &dep.Spec.Template.Spec
-	spec.Volumes = append(spec.Volumes, apiv1.Volume{
-		Name:         volume,
-		VolumeSource: apiv1.VolumeSource{EmptyDir: &apiv1.EmptyDirVolumeSource{SizeLimit: &limit}},
-	})
-	spec.InitContainers = append(spec.InitContainers, apiv1.Container{
-		Name:            s.Name + "-xtrabackup",
-		Image:           image,
-		ImagePullPolicy: k8sImagePullPolicy(cluster),
-		Command:         []string{"/bin/sh", "-c", command},
-		SecurityContext: &apiv1.SecurityContext{RunAsUser: &root, RunAsGroup: &root},
-		VolumeMounts:    []apiv1.VolumeMount{{Name: volume, MountPath: "/bundle"}},
-	})
-	for i := range spec.Containers {
-		if spec.Containers[i].Name == s.Name+"-dbjobs" {
-			spec.Containers[i].VolumeMounts = append(spec.Containers[i].VolumeMounts,
-				apiv1.VolumeMount{Name: volume, MountPath: xtrabackupBundleMount, ReadOnly: true})
-			if bundlePath := cluster.xtrabackupBundlePathForImage(image); bundlePath != "" {
-				spec.Containers[i].Env = append(spec.Containers[i].Env, apiv1.EnvVar{Name: "PATH", Value: bundlePath})
-			}
-		}
-	}
 }
