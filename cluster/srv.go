@@ -403,8 +403,9 @@ type ServerMonitor struct {
 	// Lock ordering (to prevent deadlocks):
 	// 1. Cluster.stateMutex (highest)
 	// 2. ServerMonitor.stateMutex
-	// 3. ServerMonitor.reseedEntryMu (taken only by the publication of a reseed request's task entry and by the end-of-job
-	//    writes of a reseed job; nothing above holds it, and it holds reseedMutex only inside it)
+	// 3. ServerMonitor.reseedEntryMu (taken only by the publication of a reseed request's task entry, by the end-of-job
+	//    writes of a reseed job and by a user's cancel of a reseed task (lockReseedEntryForCancel, before the jobs-table
+	//    lock); nothing above holds it, and it holds reseedMutex only inside it)
 	// 4. ServerMonitor.reseedMutex (lowest - leaf lock)
 	//
 	// NEVER hold reseedMutex while calling external functions; copy values under lock then release.

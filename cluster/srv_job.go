@@ -1266,18 +1266,16 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 	}
 
 	if !cluster.Conf.MonitorScheduler {
-		for _, task := range tasks {
-			server.JobsUpdateState(task, "cancelled by user", 5, 1)
-			if server.HasReseedingState(task) {
-				server.SetInReseedBackup("")
-			}
-		}
+		server.cancelledByUser(tasks)
 		cleanupRequested = true
 	}
 
 	if server.IsDown() {
 		if canCancel || force {
-			server.SetInReseedBackup("")
+			func() {
+				defer server.lockReseedEntryForCancel()()
+				server.SetInReseedBackup("")
+			}()
 			server.SetNeedRefreshJobs(true)
 			cleanupRequested = true
 		}
@@ -1287,6 +1285,10 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 	if server.Conn == nil {
 		return nil
 	}
+
+	// the update of the jobs rows and the release of the reservations below are ordered against the publication of a
+	// request's job like the runtime states above (lockReseedEntryForCancel); taken before the jobs-table lock
+	defer server.lockReseedEntryForCancel()()
 
 	conn, err := server.GetConnNoBinlog(server.Conn)
 	if err != nil {

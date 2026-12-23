@@ -1737,23 +1737,20 @@ func (server *ServerMonitor) JobReseedLogicalBackupFromPathPrepare(ctx context.C
 
 	// a request for a backup kept in the archive publishes its job (task entry and payload) after it armed
 	// the task: the dispatcher leaves the server alone until it has (TrySetInReseedBackupPublishing)
-	trySet := server.TrySetInReseedBackup
-	if opts.Staged != nil {
-		trySet = server.TrySetInReseedBackupPublishing
-	}
-	if ok, currentTask := trySet(task); !ok {
+	ok, currentTask, gen := server.trySetInReseedBackupGen(task, opts.Staged != nil)
+	if !ok {
 		err := fmt.Errorf("Server is in reseeding state by %s", currentTask)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Concurrent reseed blocked: server %s already reseeding with %s, cannot start %s", server.URL, currentTask, task)
 		return nil, err
 	}
 	if opts.Staged != nil {
 		// only the request that armed the task ends its publication (a request that lost the race returned above)
-		defer server.endReseedPublishing()
+		defer server.endReseedPublishingOf(gen)
 	}
+	// the request releases its own reservation only: a cancel may have released it, and another request reserved the
+	// same task name since (#2398)
 	resetReseed := func() {
-		if server.HasReseedingState(task) {
-			server.SetInReseedBackup("")
-		}
+		server.releaseReseedOf(gen)
 	}
 
 	// test seam: nil in production. Called once the task is reserved and before the payload is built
@@ -1806,7 +1803,7 @@ func (server *ServerMonitor) JobReseedLogicalBackupFromPathPrepare(ctx context.C
 		return nil, err
 	}
 
-	_, err = server.storeReseedEntry(task, "0", cluster.Conf.MonitorAddress, payload)
+	_, err = server.storeReseedEntryHeldBy(gen, task, "0", cluster.Conf.MonitorAddress, payload)
 	if err != nil {
 		resetReseed()
 		return nil, err
