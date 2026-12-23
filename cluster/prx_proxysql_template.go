@@ -13,25 +13,6 @@ import (
 	"github.com/signal18/replication-manager/opensvc"
 )
 
-func (cluster *Cluster) OpenSVCGetProxysqlContainerSection(server *ProxySQLProxy) map[string]string {
-	svccontainer := make(map[string]string)
-	if server.ClusterGroup.Conf.ProvProxType == "docker" || server.ClusterGroup.Conf.ProvProxType == "podman" || server.ClusterGroup.Conf.ProvProxType == "oci" {
-		svccontainer["tags"] = ""
-		svccontainer["netns"] = "container#01"
-		svccontainer["image"] = "{env.proxysql_img}"
-		svccontainer["rm"] = "true"
-		svccontainer["type"] = server.ClusterGroup.Conf.ProvType
-		if server.ClusterGroup.Conf.ProvProxDiskType != "volume" {
-			svccontainer["run_args"] = `-v /etc/localtime:/etc/localtime:ro -v {env.base_dir}/pod01/etc/proxysql/proxysql.cnf:/etc/proxysql.cnf:rw -v {env.base_dir}/pod01/etc/proxysql:/etc/proxysql:rw -v {env.base_dir}/pod01/data:/var/lib/proxysql:rw ` + server.ClusterGroup.Conf.ProvProxDockerRunArgs
-		} else {
-			svccontainer["run_args"] = server.ClusterGroup.Conf.ProvProxDockerRunArgs
-			svccontainer["volume_mounts"] = `/etc/localtime:/etc/localtime:ro {name}/etc/proxysql/proxysql.cnf:/etc/proxysql.cnf:rw {name}/etc/proxysql:/etc/proxysql:rw {name}/data:/var/lib/proxysql:rw`
-		}
-		svccontainer["run_command"] = "proxysql --initial -f -c /etc/proxysql.cnf"
-	}
-	return svccontainer
-}
-
 func (cluster *Cluster) GetProxysqlTemplate(collector opensvc.Collector, servers string, agent opensvc.Host, prx *ProxySQLProxy) (string, error) {
 
 	conf := `
@@ -87,4 +68,14 @@ run_command = proxysql --initial -f -c /etc/proxysql.cnf
 		}
 	}
 	return vm
+}
+
+// TemplateProvisioning: how the collector API provisions it (TemplatedProxy).
+func (proxy *ProxySQLProxy) TemplateProvisioning() ProxyTemplateProvisioning {
+	return ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: ",", Placement: PlaceOnDatabaseAgents}
+}
+
+// ServiceTemplate is its collector-API service template (GetProxysqlTemplate).
+func (proxy *ProxySQLProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
+	return proxy.ClusterGroup.GetProxysqlTemplate(collector, servers, agent, proxy)
 }

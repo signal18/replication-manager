@@ -13,30 +13,6 @@ import (
 	"github.com/signal18/replication-manager/opensvc"
 )
 
-func (cluster *Cluster) OpenSVCGetMaxscaleContainerSection(server *MaxscaleProxy) map[string]string {
-	svccontainer := make(map[string]string)
-	if server.ClusterGroup.Conf.ProvProxType == "docker" || server.ClusterGroup.Conf.ProvProxType == "podman" || server.ClusterGroup.Conf.ProvProxType == "oci" {
-		svccontainer["tags"] = ""
-		svccontainer["netns"] = "container#01"
-		svccontainer["image"] = "{env.maxscale_img}"
-		svccontainer["rm"] = "true"
-		svccontainer["type"] = server.ClusterGroup.Conf.ProvType
-		// See Cluster.MaxscaleUsesPinloki: selects which generated file gets
-		// mounted at /etc/maxscale.cnf.
-		sourceFile := "maxscale.cnf"
-		if server.ClusterGroup.MaxscaleUsesPinloki() {
-			sourceFile = "maxscale-pinloki.cnf"
-		}
-		if server.ClusterGroup.Conf.ProvProxDiskType != "volume" {
-			svccontainer["run_args"] = `-v {env.base_dir}/pod01/etc/maxscale:/etc/maxscale.d:rw ` + server.ClusterGroup.Conf.ProvProxDockerRunArgs
-		} else {
-			svccontainer["run_args"] = server.ClusterGroup.Conf.ProvProxDockerRunArgs
-			svccontainer["volume_mounts"] = `/etc/localtime:/etc/localtime:ro {name}/etc/maxscale/` + sourceFile + `:/etc/maxscale.cnf:rw`
-		}
-	}
-	return svccontainer
-}
-
 func (cluster *Cluster) GetMaxscaleTemplate(collector opensvc.Collector, servers string, agent opensvc.Host, prx *MaxscaleProxy) (string, error) {
 
 	conf := `
@@ -93,4 +69,14 @@ run_args = -v /etc/localtime:/etc/localtime:ro
 		}
 	}
 	return vm
+}
+
+// TemplateProvisioning: how the collector API provisions it (TemplatedProxy).
+func (proxy *MaxscaleProxy) TemplateProvisioning() ProxyTemplateProvisioning {
+	return ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " "}
+}
+
+// ServiceTemplate is its collector-API service template (GetMaxscaleTemplate).
+func (proxy *MaxscaleProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
+	return proxy.ClusterGroup.GetMaxscaleTemplate(collector, servers, agent, proxy)
 }

@@ -430,3 +430,21 @@ func (prx *MaxscaleProxy) Failover() {
 func (proxy *MaxscaleProxy) CertificatesReload() error {
 	return nil
 }
+
+// ProxyContainer: the MaxScale image with the configuration file its mode selects
+// (MaxscaleUsesPinloki: maxscale-pinloki.cnf or maxscale.cnf) at /etc/maxscale.cnf, or, in the pod
+// layout, its configuration directory at /etc/maxscale.d.
+func (proxy *MaxscaleProxy) ProxyContainer() ProxyContainer {
+	sourceFile := "maxscale.cnf"
+	if proxy.ClusterGroup.MaxscaleUsesPinloki() {
+		sourceFile = "maxscale-pinloki.cnf"
+	}
+	return ProxyContainer{
+		Image:    "maxscale_img",
+		PodBinds: []ProxyBind{{BindService, "etc/maxscale", "/etc/maxscale.d", "rw"}},
+		VolumeBinds: []ProxyBind{
+			{BindHost, "/etc/localtime", "/etc/localtime", "ro"},
+			{BindService, "etc/maxscale/" + sourceFile, "/etc/maxscale.cnf", "rw"},
+		},
+	}
+}

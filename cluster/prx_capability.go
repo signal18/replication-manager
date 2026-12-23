@@ -4,7 +4,10 @@
 
 package cluster
 
-import "github.com/signal18/replication-manager/router/proxysql"
+import (
+	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/router/proxysql"
+)
 
 // Proxy capabilities (#2688). DatabaseProxy is what every proxy does; what a proxy adds is a
 // capability, asked by a type assertion on the capability (if r, ok := pri.(QueryRuleRouter); ok),
@@ -72,6 +75,79 @@ type MonitorReleaser interface {
 	ReleaseMonitor()
 }
 
+// ContainerProxy runs as a container and describes it (ProxyContainer); the orchestrator renders
+// it the same way for every proxy (#2691). HaproxyProxy, ProxySQLProxy, MaxscaleProxy,
+// MariadbShardProxy, SphinxProxy.
+type ContainerProxy interface {
+	ProxyContainer() ProxyContainer
+}
+
+// EnginesBundleProxy is a database engine from the database's own official image, its engines
+// fetched by a bundle container before it starts (ENGINES_BUNDLE.md). MariadbShardProxy.
+type EnginesBundleProxy interface {
+	// EnginesBundle are the engines to fetch, none when the bundle does not apply.
+	EnginesBundle() []string
+	// EnginesBundleImage is the service's variable holding the image the bundle runs in.
+	EnginesBundleImage() string
+}
+
+// ScheduledTaskProxy runs a task of its service on a schedule. SphinxProxy (the reindex).
+type ScheduledTaskProxy interface {
+	ScheduledTask() ProxyTask
+}
+
+// ProxyPlacement is which agents a proxy's service is placed on when the orchestrator takes a
+// whole service template (TemplatedProxy).
+type ProxyPlacement int
+
+const (
+	// PlaceOnProxyAgents: the proxies' agents (prov-proxy-agents).
+	PlaceOnProxyAgents ProxyPlacement = iota
+	// PlaceOnDatabaseAgents: the databases' agents (prov-db-agents).
+	PlaceOnDatabaseAgents
+	// PlaceOnSphinxAgents: the Sphinx agents (prov-sphinx-agents).
+	PlaceOnSphinxAgents
+)
+
+// ProxyTemplateProvisioning is how a TemplatedProxy is provisioned: its service, its placement,
+// how its template lists the database servers, and two orderings of the definition push.
+type ProxyTemplateProvisioning struct {
+	ServiceName     string // the service the definition is pushed for
+	Placement       ProxyPlacement
+	ServerSeparator string // between the database servers its template lists
+	// PlacementGatesDefinition: off its placement nothing at all is pushed, the definition
+	// either (the sharding proxy); otherwise only the template waits for the placement.
+	PlacementGatesDefinition bool
+	// DefinitionWithTemplate: the definition is pushed with the template only, never alone
+	// (Sphinx).
+	DefinitionWithTemplate bool
+}
+
+// TemplatedProxy renders a whole service template of its own, for an orchestrator that takes one
+// (the OpenSVC collector API, opensvc-use-collector-api; OpenSVC v2): the template is the proxy's
+// code, unchanged (#2691). HaproxyProxy, ProxySQLProxy, MaxscaleProxy, MariadbShardProxy,
+// SphinxProxy.
+type TemplatedProxy interface {
+	TemplateProvisioning() ProxyTemplateProvisioning
+	ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error)
+}
+
+// SelfServingProxy can already be serving before its provisioning (a sharding proxy declared in
+// several clusters): then it is not provisioned again. MariadbShardProxy.
+type SelfServingProxy interface {
+	AlreadyServing() bool
+}
+
+// HostProcessProxy runs as a process on the monitor's own host (the localhost orchestrator): it
+// provisions, unprovisions, starts and stops that process itself (#2691). HaproxyProxy,
+// ProxySQLProxy, MariadbShardProxy.
+type HostProcessProxy interface {
+	ProvisionProcess() error
+	UnprovisionProcess() error
+	StartProcess() error
+	StopProcess() error
+}
+
 // compile-time: each proxy declares the capabilities it has
 var (
 	_ QueryRuleRouter           = (*ProxySQLProxy)(nil)
@@ -82,4 +158,20 @@ var (
 	_ DatabaseUsersHolder       = (*MariadbShardProxy)(nil)
 	_ ProvisionedSettingsHolder = (*HaproxyProxy)(nil)
 	_ MonitorReleaser           = (*MyProxyProxy)(nil)
+	_ ContainerProxy            = (*HaproxyProxy)(nil)
+	_ ContainerProxy            = (*ProxySQLProxy)(nil)
+	_ ContainerProxy            = (*MaxscaleProxy)(nil)
+	_ ContainerProxy            = (*MariadbShardProxy)(nil)
+	_ ContainerProxy            = (*SphinxProxy)(nil)
+	_ EnginesBundleProxy        = (*MariadbShardProxy)(nil)
+	_ ScheduledTaskProxy        = (*SphinxProxy)(nil)
+	_ TemplatedProxy            = (*HaproxyProxy)(nil)
+	_ TemplatedProxy            = (*ProxySQLProxy)(nil)
+	_ TemplatedProxy            = (*MaxscaleProxy)(nil)
+	_ TemplatedProxy            = (*MariadbShardProxy)(nil)
+	_ TemplatedProxy            = (*SphinxProxy)(nil)
+	_ SelfServingProxy          = (*MariadbShardProxy)(nil)
+	_ HostProcessProxy          = (*HaproxyProxy)(nil)
+	_ HostProcessProxy          = (*ProxySQLProxy)(nil)
+	_ HostProcessProxy          = (*MariadbShardProxy)(nil)
 )

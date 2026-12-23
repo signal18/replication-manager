@@ -18,9 +18,10 @@ import (
 
 // TODO: Make all of these part of ProxySQLProxy and not Cluster
 
-// LocalhostUnprovisionProxySQLService: returns its result to its one caller (design 2.2).
-func (cluster *Cluster) LocalhostUnprovisionProxySQLService(prx *ProxySQLProxy) error {
-	cluster.LocalhostStopProxySQLService(prx)
+// UnprovisionProcess: returns its result to its one caller (design 2.2).
+func (prx *ProxySQLProxy) UnprovisionProcess() error {
+	cluster := prx.ClusterGroup
+	prx.StopProcess()
 
 	out := &bytes.Buffer{}
 	path := prx.Datadir //+ "/var"
@@ -39,8 +40,9 @@ func (cluster *Cluster) LocalhostUnprovisionProxySQLService(prx *ProxySQLProxy) 
 	return nil
 }
 
-// LocalhostProvisionProxySQLService: returns its result to its one caller (design 2.2).
-func (cluster *Cluster) LocalhostProvisionProxySQLService(prx *ProxySQLProxy) error {
+// provisionProcess: returns its result to its one caller (design 2.2).
+func (prx *ProxySQLProxy) provisionProcess() error {
+	cluster := prx.ClusterGroup
 
 	out := &bytes.Buffer{}
 	path := prx.Datadir + "/var"
@@ -58,7 +60,7 @@ func (cluster *Cluster) LocalhostProvisionProxySQLService(prx *ProxySQLProxy) er
 	prx.GetProxyConfig()
 	os.Symlink(prx.Datadir+"/init/data", path)
 
-	err = cluster.LocalhostStartProxySQLService(prx)
+	err = prx.StartProcess()
 	if err != nil {
 		return err
 
@@ -66,7 +68,7 @@ func (cluster *Cluster) LocalhostProvisionProxySQLService(prx *ProxySQLProxy) er
 	return nil
 }
 
-func (cluster *Cluster) LocalhostStopProxySQLService(prx *ProxySQLProxy) error {
+func (prx *ProxySQLProxy) StopProcess() error {
 
 	//	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator,"TEST", "Killing database %s %d", server.Id, server.Process.Pid)
 	prx.Shutdown()
@@ -75,7 +77,8 @@ func (cluster *Cluster) LocalhostStopProxySQLService(prx *ProxySQLProxy) error {
 	return nil
 }
 
-func (cluster *Cluster) LocalhostStartProxySQLService(prx *ProxySQLProxy) error {
+func (prx *ProxySQLProxy) StartProcess() error {
+	cluster := prx.ClusterGroup
 	prx.GetProxyConfig()
 
 	/*	path := prx.Datadir + "/var"
@@ -107,5 +110,16 @@ func (cluster *Cluster) LocalhostStartProxySQLService(prx *ProxySQLProxy) error 
 	prx.Process = mariadbdCmd.Process
 	//	mariadbdCmd.Process.Release()
 
+	return nil
+}
+
+// ProvisionProcess provisions ProxySQL as a process on the monitor's host (HostProcessProxy).
+func (prx *ProxySQLProxy) ProvisionProcess() error {
+	cluster := prx.ClusterGroup
+	err := prx.provisionProcess()
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap Proxysql Failed")
+		return err
+	}
 	return nil
 }

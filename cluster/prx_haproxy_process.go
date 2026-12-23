@@ -19,15 +19,16 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
-// LocalhostUnprovisionHaProxyService: returns its result to its one caller (design 2.2).
-func (cluster *Cluster) LocalhostUnprovisionHaProxyService(prx *HaproxyProxy) error {
-	cluster.LocalhostStopHaProxyService(prx)
+// UnprovisionProcess: returns its result to its one caller (design 2.2).
+func (prx *HaproxyProxy) UnprovisionProcess() error {
+	prx.StopProcess()
 	os.RemoveAll(prx.Datadir + "/var")
 	return nil
 }
 
-// LocalhostProvisionHaProxyService: returns its result to its one caller (design 2.2).
-func (cluster *Cluster) LocalhostProvisionHaProxyService(prx *HaproxyProxy) error {
+// provisionProcess: returns its result to its one caller (design 2.2).
+func (prx *HaproxyProxy) provisionProcess() error {
+	cluster := prx.ClusterGroup
 
 	out := &bytes.Buffer{}
 	path := prx.Datadir + "/var"
@@ -45,7 +46,7 @@ func (cluster *Cluster) LocalhostProvisionHaProxyService(prx *HaproxyProxy) erro
 	prx.GetProxyConfig()
 	os.Symlink(prx.Datadir+"/init/data", path)
 
-	err = cluster.LocalhostStartHaProxyService(prx)
+	err = prx.StartProcess()
 	if err != nil {
 		return err
 
@@ -53,7 +54,7 @@ func (cluster *Cluster) LocalhostProvisionHaProxyService(prx *HaproxyProxy) erro
 	return nil
 }
 
-func (cluster *Cluster) LocalhostStopHaProxyService(prx *HaproxyProxy) error {
+func (prx *HaproxyProxy) StopProcess() error {
 
 	//	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator,"TEST", "Killing database %s %d", server.Id, server.Process.Pid)
 
@@ -66,7 +67,7 @@ func (cluster *Cluster) LocalhostStopHaProxyService(prx *HaproxyProxy) error {
 	return nil
 }
 
-func (cluster *Cluster) LocalhostStartHaProxyService(prx *HaproxyProxy) error {
+func (prx *HaproxyProxy) StartProcess() error {
 	prx.GetProxyConfig()
 	//init haproxy do start or reload
 	prx.Init()
@@ -185,4 +186,9 @@ func (proxy *HaproxyProxy) writeLocalhostHaproxyCheckScripts() (checkmasterPath,
 	}
 
 	return checkmasterPath, checkslavePath, nil
+}
+
+// ProvisionProcess provisions HAProxy as a process on the monitor's host (HostProcessProxy).
+func (prx *HaproxyProxy) ProvisionProcess() error {
+	return prx.provisionProcess()
 }
