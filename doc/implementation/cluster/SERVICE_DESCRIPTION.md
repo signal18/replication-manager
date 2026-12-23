@@ -190,6 +190,20 @@ type Namespace interface {
 }
 ```
 
+### How a backend reaches the service's handle
+
+Every `Service` method gets the identity description of the service from the common code
+(`describeServiceIdentity`, `describeProxyIdentity`, `describeAppIdentity`, `describeHostIdentity`
+in cluster/prov_describe.go and cluster/orchestrator_service.go: cheap, no side effect a backend
+sees, no log line), never the service itself. A backend that needs more than the description (the
+cookies, the render of its definition, the values it asks lazily, a SQL shutdown) reaches the
+service through its seam: a resolver the cluster gives it at its construction, which turns the
+description's `Kind` and `ID` back into the service it was made from (`serviceOf`; the cluster
+keeps the last description of each service, bounded by the services it holds). It is never a
+method argument, so the interface stays plain data and the order of the agent calls, the log
+lines and the states stays the one of the per-kind methods. The host under a database server or
+a proxy is a service of its own, `KindHost`, whose `Guest` says which.
+
 The jobs of a service are in its description, not in a method: the jobs container (role `jobs`,
 the dbjobs script that logs in to repman at each run) and the scheduled tasks (`Tasks`: the
 Sphinx reindex). A backend that cannot run them answers not supported at Provision.
@@ -319,6 +333,22 @@ Done on develop, each step with the goldens byte-identical (cluster/testdata/ren
   and provision of an existing replica, the ProxySQL and an app; the live resize not exercised
   there (its containers are capped by docker run args, its disk is plan-owned), proven by the
   goldens.
+
+- step 3a, the per-kind method families collapsed: cluster/orchestrator.go's `Orchestrator` is
+  `OrchestratorInfo`, `NodeInventory`, `orchestrators.Service`, `orchestrators.Namespace`
+  (plugins/orchestrators/interface.go) and the named leftovers (`Upgrader`,
+  `TestDatabasePreparer`, `AppRoutes`, `Terminal`, `HostStatusReader`, and three kept because
+  folding them would change the calls: `InstanceReads` (the working node, the instance nodes and
+  the running image read other agent endpoints than `Instances`), `ConfigMaps` (the digest of an
+  app's maps object) and `ResourceCaps` (the arm flag and the armed, periodic pg update of OpenSVC);
+  in the cluster `NamespaceSecrets` (the keys each backend names in its secret) and
+  `DatabaseBackend` (the resizer, the jobs container, the tag defaults)). The common code calls
+  every method with the identity description; each adapter dispatches on `d.Kind`, resolves the
+  description to its service (`serviceOf`) and calls the same functions as before; the
+  not-supported errors keep their former operation names (`legacyOp`). The host of a VM backend
+  is `KindHost`: proxmox's `Provision`, `Unprovision`, `Start`, `Stop`, `Restart` of it are the
+  former host methods; the "stopped on node" of an app is common code over `Instances`
+  (`orchestrators.InstancesStopped`). Goldens byte-identical.
 
 Left, in this order: the rest of OpenSVC in the cluster package (the app's variable maps and
 routes, the sensor prerequisites, the collector-API templates, the compute sensor scrape, the
