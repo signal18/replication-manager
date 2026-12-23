@@ -1574,6 +1574,9 @@ func (server *ServerMonitor) JobReseedLogicalBackupProcess(ctx context.Context, 
 type JobReseedLogicalOptions struct {
 	SplitUser    *bool
 	SkipMetadata bool
+	// Staged: the backup kept only in its archive that the request fetched and checked
+	// (reseedFromArchivedBackup). The job restores that copy, with that record's metadata.
+	Staged *stagedArchiveBackup
 }
 
 func formatMysqlRestoreError(stderr string) string {
@@ -1733,6 +1736,13 @@ func (server *ServerMonitor) JobReseedLogicalBackupFromPathPrepare(ctx context.C
 		}
 	}
 
+	// a staged backup is never restored in point-in-time recovery: refused before the link is
+	// stopped (the request refuses it too; a server that entered it since the request)
+	if isPITR && opts.Staged != nil {
+		resetReseed()
+		return nil, fmt.Errorf("%s is in point-in-time recovery: not supported from an archived backup", server.URL)
+	}
+
 	//Delete wait logical backup cookie
 	server.DelWaitLogicalBackupCookie()
 
@@ -1750,12 +1760,21 @@ func (server *ServerMonitor) JobReseedLogicalBackupFromPathPrepare(ctx context.C
 	}
 
 	meta := snapshotLogicalBackupMeta(master)
+	if opts.Staged != nil {
+		// the chosen record's own metadata, never the primary's last backup's
+		stagedMeta := opts.Staged.Meta
+		meta = &stagedMeta
+	}
 	splitUserOverride := opts.SplitUser != nil
 	restoreUser, splitUser, userRestoreAssessment := resolveLogicalReseedUserRestore(cluster, backtype, backupfile, meta, opts.SplitUser)
 	// Not logged here: see the matching comment in JobReseedLogicalBackupPrepare
 	// -- ProcessReseedLogical logs this same assessment at LvlInfo when it
 	// actually runs.
 	payload, err := buildLogicalReseedPayload(backtype, backupfile, splitUser, splitUserOverride, opts.SkipMetadata, isPITR, server.URL, userRestoreAssessment)
+	if err == nil && opts.Staged != nil {
+		// a server in point-in-time recovery had its link stopped above
+		payload, err = addStagedSelection(payload, opts.Staged, isPITR)
+	}
 	if err != nil {
 		resetReseed()
 		return nil, err
@@ -2220,6 +2239,14 @@ func isDumpFooterStatement(up string) bool {
 // newline whose line happens to end in the delimiter would misparse. The source is
 // always mysqldump, so that does not occur.
 func forEachSplitdumpStatement(reader io.Reader, emit func(stmt string) error) error {
+	return forEachDumpStatement(reader, false, emit)
+}
+
+// forEachDumpStatement is forEachSplitdumpStatement; rawEnd ends a statement only at a line that
+// ends with the delimiter itself, nothing after it (the rule of myloader: the buffer ends with
+// ";\n"), as mydumper writes trigger, routine and event bodies: no DELIMITER, the statements of a
+// body end in "; " and only the last line of the object ends in ";".
+func forEachDumpStatement(reader io.Reader, rawEnd bool, emit func(stmt string) error) error {
 	br := bufio.NewReaderSize(reader, 1<<20)
 	delimiter := ";"
 	var stmt strings.Builder
@@ -2265,7 +2292,11 @@ func forEachSplitdumpStatement(reader io.Reader, emit func(stmt string) error) e
 		}
 		stmt.WriteString(body)
 
-		if strings.HasSuffix(trimmed, delimiter) {
+		end := trimmed
+		if rawEnd {
+			end = body
+		}
+		if strings.HasSuffix(end, delimiter) {
 			if err := flushStmt(); err != nil {
 				return err
 			}
@@ -2295,6 +2326,11 @@ type splitdumpExecutor struct {
 // exec: INSERT/REPLACE batch (batchSize) into exec.batch; LOCK/UNLOCK/DISABLE-KEYS
 // are dropped; everything else flushes the pending batch, then runs via exec.single.
 func planAndExecSplitdump(reader io.Reader, batchSize int, exec splitdumpExecutor) error {
+	return planAndExecStatements(forEachSplitdumpStatement, reader, batchSize, exec)
+}
+
+// planAndExecStatements is planAndExecSplitdump with the statement scanner chosen by the caller.
+func planAndExecStatements(scan func(io.Reader, func(string) error) error, reader io.Reader, batchSize int, exec splitdumpExecutor) error {
 	batch := make([]string, 0, batchSize)
 	flush := func() error {
 		if len(batch) == 0 {
@@ -2305,7 +2341,7 @@ func planAndExecSplitdump(reader io.Reader, batchSize int, exec splitdumpExecuto
 		return err
 	}
 
-	err := forEachSplitdumpStatement(reader, func(full string) error {
+	err := scan(reader, func(full string) error {
 		switch classifySplitdumpStatement(full) {
 		case splitdumpStmtSkip:
 			return nil
@@ -7961,6 +7997,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	payloadBackupPath := ""
 	selectedBackupID, selectedBackupSource := "", "" // the backup the request chose and checked (#2398)
 	requestStopAttempted := false                    // the request attempted to stop the link and recorded it (WARN0252)
+	var stagedBackup *stagedArchiveBackup            // an archived backup the request fetched and checked (explicit id)
 	splitUser := false
 	splitUserOverride := false
 	skipMetadata := false
@@ -7992,6 +8029,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 			selectedBackupID = strings.TrimSpace(payload[reseedSelectedBackupID])
 			selectedBackupSource = strings.TrimSpace(payload[reseedSelectedBackupSource])
 			requestStopAttempted = strings.TrimSpace(payload[reseedRequestStopAttempted]) == "true"
+			stagedBackup = stagedSelectionFromPayload(payload)
 			if parsed, ok := parseBool(payload["split_user"]); ok {
 				splitUser = parsed
 			}
@@ -8013,6 +8051,28 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		}
 	}()
 
+	// An archived backup the request chose by id and staged: restored from its copy, with its
+	// own record, or refused. Its work directory is the request's, removed when the job ends.
+	var stagedMeta *backupmgr.BackupMetadata
+	if stagedBackup != nil {
+		if src := cluster.GetServerFromURL(stagedBackup.Source); src != nil {
+			defer removeArchiveStageWork(filepath.Clean(src.GetMyBackupDirectory()), stagedBackup.Work)
+		}
+		rec, err := server.recheckStagedArchiveBackup(newReseedProbe(master), stagedBackup, master)
+		if err != nil {
+			server.setLogicalJobRefusal(master, err.Error(), requestStopAttempted)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before the restore: %s", server.URL, err)
+			return err
+		}
+		if rec.BackupTool != backupType {
+			err := fmt.Errorf("the request restores a %s backup, the staged record of backup %d is a %s one", backupType, rec.Id, rec.BackupTool)
+			server.setLogicalJobRefusal(master, err.Error(), requestStopAttempted)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before the restore: %s", server.URL, err)
+			return err
+		}
+		stagedMeta = rec
+	}
+
 	// A request that chose its backup (the default reseed) restores that one or refuses: the
 	// primary can have purged, or changed, since the request, and the file must still be the
 	// one that was checked. Explicit-ID, path and point-in-time reseeds carry no choice.
@@ -8025,6 +8085,16 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	}
 
 	if cluster.Conf.BackupLoadScript != "" {
+		// A backup chosen by id from its archive, staged and checked, is restored by this job or not at
+		// all: the script is not told which backup to restore. Set after the request was accepted, it
+		// refuses here, before the link is stopped or repointed and before the script runs; the staged
+		// copy is removed with the job (the deferred removal above).
+		if stagedBackup != nil {
+			err := fmt.Errorf("backup %d is kept only in its archive and %s", stagedBackup.ID, archiveStageLoadScriptRefusal(cluster.Conf.BackupLoadScript))
+			server.setLogicalJobRefusal(master, err.Error(), requestStopAttempted)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before the restore: %s", server.URL, err)
+			return err
+		}
 		// Stamp the real start time now, before the potentially slow work below
 		// (StopSlave, pointSlaveToMaster, the restore itself). No JobInsertTask
 		// call anywhere in this function, in any scheduler state, so there is
@@ -8092,7 +8162,11 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	}
 
 	var backupfile string
-	if payloadBackupPath != "" {
+	if stagedMeta != nil {
+		// the staged copy, checked above: never another backup, whatever the path is
+		backupfile = stagedMeta.Dest
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Using staged copy %s of backup %d for %s", backupfile, stagedMeta.Id, task)
+	} else if payloadBackupPath != "" {
 		// a request that chose its backup never resolves another one here (#2398)
 		accepted, perr := cluster.acceptLogicalPayloadPath(payloadBackupPath, selectedBackupID != "")
 		if perr != nil {
@@ -8111,7 +8185,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		}
 	}
 
-	if backupfile == "" {
+	if backupfile == "" && stagedMeta == nil {
 		bckserver := cluster.GetBackupServer()
 		if bckserver != nil && bckserver.HasBackupTypeCookie(backupType) {
 			if resolved, ok := resolveLogicalBackupPathFromMeta(bckserver, backupType); ok {
@@ -8161,6 +8235,10 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		}
 	}
 	meta := snapshotLogicalBackupMeta(source)
+	if stagedMeta != nil {
+		// the chosen record's own, matched to the staged path: never the source's last backup's
+		meta = stagedMeta
+	}
 	var splitUserOverridePtr *bool
 	if splitUserOverride {
 		// A stable copy, not &splitUser: splitUser itself is about to be
