@@ -1871,9 +1871,7 @@ func (server *ServerMonitor) Refresh() error {
 	}
 	server.refreshReplicationParallelism()
 
-	if server.HasHighNumberSlowQueries() {
-		cluster.SetState("WARN0088", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["WARN0088"], server.URL), ServerUrl: server.URL, ErrFrom: "MON"})
-	}
+	server.openChecks(rdbms.ChecksSlowQueries) // WARN0088
 	server.setColumnstoreDownState()
 	// monitor plugins
 	if !server.DBVersion.IsPostgreSQL() {

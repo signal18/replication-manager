@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -429,22 +428,6 @@ func (server *ServerMonitor) HasCycling() bool {
 		}
 	}
 	return false
-}
-
-func (server *ServerMonitor) HasHighNumberSlowQueries() bool {
-	if server.Variables.Get("LONG_QUERY_TIME") == "0" || server.Variables.Get("LONG_QUERY_TIME") == "0.000010" {
-		return false
-	}
-	slowquerynow, _ := strconv.ParseInt(server.Status.Get("SLOW_QUERIES"), 10, 64)
-	slowquerybefore, _ := strconv.ParseInt(server.PrevStatus.Get("SLOW_QUERIES"), 10, 64)
-	if server.MonitorTime-server.PrevMonitorTime > 0 {
-		qpssecond := (slowquerynow - slowquerybefore) / (server.MonitorTime - server.PrevMonitorTime)
-		if qpssecond > 20 {
-			return true
-		}
-	}
-	return false
-
 }
 
 // serverVersionPlaceholder is the version a ServerMonitor is created with, until the

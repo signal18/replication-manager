@@ -132,7 +132,7 @@ func goldenServer(s *ServerMonitor) map[string]string {
 			out[f.Name] = goldenValue(v.Field(i).Interface())
 		}
 	}
-	walk(reflect.ValueOf(s).Elem(), reflect.TypeOf(*s))
+	walk(reflect.ValueOf(s).Elem(), reflect.TypeOf(s).Elem())
 	return out
 }
 

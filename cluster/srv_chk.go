@@ -14,11 +14,11 @@ import (
 	"fmt"
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
@@ -102,38 +102,55 @@ func (server *ServerMonitor) CheckDBConfigPath() {
 
 // CheckMaxConnections Check 80% of max connection reach
 func (server *ServerMonitor) CheckMaxConnections() {
-	cluster := server.ClusterGroup
-	maxCx, _ := strconv.ParseInt(server.Variables.Get("MAX_CONNECTIONS"), 10, 64)
-	curCx, _ := strconv.ParseInt(server.Status.Get("THREADS_CONNECTED"), 10, 64)
-	if curCx > maxCx*80/100 {
-		cluster.SetState("ERR00076", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["ERR00076"], server.URL), ErrFrom: "MON", ServerUrl: server.URL})
-	}
+	server.openChecks(rdbms.ChecksConnections)
 }
 
+// CheckVersion: the known bugs of the server's version (MDEV20821, MDEV28310, MDEV19577)
 func (server *ServerMonitor) CheckVersion() {
-	cluster := server.ClusterGroup
-	if server.DBVersion.IsMariaDB() && server.DBVersion.LowerReleaseList("10.4.12", "10.5.1") {
-		cluster.SetState("MDEV20821", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["MDEV20821"], server.URL), ErrFrom: "MON", ServerUrl: server.URL})
-	}
-
-	if server.DBVersion.IsMariaDB() && !server.HasBinlogRow() && server.DBVersion.LowerReleaseList("10.2.44", "10.3.35", "10.4.25", "10.5.16", "10.6.8", "10.7.4", "10.8.3", "10.9.1") {
-		cluster.SetState("MDEV28310", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["MDEV28310"], server.URL), ErrFrom: "MON", ServerUrl: server.URL})
-	}
-
-	if server.DBVersion.IsMariaDB() && !server.HasBinlogRow() && server.Variables.Get("INNODB_AUTOINC_LOCK_MODE") == "2" && (server.DBVersion.GreaterEqualRelease("10.2") || server.DBVersion.LowerReleaseList("10.3.35", " 10.4.25", " 10.5.16", " 10.6.8", " 10.7.4", " 10.8.3")) {
-		cluster.SetState("MDEV19577", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["MDEV19577"], server.URL), ErrFrom: "MON", ServerUrl: server.URL})
-	}
-
+	server.openChecks(rdbms.ChecksVersion)
 }
 
 // CheckDisks check mariadb disk plugin ti see if it get free space
 func (server *ServerMonitor) CheckDisks() {
+	server.openChecks(rdbms.ChecksDisks)
+}
+
+// openChecks opens the states of one group of the database monitor's checks
+// (plugins/monitors/rdbms): each finding is the server's state, its message clusterError[Key]
+// with its arguments (or its fixed text), in the cluster's state machine, as before.
+func (server *ServerMonitor) openChecks(group string) {
 	cluster := server.ClusterGroup
-	for _, d := range server.Disks {
-		if d.Used/d.Total*100 > int32(cluster.Conf.MonitorDiskUsagePct) {
-			cluster.SetState("ERR00079", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00079"], server.URL), ErrFrom: "MON", ServerUrl: server.URL})
+	for _, f := range rdbms.Monitor.Checks(&server.Observation, server.checkSettings(group)) {
+		desc := f.Text
+		if desc == "" {
+			desc = fmt.Sprintf(clusterError[f.Key], f.Args...)
 		}
+		cluster.SetState(f.Key, state.State{ErrType: f.Severity, ErrDesc: desc, ErrFrom: f.From, ServerUrl: server.URL})
 	}
+}
+
+// checkSettings: what the checks of a group read besides the Observation, copied per call.
+func (server *ServerMonitor) checkSettings(group string) rdbms.Settings {
+	cluster := server.ClusterGroup
+	conf := cluster.Conf
+	s := rdbms.Settings{Group: group, URL: server.URL, PostgreSQL: server.IsPostgreSQLHost(), DiskUsagePct: conf.MonitorDiskUsagePct,
+		Elapsed: server.MonitorTime - server.PrevMonitorTime, AutorejoinFlashback: conf.AutorejoinFlashback,
+		ForceSlaveSemisync: conf.ForceSlaveSemisync, ForceBinlogRow: conf.ForceBinlogRow, ForceSyncBinlog: conf.ForceSyncBinlog,
+		ForceSyncInnoDB: conf.ForceSyncInnoDB, ForceBinlogAnnotate: conf.ForceBinlogAnnotate, ForceBinlogChecksum: conf.ForceBinlogChecksum,
+		ForceBinlogCompress: conf.ForceBinlogCompress, ForceBinlogSlowQ: conf.ForceBinlogSlowqueries, ForceSlaveGtid: conf.ForceSlaveGtid,
+		ForceSlaveGtidStrict: conf.ForceSlaveGtidStrict,
+		HaveSemiSync:         server.HaveSemiSync, HaveInnodbTrxCommit: server.HaveInnodbTrxCommit, HaveChecksum: server.HaveChecksum,
+		HaveBinlogSync: server.HaveBinlogSync, HaveBinlogRow: server.HaveBinlogRow, HaveBinlogAnnotate: server.HaveBinlogAnnotate,
+		HaveBinlogSlowqueries: server.HaveBinlogSlowqueries, HaveBinlogCompress: server.HaveBinlogCompress,
+		HaveBinlogSlaveUpdates: server.HaveBinlogSlaveUpdates, HaveGtidStrictMode: server.HaveGtidStrictMode, Disks: server.Disks}
+	if group == rdbms.ChecksMaster || group == rdbms.ChecksReplica {
+		s.Topology = cluster.GetTopology()
+		s.Discovered = cluster.IsDiscovered()
+	}
+	if group == rdbms.ChecksReplica {
+		s.ReplicationUsingGtid = server.GetReplicationUsingGtid()
+	}
+	return s
 }
 
 func (server *ServerMonitor) checkStoppedReplication(ss *dbhelper.SlaveStatus) string {
@@ -296,17 +313,12 @@ func (server *ServerMonitor) CheckSlaveSettings() {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "DEBUG", "Enforce semisync on slave %s", sl.URL)
 		logs, err := dbhelper.InstallSemiSync(sl.Conn, server.DBVersion)
 		cluster.LogSQL(logs, err, sl.URL, "Monitor", config.LvlErr, "Could not enforce semisync on %s: %s", sl.URL, err)
-	} else if !sl.IsIgnored() && !sl.HaveSemiSync && cluster.GetTopology() != config.TopoMultiMasterWsrep && cluster.GetTopology() != config.TopoMultiMasterGrouprep {
-		cluster.SetState("WARN0048", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0048"], sl.URL), ErrFrom: "TOPO", ServerUrl: sl.URL})
 	}
 
 	if cluster.Conf.ForceBinlogRow && !sl.HaveBinlogRow {
 		// In non-multimaster mode, enforce read-only flag if the option is set
 		dbhelper.SetBinlogFormat(sl.Conn, "ROW")
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce binlog format ROW on slave %s", sl.URL)
-	} else if !sl.IsIgnored() && !sl.HaveBinlogRow && (cluster.Conf.AutorejoinFlashback || cluster.GetTopology() == config.TopoMultiMasterWsrep) {
-		//galera or binlog flashback need row based binlog
-		cluster.SetState("WARN0049", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0049"], sl.URL), ErrFrom: "TOPO", ServerUrl: sl.URL})
 	}
 	if !cluster.Conf.ActivePassive && cluster.Conf.ForceSlaveReadOnly && sl.ReadOnly == "OFF" && !server.IsIgnoredReadonly() && !cluster.IsMultiMaster() && !server.IsMaster() {
 		// In non-multimaster mode, enforce read-only flag if the option is set
@@ -347,14 +359,10 @@ func (server *ServerMonitor) CheckSlaveSettings() {
 				}
 			}
 		}
-	} else if !sl.IsIgnored() && sl.GetReplicationUsingGtid() == "No" && cluster.GetTopology() != config.TopoMultiMasterWsrep && server.IsMariaDB() {
-		cluster.SetState("WARN0051", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0051"], sl.URL), ErrFrom: "TOPO", ServerUrl: sl.URL})
 	}
 	if cluster.Conf.ForceSlaveGtidStrict && !sl.IsReplicationUsingGtidStrict() && cluster.GetTopology() != config.TopoMultiMasterWsrep && server.IsMariaDB() {
 		sl.ReplicationLink().Configure(LinkOptions{GTIDStrict: true}, LinkByMonitor)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce GTID strict mode on slave %s", sl.URL)
-	} else if !sl.IsIgnored() && !sl.IsReplicationUsingGtidStrict() && cluster.GetTopology() != config.TopoMultiMasterWsrep && server.IsMariaDB() {
-		cluster.SetState("WARN0058", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0058"], sl.URL), ErrFrom: "TOPO", ServerUrl: sl.URL})
 	}
 
 	if cluster.Conf.ForceSlaveIdempotent && !sl.HaveSlaveIdempotent && cluster.GetTopology() != config.TopoMultiMasterWsrep && server.IsMariaDB() {
@@ -407,41 +415,26 @@ func (server *ServerMonitor) CheckSlaveSettings() {
 	if cluster.Conf.ForceSyncInnoDB && !sl.HaveInnodbTrxCommit {
 		dbhelper.SetSyncInnodb(sl.Conn)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce InnoDB durability on slave %s", sl.URL)
-	} else if !sl.IsIgnored() && !sl.HaveInnodbTrxCommit {
-		cluster.SetState("WARN0052", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0052"], sl.URL), ErrFrom: "TOPO", ServerUrl: sl.URL})
 	}
 	if cluster.Conf.ForceBinlogChecksum && !sl.HaveChecksum {
 		dbhelper.SetBinlogChecksum(sl.Conn)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce checksum on slave %s", sl.URL)
-	} else if !sl.IsIgnored() && !sl.HaveChecksum {
-		cluster.SetState("WARN0053", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0053"], sl.URL), ErrFrom: "TOPO", ServerUrl: sl.URL})
 	}
 	if cluster.Conf.ForceBinlogSlowqueries && !sl.HaveBinlogSlowqueries {
 		dbhelper.SetBinlogSlowqueries(sl.Conn)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce log slow queries of replication on slave %s", sl.URL)
-	} else if !sl.IsIgnored() && !sl.HaveBinlogSlowqueries {
-		cluster.SetState("WARN0054", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0054"], sl.URL), ErrFrom: "TOPO", ServerUrl: sl.URL})
 	}
 	if cluster.Conf.ForceBinlogAnnotate && !sl.HaveBinlogAnnotate && server.IsMariaDB() {
 		dbhelper.SetBinlogAnnotate(sl.Conn)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce annotate on slave %s", sl.URL)
-	} else if !sl.IsIgnored() && !sl.HaveBinlogAnnotate && server.IsMariaDB() {
-		cluster.SetState("WARN0055", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0055"], sl.URL), ErrFrom: "TOPO", ServerUrl: sl.URL})
 	}
 
 	if cluster.Conf.ForceBinlogCompress && !sl.HaveBinlogCompress && sl.DBVersion.IsMariaDB() && sl.DBVersion.Major >= 10 && sl.DBVersion.Minor >= 2 {
 		dbhelper.SetBinlogCompress(sl.Conn)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce binlog compression on slave %s", sl.URL)
-	} else if !sl.IsIgnored() && !sl.HaveBinlogCompress && sl.DBVersion.IsMariaDB() && sl.DBVersion.Major >= 10 && sl.DBVersion.Minor >= 2 {
-		cluster.SetState("WARN0056", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0056"], sl.URL), ErrFrom: "TOPO", ServerUrl: sl.URL})
 	}
-	if !sl.IsIgnored() && !sl.HaveBinlogSlaveUpdates && !sl.IsPostgreSQLHost() {
-		cluster.SetState("WARN0057", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0057"], sl.URL), ErrFrom: "TOPO", ServerUrl: sl.URL})
-	}
-
-	if !server.IsAcid() && cluster.IsDiscovered() {
-		cluster.SetState("WARN0007", state.State{ErrType: config.LvlWarn, ErrDesc: "At least one server is not ACID-compliant. Please make sure that sync_binlog and innodb_flush_log_at_trx_commit are set to 1", ErrFrom: "CONF", ServerUrl: sl.URL})
-	}
+	// the warnings of the settings not enforced (WARN0048-0058, WARN0007)
+	sl.openChecks(rdbms.ChecksReplica)
 
 }
 
@@ -460,54 +453,33 @@ func (server *ServerMonitor) CheckMasterSettings() {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce semisync on Master %s", server.URL)
 		logs, err := dbhelper.InstallSemiSync(server.Conn, server.DBVersion)
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlErr, "Could not enforce semisync on %s: %s", server.URL, err)
-	} else if !server.HaveSemiSync && cluster.GetTopology() != config.TopoMultiMasterWsrep && cluster.GetTopology() != config.TopoMultiMasterGrouprep {
-		cluster.SetState("WARN0060", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0060"], server.URL), ErrFrom: "TOPO", ServerUrl: server.URL})
 	}
 	if cluster.Conf.ForceBinlogRow && !server.HaveBinlogRow {
 		dbhelper.SetBinlogFormat(server.Conn, "ROW")
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce binlog format ROW on Master %s", server.URL)
-	} else if !server.HaveBinlogRow && cluster.Conf.AutorejoinFlashback {
-		cluster.SetState("WARN0061", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0061"], server.URL), ErrFrom: "TOPO", ServerUrl: server.URL})
 	}
 	if cluster.Conf.ForceSyncBinlog && !server.HaveBinlogSync {
 		dbhelper.SetSyncBinlog(server.Conn)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce sync binlog on Master %s", server.URL)
-	} else if !server.HaveBinlogSync {
-		cluster.SetState("WARN0062", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0062"], server.URL), ErrFrom: "TOPO", ServerUrl: server.URL})
 	}
 	if cluster.Conf.ForceSyncInnoDB && !server.HaveBinlogSync {
 		dbhelper.SetSyncInnodb(server.Conn)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce innodb durability on Master %s", server.URL)
-	} else if !server.HaveBinlogSync {
-		cluster.SetState("WARN0064", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0064"], server.URL), ErrFrom: "TOPO", ServerUrl: server.URL})
 	}
 	if cluster.Conf.ForceBinlogAnnotate && !server.HaveBinlogAnnotate && server.IsMariaDB() {
 		dbhelper.SetBinlogAnnotate(server.Conn)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce binlog annotate on master %s", server.URL)
-	} else if !server.HaveBinlogAnnotate && server.IsMariaDB() {
-		cluster.SetState("WARN0067", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0067"], server.URL), ErrFrom: "TOPO", ServerUrl: server.URL})
 	}
 	if cluster.Conf.ForceBinlogChecksum && !server.HaveChecksum {
 		dbhelper.SetBinlogChecksum(server.Conn)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce ckecksum annotate on master %s", server.URL)
-	} else if !server.HaveChecksum {
-		cluster.SetState("WARN0065", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0065"], server.URL), ErrFrom: "TOPO", ServerUrl: server.URL})
 	}
 	if cluster.Conf.ForceBinlogCompress && !server.HaveBinlogCompress && server.IsMariaDB() && server.DBVersion.Major >= 10 && server.DBVersion.Minor >= 2 {
 		dbhelper.SetBinlogCompress(server.Conn)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO", "Enforce binlog compression on master %s", server.URL)
-	} else if !server.HaveBinlogCompress && server.DBVersion.IsMariaDB() && server.DBVersion.Major >= 10 && server.DBVersion.Minor >= 2 {
-		cluster.SetState("WARN0068", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0068"], server.URL), ErrFrom: "TOPO", ServerUrl: server.URL})
 	}
-	if !server.HaveBinlogSlaveUpdates && !server.IsPostgreSQLHost() {
-		cluster.SetState("WARN0069", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0069"], server.URL), ErrFrom: "TOPO", ServerUrl: server.URL})
-	}
-	if !server.HaveGtidStrictMode && server.DBVersion.Flavor == "MariaDB" && cluster.GetTopology() != config.TopoMultiMasterWsrep && cluster.GetTopology() != config.TopoMultiMasterGrouprep {
-		cluster.SetState("WARN0070", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0070"], server.URL), ErrFrom: "TOPO", ServerUrl: server.URL})
-	}
-	if !server.IsAcid() && cluster.IsDiscovered() {
-		cluster.SetState("WARN0007", state.State{ErrType: "WARNING", ErrDesc: "At least one server is not ACID-compliant. Please make sure that sync_binlog and innodb_flush_log_at_trx_commit are set to 1", ErrFrom: "CONF", ServerUrl: server.URL})
-	}
+	// the warnings of the settings not enforced (WARN0060-0070, WARN0007)
+	server.openChecks(rdbms.ChecksMaster)
 }
 
 // CheckSlaveSameMasterGrants check same serers grants as the master

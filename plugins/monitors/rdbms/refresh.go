@@ -97,9 +97,11 @@ type RefreshSettings struct {
 	GTIDExecuted  string // that snapshot's set
 }
 
-// Engine is the database monitor of one engine family: its reads (F1, under the context's deadline, F2).
+// Engine is the database monitor of one engine family: its reads (F1, under the context's
+// deadline, F2) and its checks.
 type Engine interface {
 	Refresh(ctx context.Context, db *sqlx.DB, prev *Observation, s RefreshSettings) (*RefreshReads, error)
+	Checks(o *Observation, s Settings) []Finding
 }
 
 // Monitor is the engine of MariaDB, MySQL, Percona and PostgreSQL: their reads differ by
