@@ -353,6 +353,16 @@ provisioning helpers (`ClusterProvisioning`). Where they compared server pointer
 `CredentialUserLabel` and `DockerImageRepository` to `utils/misc`. A server built without its
 cluster (a test fixture) gets its cluster predicates false instead of a panic.
 
+### Step 4a, done: MaxScale, Sphinx, Consul and MyProxy
+
+MaxScale's writes on a server (its name and status in MaxScale) are `SetServerProxyStatus`; its
+`AddState` and `CopyOldStateFromUnknowServer` go through `GetStateMachine()`.
+`FailoverFalsePositiveChecker` moved to plugins/proxies and takes `func() *Server`: the
+failover's false-positive check (cluster_chk.go `isMaxscaleSupectRunning`) passes the cluster's
+master as plain data, still read at each use; only the type of that closure changed there.
+Consul asks `ServerHasReplicationIssue(url)` (the check sets the server's state, so it is no
+plain data); MyProxy `GetElectedMasterDSN()`. A server is compared with `Server.Is(ref)`.
+
 ### Order, and what stays the same
 
 1. This section. 2. The base, the interface, the capabilities and the registry move, with the

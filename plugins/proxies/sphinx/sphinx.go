@@ -22,10 +22,11 @@ import (
 	"strconv"
 	"strings"
 
-	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/router/sphinx"
+	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/spf13/pflag"
 )
@@ -34,7 +35,7 @@ func init() {
 	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxySphinx,
 		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
-			return NewSphinxProxy(placement, rmcluster.ClusterOf(cluster), host)
+			return NewSphinxProxy(placement, cluster, host)
 		},
 		Empty: func() proxies.DatabaseProxy { return new(SphinxProxy) },
 	})
@@ -42,18 +43,18 @@ func init() {
 
 // compile-time: the capabilities Sphinx declares (cluster/prx_capability.go)
 var (
-	_ rmcluster.DatabaseProxy      = (*SphinxProxy)(nil)
-	_ rmcluster.ContainerProxy     = (*SphinxProxy)(nil)
-	_ rmcluster.ScheduledTaskProxy = (*SphinxProxy)(nil)
-	_ rmcluster.TemplatedProxy     = (*SphinxProxy)(nil)
+	_ proxies.DatabaseProxy      = (*SphinxProxy)(nil)
+	_ proxies.ContainerProxy     = (*SphinxProxy)(nil)
+	_ proxies.ScheduledTaskProxy = (*SphinxProxy)(nil)
+	_ proxies.TemplatedProxy     = (*SphinxProxy)(nil)
 )
 
 type SphinxProxy struct {
-	rmcluster.Proxy
+	proxies.Proxy
 }
 
-func NewSphinxProxy(placement int, cluster *rmcluster.Cluster, proxyHost string) *SphinxProxy {
-	conf := cluster.Conf
+func NewSphinxProxy(placement int, cluster proxies.Cluster, proxyHost string) *SphinxProxy {
+	conf := cluster.GetConf()
 	prx := new(SphinxProxy)
 	prx.SetPlacement(placement, conf.ProvProxAgents, conf.SlapOSSphinxPartitions, conf.SphinxHostsIPV6, conf.SphinxJanitorWeights)
 	prx.Type = config.ConstProxySphinx
@@ -67,7 +68,7 @@ func NewSphinxProxy(placement int, cluster *rmcluster.Cluster, proxyHost string)
 	prx.Name = proxyHost
 	prx.Host = proxyHost
 	if conf.ProvNetCNI {
-		prx.Host = prx.Host + "." + cluster.Name + ".svc." + conf.ProvOrchestratorCluster
+		prx.Host = prx.Host + "." + cluster.GetName() + ".svc." + conf.ProvOrchestratorCluster
 	}
 
 	return prx
@@ -105,9 +106,9 @@ func (proxy *SphinxProxy) Connect() (sphinx.SphinxSQL, error) {
 }
 
 func (proxy *SphinxProxy) Init() {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 
-	if !cluster.Conf.SphinxOn {
+	if !cluster.GetConf().SphinxOn {
 		return
 	}
 
@@ -124,8 +125,8 @@ func (proxy *SphinxProxy) BackendsStateChange() {
 }
 
 func (proxy *SphinxProxy) Refresh() error {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
-	if !cluster.Conf.SphinxOn {
+	cluster := proxy.ClusterGroup
+	if !cluster.GetConf().SphinxOn {
 		return nil
 	}
 
@@ -141,9 +142,9 @@ func (proxy *SphinxProxy) Refresh() error {
 	proxy.BackendsRead = nil
 
 	status, err := sphinx.GetStatus()
-	var bke = rmcluster.Backend{
-		Host:           cluster.Conf.ProvProxRouteAddr,
-		Port:           cluster.Conf.ProvProxRoutePort,
+	var bke = proxies.Backend{
+		Host:           cluster.GetConf().ProvProxRouteAddr,
+		Port:           cluster.GetConf().ProvProxRoutePort,
 		Status:         "UP",
 		PrxName:        "",
 		PrxStatus:      "UP",
@@ -172,16 +173,16 @@ func (proxy *SphinxProxy) GetProxyConfig() error {
 	if err := proxy.Proxy.GetProxyConfig(); err != nil {
 		return err
 	}
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
-	l := sphinxLayoutOf(cluster.Conf.ProvSphinxImg)
+	cluster := proxy.ClusterGroup
+	l := sphinxLayoutOf(cluster.GetConf().ProvSphinxImg)
 	if !l.manticore {
 		return nil
 	}
 	host, port := "", ""
-	if m := cluster.GetMaster(); m != nil {
+	if m := cluster.GetProxyMaster(); m != nil {
 		host, port = m.Host, m.Port
 	}
-	conf := manticoreConf(cluster.Conf.ProvSphinxIndexName, cluster.Conf.ProvSphinxIndexQuery, host, port, cluster.GetDbUser(), cluster.GetDbPass(), proxy.GetPort(), cluster.Conf.SphinxPort)
+	conf := manticoreConf(cluster.GetConf().ProvSphinxIndexName, cluster.GetConf().ProvSphinxIndexQuery, host, port, cluster.GetDbUser(), cluster.GetDbPass(), proxy.GetPort(), cluster.GetConf().SphinxPort)
 	dir := filepath.Join(proxy.Datadir, "init", l.confSub)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
@@ -189,7 +190,7 @@ func (proxy *SphinxProxy) GetProxyConfig() error {
 	if err := os.WriteFile(filepath.Join(dir, "manticore.conf"), []byte(conf), 0640); err != nil {
 		return err
 	}
-	return cluster.Configurator.TarGz(proxy.Datadir+"/config.tar.gz", proxy.Datadir+"/init")
+	return cluster.GetConfigurator().TarGz(proxy.Datadir+"/config.tar.gz", proxy.Datadir+"/init")
 }
 
 // sphinxLayout is where a Sphinx image keeps its configuration, data and logs, and how it starts:
@@ -215,7 +216,7 @@ func sphinxLayoutOf(image string) sphinxLayout {
 
 // isManticoreImage: the official Manticore image (manticoresearch/manticore, any registry).
 func isManticoreImage(image string) bool {
-	return strings.Contains(rmcluster.DockerImageRepository(image), "manticoresearch/manticore")
+	return strings.Contains(misc.DockerImageRepository(image), "manticoresearch/manticore")
 }
 
 func (l sphinxLayout) binds(base string) []string {
@@ -251,14 +252,14 @@ func manticoreConf(indexName, query, host, port, user, pass, sqlPort, apiPort st
 
 // ProxyContainer: the Sphinx or Manticore image (sphinxLayoutOf), kept when it stops (its
 // indexes), its configuration, data and logs from the service's pod directory in both layouts.
-func (proxy *SphinxProxy) ProxyContainer() rmcluster.ProxyContainer {
-	l := sphinxLayoutOf(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProvSphinxImg)
-	binds := []rmcluster.ProxyBind{{Root: rmcluster.BindHost, Path: "/etc/localtime", Target: "/etc/localtime", Mode: "ro"}, {Root: rmcluster.BindPod, Path: l.confSub, Target: l.confDir[0], Mode: "rw"}}
+func (proxy *SphinxProxy) ProxyContainer() orchestrators.ProxyContainer {
+	l := sphinxLayoutOf(proxy.ClusterGroup.GetConf().ProvSphinxImg)
+	binds := []orchestrators.ProxyBind{{Root: orchestrators.BindHost, Path: "/etc/localtime", Target: "/etc/localtime", Mode: "ro"}, {Root: orchestrators.BindPod, Path: l.confSub, Target: l.confDir[0], Mode: "rw"}}
 	for _, d := range l.dataDirs {
-		binds = append(binds, rmcluster.ProxyBind{Root: rmcluster.BindPod, Path: l.dataSub, Target: d, Mode: "rw"})
+		binds = append(binds, orchestrators.ProxyBind{Root: orchestrators.BindPod, Path: l.dataSub, Target: d, Mode: "rw"})
 	}
-	binds = append(binds, rmcluster.ProxyBind{Root: rmcluster.BindPod, Path: l.logSubDir, Target: l.logDir[0], Mode: "rw"})
-	c := rmcluster.ProxyContainer{Image: "sphinx_img", KeepStopped: true, PodBinds: binds, VolumeBinds: binds}
+	binds = append(binds, orchestrators.ProxyBind{Root: orchestrators.BindPod, Path: l.logSubDir, Target: l.logDir[0], Mode: "rw"})
+	c := orchestrators.ProxyContainer{Image: "sphinx_img", KeepStopped: true, PodBinds: binds, VolumeBinds: binds}
 	if l.entrypoint != "" {
 		c.Entrypoint, c.Command = l.entrypoint, l.command
 	} else {
@@ -268,6 +269,6 @@ func (proxy *SphinxProxy) ProxyContainer() rmcluster.ProxyContainer {
 }
 
 // ScheduledTask: the reindex, on prov-sphinx-cron, as root.
-func (proxy *SphinxProxy) ScheduledTask() rmcluster.ProxyTask {
-	return rmcluster.ProxyTask{Schedule: rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProvSphinxCron, Path: "init/reindex.sh", User: "root"}
+func (proxy *SphinxProxy) ScheduledTask() orchestrators.ProxyTask {
+	return orchestrators.ProxyTask{Schedule: proxy.ClusterGroup.GetConf().ProvSphinxCron, Path: "init/reindex.sh", User: "root"}
 }

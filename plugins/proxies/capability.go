@@ -169,3 +169,11 @@ type ReadOnMasterPusher interface {
 type OwnHostProxy interface {
 	OwnHost() bool
 }
+
+// FailoverFalsePositiveChecker tells whether the proxy still sees the master the failover is
+// about to replace running: the failover is then a false positive (isMaxscaleSupectRunning,
+// failover-falsepositive-maxscale). MaxScale.
+type FailoverFalsePositiveChecker interface {
+	// master is the cluster's master, read at each use (it may change during the check's wait)
+	CheckFailoverFalsePositive(master func() *Server) bool
+}

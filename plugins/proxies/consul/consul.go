@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/micro/go-micro/registry"
-	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -25,7 +24,7 @@ func init() {
 	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxyConsul,
 		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
-			return NewConsulProxy(placement, rmcluster.ClusterOf(cluster), host)
+			return NewConsulProxy(placement, cluster, host)
 		},
 		Empty: func() proxies.DatabaseProxy { return new(ConsulProxy) },
 	})
@@ -33,11 +32,11 @@ func init() {
 
 // compile-time: the capabilities it declares (cluster/prx_capability.go)
 var (
-	_ rmcluster.DatabaseProxy = (*ConsulProxy)(nil)
+	_ proxies.DatabaseProxy = (*ConsulProxy)(nil)
 )
 
 type ConsulProxy struct {
-	rmcluster.Proxy
+	proxies.Proxy
 }
 
 func (proxy *ConsulProxy) AddFlags(flags *pflag.FlagSet, conf *config.Config) {
@@ -50,8 +49,8 @@ func (proxy *ConsulProxy) AddFlags(flags *pflag.FlagSet, conf *config.Config) {
 	flags.StringVar(&conf.RegistryConsulJanitorWeights, "registry-consul-weights", "100", "Weight of each proxysql host inside janitor proxy")
 }
 
-func NewConsulProxy(placement int, cluster *rmcluster.Cluster, proxyHost string) *ConsulProxy {
-	conf := cluster.Conf
+func NewConsulProxy(placement int, cluster proxies.Cluster, proxyHost string) *ConsulProxy {
+	conf := cluster.GetConf()
 	prx := new(ConsulProxy)
 	prx.Name = proxyHost
 	prx.Host = proxyHost
@@ -68,7 +67,7 @@ func NewConsulProxy(placement int, cluster *rmcluster.Cluster, proxyHost string)
 
 	if conf.ProvNetCNI {
 		if conf.ClusterHead == "" {
-			prx.Host = prx.Host + "." + cluster.Name + ".svc." + conf.ProvOrchestratorCluster
+			prx.Host = prx.Host + "." + cluster.GetName() + ".svc." + conf.ProvOrchestratorCluster
 		} else {
 			prx.Host = prx.Host + "." + conf.ClusterHead + ".svc." + conf.ProvOrchestratorCluster
 		}
@@ -78,20 +77,20 @@ func NewConsulProxy(placement int, cluster *rmcluster.Cluster, proxyHost string)
 }
 
 func (proxy *ConsulProxy) Init() {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	var opt registry.Options
 	//opt := consul.DefaultConfig()
-	if !cluster.Conf.RegistryConsul || !cluster.IsActive() {
+	if !cluster.GetConf().RegistryConsul || !cluster.IsActive() {
 		return
 	}
-	opt.Addrs = strings.Split(cluster.Conf.RegistryConsulHosts, ",")
+	opt.Addrs = strings.Split(cluster.GetConf().RegistryConsulHosts, ",")
 	//DefaultRegistry()
 	//opt := registry.DefaultRegistry
 	reg := registry.NewRegistry()
 
-	if cluster.GetMaster() != nil {
+	if cluster.GetProxyMaster() != nil {
 
-		port, _ := strconv.Atoi(cluster.GetMaster().Port)
+		port, _ := strconv.Atoi(cluster.GetProxyMaster().Port)
 		writesrv := map[string][]*registry.Service{
 			"write": []*registry.Service{
 				{
@@ -100,7 +99,7 @@ func (proxy *ConsulProxy) Init() {
 					Nodes: []*registry.Node{
 						{
 							Id:      "write_" + cluster.GetName(),
-							Address: cluster.GetMaster().Host,
+							Address: cluster.GetProxyMaster().Host,
 							Port:    port,
 						},
 					},
@@ -108,13 +107,13 @@ func (proxy *ConsulProxy) Init() {
 			},
 		}
 
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "Register consul master ID %s with host %s", "write_"+cluster.GetName(), cluster.GetMaster().URL)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlInfo, "Register consul master ID %s with host %s", "write_"+cluster.GetName(), cluster.GetProxyMaster().URL)
 		delservice, err := reg.GetService("write_" + cluster.GetName())
 		if err != nil {
 			for _, service := range delservice {
 
 				if err := reg.Deregister(service); err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Unexpected deregister error: %v", err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlErr, "Unexpected deregister error: %v", err)
 				}
 			}
 		}
@@ -123,7 +122,7 @@ func (proxy *ConsulProxy) Init() {
 			for _, service := range v {
 
 				if err := reg.Register(service); err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Unexpected register error: %v", err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlErr, "Unexpected register error: %v", err)
 				}
 
 			}
@@ -131,7 +130,7 @@ func (proxy *ConsulProxy) Init() {
 
 	}
 
-	for _, srv := range cluster.Servers {
+	for _, srv := range cluster.GetProxyServers() {
 		var readsrv registry.Service
 		readsrv.Name = "read_" + cluster.GetName()
 		readsrv.Version = "0.0.0"
@@ -145,13 +144,13 @@ func (proxy *ConsulProxy) Init() {
 		readsrv.Nodes = readnodes
 
 		if err := reg.Deregister(&readsrv); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Unexpected consul deregister error for server %s: %v", srv.URL, err)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlErr, "Unexpected consul deregister error for server %s: %v", srv.URL, err)
 		}
-		if srv.State != rmcluster.StateFailed && srv.State != rmcluster.StateMaintenance && srv.State != rmcluster.StateUnconn {
-			if (srv.IsSlave && !srv.HasReplicationIssue()) || (srv.IsMaster() && cluster.Conf.PRXServersReadOnMaster) {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "Register consul read service  %s %s", srv.Id, srv.URL)
+		if srv.State != config.ConstStateFailed && srv.State != config.ConstStateMaintenance && srv.State != config.ConstStateUnconn {
+			if (srv.IsSlave && !cluster.ServerHasReplicationIssue(srv.URL)) || (srv.IsMaster && cluster.GetConf().PRXServersReadOnMaster) {
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlInfo, "Register consul read service  %s %s", srv.Id, srv.URL)
 				if err := reg.Register(&readsrv); err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Unexpected consul register error for server %s: %v", srv.URL, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlErr, "Unexpected consul register error for server %s: %v", srv.URL, err)
 				}
 			}
 		}

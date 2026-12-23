@@ -10,24 +10,25 @@ import "github.com/signal18/replication-manager/plugins/proxies"
 // common code names them through these aliases. A capability is asked by a type assertion on the
 // capability (if r, ok := pri.(QueryRuleRouter); ok), never by the proxy's kind.
 type (
-	QueryRuleRouter           = proxies.QueryRuleRouter
-	MonitorAccountHolder      = proxies.MonitorAccountHolder
-	AdminAccountHolder        = proxies.AdminAccountHolder
-	DatabaseUsersHolder       = proxies.DatabaseUsersHolder
-	ProvisionedSettingsHolder = proxies.ProvisionedSettingsHolder
-	ActiveBootstrapper        = proxies.ActiveBootstrapper
-	MonitorReleaser           = proxies.MonitorReleaser
-	ContainerProxy            = proxies.ContainerProxy
-	EnginesBundleProxy        = proxies.EnginesBundleProxy
-	ScheduledTaskProxy        = proxies.ScheduledTaskProxy
-	ProxyPlacement            = proxies.ProxyPlacement
-	ProxyTemplateProvisioning = proxies.ProxyTemplateProvisioning
-	TemplatedProxy            = proxies.TemplatedProxy
-	SelfServingProxy          = proxies.SelfServingProxy
-	HostProcessProxy          = proxies.HostProcessProxy
-	HostInstalledProxy        = proxies.HostInstalledProxy
-	ReadOnMasterPusher        = proxies.ReadOnMasterPusher
-	OwnHostProxy              = proxies.OwnHostProxy
+	QueryRuleRouter              = proxies.QueryRuleRouter
+	MonitorAccountHolder         = proxies.MonitorAccountHolder
+	AdminAccountHolder           = proxies.AdminAccountHolder
+	DatabaseUsersHolder          = proxies.DatabaseUsersHolder
+	ProvisionedSettingsHolder    = proxies.ProvisionedSettingsHolder
+	ActiveBootstrapper           = proxies.ActiveBootstrapper
+	MonitorReleaser              = proxies.MonitorReleaser
+	ContainerProxy               = proxies.ContainerProxy
+	EnginesBundleProxy           = proxies.EnginesBundleProxy
+	ScheduledTaskProxy           = proxies.ScheduledTaskProxy
+	ProxyPlacement               = proxies.ProxyPlacement
+	ProxyTemplateProvisioning    = proxies.ProxyTemplateProvisioning
+	TemplatedProxy               = proxies.TemplatedProxy
+	SelfServingProxy             = proxies.SelfServingProxy
+	HostProcessProxy             = proxies.HostProcessProxy
+	HostInstalledProxy           = proxies.HostInstalledProxy
+	ReadOnMasterPusher           = proxies.ReadOnMasterPusher
+	OwnHostProxy                 = proxies.OwnHostProxy
+	FailoverFalsePositiveChecker = proxies.FailoverFalsePositiveChecker
 )
 
 const (
@@ -60,12 +61,4 @@ type DatabaseServerProxy interface {
 	DatabaseServer() *ServerMonitor
 	// BootstrapSharding creates its system tables and its links to the shards.
 	BootstrapSharding() error
-}
-
-// FailoverFalsePositiveChecker tells whether the proxy still sees the master the failover is
-// about to replace running: the failover is then a false positive (isMaxscaleSupectRunning,
-// failover-falsepositive-maxscale). MaxScale.
-type FailoverFalsePositiveChecker interface {
-	// master is the cluster's master, read at each use (it may change during the check's wait)
-	CheckFailoverFalsePositive(master func() *ServerMonitor) bool
 }

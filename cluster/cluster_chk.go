@@ -23,6 +23,7 @@ import (
 
 	"github.com/dustin/go-humanize"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/utils/alert"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -316,7 +317,7 @@ func (cluster *Cluster) isMaxscaleSupectRunning() bool {
 		return false
 	}
 	// the proxy's own client and monitors (plugins/proxies/maxscale CheckFailoverFalsePositive)
-	return mxsProxy.CheckFailoverFalsePositive(func() *ServerMonitor { return cluster.master })
+	return mxsProxy.CheckFailoverFalsePositive(func() *proxies.Server { return proxyServer(cluster.master) })
 }
 
 func (cluster *Cluster) isFoundCandidateMaster() bool {

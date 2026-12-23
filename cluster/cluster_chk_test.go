@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/signal18/replication-manager/plugins/proxies"
 )
 
 // TestCheckDummyConfigSendCookies tests the monitor loop checker function
@@ -289,15 +291,17 @@ func TestIsMaxscaleSupectRunning_NoProxyConfigured(t *testing.T) {
 	}
 }
 
+var _ FailoverFalsePositiveChecker = (*falsePositiveWitness)(nil)
+
 // falsePositiveWitness is a proxy with the FailoverFalsePositiveChecker capability: it records
 // the master it was asked about and answers seen.
 type falsePositiveWitness struct {
 	DatabaseProxy
 	seen  bool
-	asked *ServerMonitor
+	asked *proxies.Server
 }
 
-func (w *falsePositiveWitness) CheckFailoverFalsePositive(master func() *ServerMonitor) bool {
+func (w *falsePositiveWitness) CheckFailoverFalsePositive(master func() *proxies.Server) bool {
 	w.asked = master()
 	return w.seen
 }
@@ -316,7 +320,7 @@ func TestIsMaxscaleSupectRunning_AsksTheCapabilityAboutTheMaster(t *testing.T) {
 	if !cluster.isMaxscaleSupectRunning() {
 		t.Fatalf("expected the first capable proxy's answer (true)")
 	}
-	if first.asked != cluster.master || second.asked != nil {
+	if first.asked == nil || first.asked.URL != cluster.master.URL || second.asked != nil {
 		t.Fatalf("expected only the first capable proxy asked, about the cluster's master")
 	}
 	cluster.Conf.CheckFalsePositiveMaxscale = false

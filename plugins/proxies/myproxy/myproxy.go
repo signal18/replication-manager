@@ -5,7 +5,6 @@ import (
 	"strconv"
 
 	_ "github.com/go-sql-driver/mysql"
-	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/router/myproxy"
@@ -16,7 +15,7 @@ func init() {
 	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxyMyProxy,
 		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
-			return NewMyProxyProxy(placement, rmcluster.ClusterOf(cluster), host)
+			return NewMyProxyProxy(placement, cluster, host)
 		},
 		Empty: func() proxies.DatabaseProxy { return new(MyProxyProxy) },
 	})
@@ -24,27 +23,27 @@ func init() {
 
 // compile-time: the capabilities it declares (cluster/prx_capability.go)
 var (
-	_ rmcluster.DatabaseProxy   = (*MyProxyProxy)(nil)
-	_ rmcluster.MonitorReleaser = (*MyProxyProxy)(nil)
+	_ proxies.DatabaseProxy   = (*MyProxyProxy)(nil)
+	_ proxies.MonitorReleaser = (*MyProxyProxy)(nil)
 )
 
 type MyProxyProxy struct {
-	rmcluster.Proxy
+	proxies.Proxy
 }
 
 // NewMyProxyProxy follows the same signature as the other Proxies for future compatibility, simply pass 0 and "" for the values not needed
-func NewMyProxyProxy(placement int, cluster *rmcluster.Cluster, proxyHost string) *MyProxyProxy {
+func NewMyProxyProxy(placement int, cluster proxies.Cluster, proxyHost string) *MyProxyProxy {
 	prx := new(MyProxyProxy)
 	prx.Type = config.ConstProxyMyProxy
-	prx.Port = strconv.Itoa(cluster.Conf.MyproxyPort)
+	prx.Port = strconv.Itoa(cluster.GetConf().MyproxyPort)
 	prx.Host = "0.0.0.0"
-	prx.ReadPort = cluster.Conf.MyproxyPort
-	prx.WritePort = cluster.Conf.MyproxyPort
-	prx.ReadWritePort = cluster.Conf.MyproxyPort
-	prx.User = cluster.Conf.MyproxyUser
-	prx.Pass = cluster.Conf.MyproxyPassword
+	prx.ReadPort = cluster.GetConf().MyproxyPort
+	prx.WritePort = cluster.GetConf().MyproxyPort
+	prx.ReadWritePort = cluster.GetConf().MyproxyPort
+	prx.User = cluster.GetConf().MyproxyUser
+	prx.Pass = cluster.GetConf().MyproxyPassword
 	if prx.Host == "" {
-		prx.Host = "repman." + cluster.Name + ".svc." + cluster.Conf.ProvOrchestratorCluster
+		prx.Host = "repman." + cluster.GetName() + ".svc." + cluster.GetConf().ProvOrchestratorCluster
 	}
 	if prx.Name == "" {
 		prx.Name = prx.Host
@@ -76,10 +75,10 @@ func (proxy *MyProxyProxy) Init() {
 	if proxy.InternalProxy != nil {
 		proxy.InternalProxy.Close()
 	}
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
-	db, err := sql.Open("mysql", cluster.GetElectedMaster().DSN)
+	cluster := proxy.ClusterGroup
+	db, err := sql.Open("mysql", cluster.GetElectedMasterDSN())
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Could not connect to Master for MyProxy %s", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlErr, "Could not connect to Master for MyProxy %s", err)
 		return
 	}
 	proxy.InternalProxy, _ = myproxy.NewProxyServer("0.0.0.0:"+proxy.GetPort(), proxy.GetUser(), proxy.GetPass(), db)

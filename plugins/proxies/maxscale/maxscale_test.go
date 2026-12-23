@@ -12,6 +12,7 @@ import (
 
 	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -637,7 +638,7 @@ func TestCheckFailoverFalsePositive_UsesProxyClientOverConfiguredMxsHost(t *test
 	// server, not exercise the full monitor-restart flow.
 	master := &rmcluster.ServerMonitor{Id: "master", Host: "master", Port: "3306", URL: "master:3306", ClusterGroup: cluster}
 
-	prx.CheckFailoverFalsePositive(func() *rmcluster.ServerMonitor { return master })
+	prx.CheckFailoverFalsePositive(func() *proxies.Server { s := rmcluster.ProxyServerOf(master); return &s })
 
 	select {
 	case <-hit:

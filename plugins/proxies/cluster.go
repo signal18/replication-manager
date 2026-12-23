@@ -76,6 +76,8 @@ type ClusterStatus interface {
 	HasNoValidSlave() bool
 	ShouldServeReadsFromMaster() bool
 	IsPostgresCluster() bool
+	// MaxscaleUsesPinloki: maxscale-mode selects the pinloki configuration.
+	MaxscaleUsesPinloki() bool
 }
 
 // ClusterCredentials: the cluster's credentials a proxy uses, never logged (F10).
@@ -108,6 +110,11 @@ type ClusterServers interface {
 	GetProxyStagingServer() *Server
 	// GetServerUsers are the database users of the server at url, as its monitor last read them.
 	GetServerUsers(url string) map[string]*dbhelper.Grant
+	// ServerHasReplicationIssue: the server at url has a replication issue (HasReplicationIssue,
+	// which sets the server's state: an operation, never in the plain data).
+	ServerHasReplicationIssue(url string) bool
+	// GetElectedMasterDSN is the elected master's DSN (MyProxy connects with it), "" when none.
+	GetElectedMasterDSN() string
 }
 
 // ClusterOperations: what a proxy asks the cluster to do.
@@ -181,6 +188,10 @@ type Server struct {
 	MxsServerName   string
 	MxsServerStatus string
 }
+
+// Is tells whether s is the server ref points to: a server is named by its URL (the proxies
+// compared monitor pointers before the view); false when ref is nil.
+func (s Server) Is(ref *Server) bool { return ref != nil && s.URL == ref.URL }
 
 // RuntimeAPIAddr returns the address haproxy-mode=runtimeapi's write-path
 // SetMaster calls (cluster/prx_haproxy.go) should drive this server's

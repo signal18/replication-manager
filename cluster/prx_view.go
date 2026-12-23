@@ -149,3 +149,17 @@ func (cluster *Cluster) SetServerProxySQLHostgroup(url string, hostgroup string)
 }
 
 func (cluster *Cluster) GetDockerMinusRm() bool { return dockerMinusRm }
+
+func (cluster *Cluster) ServerHasReplicationIssue(url string) bool {
+	if server := cluster.serverOfURL(url); server != nil {
+		return server.HasReplicationIssue()
+	}
+	return false
+}
+
+func (cluster *Cluster) GetElectedMasterDSN() string {
+	if cluster.master == nil {
+		return ""
+	}
+	return cluster.master.DSN
+}

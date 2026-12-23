@@ -10,11 +10,11 @@ import (
 	"fmt"
 	"log"
 
-	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/proxies"
 )
 
-func getSphinxTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, servers string, agent opensvc.Host, prx *SphinxProxy) (string, error) {
+func getSphinxTemplate(cluster proxies.Cluster, collector opensvc.Collector, servers string, agent opensvc.Host, prx *SphinxProxy) (string, error) {
 
 	conf := `
 [DEFAULT]
@@ -24,7 +24,7 @@ topology = flex
 rollback = false
 orchestrate = start
 `
-	conf += "app = " + cluster.Conf.ProvCodeApp
+	conf += "app = " + cluster.GetConf().ProvCodeApp
 	conf = conf + cluster.GetDockerDiskTemplate(collector)
 	i := 0
 	pod := fmt.Sprintf("%02d", i+1)
@@ -36,7 +36,7 @@ orchestrate = start
 	conf = conf + getPodDockerSphinxTemplate(cluster, collector, pod)
 	conf = conf + cluster.GetPodPackageTemplate(collector, pod)
 	conf = conf + `[task0]
-schedule = ` + cluster.Conf.ProvSphinxCron + `
+schedule = ` + cluster.GetConf().ProvSphinxCron + `
 command = {env.base_dir}/{namespace}-{svcname}/pod01/init/reindex.sh
 user = root
 run_requires = fs#01(up,stdby up)
@@ -48,7 +48,7 @@ run_requires = fs#01(up,stdby up)
 	return conf, nil
 }
 
-func getPodDockerSphinxTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, pod string) string {
+func getPodDockerSphinxTemplate(cluster proxies.Cluster, collector opensvc.Collector, pod string) string {
 	var vm string
 	if collector.ProvProxMicroSrv == "docker" {
 		vm = vm + `
@@ -65,10 +65,10 @@ type = docker
 run_image = {env.sphinx_img}
 netns = container#00` + pod + `
 rm = true
-run_args = --ulimit nofile=262144:262144 ` + sphinxLayoutOf(cluster.Conf.ProvSphinxImg).runArgs("{env.base_dir}/pod"+pod) + `
-run_command = ` + sphinxLayoutOf(cluster.Conf.ProvSphinxImg).command + `
+run_args = --ulimit nofile=262144:262144 ` + sphinxLayoutOf(cluster.GetConf().ProvSphinxImg).runArgs("{env.base_dir}/pod"+pod) + `
+run_command = ` + sphinxLayoutOf(cluster.GetConf().ProvSphinxImg).command + `
 `
-		if rmcluster.DockerMinusRm() {
+		if cluster.GetDockerMinusRm() {
 			vm = vm + ` --rm
 `
 		}
@@ -77,11 +77,11 @@ run_command = ` + sphinxLayoutOf(cluster.Conf.ProvSphinxImg).command + `
 }
 
 // TemplateProvisioning: how the collector API provisions it (TemplatedProxy).
-func (proxy *SphinxProxy) TemplateProvisioning() rmcluster.ProxyTemplateProvisioning {
-	return rmcluster.ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " ", Placement: rmcluster.PlaceOnSphinxAgents, DefinitionWithTemplate: true}
+func (proxy *SphinxProxy) TemplateProvisioning() proxies.ProxyTemplateProvisioning {
+	return proxies.ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " ", Placement: proxies.PlaceOnSphinxAgents, DefinitionWithTemplate: true}
 }
 
 // ServiceTemplate is its collector-API service template (getSphinxTemplate).
 func (proxy *SphinxProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
-	return getSphinxTemplate(rmcluster.ClusterOf(proxy.ClusterGroup), collector, servers, agent, proxy)
+	return getSphinxTemplate(proxy.ClusterGroup, collector, servers, agent, proxy)
 }

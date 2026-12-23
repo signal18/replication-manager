@@ -392,7 +392,7 @@ func (proxy *ProxySQLProxy) Refresh() error {
 		// split brain a standby writes nothing (#2544). The states read above stay on both.
 		if cluster.GetConf().TopologyStaging && proxy.IsStaging {
 			if cluster.IsDiscovered() && cluster.IsActive() {
-				if isServer(s, stagingsrv) {
+				if s.Is(stagingsrv) {
 					psql.SetMonitorIsAlsoWriter(true)
 
 					if !isBackendWriter {
@@ -615,7 +615,7 @@ func (proxy *ProxySQLProxy) Refresh() error {
 					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
 				}
 				updated = true
-			} else if s.IsSlaveOrSync && !isServer(s, cluster.GetProxyMaster()) && isBackendWriter {
+			} else if s.IsSlaveOrSync && !s.Is(cluster.GetProxyMaster()) && isBackendWriter {
 				// Drop slave from writer HG if exists
 				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL drop slave in writer group from %s", s.URL)
 				err = psql.DropWriter(misc.Unbracket(s.Host), s.Port)
@@ -638,7 +638,7 @@ func (proxy *ProxySQLProxy) Refresh() error {
 
 		leader := s.IsMaster
 		if cluster.GetConf().TopologyStaging && proxy.IsStaging {
-			leader = isServer(s, stagingsrv)
+			leader = s.Is(stagingsrv)
 		}
 
 		// load the grants
@@ -1004,9 +1004,3 @@ func (proxy *ProxySQLProxy) GetEnv() map[string]string {
 
 // OwnHost: a ProxySQL always gets its VM (OwnHostProxy).
 func (proxy *ProxySQLProxy) OwnHost() bool { return true }
-
-// isServer tells whether s is the server ref points to (a server is named by its URL); false
-// when ref is nil.
-func isServer(s proxies.Server, ref *proxies.Server) bool {
-	return ref != nil && s.URL == ref.URL
-}
