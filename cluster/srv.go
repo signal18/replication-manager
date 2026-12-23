@@ -407,6 +407,7 @@ type ServerMonitor struct {
 	//
 	// NEVER hold reseedMutex while calling external functions; copy values under lock then release.
 	reseedMutex              sync.Mutex // protects IsReseeding state from concurrent reseed operations
+	reseedPublishing         bool       // reseedMutex: the request that armed IsReseeding has not stored its job yet (see TrySetInReseedBackupPublishing)
 	resticReseedMutex        sync.Mutex // protects pendingResticReseed
 	pendingResticReseed      *ResticReseedRequest
 	resticReseedCleanupMutex sync.Mutex // protects resticReseedCleanup

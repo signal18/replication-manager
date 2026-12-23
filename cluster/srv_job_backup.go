@@ -1675,6 +1675,11 @@ func (server *ServerMonitor) executeMysqlRestoreContext(ctx context.Context, rea
 	return nil
 }
 
+// reseedArmedHook is called by JobReseedLogicalBackupFromPathPrepare between the reservation of the reseed
+// task (TrySetInReseedBackup) and the publication of its payload. It exists for the tests that pause a
+// request in that interval; it is nil in production.
+var reseedArmedHook func(server *ServerMonitor, task string)
+
 func (server *ServerMonitor) JobReseedLogicalBackupFromPathWithOptions(ctx context.Context, backtype, backupPath string, opts JobReseedLogicalOptions) error {
 	_, err := server.JobReseedLogicalBackupFromPathPrepare(ctx, backtype, backupPath, opts)
 	return err
@@ -1725,15 +1730,31 @@ func (server *ServerMonitor) JobReseedLogicalBackupFromPathPrepare(ctx context.C
 		return nil, fmt.Errorf("Node %s backup tool version is not compatible with restore version.", server.URL)
 	}
 
-	if ok, currentTask := server.TrySetInReseedBackup(task); !ok {
+	// a request for a backup kept in the archive publishes its job (task entry and payload) after it armed
+	// the task: the dispatcher leaves the server alone until it has (TrySetInReseedBackupPublishing)
+	trySet := server.TrySetInReseedBackup
+	if opts.Staged != nil {
+		trySet = server.TrySetInReseedBackupPublishing
+	}
+	if ok, currentTask := trySet(task); !ok {
 		err := fmt.Errorf("Server is in reseeding state by %s", currentTask)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Concurrent reseed blocked: server %s already reseeding with %s, cannot start %s", server.URL, currentTask, task)
 		return nil, err
+	}
+	if opts.Staged != nil {
+		// only the request that armed the task ends its publication (a request that lost the race returned above)
+		defer server.endReseedPublishing()
 	}
 	resetReseed := func() {
 		if server.HasReseedingState(task) {
 			server.SetInReseedBackup("")
 		}
+	}
+
+	// test seam: nil in production. Called once the task is reserved and before the payload is built
+	// and stored, the interval in which a dispatch can see the previous task entry.
+	if hook := reseedArmedHook; hook != nil {
+		hook(server, task)
 	}
 
 	// a staged backup is never restored in point-in-time recovery: refused before the link is

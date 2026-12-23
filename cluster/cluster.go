@@ -2059,6 +2059,12 @@ func (cluster *Cluster) launchLogicalReseed(servertoreseed *ServerMonitor) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlDbg, "Logical reseed of %s not launched: the server is armed for %q, not a logical reseed", servertoreseed.URL, task)
 		return
 	}
+	if servertoreseed.reseedIsPublishing() {
+		// the request that armed the server is still storing its job: the task entry is not its own yet.
+		// WARN0075 is opened again at the next tick, when it is.
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlDbg, "Logical reseed of %s not launched: the request that armed %q has not stored its job yet", servertoreseed.URL, task)
+		return
+	}
 	if !servertoreseed.logicalReseedDispatching.CompareAndSwap(false, true) {
 		return
 	}

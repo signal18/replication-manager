@@ -712,6 +712,7 @@ func (server *ServerMonitor) SetInReseedBackup(value string) {
 	defer server.reseedMutex.Unlock()
 	previous := server.IsReseeding
 	server.IsReseeding = value
+	server.reseedPublishing = false // any change of the armed state ends the publication of the request that armed it
 	// Clear on both arm and release: a stale phase from a prior reseed must
 	// never leak into a newly-armed one, and must not linger once idle.
 	server.reseedPhase.Store("")
@@ -748,6 +749,20 @@ func (server *ServerMonitor) SetInReseedBackup(value string) {
 // Does not need to clear reseedPhase itself: it only succeeds when IsReseeding=="",
 // a state only reachable via SetInReseedBackup(""), which already cleared it.
 func (server *ServerMonitor) TrySetInReseedBackup(task string) (bool, string) {
+	return server.trySetInReseedBackup(task, false)
+}
+
+// TrySetInReseedBackupPublishing arms the task like TrySetInReseedBackup and, in the same critical section,
+// marks the request as still publishing its job: until the request stores the task entry and its payload
+// (endReseedPublishing) or the armed state is released, the logical reseed dispatcher leaves the server alone
+// (reseedIsPublishing). Between the reservation and the publication the task entry of the server is the one
+// of an earlier request, or none; the dispatcher would run that one. The warning that triggers the dispatcher
+// is opened again at every tick, so a dispatch deferred here is only delayed to the next tick.
+func (server *ServerMonitor) TrySetInReseedBackupPublishing(task string) (bool, string) {
+	return server.trySetInReseedBackup(task, true)
+}
+
+func (server *ServerMonitor) trySetInReseedBackup(task string, publishing bool) (bool, string) {
 	server.reseedMutex.Lock()
 	defer server.reseedMutex.Unlock()
 
@@ -756,9 +771,24 @@ func (server *ServerMonitor) TrySetInReseedBackup(task string) (bool, string) {
 	}
 
 	server.IsReseeding = task
+	server.reseedPublishing = publishing
 	server.physicalJobDispatched.Store(false) // a new reseed: its backup is not streamed yet
 	server.clearRestoreKeptTables()           // WARN0280 was about the previous restore
 	return true, ""
+}
+
+// endReseedPublishing: the request has stored its job (or gave up); the dispatcher may launch it.
+func (server *ServerMonitor) endReseedPublishing() {
+	server.reseedMutex.Lock()
+	server.reseedPublishing = false
+	server.reseedMutex.Unlock()
+}
+
+// reseedIsPublishing: a request armed the reseed and has not stored its job yet.
+func (server *ServerMonitor) reseedIsPublishing() bool {
+	server.reseedMutex.Lock()
+	defer server.reseedMutex.Unlock()
+	return server.IsReseeding != "" && server.reseedPublishing
 }
 
 func (server *ServerMonitor) SetNeedRefreshJobs(value bool) {

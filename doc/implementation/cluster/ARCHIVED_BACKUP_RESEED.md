@@ -125,6 +125,34 @@ verified automatically.
   changed file the digest cannot see (same size, same time).
 - mydumper's `.skip` renames of account tables happen in the staged directory, after the job's check.
 
+### The request arms the replica before it stores its job
+
+`JobReseedLogicalBackupFromPathPrepare` reserves the replica's reseed task (`TrySetInReseedBackup`) and only
+then builds the payload and stores the task entry (`JobInsertTaskWithPayload`). In that interval the task
+entry of the replica is the one of an earlier request, or none. The logical reseed dispatcher
+(`launchLogicalReseed`, run from the tick for every open WARN0075) checks only that the replica is armed
+for a logical task; it reads whatever entry it finds. WARN0075 comes from the entries: an entry that is not
+done and waiting opens it at every tick. A finished job (done) opens none, and neither does a missing
+entry, so the usual states never trigger the dispatcher in the interval. A waiting entry that no request
+owns does: a reseed cancelled while its replica is down (`JobsCancelTasks` on a down server releases the
+armed state and leaves the entry waiting) is one. A tick that falls in the interval then runs the old
+entry: its payload's backup, or the `backup-load-script` or the default backup when it names none, on
+the replica the request is about to restore, and ends the entry; the request then stores its own entry and
+reports success for a replica that is no longer armed, so its job is never dispatched and its staged copy
+stays until the staging sweep.
+
+A request for a staged (archived) backup therefore arms the replica with `TrySetInReseedBackupPublishing`: the
+reservation and a publication mark are taken in the same critical section of `reseedMutex`, and
+`launchLogicalReseed` does not launch while the mark is set (it logs it at debug level). The mark is
+cleared when the request has stored its job or given up (a deferred `endReseedPublishing` of the request that
+set it; a request that lost the reservation never touches it) and by any change of the armed state
+(`SetInReseedBackup`). WARN0075 is opened again at the next tick, so a dispatch deferred by the mark is
+delayed, not lost. The mark is a boolean in memory: it binds no backup id, snapshot or path, is not kept
+across a restart (neither is the armed state), and only orders the dispatch after the publication. It is set only by the
+staged request: the other reseeds (a default reseed, a local backup chosen by id) keep their behaviour,
+including the same interval, which is not closed here. An orphan waiting entry still makes a request for the same task refuse with
+"task ... is already in progress"; nothing in this change clears it.
+
 ## Verification of the same artifact (on demand)
 
 `doc/backup_verification.md` ("A backup kept only in its archive") describes the user side. The code:
