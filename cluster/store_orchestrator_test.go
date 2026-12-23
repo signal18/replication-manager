@@ -86,7 +86,7 @@ func TestServerOrchestratorStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := w.(*openSVCStore)
-	if s.namespace != "system" || s.object != "repman" || !s.prefixed {
+	if s.Namespace != "system" || s.Object != "repman" || !s.Prefixed {
 		t.Fatalf("OpenSVC server object: %+v", s)
 	}
 	if _, err := k8s.ServerOrchestratorStore(config.ConstSecretKvPluginOpenSVC, ""); err == nil {
@@ -99,7 +99,7 @@ func TestServerOrchestratorStore(t *testing.T) {
 		t.Fatal("a vault entry through an orchestrator")
 	}
 	// the cluster's own sink keeps its env object and unprefixed keys
-	if own := osvc.openSVCStore(); own.namespace != "c1" || own.object != "env" || own.prefixed {
+	if own := osvc.openSVCStore(); own.Namespace != "c1" || own.Object != "env" || own.Prefixed {
 		t.Fatalf("cluster env sink changed: %+v", own)
 	}
 	if _, _, err := s.ReadCurrent("api-credentials"); err != errPrefixedReadCurrent {

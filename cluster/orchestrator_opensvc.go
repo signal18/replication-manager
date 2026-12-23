@@ -452,7 +452,9 @@ func (o *openSVCOrchestrator) ServerSecretStore(plugin string, namespace string)
 	if plugin != config.ConstSecretKvPluginOpenSVC {
 		return nil, errServerStoreOrchestrator
 	}
-	return &openSVCStore{cluster: o.cluster, namespace: config.ConstSecretKvOpenSVCServerNamespace, object: config.ConstSecretKvOpenSVCServerObject, prefixed: true}, nil
+	s := o.cluster.openSVCStoreOf(config.ConstSecretKvOpenSVCServerNamespace, config.ConstSecretKvOpenSVCServerObject)
+	s.Prefixed = true
+	return s, nil
 }
 
 // InitCredentials: the init containers' admin login (seedOrchestratorPasswords) and the jobs key.
@@ -805,6 +807,7 @@ func (cluster *Cluster) openSVCBackendWith(svc opensvc.Collector) *osvcbackend.B
 		OpenState: func(code string) {
 			cluster.SetState(code, state.State{ErrType: "WARNING", ErrDesc: clusterError[code], ErrFrom: "TOPO"})
 		},
+		SetVolumeRefusal: cluster.setVolumeResizeRefusal,
 	}
 }
 
@@ -1004,6 +1007,34 @@ var (
 )
 
 const (
+	openSVCConfigSettleTimeout = osvcbackend.ConfigSettleTimeout
 	orchestrationSettleTimeout = osvcbackend.OrchestrationSettleTimeout
 	galeraNameWaitMark         = osvcbackend.GaleraNameWaitMark
 )
+
+// errOpenSVCCertNotLoaded is the secret sink's refusal when the cluster's p12 could not be loaded.
+var errOpenSVCCertNotLoaded = osvcbackend.ErrCertNotLoaded
+
+// openSVCStore is an OpenSVC sec object as a write-only copy sink (the backend's Store).
+type openSVCStore = osvcbackend.Store
+
+// openSVCStore is the cluster's env secret.
+func (cluster *Cluster) openSVCStore() *openSVCStore {
+	return cluster.openSVCStoreOf(cluster.Name, orchestratorEnvObject)
+}
+
+// openSVCStoreOf is the sec object namespace/object reached through the cluster's agent.
+func (cluster *Cluster) openSVCStoreOf(namespace, object string) *openSVCStore {
+	return &osvcbackend.Store{
+		Namespace:     namespace,
+		Object:        object,
+		Connect:       cluster.OpenSVCConnect,
+		CertNotLoaded: func() bool { return !cluster.Conf.ProvOpensvcUseCollectorAPI && cluster.openSVCCertFailed() },
+		Timeout:       cluster.storeTimeout,
+		Log:           cluster.openSVCLog,
+	}
+}
+
+// volumeResizeRefusal is a volume object whose grow to its pushed definition's size the
+// orchestrator refused (the backend's VolumeRefusal), kept by the cluster as WARN0384.
+type volumeResizeRefusal = osvcbackend.VolumeRefusal

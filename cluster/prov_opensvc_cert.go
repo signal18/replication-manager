@@ -4,16 +4,6 @@
 
 package cluster
 
-import (
-	"errors"
-
-)
-
-// errOpenSVCCertNotLoaded is returned by the orchestrator secret sink when the cluster's OpenSVC
-// p12 could not be loaded: the agent is not called, and the store-behind state names this cause
-// instead of a TLS error after a timeout.
-var errOpenSVCCertNotLoaded = errors.New("OpenSVC cluster certificate not loaded (WARN0099)")
-
 // openSVCCertFailed reports whether the last p12 load failed.
 func (cluster *Cluster) openSVCCertFailed() bool {
 	return cluster.openSVCCert.Failed()

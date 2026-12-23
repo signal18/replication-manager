@@ -58,9 +58,8 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_opensvc_app_resize.go": 7, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
 	"cluster/prov_opensvc_db_node.go":    3, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
 	"cluster/prov_opensvc_prx_node.go":   1, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
-	"cluster/prov_opensvc_resize.go":     8, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
+	"cluster/prov_opensvc_resize.go":     5, // #2696: the keyword writes, the pg update and the volume resize moved to plugins/orchestrators/opensvc; moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
 	"cluster/prov_opensvc_secret.go":     2, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
-	"cluster/prov_opensvc_store.go":      2, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
 	// the dispatch sites of the inventory (design section 1), by file
 	"cluster/cluster.go":                       1,
 	"cluster/cluster_app.go":                   1,

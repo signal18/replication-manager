@@ -43,6 +43,9 @@ type Backend struct {
 	// OpenState opens a cluster state of the orchestrator (WARN0045, WARN0046: a queued or
 	// waiting collector action).
 	OpenState func(code string)
+	// SetVolumeRefusal records (r) or clears (nil) the refusal of a volume object's grow to the
+	// size its pushed definition declares (WARN0384, the config domain).
+	SetVolumeRefusal func(path string, r *VolumeRefusal)
 }
 
 // Handle is what the backend may ask of the service a description describes, besides the

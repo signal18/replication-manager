@@ -5,16 +5,15 @@
 package cluster
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
@@ -32,47 +31,15 @@ import (
 // (the OpenSVC `sec` named "env", the Kubernetes Secret).
 const orchestratorEnvObject = "env"
 
-// oldKeySuffix gives the flat orchestrator secret a one-deep history: during a rotation the
-// superseded value is copied to <KEY>_OLD before <KEY> takes the new value. Bounded on purpose
-// (F4/T18): only _OLD, never _OLD_1/_2. It covers the rotation transition window (a consumer or
-// replica still on the previous password reads <KEY>_OLD) and gives a cheap rollback, the way
-// the config versions its starting value.
-const oldKeySuffix = "_OLD"
+// The rules every orchestrator sink follows (plugins/orchestrators/store.go): the one-deep
+// history, the skip of an unchanged key, one budget per call, the key of an item.
+const oldKeySuffix = orchestrators.OldKeySuffix
 
-// orchestratorOldAndSkip is the one-deep history + unchanged-skip rule, shared by both sinks so
-// it lives in one place (#2356). For a key whose current stored value is curVal (curKnown says
-// whether it could be read), it reports whether to skip the write entirely (the agent is
-// already current) and whether to first copy curVal to <KEY>_OLD. A key that is itself an _OLD
-// slot is never given its own _OLD.
-func orchestratorOldAndSkip(key, newVal, curVal string, curKnown bool) (skip, writeOld bool) {
-	if !curKnown || strings.HasSuffix(key, oldKeySuffix) {
-		return false, false
-	}
-	if curVal == newVal {
-		return true, false
-	}
-	return false, curVal != ""
-}
-
-// orchestratorCallContext bounds one orchestrator call by the store timeout (a safe default when
-// unset), under the caller's context: the HTTP request itself carries the deadline, so a dead
-// agent ends the call, no goroutine is left behind, and a timed-out write cannot land later (F2,
-// T18). Shared by the OpenSVC and Kubernetes sinks.
-func orchestratorCallContext(parent context.Context, timeout credstore.Timeout) (context.Context, context.CancelFunc) {
-	d := time.Duration(timeout)
-	if d <= 0 {
-		d = time.Duration(credstore.DefaultStoreWriteTimeout)
-	}
-	return context.WithTimeout(parent, d)
-}
-
-// storeKey is the key an item is written under in the object.
-func storeKey(prefixed bool, it credstore.StoreItem) string {
-	if prefixed {
-		return it.PrefixedKey()
-	}
-	return it.Key
-}
+var (
+	orchestratorOldAndSkip  = orchestrators.OldAndSkip
+	orchestratorCallContext = orchestrators.CallContext
+	storeKey                = orchestrators.StoreKey
+)
 
 // orchestratorStore is a cluster's orchestrator secret as a write-only copy sink: the version
 // queue drives WriteAll; ReadCurrent serves the WARN0275 drift reconciliation only (rule 7).
@@ -113,7 +80,7 @@ func (cluster *Cluster) queueOrchestrator(key, value string) {
 
 // errPrefixedReadCurrent: a server entry's writer keys each item by its Path; the drift read
 // takes a bare key, so it is the cluster sink's only.
-var errPrefixedReadCurrent = errors.New("the drift read is the cluster's env secret's only, not a server store's")
+var errPrefixedReadCurrent = orchestrators.ErrPrefixedReadCurrent
 
 // errServerStoreOrchestrator: the cluster a server entry names is not on that entry's
 // orchestrator.

@@ -13,6 +13,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/opensvc"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 	"github.com/signal18/replication-manager/utils/state"
 	"gopkg.in/ini.v1"
 )
@@ -48,7 +49,7 @@ size = 5g
 [container#db]
 image = mariadb:11.8
 `
-	vols, err := definitionVolumes([]byte(def), "ns1", "db1")
+	vols, err := osvcbackend.DefinitionVolumes([]byte(def), "ns1", "db1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +77,7 @@ func TestDefinitionVolumesColumnstoreShm(t *testing.T) {
 	if _, err := cfg.WriteTo(&buf); err != nil {
 		t.Fatal(err)
 	}
-	vols, err := definitionVolumes(buf.Bytes(), "ns1", "db1")
+	vols, err := osvcbackend.DefinitionVolumes(buf.Bytes(), "ns1", "db1")
 	if err != nil || len(vols) != 1 || vols[0].Name != "db1-shm" || vols[0].Size != columnstoreShmSize || vols[0].Bytes < 1<<30 {
 		t.Fatalf("%+v %v", vols, err)
 	}
@@ -93,15 +94,15 @@ func loadVolCfg(t *testing.T, s string) *ini.File {
 
 // A volume object's size and kind, as om3 writes them.
 func TestVolumeObjectSize(t *testing.T) {
-	size, tmpfs, err := volumeObjectSize(loadVolCfg(t, "[DEFAULT]\npool = shm\nsize = 512mi\n\n[fs#0]\ntype = tmpfs\ndev = none\nsize = {DEFAULT.size}\n"))
+	size, tmpfs, err := osvcbackend.VolumeObjectSize(loadVolCfg(t, "[DEFAULT]\npool = shm\nsize = 512mi\n\n[fs#0]\ntype = tmpfs\ndev = none\nsize = {DEFAULT.size}\n"))
 	if err != nil || size != 512<<20 || !tmpfs {
 		t.Fatalf("%d %v %v", size, tmpfs, err)
 	}
-	size, tmpfs, err = volumeObjectSize(loadVolCfg(t, "[DEFAULT]\npool = drbd\nsize = 20g\n\n[disk#1]\ntype = drbd\n\n[fs#1]\ntype = xfs\n"))
+	size, tmpfs, err = osvcbackend.VolumeObjectSize(loadVolCfg(t, "[DEFAULT]\npool = drbd\nsize = 20g\n\n[disk#1]\ntype = drbd\n\n[fs#1]\ntype = xfs\n"))
 	if err != nil || size != 20<<30 || tmpfs {
 		t.Fatalf("%d %v %v", size, tmpfs, err)
 	}
-	if _, _, err := volumeObjectSize(loadVolCfg(t, "[DEFAULT]\npool = shm\n")); err == nil {
+	if _, _, err := osvcbackend.VolumeObjectSize(loadVolCfg(t, "[DEFAULT]\npool = shm\n")); err == nil {
 		t.Fatal("no size: an error")
 	}
 }
@@ -110,7 +111,7 @@ func TestVolumeObjectSize(t *testing.T) {
 // keyword, so a grown size is the one the next mount takes; the current layout is left alone.
 func TestTmpfsSizeFollowsVolume(t *testing.T) {
 	legacy := loadVolCfg(t, "[DEFAULT]\npool = shm\nsize = 1048576\n\n[fs#1]\ntype = tmpfs\ndev = shmfs\nmnt = /srv/db3-sec\nmnt_opt = size=1m\n")
-	if !tmpfsSizeFollowsVolume(legacy) {
+	if !osvcbackend.TmpfsSizeFollowsVolume(legacy) {
 		t.Fatal("the legacy layout changes")
 	}
 	fs := legacy.Section("fs#1")
@@ -119,15 +120,15 @@ func TestTmpfsSizeFollowsVolume(t *testing.T) {
 	}
 	// other mount options are kept
 	opts := loadVolCfg(t, "[DEFAULT]\nsize = 512m\n\n[fs#0]\ntype = tmpfs\nmnt_opt = size=512m,mode=1777,noexec\n")
-	if !tmpfsSizeFollowsVolume(opts) || opts.Section("fs#0").Key("mnt_opt").String() != "mode=1777,noexec" {
+	if !osvcbackend.TmpfsSizeFollowsVolume(opts) || opts.Section("fs#0").Key("mnt_opt").String() != "mode=1777,noexec" {
 		t.Fatalf("mnt_opt=%q", opts.Section("fs#0").Key("mnt_opt").String())
 	}
 	current := loadVolCfg(t, "[DEFAULT]\nsize = 1mi\n\n[fs#0]\ntype = tmpfs\ndev = none\nsize = {DEFAULT.size}\nmode = 700\n")
-	if tmpfsSizeFollowsVolume(current) {
+	if osvcbackend.TmpfsSizeFollowsVolume(current) {
 		t.Fatal("the current layout is left alone")
 	}
 	other := loadVolCfg(t, "[DEFAULT]\nsize = 1g\n\n[fs#1]\ntype = xfs\nmnt_opt = size=1m\n")
-	if tmpfsSizeFollowsVolume(other) || other.Section("fs#1").Key("mnt_opt").String() != "size=1m" {
+	if osvcbackend.TmpfsSizeFollowsVolume(other) || other.Section("fs#1").Key("mnt_opt").String() != "size=1m" {
 		t.Fatal("a non-tmpfs fs is left alone")
 	}
 }
@@ -162,7 +163,7 @@ func TestVolumeResizeRefusalState(t *testing.T) {
 func TestInstanceProvisionedOn(t *testing.T) {
 	states := []opensvc.InstanceStateV3{{Node: "n1", Provisioned: "mixed"}, {Node: "n2", Provisioned: "false"}, {Node: "n3", Provisioned: "true"}}
 	for node, want := range map[string]bool{"n1": true, "n2": false, "n3": true, "n4": false} {
-		if instanceProvisionedOn(states, node) != want {
+		if osvcbackend.InstanceProvisionedOn(states, node) != want {
 			t.Fatalf("%s: %v", node, !want)
 		}
 	}
@@ -172,14 +173,14 @@ func TestInstanceProvisionedOn(t *testing.T) {
 // object that never comes are errors (the refusal state), never a wait for ever.
 func TestMakeVolumeObject(t *testing.T) {
 	asked, reads := 0, 0
-	err := makeVolumeObject(func() error { asked++; return nil }, func() (bool, error) { reads++; return reads >= 3, nil }, time.Second, time.Millisecond)
+	err := osvcbackend.MakeVolumeObject(func() error { asked++; return nil }, func() (bool, error) { reads++; return reads >= 3, nil }, time.Second, time.Millisecond)
 	if err != nil || asked != 1 || reads != 3 {
 		t.Fatalf("%v asked %d reads %d", err, asked, reads)
 	}
-	if err := makeVolumeObject(func() error { return errors.New("403") }, func() (bool, error) { t.Fatal("read after a refusal"); return false, nil }, time.Second, time.Millisecond); err == nil || !strings.Contains(err.Error(), "provision refused") {
+	if err := osvcbackend.MakeVolumeObject(func() error { return errors.New("403") }, func() (bool, error) { t.Fatal("read after a refusal"); return false, nil }, time.Second, time.Millisecond); err == nil || !strings.Contains(err.Error(), "provision refused") {
 		t.Fatal(err)
 	}
-	if err := makeVolumeObject(func() error { return nil }, func() (bool, error) { return false, nil }, 20*time.Millisecond, 5*time.Millisecond); err == nil || !strings.Contains(err.Error(), "not there after") {
+	if err := osvcbackend.MakeVolumeObject(func() error { return nil }, func() (bool, error) { return false, nil }, 20*time.Millisecond, 5*time.Millisecond); err == nil || !strings.Contains(err.Error(), "not there after") {
 		t.Fatal(err)
 	}
 }
