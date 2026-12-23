@@ -32,44 +32,29 @@ either an interface of about 300 methods (a delegating relay, refused) or every 
 against a new interface at once: a change to failover, switchover, rejoin and election that the
 HA rules allow only with its written case matrix and a lab run, never as a package move.
 
-## 3. The seam
+## 3. The seam: the common monitor contract
 
-The orchestrators' pattern (SERVICE_DESCRIPTION.md): plain data across the boundary, a narrow set
-of verbs, the cluster keeping what is the cluster's.
+The database monitor is one product monitor under the contract every product monitor answers
+(cluster/monitor.go `Monitor`, cluster/monitor_app.go `AppProductMonitor`; their plain data move
+to `plugins/monitors` with the app monitors, PACKAGE_SPLIT.md). One contract and one registry for
+every product, MariaDB/MySQL/PostgreSQL included; no verb of its own:
 
-```go
-package rdbms // plugins/monitors/rdbms, never imports cluster
-
-// Observation: what one check read of a database server. Plain data, embedded in ServerMonitor
-// so every field and predicate is promoted: the HA paths keep reading server.Variables,
-// server.HasGtidStrictMode(), unchanged, and the JSON keeps its keys.
-type Observation struct {
-    DBVersion  *version.Version
-    Variables  *config.StringsMap
-    Status     *config.StringsMap
-    PrevStatus *config.StringsMap
-    // next steps: the replication channels, the GTID positions, the binary log position,
-    // read_only, the users and grants, the processlist summary
-}
-
-func (o *Observation) HasGtidStrictMode() bool // ... the pure predicates (srv_has.go today)
-
-// Engine: the reads of one engine family, read only (F1), every call under ctx's deadline (F2).
-type Engine interface {
-    Observe(ctx context.Context, db *sqlx.DB, prev *Observation) (*Observation, error)
-    // Checks: the findings of one observation; the cluster opens each as its state
-    // (clusterError[Key] with Args, its domain and level), exactly as the app findings
-    Checks(o *Observation, s Settings) []Finding
-}
-
-type Finding struct { Key, Domain string; Args []interface{} }
-type Settings struct { /* the few config keys the checks read, copied per call */ }
-```
+- **collect**: the cluster asks the monitor to refresh (`Check(ctx, target)`); what a product does
+  underneath is its own business. For the database monitor it is the read part of today's
+  `Refresh`: version, variables, status, the binary log position, users, events, processlist,
+  plugins... on the pool the cluster keeps for the server (the target carries it, with the
+  settings the reads depend on);
+- **status**: what the product collected. For the database monitor its Observation (version,
+  variables, status, replication status...), embedded in `ServerMonitor` so every field and
+  predicate is promoted: the HA paths keep reading `server.Variables`,
+  `server.HasGtidStrictMode()`, unchanged, and the JSON keeps its keys;
+- **findings**: what its checks found, returned with the status like the app findings (key,
+  severity, text); the cluster sets the states, exactly as today (T3/T5 in one place).
 
 What stays in the cluster: `ServerMonitor` itself (the topology object the HA paths act on), the
-connection pool and its lifecycle, every state write (a finding becomes a state there, so T3/T5
-stay in one place), every action (event scheduler, files, jobs), the cluster-level checks
-(cluster_chk.go: they compare servers), `Row`, the replication interface.
+connection pool and its lifecycle, every state write, every action (event scheduler, files,
+jobs), the cluster-level checks (cluster_chk.go: they compare servers), `Row`, the replication
+interface.
 
 ## 4. The steps, each a commit on develop with its golden
 
@@ -77,14 +62,16 @@ stay in one place), every action (event scheduler, files, jobs), the cluster-lev
    (44 engine predicates, 7 engine versions, every variable and status they read and every value
    they compare with), then `rdbms.Observation` embedded in `ServerMonitor` with the pure
    predicates moved onto it. No call site changes (promotion), no JSON change.
-2. **Observe**: the engine reads of `Refresh` gathered into `Engine.Observe`, the cluster copying
-   nothing (the Observation is the fields). Golden first: a sqlmock-driven `Refresh` of a MariaDB,
-   a MySQL and a PostgreSQL server, the server's JSON and its states recorded.
-3. **Checks**: the per-server checks of srv_chk.go that read only the Observation and the
-   Settings move to `Engine.Checks`, the cluster opening the states. Golden: the states of step 2.
-4. **The HA interface** (design for the maintainer, never coded before his choice): what the
-   failover, switchover, rejoin and election need of a server, as an interface the
-   `ServerMonitor` answers; written with its case matrix.
+2. **Collect**: the reads of `Refresh` gathered into the database monitor's collect, applied by
+   `Refresh` where they always were. Golden first: a whole `Refresh` of MariaDB, MySQL and
+   PostgreSQL servers against a scripted database
+   (`cluster/testdata/rdbms_refresh.golden.json`): what it read and wrote, the states, the server.
+3. **Findings**: the per-server checks that read only the Observation and the settings move to the
+   database monitor and come back as findings with its status; the cluster sets the states.
+   Golden: the same.
+4. **The common contract**: the database monitor registered beside the app product monitors, on
+   the shared plain data of `plugins/monitors`.
+5. **The HA actions** (design for the maintainer, never coded before his choice): section 6.
 
 ## 5. Proof of the boundary
 
@@ -92,14 +79,15 @@ stay in one place), every action (event scheduler, files, jobs), the cluster-lev
 go list -deps ./plugins/monitors/... | grep -x github.com/signal18/replication-manager/cluster   # empty
 ```
 
-## 6. Two layers: the monitor observes, the HA actions have their own connection (for the maintainer)
+## 6. Two layers: the monitor collects, the HA actions have their own connection (for the maintainer)
 
 The maintainer's rule: the failover, the switchover and the rejoin never use the monitor's
 connection. They need the information to connect (host, port, user, credential, TLS, timeouts)
 and open their own connection from it. So there are two layers, never one:
 
-- **The monitoring interface**: `Engine.Observe` and `Engine.Checks`, read only (F1). It owns the
-  monitor's connection pool. Nothing in it writes, and the Observation holds no action.
+- **The monitor**: the common monitor contract (section 3): collect (refresh), status and
+  findings, the states set by the cluster. It uses the monitor's connection pool, and its status
+  holds no action.
 - **The HA actions**: a distinct engine actions layer (fence writes, end sessions, flush,
   positions, promote, subscriptions...), opened by the failover, switchover and rejoin with their
   own connection, built from the server's connection information. It is not part of the
