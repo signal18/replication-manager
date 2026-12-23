@@ -1040,7 +1040,8 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	externalprx := new(cluster.ExternalProxy)
 	externalprx.AddFlags(flags, conf)
 
-	// the proxies under plugins/proxies, linked by the import of plugins/proxies
+	// the proxies under plugins/proxies: their kinds are registered by the init of their packages,
+	// which Go runs before this package's (the import of plugins/proxies above)
 	cluster.AddProxyKindFlags(config.ConstProxyMaxscale, flags, conf)
 
 	proxyjanitorprx := new(cluster.ProxyJanitor)

@@ -417,10 +417,12 @@ func (proxy *MaxscaleProxy) ProxyContainer() rmcluster.ProxyContainer {
 
 // CheckFailoverFalsePositive (FailoverFalsePositiveChecker, failover-falsepositive-maxscale):
 // restarts the MaxScale monitor found stopped, waits failover-falsepositive-maxscale-timeout, and
-// tells whether MaxScale still sees master running, a false positive of the failover (ERR00030).
+// tells whether MaxScale still sees the master running, a false positive of the failover
+// (ERR00030). master is read at each use, as the cluster's master was before the move: after the
+// wait it is the cluster's master of that moment.
 // Moved unchanged from the cluster's isMaxscaleSupectRunning, which still gates it on maxscale
 // and failover-falsepositive-maxscale and picks the first proxy that has the capability.
-func (proxy *MaxscaleProxy) CheckFailoverFalsePositive(master *rmcluster.ServerMonitor) bool {
+func (proxy *MaxscaleProxy) CheckFailoverFalsePositive(master func() *rmcluster.ServerMonitor) bool {
 	cluster := proxy.ClusterGroup
 	mxsProxy := proxy
 	// Reuses newMaxscaleClient() rather than building a parallel MaxScale{}
@@ -435,7 +437,7 @@ func (proxy *MaxscaleProxy) CheckFailoverFalsePositive(master *rmcluster.ServerM
 		return false
 	}
 	defer m.Close()
-	if master.MxsServerName == "" {
+	if master().MxsServerName == "" {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "MaxScale server name undiscovered")
 		return false
 	}
@@ -470,8 +472,8 @@ func (proxy *MaxscaleProxy) CheckFailoverFalsePositive(master *rmcluster.ServerM
 	}
 
 	time.Sleep(time.Duration(cluster.Conf.CheckFalsePositiveMaxscaleTimeout) * time.Second)
-	if strings.Contains(master.MxsServerStatus, "Running") {
-		cluster.SetState("ERR00030", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(config.ClusterError["ERR00030"], master.MxsServerStatus), ErrFrom: "CHECK"})
+	if strings.Contains(master().MxsServerStatus, "Running") {
+		cluster.SetState("ERR00030", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(config.ClusterError["ERR00030"], master().MxsServerStatus), ErrFrom: "CHECK"})
 		return true
 	}
 	return false

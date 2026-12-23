@@ -61,7 +61,8 @@ MaxScale-specific calls of the common code became capabilities (prx_capability.g
 
 `isMaxscaleSupectRunning` keeps its gates (`maxscale`, `failover-falsepositive-maxscale`) and the
 choice of the first proxy that has the capability; the check itself moved unchanged into the
-proxy. `MaxscaleUsesPinloki` stays a cluster method (`cluster/prx_maxscale_mode.go`): the
+proxy, which reads the cluster's master through a function at each use, as before (it may change
+during the check's wait). `MaxscaleUsesPinloki` stays a cluster method (`cluster/prx_maxscale_mode.go`): the
 Kubernetes provisioning and the server's binlog detection read `maxscale-mode` too.
 
 ## Proof that nothing changed

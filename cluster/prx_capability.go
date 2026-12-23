@@ -158,7 +158,8 @@ type ReadOnMasterPusher interface {
 // about to replace running: the failover is then a false positive (isMaxscaleSupectRunning,
 // failover-falsepositive-maxscale). MaxScale.
 type FailoverFalsePositiveChecker interface {
-	CheckFailoverFalsePositive(master *ServerMonitor) bool
+	// master is the cluster's master, read at each use (it may change during the check's wait)
+	CheckFailoverFalsePositive(master func() *ServerMonitor) bool
 }
 
 // compile-time: each proxy declares the capabilities it has (the proxies moved under

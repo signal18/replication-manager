@@ -637,7 +637,7 @@ func TestCheckFailoverFalsePositive_UsesProxyClientOverConfiguredMxsHost(t *test
 	// server, not exercise the full monitor-restart flow.
 	master := &rmcluster.ServerMonitor{Id: "master", Host: "master", Port: "3306", URL: "master:3306", ClusterGroup: cluster}
 
-	prx.CheckFailoverFalsePositive(master)
+	prx.CheckFailoverFalsePositive(func() *rmcluster.ServerMonitor { return master })
 
 	select {
 	case <-hit:

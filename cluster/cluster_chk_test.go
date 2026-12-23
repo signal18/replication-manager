@@ -297,8 +297,8 @@ type falsePositiveWitness struct {
 	asked *ServerMonitor
 }
 
-func (w *falsePositiveWitness) CheckFailoverFalsePositive(master *ServerMonitor) bool {
-	w.asked = master
+func (w *falsePositiveWitness) CheckFailoverFalsePositive(master func() *ServerMonitor) bool {
+	w.asked = master()
 	return w.seen
 }
 

@@ -316,7 +316,7 @@ func (cluster *Cluster) isMaxscaleSupectRunning() bool {
 		return false
 	}
 	// the proxy's own client and monitors (plugins/proxies/maxscale CheckFailoverFalsePositive)
-	return mxsProxy.CheckFailoverFalsePositive(cluster.master)
+	return mxsProxy.CheckFailoverFalsePositive(func() *ServerMonitor { return cluster.master })
 }
 
 func (cluster *Cluster) isFoundCandidateMaster() bool {
