@@ -81,24 +81,13 @@ func (cluster *Cluster) OpenSVCUpdateAppTemplate(app *App) error {
 	if err != nil {
 		return err
 	}
-	svcparts := strings.SplitN(app.ServiceName, "/", 3)
-	if len(svcparts) != 3 {
-		return fmt.Errorf("invalid service name format %q, expected namespace/kind/name", app.ServiceName)
-	}
-	ns, kind, svcname := svcparts[0], svcparts[1], svcparts[2]
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Refreshing OpenSVC template for %s", app.ServiceName)
-	if _, err = svc.UpdateObjectV3(ns, kind, svcname, res); err != nil {
-		return err
-	}
-	app.TemplateMD5 = misc.GetMD5HashFromBytes(res)
-	if err := svc.WaitObjectConfigSettledV3(app.Agent, ns, kind, svcname, openSVCConfigSettleTimeout); err != nil {
-		return err
-	}
-	// its volume objects follow the sizes it declares (prov_opensvc_volume_push.go)
-	cluster.openSVCGrowDefinitionVolumes(svc, app.ServiceName, app.Agent, res, app.Name, app.GetId(), false)
-	return nil
+	// pushed in place, returned once the node loaded it; its volume objects follow the sizes it
+	// declares (the backend's PushDefinition)
+	d := cluster.describeOpenSVCApp(app)
+	d.ServiceName, d.Placement.Agent = app.ServiceName, app.Agent // the object the template was rendered for
+	return cluster.openSVCBackendWith(svc).PushDefinition(d, res, app.Name, app.GetId(), false,
+		func() { app.TemplateMD5 = misc.GetMD5HashFromBytes(res) })
 }
-
 
 // OpenSVCRestartAppService restarts an app: on OpenSVC v3, its definition refreshed first (like
 // the database rolling restart), then the instance on node when one is given (#2223), else every
@@ -187,26 +176,10 @@ func (cluster *Cluster) OpenSVCProvisionAppV3(app *App, svc opensvc.Collector, a
 	app.TemplateMD5Prov = misc.GetMD5HashFromBytes(res)
 	app.TemplateMD5 = app.TemplateMD5Prov
 
-	var body []byte
-	err = cluster.openSVCBackendWith(svc).ActionWhenIdle(cluster.Name, app.ServiceName, func() error {
-		var cerr error
-		body, cerr = svc.CreateTemplateV3(cluster.Name, app.ServiceName, app.Agent, res)
-		return cerr
-	})
-	if err != nil {
-		if !isOpenSVCAlreadyExists(err) {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision app:  %s ", err)
-			return err
-		}
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "App template already exists, reusing existing template: %s", app.ServiceName)
-	} else {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Template created with response: %s", body)
-	}
-
-	delay := normalizeOpenSVCV3ProvisionDelay(cluster.Conf.ProvOpensvcV3ProvisionDelay)
-	time.Sleep(time.Duration(delay) * time.Second)
-
-	return svc.ProvisionServiceV3(cluster.Name, app.ServiceName)
+	// the creation waits out an orchestration in progress (the backend's CreateAndProvision)
+	d := cluster.describeOpenSVCApp(app)
+	d.ServiceName, d.Placement.Agent = app.ServiceName, app.Agent // the object the template was rendered for
+	return cluster.openSVCBackendWith(svc).CreateAndProvision(d, res)
 }
 
 func (cluster *Cluster) OpenSVCProvisionAppService(app *App) error {

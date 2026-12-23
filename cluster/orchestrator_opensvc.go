@@ -802,6 +802,7 @@ func (cluster *Cluster) openSVCBackendWith(svc opensvc.Collector) *osvcbackend.B
 		Settings: osvcbackend.ActionSettings{
 			UseCollectorAPI:      cluster.Conf.ProvOpensvcUseCollectorAPI,
 			UseOrchestratedStart: cluster.Conf.ProvOpensvcUseOrchestratedStart,
+			V3ProvisionDelay:     cluster.Conf.ProvOpensvcV3ProvisionDelay,
 		},
 		Log: cluster.openSVCLog,
 		OpenState: func(code string) {

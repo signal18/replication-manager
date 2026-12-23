@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/opensvc"
@@ -69,21 +68,7 @@ func (cluster *Cluster) OpenSVCProvisionProxyV3(pri DatabaseProxy, svc opensvc.C
 
 	pri.SetTemplateMD5(misc.GetMD5HashFromBytes(res))
 
-	body, err := svc.CreateTemplateV3(cluster.Name, pri.GetServiceName(), pri.GetAgent(), res)
-	if err != nil {
-		if !isOpenSVCAlreadyExists(err) {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision proxy:  %s ", err)
-			return err
-		}
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Proxy template already exists, reusing existing template: %s", pri.GetServiceName())
-	} else {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Template created with response: %s", body)
-	}
-
-	delay := normalizeOpenSVCV3ProvisionDelay(cluster.Conf.ProvOpensvcV3ProvisionDelay)
-	time.Sleep(time.Duration(delay) * time.Second)
-
-	return svc.ProvisionServiceV3(cluster.Name, pri.GetServiceName())
+	return cluster.openSVCBackendWith(svc).CreateAndProvision(cluster.describeOpenSVCProxy(pri), res)
 }
 
 func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/opensvc"
@@ -132,31 +131,10 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseV3(s *ServerMonitor, svc opensvc
 	}
 
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", templateForLog(string(res)))
-	body, err := svc.CreateTemplateV3(cluster.Name, s.ServiceName, s.Agent, res)
-	if err != nil {
-		if !isOpenSVCAlreadyExists(err) {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision database:  %s ", err)
-			return err
-		}
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Database template already exists, reusing existing template: %s", s.ServiceName)
-	} else {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Template created with response: %s", body)
-	}
-
-	delay := normalizeOpenSVCV3ProvisionDelay(cluster.Conf.ProvOpensvcV3ProvisionDelay)
-	time.Sleep(time.Duration(delay) * time.Second)
-
-	if err := svc.ProvisionServiceV3(cluster.Name, s.ServiceName); err != nil {
-		return err
-	}
-	if cluster.dbFailoverPlacement() {
-		// A failover service is left stopped by its provision, and its orchestrator does not
-		// start it while the instance with the volume is in warn (the DRBD peer still
-		// syncing): started here, as an app's after its provision (pg-dwh, RapidSpace
-		// 2026-12-02: provisioned, stopped, "Timeout waiting for database to be connected")
-		return cluster.openSVCBackendWith(svc).StartOrRecover(cluster.Name, s.ServiceName)
-	}
-	return nil
+	// a failover service is started after its provision (the backend's CreateAndProvision)
+	d := cluster.describeServiceIdentity(s)
+	d.Placement.Failover = cluster.dbFailoverPlacement()
+	return cluster.openSVCBackendWith(svc).CreateAndProvision(d, res)
 }
 
 // OpenSVCUpdateDatabaseTemplate regenerates the service config for a single
@@ -221,26 +199,9 @@ func (cluster *Cluster) OpenSVCUpdateDatabaseTemplate(s *ServerMonitor) error {
 			return err
 		}
 	}
-	svcparts := strings.SplitN(s.ServiceName, "/", 3)
-	if len(svcparts) != 3 {
-		return fmt.Errorf("invalid service name format %q, expected namespace/kind/name", s.ServiceName)
-	}
-	ns, kind, svcname := svcparts[0], svcparts[1], svcparts[2]
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"Refreshing OpenSVC template for %s", s.ServiceName)
-	if _, err = svc.UpdateObjectV3(ns, kind, svcname, res); err != nil {
-		return err
-	}
-	// om3 commits the file synchronously but reloads the instance config
-	// asynchronously: the rolling restart's start issued right after this PUT ran
-	// on the PREVIOUS config and recreated the containers without the pushed
-	// change (#1792, belair 2026-09-14). Return only once the node has loaded it.
-	if err := svc.WaitObjectConfigSettledV3(s.Agent, ns, kind, svcname, openSVCConfigSettleTimeout); err != nil {
-		return err
-	}
-	// its volume objects follow the sizes it declares (a ColumnStore /dev/shm made at 512m)
-	cluster.openSVCGrowDefinitionVolumes(svc, s.ServiceName, s.Agent, res, s.URL, s.URL, true)
-	return nil
+	// pushed in place, returned once the node loaded it (#1792); its volume objects follow the
+	// sizes it declares (a ColumnStore /dev/shm made at 512m)
+	return cluster.openSVCBackendWith(svc).PushDefinition(cluster.describeServiceIdentity(s), res, s.URL, s.URL, true, nil)
 }
 
 func (cluster *Cluster) OpenSVCProvisionDatabaseService(s *ServerMonitor) error {

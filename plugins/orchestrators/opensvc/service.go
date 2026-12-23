@@ -32,6 +32,9 @@ type ActionSettings struct {
 	// UseOrchestratedStart: a database start is an abort then a restart
 	// (prov-opensvc-use-orchestrated-start).
 	UseOrchestratedStart bool
+	// V3ProvisionDelay is the pause between the creation of a v3 object and its provision
+	// (prov-opensvc-v3-provision-delay).
+	V3ProvisionDelay int
 }
 
 // Backend drives the services of one cluster on its agent, through one connection.
