@@ -348,16 +348,18 @@ What stays out of the interface, on purpose:
 - **The orchestration itself.** `ProvisionServices`, `Unprovision`, `RestartDatabaseService`'s
   stop-wait-start, `UpgradeDatabaseService`'s two-phase pull, the rolling loops, the
   cookies, the failover state, the `provisioningMutex`, the client script hooks
-  (`ProvisionDatabaseScript` and the others of `cluster/prov_scripts.go`) are the
+  (the pre and post scripts of `cluster/prov_action_scripts.go`) are the
   orchestration layer in `cluster/prov.go`. They call the interface; they are not in it.
   The Galera provision order and the engine-app case of a PostgreSQL member stay there too.
 - **The resizer.** `resourceResizer` (`cluster/cluster_resize_dynamic.go`) is already an
   interface with four implementations; the switch that picks one becomes
   `cluster.orchestrator(server).Resizer()` on `OrchestratorInfo` later, not in the first
   steps. Listed in 5.
-- **The scripts of F6.** The `prov-db-*-script` and `prov-proxy-*-script` hooks run around
-  every backend's operation, as today. They are not the script backend of #338 (section 4):
-  a hook runs in addition to the backend; the script backend is the backend.
+- **The scripts of F6.** The client's pre and post scripts (`prov-<type>-<action>-pre-script`,
+  `-post-script`, #2693, `PROV_ACTION_SCRIPTS.md`) run around every backend's action, from one
+  place: `scriptedOrchestrator`, the orchestrator as the accessors hand it out, and the five
+  database actions whose generic path is in `prov.go`. They are not the script backend of #338
+  (section 4): a hook runs in addition to the backend; the script backend is the backend.
 
 ### 2.2 Synchronous methods, the `errorChan` stays in the orchestration layer
 
@@ -1198,7 +1200,7 @@ itself and no backend touches: the order and the switchover, the maintenance fla
 server (set before, cleared after, restored on every error path as today), the waits
 (`WaitDatabaseFailed`, `WaitDatabaseStart`, `WaitRejoin`, `WaitSyncToMaster`,
 `waitRollingReseed`, the binlog backup), the failover state of the cluster, the states of
-the servers (ERR00149 on a failed step, 2.4), the client hooks of `prov_scripts.go` around
+the servers (ERR00149 on a failed step, 2.4), the client pre and post scripts of `prov_action_scripts.go` around
 each backend call, the cookies, the logs. A backend sees one server at a time and the
 action asked of it; it never sees the cluster's order.
 
@@ -1267,8 +1269,8 @@ prov-orchestrator-script-env = "ANSIBLE_INVENTORY=/etc/ansible/hosts,PROXMOX_API
 Another cluster of the same instance stays on its own orchestrator; the setting is
 reloadable like every other, and immutable when set under `/etc`. Turning it off is
 `prov-orchestrator` back to its previous value. Before step 2b exists, the same client can
-already approximate the flow with the hooks of `prov_scripts.go` (`prov-db-stop-script`,
-`prov-db-start-script`), which run around the on-premise backend's own stop and start:
+already approximate the flow with the post scripts of the actions (`prov-db-stop-post-script`,
+`prov-db-start-post-script`, formerly `prov-db-stop-script`, `prov-db-start-script`), which run around the on-premise backend's own stop and start:
 they cannot replace them and have no `upgrade` step, so they do not cover the reboot;
 that is the gap step 2b closes.
 

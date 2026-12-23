@@ -4605,7 +4605,7 @@ func GetApiChangeLogFormat(name, value string) (string, []interface{}) {
 		return "API receive set setting %s to ****", []interface{}{name}
 	default:
 		logValue := value
-		if _, ok := base64LogValueSettings[name]; ok {
+		if _, ok := base64LogValueSettings[name]; ok || config.IsProvActionScriptKey(name) {
 			if decoded, ok := decodeBase64LogValue(value); ok {
 				logValue = decoded
 			}
@@ -4720,7 +4720,7 @@ var onPremiseSSHSettings = map[string]bool{
 // immutableClusterSetting refuses a change of an on-premise SSH setting the immutable
 // configuration sets (T16): the operator's, on the host, changed there.
 func immutableClusterSetting(mycluster *cluster.Cluster, name string) error {
-	if onPremiseSSHSettings[name] && mycluster.Conf.IsVariableImmutable(name) {
+	if (onPremiseSSHSettings[name] || config.IsProvActionScriptKey(name)) && mycluster.Conf.IsVariableImmutable(name) {
 		return fmt.Errorf("%s: %w", name, errImmutableGlobalSetting)
 	}
 	// a key the cluster's orchestrator block sets is the block's: changed in the block
@@ -4770,6 +4770,22 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 	}
 	if isProvAppTemplateRepoSetting(name) && !mycluster.Conf.ProvAppTemplateRepoAllowOverride {
 		return errors.New("cluster override is disabled for prov-app-template-repo* settings")
+	}
+	if config.IsProvActionScriptKey(name) {
+		// a pre or post script of an orchestrator action (prov-<type>-<action>-pre-script): a
+		// program of the replication-manager host, base64 like every value that holds a path, an
+		// executable or empty (no script). The instance admin's (ACL: global-settings)
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		_, storeValue, err := resolveExecutablePath(string(val), name)
+		if err != nil {
+			return err
+		}
+		*mycluster.Conf.ProvActionScriptField(name) = storeValue
+		mycluster.ConfigManager.SaveConfig(mycluster, false)
+		return nil
 	}
 
 	switch name {

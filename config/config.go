@@ -919,17 +919,62 @@ type Config struct {
 	ResourceManagerDiscoveredMemoryMB         float64           `scope:"server" mapstructure:"resource-manager-discovered-memory-mb" toml:"resource-manager-discovered-memory-mb" json:"resourceManagerDiscoveredMemoryMb"`
 	ResourceManagerDiscoveredInterval         int               `scope:"server" mapstructure:"resource-manager-discovered-interval" toml:"resource-manager-discovered-interval" json:"resourceManagerDiscoveredInterval"`
 	ResourceManagerSmtGain                    float64           `scope:"server" mapstructure:"resource-manager-smt-gain" toml:"resource-manager-smt-gain" json:"resourceManagerSmtGain"`
-	ProvDbBootstrapScript                     string            `mapstructure:"prov-db-bootstrap-script" toml:"prov-db-bootstrap-script" json:"provDbBootstrapScript"`
-	ProvProxyBootstrapScript                  string            `mapstructure:"prov-proxy-bootstrap-script" toml:"prov-proxy-bootstrap-script" json:"provProxyBootstrapScript"`
-	ProvDbCleanupScript                       string            `mapstructure:"prov-db-cleanup-script" toml:"prov-db-cleanup-script" json:"provDbCleanupScript"`
-	ProvProxyCleanupScript                    string            `mapstructure:"prov-proxy-cleanup-script" toml:"prov-proxy-cleanup-script" json:"provProxyCleanupScript"`
-	ProvDbStartScript                         string            `mapstructure:"prov-db-start-script" toml:"prov-db-start-script" json:"provDbStartScript"`
+	// the client's pre and post scripts around each orchestrator action (prov-<type>-<action>-pre-script,
+	// -post-script): ProvActionScriptKeys, cluster/prov_action_scripts.go. The legacy prov-db-bootstrap-script,
+	// -cleanup-script, -start-script, -stop-script (and prov-proxy-*) are aliases of the post scripts.
+	ProvDbProvisionPreScript                  string            `mapstructure:"prov-db-provision-pre-script" toml:"prov-db-provision-pre-script" json:"provDbProvisionPreScript"`
+	ProvDbProvisionPostScript                 string            `mapstructure:"prov-db-provision-post-script" toml:"prov-db-provision-post-script" json:"provDbProvisionPostScript"`
+	ProvDbUnprovisionPreScript                string            `mapstructure:"prov-db-unprovision-pre-script" toml:"prov-db-unprovision-pre-script" json:"provDbUnprovisionPreScript"`
+	ProvDbUnprovisionPostScript               string            `mapstructure:"prov-db-unprovision-post-script" toml:"prov-db-unprovision-post-script" json:"provDbUnprovisionPostScript"`
+	ProvDbStartPreScript                      string            `mapstructure:"prov-db-start-pre-script" toml:"prov-db-start-pre-script" json:"provDbStartPreScript"`
+	ProvDbStartPostScript                     string            `mapstructure:"prov-db-start-post-script" toml:"prov-db-start-post-script" json:"provDbStartPostScript"`
+	ProvDbStopPreScript                       string            `mapstructure:"prov-db-stop-pre-script" toml:"prov-db-stop-pre-script" json:"provDbStopPreScript"`
+	ProvDbStopPostScript                      string            `mapstructure:"prov-db-stop-post-script" toml:"prov-db-stop-post-script" json:"provDbStopPostScript"`
+	ProvDbRestartPreScript                    string            `mapstructure:"prov-db-restart-pre-script" toml:"prov-db-restart-pre-script" json:"provDbRestartPreScript"`
+	ProvDbRestartPostScript                   string            `mapstructure:"prov-db-restart-post-script" toml:"prov-db-restart-post-script" json:"provDbRestartPostScript"`
+	ProvDbFreezePreScript                     string            `mapstructure:"prov-db-freeze-pre-script" toml:"prov-db-freeze-pre-script" json:"provDbFreezePreScript"`
+	ProvDbFreezePostScript                    string            `mapstructure:"prov-db-freeze-post-script" toml:"prov-db-freeze-post-script" json:"provDbFreezePostScript"`
+	ProvDbUnfreezePreScript                   string            `mapstructure:"prov-db-unfreeze-pre-script" toml:"prov-db-unfreeze-pre-script" json:"provDbUnfreezePreScript"`
+	ProvDbUnfreezePostScript                  string            `mapstructure:"prov-db-unfreeze-post-script" toml:"prov-db-unfreeze-post-script" json:"provDbUnfreezePostScript"`
+	ProvDbUpdateConfigPreScript               string            `mapstructure:"prov-db-update-config-pre-script" toml:"prov-db-update-config-pre-script" json:"provDbUpdateConfigPreScript"`
+	ProvDbUpdateConfigPostScript              string            `mapstructure:"prov-db-update-config-post-script" toml:"prov-db-update-config-post-script" json:"provDbUpdateConfigPostScript"`
+	ProvDbUpgradePreScript                    string            `mapstructure:"prov-db-upgrade-pre-script" toml:"prov-db-upgrade-pre-script" json:"provDbUpgradePreScript"`
+	ProvDbUpgradePostScript                   string            `mapstructure:"prov-db-upgrade-post-script" toml:"prov-db-upgrade-post-script" json:"provDbUpgradePostScript"`
+	ProvProxyProvisionPreScript               string            `mapstructure:"prov-proxy-provision-pre-script" toml:"prov-proxy-provision-pre-script" json:"provProxyProvisionPreScript"`
+	ProvProxyProvisionPostScript              string            `mapstructure:"prov-proxy-provision-post-script" toml:"prov-proxy-provision-post-script" json:"provProxyProvisionPostScript"`
+	ProvProxyUnprovisionPreScript             string            `mapstructure:"prov-proxy-unprovision-pre-script" toml:"prov-proxy-unprovision-pre-script" json:"provProxyUnprovisionPreScript"`
+	ProvProxyUnprovisionPostScript            string            `mapstructure:"prov-proxy-unprovision-post-script" toml:"prov-proxy-unprovision-post-script" json:"provProxyUnprovisionPostScript"`
+	ProvProxyStartPreScript                   string            `mapstructure:"prov-proxy-start-pre-script" toml:"prov-proxy-start-pre-script" json:"provProxyStartPreScript"`
+	ProvProxyStartPostScript                  string            `mapstructure:"prov-proxy-start-post-script" toml:"prov-proxy-start-post-script" json:"provProxyStartPostScript"`
+	ProvProxyStopPreScript                    string            `mapstructure:"prov-proxy-stop-pre-script" toml:"prov-proxy-stop-pre-script" json:"provProxyStopPreScript"`
+	ProvProxyStopPostScript                   string            `mapstructure:"prov-proxy-stop-post-script" toml:"prov-proxy-stop-post-script" json:"provProxyStopPostScript"`
+	ProvAppProvisionPreScript                 string            `mapstructure:"prov-app-provision-pre-script" toml:"prov-app-provision-pre-script" json:"provAppProvisionPreScript"`
+	ProvAppProvisionPostScript                string            `mapstructure:"prov-app-provision-post-script" toml:"prov-app-provision-post-script" json:"provAppProvisionPostScript"`
+	ProvAppUnprovisionPreScript               string            `mapstructure:"prov-app-unprovision-pre-script" toml:"prov-app-unprovision-pre-script" json:"provAppUnprovisionPreScript"`
+	ProvAppUnprovisionPostScript              string            `mapstructure:"prov-app-unprovision-post-script" toml:"prov-app-unprovision-post-script" json:"provAppUnprovisionPostScript"`
+	ProvAppStartPreScript                     string            `mapstructure:"prov-app-start-pre-script" toml:"prov-app-start-pre-script" json:"provAppStartPreScript"`
+	ProvAppStartPostScript                    string            `mapstructure:"prov-app-start-post-script" toml:"prov-app-start-post-script" json:"provAppStartPostScript"`
+	ProvAppStopPreScript                      string            `mapstructure:"prov-app-stop-pre-script" toml:"prov-app-stop-pre-script" json:"provAppStopPreScript"`
+	ProvAppStopPostScript                     string            `mapstructure:"prov-app-stop-post-script" toml:"prov-app-stop-post-script" json:"provAppStopPostScript"`
+	ProvAppRestartPreScript                   string            `mapstructure:"prov-app-restart-pre-script" toml:"prov-app-restart-pre-script" json:"provAppRestartPreScript"`
+	ProvAppRestartPostScript                  string            `mapstructure:"prov-app-restart-post-script" toml:"prov-app-restart-post-script" json:"provAppRestartPostScript"`
+	ProvAppUpdateConfigPreScript              string            `mapstructure:"prov-app-update-config-pre-script" toml:"prov-app-update-config-pre-script" json:"provAppUpdateConfigPreScript"`
+	ProvAppUpdateConfigPostScript             string            `mapstructure:"prov-app-update-config-post-script" toml:"prov-app-update-config-post-script" json:"provAppUpdateConfigPostScript"`
+	ProvAppReloadPreScript                    string            `mapstructure:"prov-app-reload-pre-script" toml:"prov-app-reload-pre-script" json:"provAppReloadPreScript"`
+	ProvAppReloadPostScript                   string            `mapstructure:"prov-app-reload-post-script" toml:"prov-app-reload-post-script" json:"provAppReloadPostScript"`
+	ProvHostProvisionPreScript                string            `mapstructure:"prov-host-provision-pre-script" toml:"prov-host-provision-pre-script" json:"provHostProvisionPreScript"`
+	ProvHostProvisionPostScript               string            `mapstructure:"prov-host-provision-post-script" toml:"prov-host-provision-post-script" json:"provHostProvisionPostScript"`
+	ProvHostUnprovisionPreScript              string            `mapstructure:"prov-host-unprovision-pre-script" toml:"prov-host-unprovision-pre-script" json:"provHostUnprovisionPreScript"`
+	ProvHostUnprovisionPostScript             string            `mapstructure:"prov-host-unprovision-post-script" toml:"prov-host-unprovision-post-script" json:"provHostUnprovisionPostScript"`
+	ProvHostStartPreScript                    string            `mapstructure:"prov-host-start-pre-script" toml:"prov-host-start-pre-script" json:"provHostStartPreScript"`
+	ProvHostStartPostScript                   string            `mapstructure:"prov-host-start-post-script" toml:"prov-host-start-post-script" json:"provHostStartPostScript"`
+	ProvHostStopPreScript                     string            `mapstructure:"prov-host-stop-pre-script" toml:"prov-host-stop-pre-script" json:"provHostStopPreScript"`
+	ProvHostStopPostScript                    string            `mapstructure:"prov-host-stop-post-script" toml:"prov-host-stop-post-script" json:"provHostStopPostScript"`
+	ProvHostRebootPreScript                   string            `mapstructure:"prov-host-reboot-pre-script" toml:"prov-host-reboot-pre-script" json:"provHostRebootPreScript"`
+	ProvHostRebootPostScript                  string            `mapstructure:"prov-host-reboot-post-script" toml:"prov-host-reboot-post-script" json:"provHostRebootPostScript"`
 	ProvDbStartFetchConfig                    bool              `mapstructure:"prov-db-start-fetch-config" toml:"prov-db-start-fetch-config" json:"provDbStartFetchConfig"`
-	ProvProxyStartScript                      string            `mapstructure:"prov-proxy-start-script" toml:"prov-proxy-start-script" json:"provProxyStartScript"`
 	ProvProxyStartFetchConfig                 bool              `mapstructure:"prov-proxy-start-fetch-config" toml:"prov-proxy-start-fetch-config" json:"provProxyStartFetchConfig"`
 	ProvProxySingleFailover                   bool              `mapstructure:"prov-proxy-single-failover" toml:"prov-proxy-single-failover" json:"provProxySingleFailover"`
-	ProvDbStopScript                          string            `mapstructure:"prov-db-stop-script" toml:"prov-db-stop-script" json:"provDbStopScript"`
-	ProvProxyStopScript                       string            `mapstructure:"prov-proxy-stop-script" toml:"prov-proxy-stop-script" json:"provProxyStopScript"`
 	ProvDbActionScript                        string            `mapstructure:"prov-db-action-script" toml:"prov-db-action-script" json:"provDbActionScript"`
 	ProvProxyActionScript                     string            `mapstructure:"prov-proxy-action-script" toml:"prov-proxy-action-script" json:"provProxyActionScript"`
 	ProvAppActionScript                       string            `mapstructure:"prov-app-action-script" toml:"prov-app-action-script" json:"provAppActionScript"`
@@ -5523,5 +5568,17 @@ func GetKeyAliasMap() map[string]string {
 		"registry-consul-log-level": "log-level-registry-consul",
 		"log-vault-level":           "log-level-vault",
 		"backup-tty-share-path":     "tty-share-binary-path",
+
+		// the scripts that ran after a database or proxy action: the post scripts of that action
+		// (config/prov_action_scripts.go); a script set under one of these names keeps the
+		// arguments it had, the credentials on the command line (ProvActionScriptLegacyKeysOf)
+		"prov-db-bootstrap-script":    "prov-db-provision-post-script",
+		"prov-db-cleanup-script":      "prov-db-unprovision-post-script",
+		"prov-db-start-script":        "prov-db-start-post-script",
+		"prov-db-stop-script":         "prov-db-stop-post-script",
+		"prov-proxy-bootstrap-script": "prov-proxy-provision-post-script",
+		"prov-proxy-cleanup-script":   "prov-proxy-unprovision-post-script",
+		"prov-proxy-start-script":     "prov-proxy-start-post-script",
+		"prov-proxy-stop-script":      "prov-proxy-stop-post-script",
 	}
 }

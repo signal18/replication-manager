@@ -150,11 +150,11 @@ func TestProxyOrchestratorResolution(t *testing.T) {
 		t.Fatalf("HAProxy standby: %s, want %s", got, config.ConstOrchestratorLocalhost)
 	}
 	sql := &fakeProxy{name: "proxysql1", proxyType: config.ConstProxySqlproxy, cluster: cl}
-	if got := cl.proxyOrchestrator(sql); got != Orchestrator(orch) {
+	if got := unwrapOrchestrator(cl.proxyOrchestrator(sql)); got != Orchestrator(orch) {
 		t.Fatalf("ProxySQL: %v, want the cluster's orchestrator", got)
 	}
 	cl.Conf.HaproxyMode = "runtimeapi"
-	if got := cl.proxyOrchestrator(standby); got != Orchestrator(orch) {
+	if got := unwrapOrchestrator(cl.proxyOrchestrator(standby)); got != Orchestrator(orch) {
 		t.Fatalf("HAProxy runtimeapi: %v, want the cluster's orchestrator", got)
 	}
 }

@@ -662,3 +662,14 @@ func (cluster *Cluster) checkDBLogAccess(strUser string, URL string) bool {
 	}
 	return false
 }
+
+// the pre and post scripts of the orchestrator actions (prov-<type>-<action>-pre-script, ...) are
+// programs run on the replication-manager host around each action: the instance admin's, never a
+// cluster owner's, set or cleared, as backup-snapshot-script (exclusive rules)
+func init() {
+	for _, key := range config.ProvActionScriptKeys() {
+		pricingACLRules = append(pricingACLRules,
+			ACLRule{"/settings/actions/set/" + key, nil, []string{config.GrantGlobalSettings}},
+			ACLRule{"/settings/actions/clear/" + key, nil, []string{config.GrantGlobalSettings}})
+	}
+}

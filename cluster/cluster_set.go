@@ -3166,7 +3166,7 @@ func (cluster *Cluster) SetProxmoxSetting(name string, value string) error {
 	case "prov-db-host-template":
 		// node/vmid on the Proxmox backend; for a delivered or client executable (openstack: the
 		// Glance image) what the executable reads, checked by it at each creation
-		if _, proxmox := cluster.Orchestrator().(*proxmoxOrchestrator); value != "" && proxmox {
+		if _, proxmox := cluster.rawOrchestrator().(*proxmoxOrchestrator); value != "" && proxmox {
 			if _, err := parseHostTemplate(value); err != nil {
 				return err
 			}
@@ -3174,7 +3174,7 @@ func (cluster *Cluster) SetProxmoxSetting(name string, value string) error {
 		cluster.Conf.ProvDbHostTemplate = value
 	case "prov-proxy-host-template":
 		// the same format and checks as prov-db-host-template: the template of the proxies' VMs
-		if _, proxmox := cluster.Orchestrator().(*proxmoxOrchestrator); value != "" && proxmox {
+		if _, proxmox := cluster.rawOrchestrator().(*proxmoxOrchestrator); value != "" && proxmox {
 			if _, err := parseHostTemplate(value); err != nil {
 				return fmt.Errorf("prov-proxy-host-template: %w", err)
 			}

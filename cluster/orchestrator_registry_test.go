@@ -118,7 +118,7 @@ func TestOrchestratorResolvesClusterOrchestrator(t *testing.T) {
 	if orch == nil {
 		t.Fatal("Orchestrator() returned nil")
 	}
-	if _, ok := orch.(*nullOrchestrator); !ok {
+	if _, ok := unwrapOrchestrator(orch).(*nullOrchestrator); !ok {
 		t.Fatalf("Orchestrator() of an unknown type is a %T, want *nullOrchestrator", orch)
 	}
 	if err := orch.StartDatabaseService(nil); !errors.Is(err, ErrOrchestratorNotSupported) {
@@ -139,7 +139,7 @@ func TestOrchestratorResolvesClusterOrchestrator(t *testing.T) {
 
 	// a cluster without configuration (a test fixture) answers a null orchestrator too
 	bare := &Cluster{}
-	if _, ok := bare.Orchestrator().(*nullOrchestrator); !ok {
+	if _, ok := bare.rawOrchestrator().(*nullOrchestrator); !ok {
 		t.Fatal("a cluster without Conf must answer a null orchestrator")
 	}
 }

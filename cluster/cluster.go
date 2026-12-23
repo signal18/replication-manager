@@ -108,6 +108,12 @@ type Cluster struct {
 	// orchestratorFailures are the orchestrator actions that failed, by target@action, until the
 	// same action succeeds (ERR00149, orchestrator_script.go)
 	orchestratorFailures sync.Map `json:"-"`
+	// provScriptFailures are the client's pre and post scripts that failed, by target@key, until
+	// the same script succeeds on the target or its key is emptied (prov_action_scripts.go): one
+	// entry per service and key at most
+	provScriptFailures sync.Map `json:"-"`
+	// provScriptLegacyWarned: the script keys whose former name was warned about, once each
+	provScriptLegacyWarned sync.Map `json:"-"`
 	// secretsWithheld are the secrets the last saves of the config files left out, by file: they
 	// could not be encrypted (no key) and are never written in clear (ERR00151, F9)
 	secretsWithheld config.WithheldSecrets
@@ -1682,6 +1688,7 @@ func (cluster *Cluster) tickBody() {
 				cluster.CheckOrchestratorResolved() // ERR00148 while prov-orchestrator names nothing known
 				cluster.CheckSecretsWithheld()      // ERR00151 while a saved file left a secret out (no key)
 				cluster.CheckOrchestratorFailures() // ERR00149 while an orchestrator action failed and has not succeeded since
+				cluster.CheckProvScriptFailures()   // ERR00153 / WARN0393 while a pre or post script failed and has not succeeded since
 				cluster.checkProvisionStopped()     // WARN0391 while the last full provisioning stopped before its end
 				cluster.checkTagRefusals()          // WARN0382 while a tag refusal stands
 				cluster.checkVolumeResizeRefusals() // WARN0384 while a volume grow refusal stands

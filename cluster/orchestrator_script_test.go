@@ -32,7 +32,7 @@ func newScriptTestCluster(t *testing.T, body string) (*Cluster, *ServerMonitor, 
 	cl.Conf.ProvOrchestratorScriptTimeout = 3
 	cl.Conf.ProvOrchestratorScriptEnv = "SITE=lab,NOPAIR"
 	server.Name, server.Id, server.User, server.Pass = "db1", "db123", "root", "s3cret-db-pass"
-	o, ok := cl.Orchestrator().(*scriptOrchestrator)
+	o, ok := cl.rawOrchestrator().(*scriptOrchestrator)
 	if !ok {
 		t.Fatalf("type script built %T", cl.Orchestrator())
 	}
@@ -151,7 +151,7 @@ exit 0`)
 func TestScriptOrchestratorDeliveredMissing(t *testing.T) {
 	cl, server := newTestClusterServer(t)
 	cl.Conf.ProvOrchestrator = config.ConstOrchestratorOpenStack
-	o, ok := cl.Orchestrator().(*scriptOrchestrator)
+	o, ok := cl.rawOrchestrator().(*scriptOrchestrator)
 	if !ok || o.Type() != config.ConstOrchestratorOpenStack {
 		t.Fatalf("openstack built %T", cl.Orchestrator())
 	}
@@ -176,7 +176,7 @@ func TestScriptOrchestratorOwnKeysEnv(t *testing.T) {
 	if err := cl.Conf.ResolveOrchestrator("osk"); err != nil {
 		t.Fatal(err)
 	}
-	o := cl.Orchestrator().(*scriptOrchestrator)
+	o := cl.rawOrchestrator().(*scriptOrchestrator)
 	env := strings.Join(o.ownKeysEnv(), "\n") + "\n"
 	for _, want := range []string{"REPLICATION_MANAGER_OPENSTACK_AUTH_URL=https://keystone.example/v3\n",
 		"REPLICATION_MANAGER_OPENSTACK_APPLICATION_CREDENTIAL=id:plain\n", "REPLICATION_MANAGER_OPENSTACK_SECURITY_GROUPS=none\n"} {
