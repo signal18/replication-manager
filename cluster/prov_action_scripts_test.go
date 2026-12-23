@@ -25,6 +25,9 @@ type scriptActionOrchestrator struct {
 	log  string
 	mu   sync.Mutex
 	fail error // returned by every action when set
+	// failOn fails one action only; noRestart answers the restart not supported (the generic path)
+	failOn    map[string]error
+	noRestart bool
 }
 
 func newScriptActionOrchestrator(log string) *scriptActionOrchestrator {
@@ -48,6 +51,9 @@ func (o *scriptActionOrchestrator) act(name string) error {
 	}
 	defer f.Close()
 	f.WriteString("action " + name + "\n")
+	if err, ok := o.failOn[name]; ok {
+		return err
+	}
 	return o.fail
 }
 
@@ -60,6 +66,9 @@ func (o *scriptActionOrchestrator) UnprovisionDatabaseService(*ServerMonitor) er
 func (o *scriptActionOrchestrator) StartDatabaseService(*ServerMonitor) error { return o.act("start") }
 func (o *scriptActionOrchestrator) StopDatabaseService(*ServerMonitor) error  { return o.act("stop") }
 func (o *scriptActionOrchestrator) RestartDatabaseService(*ServerMonitor, string, string) error {
+	if o.noRestart {
+		return notSupported("restart", o)
+	}
 	return o.act("restart")
 }
 func (o *scriptActionOrchestrator) FreezeDatabaseService(*ServerMonitor) error {
@@ -133,6 +142,7 @@ func newScriptTestEnv(t *testing.T) *scriptTestEnv {
 	script := filepath.Join(dir, "hook.sh")
 	body := "#!/bin/sh\n" +
 		"echo \"$REPLICATION_MANAGER_PHASE $REPLICATION_MANAGER_ACTION $REPLICATION_MANAGER_KIND\" >> " + e.log + "\n" +
+		"echo \"$REPLICATION_MANAGER_PHASE $REPLICATION_MANAGER_ACTION $REPLICATION_MANAGER_ACTION_STATUS\" >> " + filepath.Join(dir, "status.log") + "\n" +
 		"echo \"args $*\" > " + filepath.Join(dir, "args-$REPLICATION_MANAGER_PHASE") + "\n" +
 		"env > " + filepath.Join(dir, "env-$REPLICATION_MANAGER_PHASE") + "\n" +
 		"[ -f " + filepath.Join(dir, "fail-$REPLICATION_MANAGER_PHASE") + " ] && { echo \"broken with $REPLICATION_MANAGER_DB_PASSWORD\" >&2; exit 1; }\n" +
@@ -157,6 +167,8 @@ func newScriptTestEnv(t *testing.T) *scriptTestEnv {
 	e.cl.Servers = serverList{e.server}
 	e.proxy = &scriptTestProxy{}
 	e.app = &App{Name: "app1", Id: "a1", Host: "app1", Port: "8080"}
+	e.cl.Proxies = proxyList{e.proxy}
+	e.cl.Apps = appList{e.app}
 	return e
 }
 
@@ -391,5 +403,45 @@ func TestProvActionScriptArgsEnvRedaction(t *testing.T) {
 	}
 	if f, ok := e.cl.provScriptFailures.Load("db1:3306@prov-db-start-post-script"); !ok || strings.Contains(f.(provScriptFailure).st.ErrDesc, "dbSecret42") {
 		t.Fatalf("the state is missing or carries the secret: %v", f)
+	}
+}
+
+// A failure state goes with its target: a server removed from the cluster takes it along (F4).
+func TestProvActionFailureGoesWithItsTarget(t *testing.T) {
+	e := newScriptTestEnv(t)
+	os.WriteFile(filepath.Join(e.dir, "fail-pre"), nil, 0o644)
+	e.cl.StopDatabaseService(e.server)
+	if _, open := e.cl.provScriptFailures.Load("db1:3306@prov-db-stop-pre-script"); !open {
+		t.Fatal("no failure recorded")
+	}
+	e.cl.Servers = serverList{}
+	e.cl.CheckProvScriptFailures()
+	if _, open := e.cl.provScriptFailures.Load("db1:3306@prov-db-stop-pre-script"); open {
+		t.Fatal("the failure of a removed server stays")
+	}
+}
+
+// A restart on a backend without its own runs the generic stop, wait, start inside its scripts;
+// each post-script gets its own action's result: a failed stop is a failure for the stop's and
+// the restart's post-scripts.
+func TestProvActionNestedRestartStatus(t *testing.T) {
+	e := newScriptTestEnv(t)
+	e.orch.noRestart = true
+	e.orch.failOn = map[string]error{"stop": errors.New("stop refused")}
+	if err := e.cl.RestartDatabaseService(e.server, "", ""); err == nil {
+		t.Fatal("a restart whose stop failed succeeded")
+	}
+	want := "pre restart database|pre stop database|action stop|post stop database|post restart database"
+	if got := strings.Join(e.lines(t), "|"); got != want {
+		t.Fatalf("order %q, want %q", got, want)
+	}
+	b, _ := os.ReadFile(filepath.Join(e.dir, "status.log"))
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		got = append(got, strings.TrimSpace(l))
+	}
+	wantStatus := "pre restart|pre stop|post stop failure|post restart failure"
+	if strings.Join(got, "|") != wantStatus {
+		t.Fatalf("statuses %q, want %q", got, wantStatus)
 	}
 }

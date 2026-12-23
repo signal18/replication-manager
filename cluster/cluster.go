@@ -112,6 +112,8 @@ type Cluster struct {
 	// the same script succeeds on the target or its key is emptied (prov_action_scripts.go): one
 	// entry per service and key at most
 	provScriptFailures sync.Map `json:"-"`
+	// provScriptLegacyWarned: the script keys whose former name was warned about, once each
+	provScriptLegacyWarned sync.Map `json:"-"`
 	// secretsWithheld are the secrets the last saves of the config files left out, by file: they
 	// could not be encrypted (no key) and are never written in clear (ERR00151, F9)
 	secretsWithheld config.WithheldSecrets

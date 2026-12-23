@@ -50,7 +50,10 @@ command-line flags are not kept, as for the other aliases.
 **Arguments of a former name.** The old hooks passed `host port user password cluster`. A script
 still set under a former name (`cluster.provScriptLegacyArgs`: the former name is among the
 deprecated keys the configuration files of the cluster or `[default]` use) keeps that command
-line, so it does not break; the password is masked in the logged command line. The new keys never
+line, so it does not break; the password is masked in the logged command line, and a warning is
+logged once per key (orchestrator module) telling to move it to the new key and read the password
+from the environment. When the former arguments go away is the maintainer's decision; nothing removes
+them today. The new keys never
 put a credential on the command line. A section that sets the new key and a `[default]` that keeps
 the former name gives the new key's script the former arguments: moving the key everywhere ends it.
 
@@ -124,8 +127,9 @@ the action asked of the orchestrator did not happen (ERROR: the server cannot be
 provisioned... until someone fixes the script) or happened without the client's follow-up
 (WARNING: a risk). Kept in `cluster.provScriptFailures` by `target@key` (bounded: one per service
 and key), opened per tick by `CheckProvScriptFailures` (next to `CheckOrchestratorFailures`),
-closed by the next successful run of the same script on the same target, or when its key is
-emptied. `monitoring-ignore-errors` mutes them.
+closed by the next successful run of the same script on the same target, when its key is emptied,
+or when the target leaves the cluster (a removed server, proxy or app: F4). An app's state carries no
+server URL: it shows at the cluster level, its text names the app. `monitoring-ignore-errors` mutes them.
 
 | State | Text |
 |---|---|
@@ -135,12 +139,33 @@ emptied. `monitoring-ignore-errors` mutes them.
 ERR00150 and ERR00152 are skipped: a reverted change used the first, a design note names the second
 (one code, one meaning).
 
-**HA paths.** No HA code changed. The PostgreSQL switchover and failover stop and start servers
-through `StopDatabaseService` / `StartDatabaseService`, as before: the old stop and start hooks ran
-there and the new scripts do too; a failing `prov-db-stop-pre-script` makes that stop fail, which
-those paths already handle as a failed orchestrator stop (the switchover stops, the next start of
-the old primary stays armed as a standby). No replication link is stopped, repointed or reset by
-this change (T27).
+**HA paths: a pre-script can cancel them, an explicit choice.** No HA code changed. A failing
+pre-script cancels the action wherever it is asked, the HA paths included:
+
+- the PostgreSQL switchover (`cluster_fail_postgres.go`) stops the old primary through
+  `StopDatabaseService`: a failing `prov-db-stop-pre-script` makes it stop there ("Could not stop
+  primary"), the old primary's next start left armed as a standby of the candidate, as for a failed
+  orchestrator stop; its rejoin restarts through `RestartDatabaseService` (a failing
+  `prov-db-restart-pre-script` leaves it unrestarted, logged). The failover of a dead primary calls no
+  stop: never blocked;
+- the volume snapshot (`srv_volume_snapshot.go`: stop, snapshot, start), the cluster stop and start
+  (`cluster_services_stop.go`, `cluster_services_start.go`), the cluster action workflow (rolling
+  restart, upgrade, reprovision: the step fails and the member is restored, ERR00143), provision and
+  unprovision.
+
+The old stop and start hooks ran in the same places (after the action). The client who sets a
+pre-script asks for that veto; a script that hangs is killed at its timeout and counts as failed.
+Skipping the pre-scripts on some paths, or a failure that does not cancel, is one line of
+`provScriptFailurePolicy` or of `runProvAction`. No replication link is stopped, repointed or reset
+by this change (T27).
+
+**What "after" means.** The post-script follows the orchestrator call's return, not the database's
+state: OpenSVC and Kubernetes accept a stop or a start and return (dev3: post-script 4 ms after the
+pre-script), the database goes down or up afterwards. A post-script that needs the database down
+(unmount a volume) or up waits for it itself (`REPLICATION_MANAGER_URL` and the API).
+
+The failure policy table carries `cancels` for the post phase too: false by default; set to true,
+a failed post-script after a successful action returns its error (it never undoes the action).
 
 ## 5. API, GUI, ACL (T6)
 
@@ -175,4 +200,7 @@ script writes to:
 
 `config/prov_action_scripts_test.go`: 50 keys with fields, the 8 aliases. `server/server_reload_test.go`
 `TestReconstructLiveClusterConfig_ProvActionScriptAliases`: a former name in a cluster section and
-in `[DEFAULT]` read as the post script, the new key winning when both are set.
+in `[DEFAULT]` read as the post script, the new key winning when both are set;
+`TestReconstructLiveClusterConfig_CurrentKeyWinsOverAlias`: the same for an older alias (`logfile`).
+Also: a failure state goes with a server removed from the cluster; a generic restart nests the stop
+scripts, each post-script with its own action's status.

@@ -443,3 +443,21 @@ func TestReconstructLiveClusterConfig_ProvActionScriptAliases(t *testing.T) {
 		t.Errorf("both names set: %q, want the new key's value", conf.ProvProxyProvisionPostScript)
 	}
 }
+
+// The rule holds for every alias of the map: a section setting a former name and the current
+// one keeps the current one's value (logfile, an older alias).
+func TestReconstructLiveClusterConfig_CurrentKeyWinsOverAlias(t *testing.T) {
+	mainConfigPath := filepath.Join(t.TempDir(), "config.toml")
+	content := "[DEFAULT]\nlogfile = \"/var/log/old.log\"\nlog-file = \"/var/log/new.log\"\n\n[dev2]\ndb-servers-hosts = \"db1\"\n"
+	if err := os.WriteFile(mainConfigPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	repman := newReloadTestRepman(&config.Config{ConfigFile: mainConfigPath, WorkingDir: t.TempDir()})
+	conf, err := repman.ReconstructLiveClusterConfig("dev2")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if conf.LogFile != "/var/log/new.log" {
+		t.Errorf("LogFile = %q, want the current key's value", conf.LogFile)
+	}
+}

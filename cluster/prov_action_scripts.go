@@ -134,6 +134,11 @@ func (cluster *Cluster) runProvActionScript(a provAction, phase string, actionEr
 	args := []string{host, port, user, cluster.Name}
 	logged := args
 	if legacy {
+		if _, warned := cluster.provScriptLegacyWarned.LoadOrStore(key, true); !warned {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
+				"%s is set under its former name %s: it gets the password on its command line; set %s and read REPLICATION_MANAGER_DB_PASSWORD or REPLICATION_MANAGER_PROXY_PASSWORD instead",
+				key, strings.Join(config.ProvActionScriptLegacyKeysOf(key), ", "), key)
+		}
 		// a script set under its former name (prov-db-start-script...) keeps its arguments: the
 		// password fourth, as it always had it. Masked in the log
 		args = []string{host, port, user, pass, cluster.Name}
@@ -170,7 +175,7 @@ func (cluster *Cluster) runProvActionScript(a provAction, phase string, actionEr
 		level = config.LvlErr
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, level, "%s", text)
-	cluster.provScriptFailures.Store(fkey, provScriptFailure{key: key, st: state.State{ErrType: level, ErrKey: code, ErrDesc: text, ErrFrom: "PROV", ServerUrl: a.serverURL()}})
+	cluster.provScriptFailures.Store(fkey, provScriptFailure{key: key, action: a, st: state.State{ErrType: level, ErrKey: code, ErrDesc: text, ErrFrom: "PROV", ServerUrl: a.serverURL()}})
 	cluster.CheckProvScriptFailures()
 	return fmt.Errorf("%s (%s): %s", key, exit, last)
 }
@@ -241,17 +246,44 @@ func (cluster *Cluster) provScriptLegacyArgs(key string) bool {
 // provScriptFailure is one failed script on one target: its state, and its key, so the state goes
 // when the key is emptied (nothing is left to fix).
 type provScriptFailure struct {
-	key string
-	st  state.State
+	key    string
+	action provAction // its target: the entry goes with the server, proxy or app
+	st     state.State
+}
+
+// present: the action's server, proxy or app is still one of the cluster's (a removed one takes
+// its failure states with it: nothing kept forever, F4).
+func (cluster *Cluster) provActionTargetPresent(a provAction) bool {
+	switch {
+	case a.app != nil:
+		for _, app := range cluster.Apps {
+			if app == a.app {
+				return true
+			}
+		}
+	case a.server != nil:
+		for _, s := range cluster.Servers {
+			if s == a.server {
+				return true
+			}
+		}
+	case a.proxy != nil:
+		for _, p := range cluster.Proxies {
+			if p == a.proxy {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // CheckProvScriptFailures opens, per tick, the state of each script that failed and has not
 // succeeded since on the same target (ERR00153 a pre-script, WARN0393 a post-script); an entry
-// whose key is now empty is dropped.
+// whose key is now empty, or whose target left the cluster, is dropped.
 func (cluster *Cluster) CheckProvScriptFailures() {
 	cluster.provScriptFailures.Range(func(k, v interface{}) bool {
 		f := v.(provScriptFailure)
-		if strings.TrimSpace(derefString(cluster.Conf.ProvActionScriptField(f.key))) == "" {
+		if strings.TrimSpace(derefString(cluster.Conf.ProvActionScriptField(f.key))) == "" || !cluster.provActionTargetPresent(f.action) {
 			cluster.provScriptFailures.Delete(k)
 			return true
 		}
