@@ -23,10 +23,11 @@ const orchestratorPluginPrefix = "github.com/signal18/replication-manager/plugin
 // The compiler keeps a backend from importing the cluster (the import cycle); this test keeps the
 // common code from calling a backend's exported functions around the interface.
 var orchestratorBackendAdapters = map[string]string{
-	"localhost": "cluster/orchestrator_localhost.go",
-	"onpremise": "cluster/orchestrator_onpremise.go",
-	"opensvc":   "cluster/orchestrator_opensvc.go",
-	"slapos":    "cluster/orchestrator_slapos.go",
+	"localhost":  "cluster/orchestrator_localhost.go",
+	"onpremise":  "cluster/orchestrator_onpremise.go",
+	"opensvc":    "cluster/orchestrator_opensvc.go",
+	"slapos":     "cluster/orchestrator_slapos.go",
+	"kubernetes": "cluster/orchestrator_k8s.go",
 }
 
 // TestOrchestratorBackendImportedByItsAdapterOnly: no non-test file of cluster, its subpackages,

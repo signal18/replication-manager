@@ -42,6 +42,8 @@ func (cluster *Cluster) k8sEnsureNamespace(client kubernetes.Interface, name str
 // only need to be unique per namespace, and each cluster has its own.
 const k8sHeadlessServiceName = "db"
 
+func int32Ptr(i int32) *int32 { return &i }
+
 // k8sRoleLabel distinguishes DB pods from proxy pods (prov_k8s_prx.go) so
 // the headless Service's selector doesn't also match proxies.
 const k8sRoleLabel = "role"
@@ -155,18 +157,6 @@ func (m k8sDBMounts) etc(dbjobs bool) []apiv1.VolumeMount {
 		return nil
 	}
 	return []apiv1.VolumeMount{{Name: m.volume, MountPath: "/etc/mysql/conf.d", SubPath: k8sConfPersistSubPath}}
-}
-
-// k8sClusterDomain resolves the Kubernetes cluster's DNS domain from
-// prov-orchestrator-cluster, falling back to "cluster.local" when unset or
-// left at "local" (that flag's own CLI default is OpenSVC-oriented, not a
-// real --cluster-domain, and would otherwise build an unresolvable
-// ".svc.local").
-func k8sClusterDomain(cluster *Cluster) string {
-	if cluster.Conf.ProvOrchestratorCluster != "" && cluster.Conf.ProvOrchestratorCluster != "local" {
-		return cluster.Conf.ProvOrchestratorCluster
-	}
-	return "cluster.local"
 }
 
 // k8sImagePullPolicy mirrors opensvc-image-force-pull: PullAlways when set,
@@ -416,31 +406,6 @@ func (cluster *Cluster) k8sDatabasePVC(s *ServerMonitor) *apiv1.PersistentVolume
 		pvc.Spec.StorageClassName = &storageClass
 	}
 	return pvc
-}
-
-// k8sStorageClassesFromClient lists available StorageClass names, for the
-// provisioning GUI's dropdown -- same testable/live-wrapper split as
-// k8sNodesFromClient/K8SGetNodes (prov_k8s.go).
-func (cluster *Cluster) k8sStorageClassesFromClient(client kubernetes.Interface) ([]string, error) {
-	scs, err := client.StorageV1().StorageClasses().List(context.TODO(), metav1.ListOptions{})
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot list Kubernetes storage classes %s ", err)
-		return nil, err
-	}
-	names := make([]string, 0, len(scs.Items))
-	for _, sc := range scs.Items {
-		names = append(names, sc.Name)
-	}
-	return names, nil
-}
-
-func (cluster *Cluster) K8SGetStorageClasses() ([]string, error) {
-	client, err := cluster.K8SConnectAPI()
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Cannot init Kubernetes client API %s ", err)
-		return nil, err
-	}
-	return cluster.k8sStorageClassesFromClient(client)
 }
 
 // k8sEnsureHeadlessService creates the shared headless Service if it doesn't
