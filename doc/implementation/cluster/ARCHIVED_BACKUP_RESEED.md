@@ -91,10 +91,21 @@ verified automatically.
 - The fetch and the checks run in the HTTP request.
 - One staged copy at a time per backup directory, shared by the reseed and the on-demand verification of an
   archived backup (a request that finds one in use is refused, naming whose it is; a verification is
-  skipped). A copy left by a job that never ran or by a crash is removed by the next request after 24 hours,
-  only when it holds a valid owner file (`.owner.json`), is directly under the backup directory, is not held
-  by a verification of this process and no server of the cluster is reseeding. A job that still wanted it
-  refuses at its recheck; it never restores another backup.
+  skipped). A copy left by a job that never ran or by a crash is not removed on a timer. A later staging
+  request in the same backup directory (a reseed request or an archive verification) that finds it removes it
+  (`removeStaleStagedWork`) when it is eligible: it holds a valid owner file (`.owner.json`) started more than
+  24 hours ago, it is directly under the backup directory, it is not held by a verification of this process
+  and no server of the cluster is reseeding. Until a request finds it eligible it stays, and the requests
+  that find it are refused (a directory without a valid owner file is never removed by replication-manager).
+  A job that still wanted it refuses at its recheck; it never restores another backup.
+- A published job that is cancelled before it starts leaves its staged copy. The job's own removal runs when
+  the job ends, and a job that never starts never ends: the cancel marks the entry cancelled and releases the
+  reservation, and nothing else removes the directory of that request (the other order, a cancel ordered
+  before the request's store, makes the request remove its own copy). The copy then follows the rule above:
+  the refusals that name it, and removal by a later staging request once it is eligible. Source-supported
+  behaviour: no Go test and no run exercises a cancel between the store and the start of a staged job. The
+  directory is replication-manager's to remove, through that rule, which checks its owner file and that no
+  server of the cluster is reseeding and no verification of this process holds it.
 - What a job removes when it ends is only the directory its payload names, once that directory passes
   these checks: directly under the backup directory of the source (the one the rule gives for the source's
   URL, whether or not the cluster still monitors the source; the payload never names it), a plain directory
@@ -139,14 +150,15 @@ armed state and leaves the entry waiting) is one. A tick that falls in the inter
 entry: its payload's backup, or the `backup-load-script` or the default backup when it names none, on
 the replica the request is about to restore, and ends the entry; the request then stores its own entry and
 reports success for a replica that is no longer armed, so its job is never dispatched and its staged copy
-stays until the staging sweep.
+stays until a later staging request finds it eligible for removal (see Limits).
 
 A request for a staged (archived) backup therefore arms the replica with `TrySetInReseedBackupPublishing`: the
 reservation and a publication mark are taken in the same critical section of `reseedMutex`, and
 `launchLogicalReseed` does not launch while the mark is set (it logs it at debug level). The mark is
-cleared when the request has stored its job or given up (a deferred `endReseedPublishing` of the request that
-set it; a request that lost the reservation never touches it) and by any change of the armed state
-(`SetInReseedBackup`). WARN0075 is opened again at the next tick, so a dispatch deferred by the mark is
+cleared when the request has stored its job or given up (a deferred `endReseedPublishingOf(gen)` with the
+generation of the request's own reservation: a request that lost the reservation never touches it, and a request whose
+reservation was released and taken again by another request leaves the mark of the new reservation alone) and by any
+change of the armed state (`setInReseedBackupLocked`, which `SetInReseedBackup` and the releases go through). WARN0075 is opened again at the next tick, so a dispatch deferred by the mark is
 delayed, not lost. The mark is a boolean in memory: it binds no backup id, snapshot or path, is not kept
 across a restart (neither is the armed state), and only orders the dispatch after the publication. It is set only by the
 staged request: the other reseeds (a default reseed, a local backup chosen by id) keep their behaviour,
@@ -166,9 +178,58 @@ the mark, so an entry read while the mark is down is the one of the reservation 
 job when the job reads, the job runs that job (the staged copy of the request), never the earlier one
 (`srv_job_backup_archive_dispatch_barrier_test.go`, barriers by channels, real dispatcher, cancel and request).
 
-What this does not do: a job that has already read its entry and is still running when its reservation is cancelled keeps
-running and, when it ends, releases the task by name, which is what it did before (the same name-keyed release, a
-generation per reservation, is the general fix and is not part of this change).
+### One generation per reservation: who writes the task entry, and in which order
+
+Every reservation increments `reseedGen` under `reseedMutex` and hands the new number to the request that made it
+(`trySetInReseedBackupGen`, which every reservation goes through, `TrySetInReseedBackup` and
+`TrySetInReseedBackupPublishing` included). The job gets the
+generation of the reservation it runs under together with its payload, read under the same lock (`reseedJobPayload`),
+and its context carries it (`withReseedGen`). What a request, a job or a cancel does to the armed state and to the task
+entry of the replica is its own only while that generation is the current one:
+
+- Request: `storeReseedEntryHeldBy(gen, ...)` takes `reseedEntryMu`, checks that the replica is still armed for the task
+  by generation `gen` (`reseedHeldBy`) and, in the same critical section, stores the entry. A request whose reservation
+  was released stores nothing, whether or not another request reserved the task since (`errReseedRequestSuperseded`);
+  it removes its own staged copy, ends only its own publication mark and releases only its own reservation
+  (`releaseReseedOf(gen)`, which does nothing when the generation is no longer the armed one).
+- Job: the writes of its end go through `whileOwningReservation(gen, ...)`: the task entry state, the failure mark,
+  the jobs-table row (SQL jobs mode) and the release of the reservation. Each takes `reseedEntryMu` and runs only
+  if `reseedCurrent(gen)`. The restore functions of a logical reseed job release through `releaseReseedForJob`, which
+  releases that generation only; the other callers of those functions still release by task name, as they did.
+  A job that ends after its reservation was released and the task reserved again by a newer request therefore leaves
+  that request's entry, failure mark, jobs row and reservation alone (and still removes its own staged copy).
+- Cancel: a user's cancel of a reseed task takes `reseedEntryMu` (`lockReseedEntryForCancel`) before it marks the entry
+  cancelled and releases the reservation: `cancelledByUser`, the branch for a server that is down, and the jobs-table
+  branch of `JobsCancelTasks`, which takes it before the jobs-table lock. A cancel is thereby ordered against the
+  request's check-and-store: before it (the request stores nothing and removes its staged copy, the entry stays the
+  cancelled one) or after it (the cancel cancels the job the request stored). It does not stop a request that is
+  fetching or checking: that request meets the cancel only at its store.
+
+Lock order, as documented at the lock declarations in `cluster/srv.go`: `Cluster.stateMutex`, then
+`ServerMonitor.stateMutex`, then `reseedEntryMu`, then `reseedMutex`. `reseedMutex` is a leaf lock and is never held
+across a call that does I/O. `reseedEntryMu` is held across the guarded write itself: in API jobs mode an update of
+the in-memory task entry (and, for a remote task, the task cookie); in SQL jobs mode statements on the jobs table (the
+request's insert, the update of the entry, `closeLogicalReseedJobRow`, and the cancel's `LOCK TABLES` .. `UNLOCK TABLES`).
+A holder can therefore make another holder (a request, a job's end write or a cancel of the same replica) wait. The
+statements run with `JobTimeout`, but the connection they run on comes from `GetConnNoBinlog`, which takes it from the
+pool with a context that has no timeout (`db.Connx(context.Background())`): a wait for a pooled connection, taken
+under `reseedEntryMu`, is not bounded by `JobTimeout`. From the source, the calls made under `reseedEntryMu` take no
+`stateMutex`, and the cancel takes `reseedEntryMu` before the jobs-table lock; no lock cycle was found, and none was
+reproduced or ruled out by a run (the transitive callees were not all traced).
+
+What was tested: the check-and-store boundary, the cancel ordered before or after it, and an older job ending after a
+newer request reserved the task are Go tests (`srv_job_backup_prepublish_cancel_test.go`,
+`srv_job_backup_archive_running_job_test.go`, `srv_job_backup_archive_dispatch_barrier_test.go`). The two interleavings
+(a cancel, then a second request, while the first request is between its reservation and its store) were reproduced
+on the previous commit of this branch, where the first request released its reservation by task name and stored its
+entry without checking that the reservation was still its own, with the order forced by a pause between the two
+steps; they were not seen to happen without it. The Go tests call the real `JobsCancelTasks` on a replica with no connection and the monitoring
+scheduler off, which returns after `cancelledByUser`, before the jobs-table branch. The runtime runs of this change used
+the jobs mode `api`. The jobs-table (`LOCK TABLES`) branch of the cancel, and the order in which it takes `reseedEntryMu`
+before that lock, were therefore not exercised by any Go test or run: they are reviewed from the source only. In the
+`api` runs (monitoring scheduler off) the cancel returned an error from its `LOCK TABLES` after `cancelledByUser` had
+released the reservation; this is not changed here.
+The release by task name of the other restore callers, and the rest of the cancel and job lifecycle, are as before.
 
 ## Verification of the same artifact (on demand)
 
@@ -189,9 +250,9 @@ generation per reservation, is the general fix and is not part of this change).
   archive and snapshot. `writeVerificationMetaLocked` writes the record file only for a record that is the
   last of its method or discovered: the file of another path owner's record is never rewritten.
 - ownership: every work directory holds `.owner.json` (purpose, backup, snapshot, run, server, start). A
-  verification keeps its directory registered (`archiveStagesInUse`) until it ends; a stale directory (more
-  than 24 h) is removed only with a valid owner file, directly under the backup directory, not held by a
-  verification of this process, and no server reseeding. A directory without an owner file is never
+  verification keeps its directory registered (`archiveStagesInUse`) until it ends; a directory started more
+  than 24 h ago is removed, by a later staging request, only with a valid owner file, directly under the backup
+  directory, not held by a verification of this process, and no server reseeding. A directory without an owner file is never
   removed and blocks staging (its path is in the refusal).
 - PITR: a server in point-in-time recovery is refused before anything is fetched
   (`reseedFromArchivedBackup`) and again before its link is stopped (`JobReseedLogicalBackupFromPathPrepare`).
