@@ -34,7 +34,7 @@ type ServiceDescription struct {
     Kind       ServiceKind      // database, proxy, app
     Name       string           // the service name (namespace/kind/name for OpenSVC)
     Namespace  string           // the cluster's
-    Layout     ServiceLayout    // paths, bind address, domain (exists)
+    Delivery   Delivery         // how the product reaches the service (section 8): nothing, image, packages, software release
     Containers []Container      // ordered: the pause, the inits, the main one, the sidecars
     Volumes    []Volume
     Secrets    []Secret         // objects and keys; values only where the backend writes them
@@ -216,24 +216,64 @@ Today's methods (cluster/orchestrator.go, develop f1ba6faf0), mapped:
 | `FreeServicePort`, `ServiceDomain` | `FreePort(n)`, `Domain(n)` | namespace |
 | `DatabaseResizer`, `ApplyDatabaseTagDefaults`, `UpgradeDatabaseService` on container backends (refresh with the new image, then restart), the provisioning of a whole cluster (prov.go), the rolling restarts and upgrades | loops of the common code over `Service` | common code |
 | `RefreshProxyWorkingAgent` | common code over `Instances(d)` | common code |
+| `StopHost`, `StartHost`, `RebootHost`, `HostStatus`, `ProvisionHost`, `UnprovisionHost` | the VM half of a VM backend's `Service`: `Provision` and `Unprovision` create and destroy the VM, the host power actions are its `Start`/`Stop`/`Restart` of the host service | service (VM backends) |
+| `Layout`, `ProxyLayout` | the configurator's paths (above), left as they are | configurator |
 | `RunsJobsContainer` | a trait (the description carries the jobs container where the backend runs one) | backend |
-| `Name`, `Type`, `Traits`, `Check`, `Layout`, `ProxyLayout` (one `Layout(d)`), `Nodes`, `Storages`, `NodeStats`, `ScrapeResourceSensors` | the backend itself, not a service nor a namespace | backend |
+| `Name`, `Type`, `Traits`, `Check`, `Nodes`, `Storages`, `NodeStats`, `ScrapeResourceSensors` | the backend itself, not a service nor a namespace | backend |
+
+### The host-based backends: on-premise, and the VM backends composed on it
+
+- **On-premise**: a service is a process on an existing host of the client. Every action and
+  every job is a command triggered over SSH. On-premise has **no provision and no unprovision**:
+  it monitors a host that exists, so `Provision` and `Unprovision` answer not supported. `Start`,
+  `Stop`, `Restart`, the upgrade script and the jobs go over SSH.
+- **The VM backends** (Proxmox, OpenStack, the script contract's host actions) differ from
+  on-premise **only** by `Provision` and `Unprovision`: `Provision` creates the VM and installs the
+  product (its repositories and packages: the on-premise bootstrap, run on the new VM), and
+  `Unprovision` destroys the VM. Every other action is exactly the on-premise code, over SSH,
+  with no copy and no second path.
+- So a VM backend's `Service` is the on-premise `Service` with `Provision` and `Unprovision`
+  added, by composition: `plugins/orchestrators/onpremise` exports its `Service` (and the bootstrap
+  `RunBootstrap`), and a VM backend embeds it. `HostOrchestrator` is not a separate interface: it
+  is the Provision/Unprovision half of a VM backend's `Service`. Proxmox and OpenStack themselves
+  go to the enterprise repository later; only this public composition point exists now.
+
+### How the product is delivered: one part of the description, one variant per family
+
+What differs between the backend families is how the product reaches the service, nothing else.
+The description has one `Delivery` part:
+
+| Family | `Delivery` |
+|---|---|
+| on-premise | nothing: the product is already on the host |
+| OpenSVC, Kubernetes | the container image (from the catalogue, the per-server override) |
+| VM backends | the product's repositories and packages (the catalogue's distribution block) |
+| SlapOS | the software release (its URL and version) that SlapOS builds and deploys |
+
+SlapOS gets no service code of its own beyond translating the description: its `Provision`
+requests the software release of `Delivery`, its other actions are not supported as today.
+
+No path is part of the description nor of the `Service` interface. Where a service keeps its
+data, configuration, binary and socket (a SlapOS partition, whose binary runs chrooted under the
+partition directory; a localhost datadir) is the configurator's concern (cluster/configurator):
+the path getters (srv_cnf.go `GetDatabaseDatadir`, `GetDatabaseConfdir`, `GetDatabaseBinary`,
+prx_get.go, app_get.go, `SlapOSDatadir`) are left as they are in this pull request. Follow-up
+work for the configurator: build every path of a service as the service's root plus the standard
+path, the root given by the backend, so that the generated configuration stays correct under the
+chroot. The goldens record those paths today (testdata/render/layout).
 
 Leftovers, named, not forced into the model:
 
-- `UpgradeDatabaseService` on the script backends (on-premise: the upgrade script on the host)
-  is a service action with no container equivalent: kept as `Upgrade(d)`, not supported on
-  container backends, where the common code loops (refresh, restart).
+- `UpgradeDatabaseService` on the host-based backends (the upgrade script on the host) is a
+  service action with no container equivalent: kept as `Upgrade(d)`, not supported on container
+  backends, where the common code loops (refresh, restart).
 - `PrepareTestDatabase` (the jobs table of the test bootstrap): a test-mode step, kept beside the
   interface until the test bootstrap reads it from the description.
 - `ProvisionAppRoutes`, `WithdrawAppRoutes`: they write into another service (the gateway's HAProxy
   fragments and DNS), so they are common code over that service's `SetConfigKey`; until then a
   leftover of the OpenSVC backend.
-- `HostOrchestrator` (stop, start, reboot, status, provision, unprovision of a host) and
-  `TerminalOrchestrator`: a host is not a service of the cluster; they stay their own interfaces
-  (Proxmox, OpenStack, on-premise).
+- `TerminalOrchestrator`: the login of a terminal, not a service action; it stays the backend's.
 
-This PR moves the backends behind the description first (sections 5 and 7), keeping today's
-methods as thin adapters in cluster/orchestrator_<name>.go that build the description and call
-the backend; the per-kind method families collapse into `Service` once every backend takes the
-description, in the same PR when the goldens allow it, else as the next step.
+The per-kind method families collapse into `Service` in this pull request, not in a second pass:
+the thin adapters in cluster/orchestrator_<name>.go exist only during the work and are deleted
+before the final review. The goldens (section 5) are the safety net of every step.
