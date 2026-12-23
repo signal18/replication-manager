@@ -102,7 +102,13 @@ No signing key configured (`plugin-signing-public-key` empty): no verification, 
 - `make plugin-push` publishes signed binaries only (and the enterprise manifests), in the
   **embedded-signature directories**: `plugins/<os-arch>/<line>/embedded/wire-v<N>/` (release, with
   the `replication-manager-<version>` symlink) and `plugins/<os-arch>/<line>/embedded/nightly/wire-v<N>/`
-  (nightly). 3.1 publishes under `3.1/embedded/`.
+  (nightly). 3.1 publishes under `3.1/embedded/`. `<N>` is the log plugin wire; when the
+  orchestrator executables' wire (`pluginsig.OrchestratorWireVersion`) is above 1 it is part of the
+  name, `wire-v<N>-orchestrator<M>` (Makefile `PLUGIN_SET_WIRE`): the releases of one log wire share
+  a set, replaced at each publish, and an instance refuses an orchestrator executable of another
+  wire, so the releases of the older orchestrator wire keep their set (ORCHESTRATOR_INTERFACE.md
+  14.2). Two nightly sets then exist under a line: the back office delivers the one the line's
+  `embedded` entry of `release-lines.json` names (its one-directory fallback finds two).
 - Snapshot plugins (`snapshotplugin-*`) have no public build in this repository: the enterprise
   ones are built and signed by `plugins-enterprise`, like every enterprise plugin.
 - The licence builder takes a plugin whose signature is embedded without a `.sig`, and still

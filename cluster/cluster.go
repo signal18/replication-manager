@@ -106,7 +106,8 @@ type Cluster struct {
 	Orchestrators      map[string]Orchestrator `json:"-"`
 	orchestratorsMutex sync.RWMutex            `json:"-"`
 	// orchestratorFailures are the orchestrator actions that failed, by target@action, until the
-	// same action succeeds (ERR00149, orchestrator_script.go)
+	// same action succeeds, and the host actions a refused executable was not asked, by
+	// refused:<orchestrator>:target@action, until it is accepted (ERR00149, orchestrator_script.go)
 	orchestratorFailures sync.Map `json:"-"`
 	// provScriptFailures are the client's pre and post scripts that failed, by target@key, until
 	// the same script succeeds on the target or its key is emptied (prov_action_scripts.go): one

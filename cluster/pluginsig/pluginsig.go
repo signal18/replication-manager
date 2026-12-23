@@ -90,7 +90,15 @@ const OrchestratorBinaryPrefix = "orchestrator-"
 // OrchestratorWireVersion is the version of the orchestrator script contract (the arguments,
 // the REPLICATION_MANAGER_* environment and the host actions' answers of
 // ORCHESTRATOR_INTERFACE.md sections 4.2 and 14.3). Bump it when that contract breaks.
-const OrchestratorWireVersion = 1
+//   - 1: the host actions of a database server's VM.
+//   - 2: the host actions of a proxy's VM too: provision-host, unprovision-host and host-status
+//     with kind proxy (prov-proxy-host-template, ProxySQL and HAProxy proxies), and
+//     REPLICATION_MANAGER_HOST_PORTS, the service's TCP ports. An executable of wire 1 does not
+//     know a proxy: it is refused, never asked anything (deliveredOrchestratorExecutable).
+//
+// It is part of the published plugin set's directory name (the Makefile's PLUGIN_SET_WIRE), so
+// the releases of one wire keep receiving their builds when a later release changes it.
+const OrchestratorWireVersion = 2
 
 // AssistantBinaryPrefix names an assistant plugin: assistantplugin-<name> (assistantplugin-rag,
 // and assistantplugin-rag-avx, its build for x86 processors without AVX2). Not "plugin-": the log
@@ -371,6 +379,24 @@ func Verify(pub ed25519.PublicKey, data []byte, name string) (Meta, error) {
 	}
 	d := sha512.Sum512(data[:t.binLen])
 	return verify(pub, t, d[:], name)
+}
+
+// ReadMeta is what the signature trailer of the binary at path says (its name, family, wire and
+// build version), NOT verified (VerifyFile verifies it): found is false for a binary without a
+// trailer. It lets a caller refuse a plugin of another wire where no public key is configured to
+// verify it (a source build), never accept one.
+func ReadMeta(path string) (meta Meta, found bool, err error) {
+	f, err := os.Open(path) // #nosec G304 — a plugin path from the plugin directories
+	if err != nil {
+		return Meta{}, false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return Meta{}, false, err
+	}
+	t, found, err := readTrailer(f, info.Size())
+	return t.meta, found, err
 }
 
 // HasSignature says whether a binary carries a signature trailer (verified or not).

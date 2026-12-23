@@ -165,6 +165,29 @@ func TestCheckOnPremiseSSHConnectBounded(t *testing.T) {
 // (exit status 0); a command listed in stall gets no answer.
 func testSSHServer(t *testing.T, out map[string]string, stall map[string]bool) int {
 	t.Helper()
+	return startTestSSHServer(t, func(ch ssh.Channel, creqs <-chan *ssh.Request) {
+		for req := range creqs {
+			if req.Type != "exec" {
+				req.Reply(false, nil)
+				continue
+			}
+			var p struct{ Command string }
+			ssh.Unmarshal(req.Payload, &p)
+			req.Reply(true, nil)
+			if stall[p.Command] {
+				continue // never answers: the client's deadline ends it
+			}
+			ch.Write([]byte(out[p.Command]))
+			ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			ch.Close()
+		}
+	})
+}
+
+// startTestSSHServer is an SSH server on 127.0.0.1 that accepts any key and hands each session
+// channel, with its requests, to session. It returns its port.
+func startTestSSHServer(t *testing.T, session func(ch ssh.Channel, creqs <-chan *ssh.Request)) int {
+	t.Helper()
 	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -198,23 +221,7 @@ func testSSHServer(t *testing.T, out map[string]string, stall map[string]bool) i
 					if err != nil {
 						continue
 					}
-					go func(ch ssh.Channel, creqs <-chan *ssh.Request) {
-						for req := range creqs {
-							if req.Type != "exec" {
-								req.Reply(false, nil)
-								continue
-							}
-							var p struct{ Command string }
-							ssh.Unmarshal(req.Payload, &p)
-							req.Reply(true, nil)
-							if stall[p.Command] {
-								continue // never answers: the client's deadline ends it
-							}
-							ch.Write([]byte(out[p.Command]))
-							ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
-							ch.Close()
-						}
-					}(ch, creqs)
+					go session(ch, creqs)
 				}
 			}(nc)
 		}

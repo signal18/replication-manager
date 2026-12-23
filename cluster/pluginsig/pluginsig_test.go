@@ -125,6 +125,52 @@ func TestWrongWireRefused(t *testing.T) {
 	}
 }
 
+// signedAs is bin with a trailer signed by priv for meta as given (any wire: what a build of
+// another wire produced).
+func signedAs(priv ed25519.PrivateKey, bin []byte, meta Meta) []byte {
+	metaJSON, _ := json.Marshal(meta)
+	d := sha512.Sum512(bin)
+	data := append(append([]byte(nil), bin...), metaJSON...)
+	data = append(data, ed25519.Sign(priv, message(metaJSON, d[:]))...)
+	data = binary.BigEndian.AppendUint32(data, uint32(len(metaJSON)))
+	data = binary.BigEndian.AppendUint32(data, Format)
+	return append(data, Magic...)
+}
+
+// The orchestrator contract is wire 2 (the proxies' VMs): an executable signed by a wire-1 build,
+// with the official key, is refused; one this build signs is wire 2 and accepted; ReadMeta reads
+// the trailer of both without verifying it, and finds none in an unsigned binary.
+func TestOrchestratorWire2(t *testing.T) {
+	if _, w, _ := FamilyOf("orchestrator-proxmox"); w != 2 || OrchestratorWireVersion != 2 {
+		t.Fatalf("orchestrator wire %d", w)
+	}
+	pub, priv := testKey(t)
+	bin := []byte("#!/bin/sh\nexit 3\n")
+	old := signedAs(priv, bin, Meta{Name: "orchestrator-proxmox", Family: FamilyOrchestrator, Wire: 1, Version: "v4.0.5"})
+	if _, err := Verify(pub, old, "orchestrator-proxmox"); !errors.Is(err, ErrWrongWire) || !strings.Contains(err.Error(), "orchestrator wire 1") {
+		t.Fatalf("a wire-1 executable: %v", err)
+	}
+	cur, err := Sign(priv, bin, "orchestrator-proxmox", "v4.0.6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, err := Verify(pub, cur, "orchestrator-proxmox"); err != nil || m.Wire != 2 {
+		t.Fatalf("this build's: %+v %v", m, err)
+	}
+	dir := t.TempDir()
+	for name, data := range map[string][]byte{"old": old, "cur": cur, "unsigned": bin} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		m, found, err := ReadMeta(p)
+		want := map[string]int{"old": 1, "cur": 2}[name]
+		if err != nil || found != (name != "unsigned") || m.Wire != want {
+			t.Errorf("ReadMeta %s: %+v %v %v", name, m, found, err)
+		}
+	}
+}
+
 func TestUnsignedAndMalformed(t *testing.T) {
 	pub, priv := testKey(t)
 	if _, err := Verify(pub, []byte("no trailer"), "plugin-demo"); !errors.Is(err, ErrUnsigned) {
