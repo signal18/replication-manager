@@ -125,12 +125,210 @@ The cluster keeps its view of its shards (`ShardProxyGetShardClusters`, `ShardPr
 and `RunQueryWithLog`, which the schema checks also use (cluster/cluster_shard.go).
 `refreshMdbsproxy` and `MdbsproxyCopyTable` had no caller: dropped.
 
+## The cluster view: the proxies stop importing the cluster (design, 2026-12-23)
+
+Approved by the maintainer: the base `Proxy`, `DatabaseProxy`, its capabilities and the registry
+move to `plugins/proxies`; an implementation reaches its cluster only through a narrow view, an
+interface the cluster implements; it never imports `cluster`. Proof at every push:
+`go list -deps ./plugins/proxies/... | grep -x github.com/signal18/replication-manager/cluster`
+lists only the packages not yet converted, and nothing at the end.
+
+### Layout
+
+```
+plugins/proxies/            the interface: DatabaseProxy, the capabilities, the base Proxy,
+                            Backend, the registry (RegisterKind), the view (Cluster) and its
+                            plain data (Server)
+plugins/proxies/builtin/    links the built-in implementations (the blank imports of today's
+                            proxies.go): the server imports it. It cannot stay in plugins/proxies,
+                            which every implementation imports (an import cycle).
+plugins/proxies/<name>/     one implementation, importing plugins/proxies, never cluster
+```
+
+The cluster keeps aliases of the moved names (`type DatabaseProxy = proxies.DatabaseProxy`,
+`Proxy`, `Backend`, the capabilities, `ProxyKind`), as `plugins/orchestrators` did: the common
+code, the server, the MCP tools and the cluster's tests read them unchanged. The registry moves
+with the interface (`proxies.RegisterKind`, `proxies.NewKind`); `cluster.newRegisteredProxy` and
+`cluster.AddProxyKindFlags` call it, with the same log line and panic.
+
+### The view: `proxies.Cluster`, implemented by `*cluster.Cluster`
+
+The base keeps its field `ClusterGroup`, now of the interface type `proxies.Cluster`. The
+`*cluster.Cluster` implements it, so the code and the tests that set `ClusterGroup: cl` or call
+`SetCluster(cl)` keep doing so; what changes is what a proxy can reach through it: the methods
+below, never a field. The interface is split by concern (each its own small interface, embedded
+in `Cluster`):
+
+```go
+// ClusterConfig: the configuration a proxy reads.
+GetName() string                              // the cluster's name (Name)
+GetConf() *config.Config                      // the live configuration, read at each use
+GetConfigurator() *configurator.Configurator  // the tags, the proxy modules, the config tarball
+GetCrcTable() *crc64.Table                    // the proxy's id (SetID)
+GetRepMgrVersion() string                     // the generated files' header
+GetOrchestratorTraits() orchestrators.OrchestratorTraits   // Orchestrator().Traits()
+ServiceOrchestratorTraits() orchestrators.OrchestratorTraits
+
+// ClusterLog: the log and the states.
+LogModulePrintf(forcingLog bool, module int, level string, format string, args ...interface{}) int
+SetState(key string, s state.State)           // filtered by monitoring-ignore-errors
+GetStateMachine() *state.StateMachine         // AddState (unfiltered), CopyOldStateFromUnknowServer
+AddMetrics(metrics []graphite.Metric)         // FetchStats
+
+// ClusterStatus: what a proxy reads of the cluster's state.
+IsActive() bool
+IsInFailover() bool
+IsDiscovered() bool
+GetIsSplitBrain() bool                        // the IsSplitBrain field
+HasNoValidSlave() bool
+ShouldServeReadsFromMaster() bool
+MaxscaleUsesPinloki() bool
+IsPostgresCluster() bool
+HaveDBTLS() bool                              // HaveDBTLSCert || HaveAutoTLS
+
+// ClusterCredentials: the cluster's credentials a proxy uses (never logged, F10).
+GetDbUser() string
+GetDbPass() string
+GetRplUser() string
+GetProxysqlUser() string
+GetAPIUserPassword(user string) (string, bool)   // GetAPIUsers()[user].Password
+GetBootstrapDRURLs() string                      // bootstrapDRURLs, the proxy's SSH environment
+ProxySQLClearUsers() ([]*dbhelper.Grant, bool)
+
+// ClusterServers: the database servers as plain data (Server), built at each call from the
+// servers the cluster monitors, never cached; nil when there is none.
+GetProxyServers() []Server                    // Servers, in order, nil entries skipped
+GetProxyMaster() *Server                      // GetMaster (the virtual master included)
+GetProxyElectedMaster() *Server               // the elected master only
+GetProxyOldMaster() *Server                   // the master the last failover replaced
+GetProxyServerFromURL(url string) *Server     // GetServerFromURL
+GetProxyStagingServer() *Server               // StagingServer
+GetProxies() []DatabaseProxy                  // the cluster's proxies (ProxyJanitor, the sharding)
+
+// ClusterOperations: what a proxy asks the cluster to do, each named.
+SetStandaloneAsStaging() *Server              // HAProxy, ProxySQL staging
+SetServerProxyStatus(url string, name string, status string)  // MaxScale, ProxySQL: what the
+                                              // proxy reports of a server (MxsServerName/Status)
+SetServerProxySQLHostgroup(url string, hostgroup string)      // ProxySQL
+ServerHasReplicationIssue(url string) bool    // Consul: HasReplicationIssue, which sets the
+                                              // server's state: never in the snapshot
+OpenProxyConnection(host string, port int) (*sqlx.DB, error)  // GetClusterConnection's body
+RefreshProxyWorkingAgent(prx DatabaseProxy) error             // GetWorkingOrchestratorNode
+IngestProxyNetCounters(name string, at time.Time, rx, tx uint64) // ingestNetFromBackends
+
+// ClusterProvisioning: the provisioning helpers a proxy's own provisioning code calls.
+ProxyHostSuffix(head string, prx DatabaseProxy) string
+ProxyRunsOnMonitor(prx DatabaseProxy) bool
+OnPremiseConnectProxy(prx DatabaseProxy) (*sshclient.Client, error)
+OnPremiseConnectProxyToProvision(prx DatabaseProxy) (*sshclient.Client, error)
+OnPremiseProvisionBootsrapProxy(prx DatabaseProxy, client *sshclient.Client) error
+GetProxiesEnv(collector opensvc.Collector, servers string, agent opensvc.Host, prx DatabaseProxy) string
+GetPodNetTemplate(collector opensvc.Collector, pod string, i int) string
+GetPodDiskTemplate(collector opensvc.Collector, pod string, agent string) string
+GetDockerDiskTemplate(collector opensvc.Collector) string
+GetPodPackageTemplate(collector opensvc.Collector, pod string) string
+```
+
+Most are existing methods of the cluster, unchanged; the new ones are one-line getters over a
+field (`GetRepMgrVersion`, `GetIsSplitBrain`, `HaveDBTLS`, `GetConfigurator`,
+`GetOrchestratorTraits`) or the existing helper under its exported name. The view grows only by
+a named operation when a proxy is converted and needs one, in this section first.
+
+**Why `GetConf() *config.Config` and not a struct of settings.** The proxies read 145 distinct
+keys (their own and the shared `prov-proxy-*`, `proxy-servers-*` ones), and `AddFlags` already
+binds each kind's keys to `*config.Config`. A per-kind struct would copy those fields (T2) and,
+built once, lose the hot reload; built at each call, it is the same pointer read with more code.
+`config` is no cluster type: the proxy still never sees the cluster. The orchestrators' settings
+struct (SERVICE_DESCRIPTION.md section 3) fits a backend that reads a dozen keys; the proxies'
+configuration is their product.
+
+### The plain data of a backend: `proxies.Server`
+
+```go
+type Server struct {
+	Id, URL, Host, Port, IP string
+	State, PrevState string       // the server states (config.ConstState*)
+	IsMaster      bool            // ServerMonitor.IsMaster(): the cluster's master
+	IsLeader      bool            // IsLeader(): Master, or the Galera virtual master
+	IsSlave       bool
+	IsRelay       bool
+	IsSlaveOrSync bool
+	IsStandAlone  bool
+	IsIgnored     bool
+	IsMaintenance bool
+	HasBrokenReplicationForRead bool
+	DBVersion     *version.Version // ProxyJanitor's user copy (dbhelper)
+}
+```
+
+Built by the cluster from a `*ServerMonitor` (`proxyServer`, one function), only from what the
+proxies read and only from predicates without side effects: `HasReplicationIssue` runs
+`CheckReplication`, which sets the server's state, so it is an operation of the view, never a
+field. A server is compared by its `URL`, as `GetServerFromURL` finds it (the proxies compared
+pointers, `s != cluster.GetMaster()`: the URL is unique in a cluster).
+`RuntimeAPIAddr(resolverBacked)`, read by HAProxy only, moves from `ServerMonitor` to `Server`.
+
+The server state names the proxies compare (`StateMaster`, `StateSlave`...) move from cluster's
+unexported constants to `config` (`config.ConstStateMaster`...), which both read: one
+definition. `cluster.StateMaster` and the others stay as aliases for the tests.
+
+`SetMaintenance(server)` and `SetMaintenanceHaproxy(server)` of `DatabaseProxy` take a `Server`;
+the cluster builds it from the server it puts in maintenance. The capabilities that named the
+cluster's types take the view's: `TableSharder.AddShardTable(schema, table, duplicates []Server)`,
+`ReshardTable(..., clusters map[string]Cluster)`, `MoveTable(..., dest Cluster)`,
+`DatabaseServerProxy.DatabaseServer()` and `FailoverFalsePositiveChecker(master func() *Server)`.
+
+### The proxy's own database server (the sharding proxy, the external proxy)
+
+The base field `ShardProxy *ServerMonitor` (JSON `shardProxy`) is the monitor of a database
+server the proxy owns: the sharding proxy's Spider server, the external proxy's VIP probe. It
+becomes `ShardProxy proxies.ServerHandle`, an interface the cluster's `*ServerMonitor`
+implements with the calls they make (`Ping`, `Refresh`, `Close`, `Shutdown`, `GetSchemas`,
+`GetDatabaseConfig`, `CertificatesReload`, `SetCredential`, `IsRunning`, its connection and its
+users), created by the view's `NewProxyDatabaseServer(url, user, pass, domain)`
+(`NewServerMonitor`). Its JSON is the server's, as today: the API's double marshal of a proxy
+(api_proxy.go, api_cluster.go, repmanv3.go) decodes it back into a `*ServerMonitor` through the
+decoder the cluster registers (`proxies.SetServerHandleDecoder`), so the API answer is unchanged.
+The sharding operations that read other clusters (`ShardProxyGetShardClusters`, the head
+cluster) get them as views (`proxies.Cluster`), and `RunQueryWithLog`, `GetTableDLLNoFK`,
+`GetCrcTable`, `GetSlaves`, `GetDomain` are the view's sharding interface (`ShardingCluster`),
+asked by a type assertion as a capability, so only the sharding proxy sees them.
+
+### What each proxy uses today, mapped onto the view
+
+Surveyed with go/types over develop e3f1cc1da (every selector resolving into the cluster package).
+
+| Proxy | Cluster today | On the view |
+|---|---|---|
+| base (cluster/prx*.go) | Conf, Name, Servers (Host, Port, IP, Id, IsMaster), Configurator, HaveAutoTLS/HaveDBTLSCert under the cluster lock, isPostgresMaster, postgresProxyConnection, GetDbUser/Pass, GetClusterName, RepMgrVersion, crcTable, Orchestrator().Traits(), serviceOrchestrator().RefreshProxyWorkingAgent, GetAPIUsers, bootstrapDRURLs, shellExport, AddMetrics, IngestNetStatusCounters, the states Failed/Suspect/ErrorAuth | ClusterConfig, ClusterLog, GetProxyServers, HaveDBTLS, OpenProxyConnection, RefreshProxyWorkingAgent, GetAPIUserPassword, GetBootstrapDRURLs, IngestProxyNetCounters; shellExport moves to utils/misc |
+| HAProxy | Conf (185), LogModulePrintf (86), SetState (12), Servers, GetMaster, GetServerFromURL, StagingServer, SetStandaloneAsStaging, IsActive, IsSplitBrain, HasNoValidSlave, ShouldServeReadsFromMaster, Configurator, ProxyRunsOnMonitor, ServiceOrchestratorTraits, ProxyHostSuffix, the OpenSVC templates, the on-premise SSH helpers; servers: Host, Port, Id, URL, State, IsMaintenance, IsSlave, IsMaster, IsLeader, IsIgnored, IsStandAlone, HasBrokenReplicationForRead, RuntimeAPIAddr | ClusterConfig, ClusterLog, ClusterStatus, ClusterServers, SetStandaloneAsStaging, ClusterProvisioning; Server |
+| ProxySQL | Conf (132), LogModulePrintf (78), SetState (34), Servers, GetMaster, GetOldMaster, StagingServer, SetStandaloneAsStaging, IsActive, IsInFailover, IsDiscovered, HasNoValidSlave, IsPostgresCluster, ProxySQLClearUsers, GetDbUser, GetRplUser, GetProxysqlUser, Configurator, HaveAutoTLS/HaveDBTLSCert, StateMachine.CopyOldStateFromUnknowServer, the templates, the on-premise helpers; servers: Host, Port, URL, State, PrevState, IsMaintenance, IsRelay, IsMaster, IsLeader, IsSlaveOrSync, IsIgnored, Users, ClusterGroup.Conf; writes MxsServerName, MxsServerStatus, ProxysqlHostgroup | the same groups, SetServerProxyStatus, SetServerProxySQLHostgroup, GetServerUsers(url) for the grants it copies |
+| MaxScale | Conf (46), LogModulePrintf, SetState, StateMachine (AddState, CopyOldState), Servers, GetMaster, MaxscaleUsesPinloki, ShouldServeReadsFromMaster, the templates, ProxyHostSuffix; servers: Host, Port, URL, State, IsMaintenance, ClusterGroup.Conf, writes MxsServerName/Status | ClusterConfig, ClusterLog, ClusterStatus, ClusterServers, SetServerProxyStatus, ClusterProvisioning |
+| Sphinx | Conf, Name, Configurator.TarGz, SetState, GetMaster (Host, Port), GetDbUser/Pass, the templates | ClusterConfig, ClusterLog, GetProxyMaster, ClusterCredentials, ClusterProvisioning |
+| ProxyJanitor | Conf, LogModulePrintf, SetState, StateMachine, Name, Proxies, GetDbUser, GetMaster, GetElectedMaster (Conn, Users, URL, DBVersion), GetUniqueId, IsDiscovered, LogSQL, Configurator, HaveAutoTLS/HaveDBTLSCert | ClusterConfig, ClusterLog, GetProxies, ClusterServers, HaveDBTLS, GetUniqueId, a named operation for the user copy on the leader (DuplicateUserPassword + LogSQL) |
+| Consul | Conf, Name, GetName, LogModulePrintf, Servers (Host, Port, Id, URL, State, IsSlave, IsMaster), GetMaster, IsActive, HasReplicationIssue | ClusterConfig, ClusterLog, ClusterServers, IsActive, ServerHasReplicationIssue |
+| MyProxy | Conf, Name, LogModulePrintf, GetElectedMaster().DSN | ClusterConfig, ClusterLog, GetElectedMasterDSN() |
+| external | Conf, Name, LogModulePrintf, StateMachine.AddState, GetMaster, GetDbUser/Pass, NewServerMonitor (Ping, Refresh, Host, Port, State) | ClusterConfig, ClusterLog, GetProxyMaster, ClusterCredentials, NewProxyDatabaseServer (ServerHandle) |
+| sharding | Conf (55), RunQueryWithLog (50), GetElectedMaster (20, Conn), NewServerMonitor, ShardProxyGetShardClusters, GetTableDLLNoFK, GetCrcTable, GetSlaves, GetDomain, GetDomainHeadCluster, AddShardingQueryRules, AddShardingHostGroup, Proxies, LocalhostProvision/UnprovisionDatabase, ShardProxyEnginesBundle, the templates; its ServerMonitor: Conn, User, Pass, Users, Ping, Refresh, Shutdown, GetSchemas... | ClusterConfig, ClusterLog, ShardingCluster (the sharding capability of the view), ServerHandle |
+
+### Order, and what stays the same
+
+1. This section. 2. The base, the interface, the capabilities and the registry move, with the
+view; every implementation still compiles (it still imports `cluster`, now for the view's
+concrete type only where not yet converted). 3. HAProxy and ProxySQL stop importing `cluster`;
+dev3. 4. MaxScale, Sphinx, ProxyJanitor, Consul, MyProxy, external, the sharding proxy. dev3.
+
+Byte-identical at every commit: the 80-case OpenSVC proxy golden, the 324-case proxy-kinds
+golden, the orchestrator render and action goldens, the MaxScale and Sphinx collector templates.
+Not touched: the configuration keys, the API (its JSON included), the states, the HA paths
+(failover, switchover, rejoin, election). The tests of the implementations may keep importing
+`cluster` to build a real cluster (`go list -deps` without `-test` does not see them).
+
 ## Next
 
 `prx_postgres.go` is no proxy kind but the cluster's checks of the proxies of a PostgreSQL
 cluster; it stays common code (its SQL to `dbhelper`, T1).
 
-`DatabaseProxy` and the capability interfaces move to `plugins/proxies` with a narrow `Host` view
-of the cluster, once their methods stop naming the cluster's types; the implementations then stop
-importing the cluster package, and a commercial implementation can live in the signer repository
-as `source/proxies/<name>` like any other family.
+`DatabaseProxy` and the capability interfaces move to `plugins/proxies` with the cluster view
+(section above); a commercial implementation can then live in the signer repository as
+`source/proxies/<name>` like any other family.
