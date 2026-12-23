@@ -75,6 +75,12 @@ connection pool and its lifecycle, every state write (a finding becomes a state 
 stay in one place), every action (event scheduler, files, jobs), the cluster-level checks
 (cluster_chk.go: they compare servers), `Row`, the replication interface.
 
+The common monitor interface, when it is built, is derived from this seam: the database monitor
+is the reference (Observe, Checks, the findings, the states set by the cluster), and the app
+monitors (Kafka, Redis/Valkey and every one added later) adopt it when they move to
+`plugins/monitors`; their simpler contract (`AppProductMonitor.Check`) is reshaped to it, never
+the reverse.
+
 ## 4. The steps, each a commit on develop with its golden
 
 1. **Predicates** (done): golden `cluster/testdata/rdbms_predicates.golden.json`
