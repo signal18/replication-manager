@@ -15,7 +15,6 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/opensvc"
-	"github.com/signal18/replication-manager/share"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -248,109 +247,6 @@ func (cluster *Cluster) OpenSVCProvisionAppService(app *App) error {
 			"App %s service provisioned but route publication failed: %s — retry via update-routes when DNS and gateway are ready", app.GetId(), err)
 	}
 	app.ArmOpenSVCPGCap()
-	return nil
-}
-
-// appJobScriptKey names the `env` config key carrying the embedded app_job.sh for app
-// sensor sidecars: APP_JOB_SCRIPT_<8 hex of the content hash>. A key is never rewritten --
-// a new script version is a new key, and the sidecar command references the key it was
-// provisioned with.
-func appJobScriptKey() string {
-	b, err := share.EmbededDbModuleFS.ReadFile("scripts/app_job.sh")
-	if err != nil {
-		return "APP_JOB_SCRIPT"
-	}
-	return "APP_JOB_SCRIPT_" + misc.GetMD5HashFromBytes(b)[:8]
-}
-
-// openSVCEnsureSensorPrerequisites makes sure a namespace can run the sensor sidecar: the
-// `env` SECRET holds SENSOR_API_KEY (the derived system credential the sidecar logs in with)
-// and the `env` CONFIG holds the current app_job.sh under appJobScriptKey(). Idempotent and
-// called at every app/proxy provision, because the maps routine only adds keys when it
-// creates the objects: a namespace provisioned before the sensor existed never got the key
-// (live curepipe 2026-10-04: the sidecar ran and exited "missing env"), so neither its
-// proxies nor its apps ever reported.
-func (cluster *Cluster) openSVCEnsureSensorPrerequisites(svc opensvc.Collector) error {
-	if !cluster.Conf.MonitoringSystemResources {
-		return nil
-	}
-	if k := cluster.GetSystemAPIKey(); k != "" {
-		if err := cluster.openSVCPublishEnvSecret(svc, "SENSOR_API_KEY", k); err != nil {
-			return fmt.Errorf("publish sensor credential key: %w", err)
-		}
-	}
-	return cluster.openSVCPublishAppJobScript(svc)
-}
-
-// openSVCPublishEnvSecret writes key=value in the namespace's `env` SECRET when it is not there
-// with that value. V3: create-or-update, but only when the key differs: the daemon restarts
-// every service that reads a rewritten key, everywhere, even on an identical value (live
-// status app 2026-10-28: each definition refresh restarted all its flex instances). V2: an
-// existing key is fine. The value is never logged. A failed read (missing key or not) falls
-// through to the write: converging on the right value beats skipping it, at the cost of one
-// restart of the readers.
-func (cluster *Cluster) openSVCPublishEnvSecret(svc opensvc.Collector, key, value string) error {
-	if svc.IsV3() {
-		if cur, err := svc.GetSecretKeyValueV3(cluster.Name, "env", key); err == nil && string(cur) == value {
-			return nil
-		}
-	}
-	if err := svc.CreateSecretKeyValue(cluster.Name, "env", key, value); err != nil && !isOpenSVCAlreadyExists(err) {
-		return err
-	}
-	return nil
-}
-
-// openSVCEnsureSensorPrerequisitesLogged runs openSVCEnsureSensorPrerequisites before a
-// definition refresh; a failure is reported and the refresh goes on, as at provision.
-func (cluster *Cluster) openSVCEnsureSensorPrerequisitesLogged(svc opensvc.Collector, serviceName string) {
-	if err := cluster.openSVCEnsureSensorPrerequisites(svc); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
-			"Sensor prerequisites of %s not published: %s", serviceName, err)
-	}
-}
-
-// openSVCEnsureAppNamespaceEnv makes sure the namespace `env` config and secret objects
-// exist and tell where replication-manager is. The database provisioning creates them
-// (OpenSVCCreateMaps); a namespace that only ever had apps never got them, so the sensor
-// sidecar and the jobs init container started without REPLICATION_MANAGER_URL (live
-// pgtest 2026-10-05: wget "bad address", an empty URL). Idempotent; an error is logged, the app
-// provisioning goes on.
-func (cluster *Cluster) openSVCEnsureAppNamespaceEnv(svc opensvc.Collector, agent string) {
-	if err := svc.CreateConfig(cluster.Name, "env", agent); err != nil && !isOpenSVCAlreadyExists(err) {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can not create the namespace env config: %s", err)
-		return
-	}
-	if err := svc.CreateSecret(cluster.Name, "env", agent); err != nil && !isOpenSVCAlreadyExists(err) {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can not create the namespace env secret: %s", err)
-	}
-	url := cluster.Conf.MonitorAPIURL()
-	if err := svc.CreateConfigKeyValue(cluster.Name, "env", "REPLICATION_MANAGER_URL", url); err != nil && !isOpenSVCAlreadyExists(err) {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can not add key to config: %s %s ", "REPLICATION_MANAGER_URL", err)
-	}
-}
-
-// openSVCPublishAppJobScript makes sure the namespace `env` config object holds the current
-// app_job.sh under appJobScriptKey(). Idempotent: an existing key is left alone.
-func (cluster *Cluster) openSVCPublishAppJobScript(svc opensvc.Collector) error {
-	key := appJobScriptKey()
-	// Version-dispatching helpers (V3 daemon API over h2, V2 relay otherwise): the V2 ones
-	// fail "tls: no application protocol" against an om3 daemon (live, forgejo1 2026-10-04).
-	if keys, err := svc.ListConfigKeys(cluster.Name, "env"); err == nil {
-		for _, k := range keys {
-			if k == key {
-				return nil
-			}
-		}
-	}
-	b, err := share.EmbededDbModuleFS.ReadFile("scripts/app_job.sh")
-	if err != nil {
-		return err
-	}
-	if err := svc.CreateConfigKeyValue(cluster.Name, "env", key, string(b)); err != nil {
-		return fmt.Errorf("publish app sensor script key %s: %w", key, err)
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Published app sensor script as config key env/%s", key)
 	return nil
 }
 

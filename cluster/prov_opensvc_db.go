@@ -370,20 +370,6 @@ const columnstoreEtcVolumeDir = orchestrators.ColumnstoreEtcVolumeDir
 // 1 GB at least (dbjobs_new.sh cpimport_preflight).
 const columnstoreShmSize = orchestrators.ColumnstoreShmSize
 
-// openSVCPublishJobsKey publishes the cluster's jobs key (GetJobsKey) as env/JOBS_API_KEY,
-// which the jobs volume maps; nothing without a persistent key (the volume then maps the
-// database password only).
-func (cluster *Cluster) openSVCPublishJobsKey(svc opensvc.Collector) error {
-	k := cluster.GetJobsKey()
-	if k == "" {
-		return nil
-	}
-	if err := cluster.openSVCPublishEnvSecret(svc, "JOBS_API_KEY", k); err != nil {
-		return fmt.Errorf("publish the jobs key: %w", err)
-	}
-	return nil
-}
-
 /*func (cluster *Cluster) OpenSVCGetVolumeSystemSection() map[string]string {
 	svcvol := make(map[string]string)
 	svcvol["name"] = "{name}-system"

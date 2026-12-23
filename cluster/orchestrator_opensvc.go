@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/signal18/replication-manager/share"
+
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/opensvc"
@@ -1371,4 +1373,41 @@ func (cluster *Cluster) openSVCPublishRoutes(b *osvcbackend.Backend, app *App, o
 func (cluster *Cluster) openSVCWithdrawRoutes(app *App, gwNamespace, gwService string) error {
 	return cluster.openSVCBackend().WithdrawRoutes(gwNamespace, gwService, app.Name,
 		osvcbackend.AppRouteFragmentPrefix(cluster.openSVCAppDNSName(app)), osvcbackend.StaleBranchRoutePrefix(cluster.Name, app.Name))
+}
+
+// The namespace's keys for the sidecars and jobs of its services (the backend's sensor.go).
+
+// openSVCEnsureSensorPrerequisites makes sure the namespace can run the sensor sidecar (the
+// backend's EnsureSensorPrerequisites), when the system resources are monitored.
+func (cluster *Cluster) openSVCEnsureSensorPrerequisites(svc opensvc.Collector) error {
+	if !cluster.Conf.MonitoringSystemResources {
+		return nil
+	}
+	return cluster.openSVCBackendWith(svc).EnsureSensorPrerequisites(osvcbackend.SensorPrerequisites{
+		Namespace: cluster.Name,
+		APIKey:    cluster.GetSystemAPIKey(),
+		ScriptKey: appJobScriptKey(),
+		Script:    func() ([]byte, error) { return share.EmbededDbModuleFS.ReadFile("scripts/app_job.sh") },
+	})
+}
+
+// openSVCEnsureSensorPrerequisitesLogged runs openSVCEnsureSensorPrerequisites before a
+// definition refresh; a failure is reported and the refresh goes on, as at provision.
+func (cluster *Cluster) openSVCEnsureSensorPrerequisitesLogged(svc opensvc.Collector, serviceName string) {
+	if err := cluster.openSVCEnsureSensorPrerequisites(svc); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
+			"Sensor prerequisites of %s not published: %s", serviceName, err)
+	}
+}
+
+// openSVCEnsureAppNamespaceEnv makes sure the namespace env objects exist and tell where
+// replication-manager is (the backend's EnsureAppNamespaceEnv).
+func (cluster *Cluster) openSVCEnsureAppNamespaceEnv(svc opensvc.Collector, agent string) {
+	cluster.openSVCBackendWith(svc).EnsureAppNamespaceEnv(cluster.Name, agent, cluster.Conf.MonitorAPIURL())
+}
+
+// openSVCPublishJobsKey publishes the cluster's jobs key (GetJobsKey) as env/JOBS_API_KEY (the
+// backend's PublishJobsKey).
+func (cluster *Cluster) openSVCPublishJobsKey(svc opensvc.Collector) error {
+	return cluster.openSVCBackendWith(svc).PublishJobsKey(cluster.Name, cluster.GetJobsKey())
 }

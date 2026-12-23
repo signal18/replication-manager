@@ -11,6 +11,8 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
+	"github.com/signal18/replication-manager/share"
+	"github.com/signal18/replication-manager/utils/misc"
 )
 
 // The service descriptions: the common code describes each service once per render, from the
@@ -418,4 +420,16 @@ func (cluster *Cluster) describeProxyForKubernetes(prx DatabaseProxy) ServiceDes
 			WritePort: prx.GetWritePort(), ReadWritePort: prx.GetReadWritePort(), ReadPort: prx.GetReadPort()}
 	}
 	return d
+}
+
+// appJobScriptKey names the `env` config key carrying the embedded app_job.sh for app
+// sensor sidecars: APP_JOB_SCRIPT_<8 hex of the content hash>. A key is never rewritten --
+// a new script version is a new key, and the sidecar command references the key it was
+// provisioned with.
+func appJobScriptKey() string {
+	b, err := share.EmbededDbModuleFS.ReadFile("scripts/app_job.sh")
+	if err != nil {
+		return "APP_JOB_SCRIPT"
+	}
+	return "APP_JOB_SCRIPT_" + misc.GetMD5HashFromBytes(b)[:8]
 }
