@@ -273,7 +273,7 @@ func renderGoldenProxyFixtures() map[string]func() (*Cluster, DatabaseProxy) {
 			return newTestKindProxy(c, config.ConstProxySqlproxy, func(b *Proxy) { *b = proxy(c, config.ConstProxySqlproxy, "proxysql1", "6033") })
 		})
 		add("shardproxy-"+disk, func(c *config.Config) { c.ProvProxDiskType = disk }, func(c *Cluster) DatabaseProxy {
-			return &MariadbShardProxy{Proxy: proxy(c, config.ConstProxySpider, "shardproxy1", "3308")}
+			return newTestKindProxy(c, config.ConstProxySpider, func(b *Proxy) { *b = proxy(c, config.ConstProxySpider, "shardproxy1", "3308") })
 		})
 	}
 	add("proxysql-sensor", func(c *config.Config) { c.MonitoringSystemResources = true }, func(c *Cluster) DatabaseProxy {

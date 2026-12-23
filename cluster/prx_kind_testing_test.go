@@ -16,16 +16,14 @@ func testBaseOf(prx DatabaseProxy) *Proxy {
 	return prx.(interface{ testBase() *Proxy }).testBase()
 }
 
-// newTestKindProxy is a proxy of the registered kind typ with the base set sets on an empty base,
-// as a literal &<Kind>{Proxy: Proxy{...}} built it before the move.
+// newTestKindProxy is a zero proxy of the registered kind typ (its Empty, new(<Kind>)) whose base
+// set sets, as a literal &<Kind>{Proxy: Proxy{...}} built it before the move: no constructor runs.
 func newTestKindProxy(c *Cluster, typ string, set func(b *Proxy)) DatabaseProxy {
 	k, ok := registeredProxyKind(typ)
 	if !ok {
 		panic("proxy kind " + typ + " is not linked in the test binary")
 	}
-	prx := k.New(0, c, "")
-	b := testBaseOf(prx)
-	*b = Proxy{}
-	set(b)
+	prx := k.Empty()
+	set(testBaseOf(prx))
 	return prx
 }

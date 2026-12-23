@@ -14,6 +14,7 @@ import (
 	"github.com/signal18/replication-manager/plugins/proxies/maxscale"
 	"github.com/signal18/replication-manager/plugins/proxies/myproxy"
 	"github.com/signal18/replication-manager/plugins/proxies/proxysql"
+	"github.com/signal18/replication-manager/plugins/proxies/shardproxy"
 	"github.com/signal18/replication-manager/plugins/proxies/sphinx"
 )
 
@@ -24,12 +25,12 @@ import (
 func TestProxyCapabilitiesMatchTheKindsTheyReplace(t *testing.T) {
 	proxies := map[string]DatabaseProxy{
 		"proxysql": &proxysql.ProxySQLProxy{}, "haproxy": &haproxy.HaproxyProxy{}, "maxscale": &maxscale.MaxscaleProxy{},
-		"shardproxy": &MariadbShardProxy{}, "sphinx": &sphinx.SphinxProxy{}, "myproxy": &myproxy.MyProxyProxy{},
+		"shardproxy": &shardproxy.MariadbShardProxy{}, "sphinx": &sphinx.SphinxProxy{}, "myproxy": &myproxy.MyProxyProxy{},
 		"consul": &consul.ConsulProxy{}, "external": &external.ExternalProxy{}, "janitor": &janitor.ProxyJanitor{},
 	}
 	want := map[string]string{
 		"proxysql":   "ActiveBootstrapper,AdminAccountHolder,HostInstalledProxy,MonitorAccountHolder,QueryRuleRouter",
-		"shardproxy": "DatabaseUsersHolder,TableSharder",
+		"shardproxy": "DatabaseServerProxy,DatabaseUsersHolder,TableSharder",
 		"haproxy":    "HostInstalledProxy,ProvisionedSettingsHolder",
 		"myproxy":    "MonitorReleaser",
 		// ProxyJanitor has had RotateMonitoringPasswords since before #2688: it answers the
@@ -63,6 +64,9 @@ func TestProxyCapabilitiesMatchTheKindsTheyReplace(t *testing.T) {
 		if _, ok := p.(MonitorReleaser); ok {
 			got = append(got, "MonitorReleaser")
 		}
+		if _, ok := p.(DatabaseServerProxy); ok {
+			got = append(got, "DatabaseServerProxy")
+		}
 		if _, ok := p.(HostInstalledProxy); ok {
 			got = append(got, "HostInstalledProxy")
 		}
@@ -92,7 +96,7 @@ func TestTemplateProvisioningMatchesThePerKindBlocks(t *testing.T) {
 		{&haproxy.HaproxyProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/h"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/h", Placement: PlaceOnProxyAgents, ServerSeparator: " "}},
 		{&maxscale.MaxscaleProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/m"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/m", Placement: PlaceOnProxyAgents, ServerSeparator: " "}},
 		{&proxysql.ProxySQLProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/p"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/p", Placement: PlaceOnDatabaseAgents, ServerSeparator: ","}},
-		{&MariadbShardProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/s"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/s", Placement: PlaceOnProxyAgents, ServerSeparator: " ", PlacementGatesDefinition: true}},
+		{&shardproxy.MariadbShardProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/s"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/s", Placement: PlaceOnProxyAgents, ServerSeparator: " ", PlacementGatesDefinition: true}},
 		{&sphinx.SphinxProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/x"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/x", Placement: PlaceOnSphinxAgents, ServerSeparator: " ", DefinitionWithTemplate: true}},
 	}
 	for _, tc := range cases {

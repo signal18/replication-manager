@@ -8,7 +8,7 @@
 // Redistribution/Reuse of this code is permitted under the GNU v3 license, as
 // an additional term, ALL code must carry the original Author(s) credit in comment form.
 // See LICENSE in this directory for the integral text.
-package cluster
+package shardproxy
 
 import (
 	"errors"
@@ -21,6 +21,7 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -28,11 +29,34 @@ import (
 	"github.com/spf13/pflag"
 )
 
-type MariadbShardProxy struct {
-	Proxy
+func init() {
+	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+		Type: config.ConstProxySpider,
+		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
+			return NewMariadbShardProxy(placement, cluster, host)
+		},
+		Empty: func() rmcluster.DatabaseProxy { return new(MariadbShardProxy) },
+	})
 }
 
-func NewMariadbShardProxy(placement int, cluster *Cluster, proxyHost string) *MariadbShardProxy {
+// compile-time: the capabilities the sharding proxy declares (cluster/prx_capability.go)
+var (
+	_ rmcluster.DatabaseProxy       = (*MariadbShardProxy)(nil)
+	_ rmcluster.TableSharder        = (*MariadbShardProxy)(nil)
+	_ rmcluster.DatabaseUsersHolder = (*MariadbShardProxy)(nil)
+	_ rmcluster.ContainerProxy      = (*MariadbShardProxy)(nil)
+	_ rmcluster.EnginesBundleProxy  = (*MariadbShardProxy)(nil)
+	_ rmcluster.TemplatedProxy      = (*MariadbShardProxy)(nil)
+	_ rmcluster.SelfServingProxy    = (*MariadbShardProxy)(nil)
+	_ rmcluster.HostProcessProxy    = (*MariadbShardProxy)(nil)
+	_ rmcluster.DatabaseServerProxy = (*MariadbShardProxy)(nil)
+)
+
+type MariadbShardProxy struct {
+	rmcluster.Proxy
+}
+
+func NewMariadbShardProxy(placement int, cluster *rmcluster.Cluster, proxyHost string) *MariadbShardProxy {
 	conf := cluster.Conf
 	prx := new(MariadbShardProxy)
 	prx.SetPlacement(placement, conf.ProvProxAgents, conf.SlapOSShardProxyPartitions, conf.MdbsHostsIPV6, conf.MdbsJanitorWeights)
@@ -56,14 +80,14 @@ func NewMariadbShardProxy(placement int, cluster *Cluster, proxyHost string) *Ma
 		host := strings.Split(prx.Host, ".")[0]
 		if cluster.Conf.ClusterHead != "" {
 			// Source name will equal to cluster name
-			prx.ShardProxy, _ = cluster.newServerMonitor(host+":"+prx.Port, prx.User, prx.Pass, true, cluster.GetDomainHeadCluster(), cluster.Name)
+			prx.ShardProxy, _ = cluster.NewServerMonitor(host+":"+prx.Port, prx.User, prx.Pass, true, cluster.GetDomainHeadCluster(), cluster.Name)
 		} else {
 			// Source name will equal to cluster name
-			prx.ShardProxy, _ = cluster.newServerMonitor(host+":"+prx.Port, prx.User, prx.Pass, true, cluster.GetDomain(), cluster.Name)
+			prx.ShardProxy, _ = cluster.NewServerMonitor(host+":"+prx.Port, prx.User, prx.Pass, true, cluster.GetDomain(), cluster.Name)
 		}
 	} else {
 		// Source name will equal to cluster name
-		prx.ShardProxy, _ = cluster.newServerMonitor(prx.Host+":"+prx.Port, prx.User, prx.Pass, true, "", cluster.Name)
+		prx.ShardProxy, _ = cluster.NewServerMonitor(prx.Host+":"+prx.Port, prx.User, prx.Pass, true, "", cluster.Name)
 	}
 	prx.ShardProxy.SlapOSDatadir = prx.SlapOSDatadir
 
@@ -87,11 +111,11 @@ func (proxy *MariadbShardProxy) AddFlags(flags *pflag.FlagSet, conf *config.Conf
 func (proxy *MariadbShardProxy) Init() {
 	cluster := proxy.ClusterGroup
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "Init MdbShardProxy %s %s", proxy.Host, proxy.Port)
-	cluster.ShardProxyBootstrap(proxy)
+	ShardProxyBootstrap(cluster, proxy)
 	if cluster.Conf.MdbsProxyLoadSystem {
-		cluster.ShardProxyCreateSystemTable(proxy)
+		ShardProxyCreateSystemTable(cluster, proxy)
 	}
-	cluster.CheckMdbShardServersSchema(proxy)
+	CheckMdbShardServersSchema(cluster, proxy)
 	cluster.AddShardingHostGroup(proxy)
 }
 
@@ -99,7 +123,7 @@ func (proxy *MariadbShardProxy) GetProxyConfig() error {
 	cluster := proxy.ClusterGroup
 	if proxy.ShardProxy == nil {
 		proxy.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Can't get shard proxy config start monitoring")
-		proxy.ClusterGroup.ShardProxyBootstrap(proxy)
+		ShardProxyBootstrap(proxy.ClusterGroup, proxy)
 		return proxy.ShardProxy.GetDatabaseConfig()
 	} else {
 		return proxy.ShardProxy.GetDatabaseConfig()
@@ -108,10 +132,10 @@ func (proxy *MariadbShardProxy) GetProxyConfig() error {
 
 func (proxy *MariadbShardProxy) Failover() {
 	cluster := proxy.ClusterGroup
-	if cluster.master == nil {
+	if cluster.GetElectedMaster() == nil {
 		return
 	}
-	schemas, _, err := cluster.master.GetSchemas()
+	schemas, _, err := cluster.GetElectedMaster().GetSchemas()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Could not fetch master schemas %s", err)
 	}
@@ -120,14 +144,14 @@ func (proxy *MariadbShardProxy) Failover() {
 		if s == "replication_manager_schema" {
 			foundReplicationManagerSchema = true
 		}
-		checksum64 := crc64.Checksum([]byte(s+"_"+cluster.GetName()), cluster.crcTable)
+		checksum64 := crc64.Checksum([]byte(s+"_"+cluster.GetName()), cluster.GetCrcTable())
 
-		query := "CREATE OR REPLACE SERVER RW" + strconv.FormatUint(checksum64, 10) + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '" + misc.Unbracket(cluster.master.Host) + "', DATABASE '" + s + "', USER '" + cluster.master.User + "', PASSWORD '" + cluster.master.Pass + "', PORT " + cluster.master.Port + ")"
+		query := "CREATE OR REPLACE SERVER RW" + strconv.FormatUint(checksum64, 10) + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '" + misc.Unbracket(cluster.GetElectedMaster().Host) + "', DATABASE '" + s + "', USER '" + cluster.GetElectedMaster().User + "', PASSWORD '" + cluster.GetElectedMaster().Pass + "', PORT " + cluster.GetElectedMaster().Port + ")"
 		_, err = proxy.ShardProxy.Conn.Exec(query)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, "ERROR: query %s %s", query, err)
 		}
-		for _, slave := range cluster.slaves {
+		for _, slave := range cluster.GetSlaves() {
 			query := "CREATE OR REPLACE SERVER RO" + strconv.FormatUint(checksum64, 10) + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '" + misc.Unbracket(slave.Host) + "', DATABASE '" + s + "', USER '" + slave.User + "', PASSWORD '" + slave.Pass + "', PORT " + slave.Port + ")"
 			_, err = proxy.ShardProxy.Conn.Exec(query)
 			if err != nil {
@@ -143,7 +167,7 @@ func (proxy *MariadbShardProxy) Failover() {
 
 	}
 	if !foundReplicationManagerSchema {
-		cluster.master.Conn.Exec("CREATE DATABASE IF NOT EXISTS replication_manager_schema")
+		cluster.GetElectedMaster().Conn.Exec("CREATE DATABASE IF NOT EXISTS replication_manager_schema")
 	}
 	query := "FLUSH TABLES"
 	_, err = proxy.ShardProxy.Conn.Exec(query)
@@ -155,19 +179,19 @@ func (proxy *MariadbShardProxy) Failover() {
 func (proxy *MariadbShardProxy) BackendsStateChange() {
 }
 
-func (proxy *MariadbShardProxy) SetMaintenance(s *ServerMonitor) {
+func (proxy *MariadbShardProxy) SetMaintenance(s *rmcluster.ServerMonitor) {
 }
 
-func (cluster *Cluster) CheckMdbShardServersSchema(proxy *MariadbShardProxy) {
-	if cluster.master == nil {
+func CheckMdbShardServersSchema(cluster *rmcluster.Cluster, proxy *MariadbShardProxy) {
+	if cluster.GetElectedMaster() == nil {
 		return
 	}
 	if proxy.ShardProxy.Conn == nil {
 		return
 	}
-	schemas, _, err := cluster.master.GetSchemas()
+	schemas, _, err := cluster.GetElectedMaster().GetSchemas()
 	if err != nil {
-		cluster.SetState("WARN0089", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(cluster.GetErrorList()["WARN0089"], cluster.master.URL), ErrFrom: "PROXY", ServerUrl: cluster.master.URL})
+		cluster.SetState("WARN0089", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(cluster.GetErrorList()["WARN0089"], cluster.GetElectedMaster().URL), ErrFrom: "PROXY", ServerUrl: cluster.GetElectedMaster().URL})
 		return
 	}
 	foundReplicationManagerSchema := false
@@ -175,14 +199,14 @@ func (cluster *Cluster) CheckMdbShardServersSchema(proxy *MariadbShardProxy) {
 		if s == "replication_manager_schema" {
 			foundReplicationManagerSchema = true
 		}
-		checksum64 := crc64.Checksum([]byte(s+"_"+cluster.GetName()), cluster.crcTable)
+		checksum64 := crc64.Checksum([]byte(s+"_"+cluster.GetName()), cluster.GetCrcTable())
 
-		query := "CREATE SERVER IF NOT EXISTS RW" + strconv.FormatUint(checksum64, 10) + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '" + misc.Unbracket(cluster.master.Host) + "', DATABASE '" + s + "', USER '" + cluster.master.User + "', PASSWORD '" + cluster.master.Pass + "', PORT " + cluster.master.Port + ")"
+		query := "CREATE SERVER IF NOT EXISTS RW" + strconv.FormatUint(checksum64, 10) + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '" + misc.Unbracket(cluster.GetElectedMaster().Host) + "', DATABASE '" + s + "', USER '" + cluster.GetElectedMaster().User + "', PASSWORD '" + cluster.GetElectedMaster().Pass + "', PORT " + cluster.GetElectedMaster().Port + ")"
 		_, err = proxy.ShardProxy.Conn.Exec(query)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "query %s %s", query, err)
 		}
-		for _, slave := range cluster.slaves {
+		for _, slave := range cluster.GetSlaves() {
 
 			query := "CREATE SERVER IF NOT EXISTS RO" + strconv.FormatUint(checksum64, 10) + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '" + misc.Unbracket(slave.Host) + "', DATABASE '" + s + "', USER '" + slave.User + "', PASSWORD '" + slave.Pass + "', PORT " + slave.Port + ")"
 			_, err = proxy.ShardProxy.Conn.Exec(query)
@@ -198,7 +222,7 @@ func (cluster *Cluster) CheckMdbShardServersSchema(proxy *MariadbShardProxy) {
 
 	}
 	if !foundReplicationManagerSchema {
-		cluster.master.Conn.Exec("CREATE DATABASE IF NOT EXISTS replication_manager_schema")
+		cluster.GetElectedMaster().Conn.Exec("CREATE DATABASE IF NOT EXISTS replication_manager_schema")
 	}
 
 }
@@ -211,7 +235,7 @@ func (proxy *MariadbShardProxy) CertificatesReload() error {
 func (proxy *MariadbShardProxy) Refresh() error {
 	if proxy.ShardProxy == nil {
 		//proxy.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxy,config.LvlErr, "Sharding proxy refresh no database monitor yet initialize")
-		proxy.ClusterGroup.StateMachine.AddState("ERR00086", state.State{ErrType: "WARNING", ErrDesc: clusterError["ERR00086"], ErrFrom: "PROXY", ServerUrl: proxy.GetURL()})
+		proxy.ClusterGroup.StateMachine.AddState("ERR00086", state.State{ErrType: "WARNING", ErrDesc: config.ClusterError["ERR00086"], ErrFrom: "PROXY", ServerUrl: proxy.GetURL()})
 		return errors.New("Sharding proxy refresh no database monitor yet initialize")
 	}
 	wg := new(sync.WaitGroup)
@@ -232,7 +256,7 @@ func (proxy *MariadbShardProxy) Refresh() error {
 	servers, _, _ := dbhelper.GetServers(proxy.ShardProxy.Conn)
 	for _, s := range servers {
 		myport := strconv.FormatUint(uint64(s.Port), 10)
-		var bke = Backend{
+		var bke = rmcluster.Backend{
 			Host:         s.Host,
 			Port:         myport,
 			PrxName:      s.Host + ":" + myport,
@@ -247,7 +271,7 @@ func (proxy *MariadbShardProxy) Refresh() error {
 
 		proxy.BackendsWrite = append(proxy.BackendsWrite, bke)
 
-		var bkeread = Backend{
+		var bkeread = rmcluster.Backend{
 			Host:         s.Host,
 			Port:         myport,
 			PrxName:      s.Host + ":" + myport,
@@ -256,7 +280,7 @@ func (proxy *MariadbShardProxy) Refresh() error {
 		}
 		proxy.BackendsRead = append(proxy.BackendsRead, bkeread)
 	}
-	proxy.ClusterGroup.CheckMdbShardServersSchema(proxy)
+	CheckMdbShardServersSchema(proxy.ClusterGroup, proxy)
 	return nil
 }
 
@@ -266,85 +290,20 @@ func (proxy *MariadbShardProxy) RotateProxyPasswords(password string) {
 	}
 }
 
-func (cluster *Cluster) refreshMdbsproxy(oldmaster *ServerMonitor, proxy *MariadbShardProxy) error {
-	if proxy.ShardProxy == nil {
-		return errors.New("Sharding proxy no database monitor yet initialize")
-	}
-	err := proxy.Refresh()
-	if err != nil {
-
-		return err
-	}
-	proxy.SetVersion(proxy.ShardProxy.Variables.Get("VERSION"))
-
-	proxy.BackendsWrite = nil
-	proxy.BackendsRead = nil
-
-	servers, _, _ := dbhelper.GetServers(proxy.ShardProxy.Conn)
-	for _, s := range servers {
-		myport := strconv.FormatUint(uint64(s.Port), 10)
-		var bke = Backend{
-			Host:         s.Host,
-			Port:         myport,
-			PrxName:      s.Host + ":" + myport,
-			PrxStatus:    "ONLINE",
-			PrxHostgroup: "WRITE",
-		}
-
-		//PrxConnections: s.Variables,
-		//PrxByteIn:      strconv.Itoa(proxysqlByteOut),
-		//PrxByteOut:     strconv.Itoa(proxysqlByteIn),
-		//PrxLatency:     strconv.Itoa(proxysqlLatency),
-
-		proxy.BackendsWrite = append(proxy.BackendsWrite, bke)
-
-		var bkeread = Backend{
-			Host:         s.Host,
-			Port:         myport,
-			PrxName:      s.Host + ":" + myport,
-			PrxStatus:    "ONLINE",
-			PrxHostgroup: "READ",
-		}
-		proxy.BackendsRead = append(proxy.BackendsRead, bkeread)
-	}
-	cluster.CheckMdbShardServersSchema(proxy)
-	return nil
-}
-
-func (cluster *Cluster) ShardProxyGetShardClusters() map[string]*Cluster {
-	shardCluster := make(map[string]*Cluster)
-	for _, cl := range cluster.clusterList {
-		if cl.Conf.MdbsProxyOn && (cl.Conf.ClusterHead == cluster.Name || cl.Name == cluster.Name) {
-			shardCluster[cl.Name] = cl
-		}
-	}
-	return shardCluster
-}
-
-func (cluster *Cluster) ShardProxyGetHeadCluster() *Cluster {
-
-	for _, cl := range cluster.clusterList {
-		if cl.Conf.MdbsProxyOn && cl.Conf.ClusterHead == "" {
-			return cl
-		}
-	}
-	return nil
-}
-
-func (cluster *Cluster) ShardProxyCreateVTable(proxy *MariadbShardProxy, schema string, table string, duplicates []*ServerMonitor, withreshard bool) error {
+func ShardProxyCreateVTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy, schema string, table string, duplicates []*rmcluster.ServerMonitor, withreshard bool) error {
 	if proxy.ShardProxy.Conn == nil {
 		return errors.New("Shard Proxy not yet defined")
 	}
-	checksum64 := crc64.Checksum([]byte(schema+"_"+cluster.GetName()), cluster.crcTable)
+	checksum64 := crc64.Checksum([]byte(schema+"_"+cluster.GetName()), cluster.GetCrcTable())
 	var err error
 	var ddl string
 	if len(duplicates) == 1 {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "Creating federation table in MdbShardProxy %s", schema+"."+table)
-		ddl, err = cluster.GetTableDLLNoFK(schema, table, cluster.master)
+		ddl, err = cluster.GetTableDLLNoFK(schema, table, cluster.GetElectedMaster())
 		if err != nil {
 			return err
 		}
-		cluster.CheckMdbShardServersSchema(proxy)
+		CheckMdbShardServersSchema(cluster, proxy)
 		query := "CREATE OR REPLACE TABLE " + schema + "." + ddl + " ENGINE=spider comment='wrapper \"mysql\", table \"" + table + "\", srv \"RW" + strconv.FormatUint(checksum64, 10) + "\"'"
 		err = cluster.RunQueryWithLog(proxy.ShardProxy, query)
 		if err != nil {
@@ -355,15 +314,15 @@ func (cluster *Cluster) ShardProxyCreateVTable(proxy *MariadbShardProxy, schema 
 		}
 	} else if strings.Contains(cluster.Conf.MdbsUniversalTables, schema+"."+table) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "Creating universal table in MdbShardProxy %s", schema+"."+table)
-		ddl, err = cluster.GetTableDLLNoFK(schema, table, cluster.master)
+		ddl, err = cluster.GetTableDLLNoFK(schema, table, cluster.GetElectedMaster())
 		if err != nil {
 			return err
 		}
 		srv_def := " srv \""
 		link_status_def := " link_status \""
 		for _, cl := range cluster.ShardProxyGetShardClusters() {
-			cl.CheckMdbShardServersSchema(proxy)
-			checksum64 := crc64.Checksum([]byte(schema+"_"+cl.GetName()), cluster.crcTable)
+			CheckMdbShardServersSchema(cl, proxy)
+			checksum64 := crc64.Checksum([]byte(schema+"_"+cl.GetName()), cluster.GetCrcTable())
 			srv_def = srv_def + "RW" + strconv.FormatUint(checksum64, 10) + " "
 			link_status_def = link_status_def + "0 "
 		}
@@ -389,10 +348,10 @@ func (cluster *Cluster) ShardProxyCreateVTable(proxy *MariadbShardProxy, schema 
 		if strings.Contains(strings.ToLower(ftype), "char") {
 			hashFunc = "KEY"
 		}
-		ddl, err = cluster.GetTableDLLNoFK(schema, table, cluster.master)
+		ddl, err = cluster.GetTableDLLNoFK(schema, table, cluster.GetElectedMaster())
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlWarn, "Failed query %s %s", query, err)
-			ddl, err = cluster.GetTableDLLNoFK(schema, table+"_reshard`", cluster.master)
+			ddl, err = cluster.GetTableDLLNoFK(schema, table+"_reshard`", cluster.GetElectedMaster())
 			if err != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Failed query %s %s", query, err)
 				return err
@@ -404,8 +363,8 @@ func (cluster *Cluster) ShardProxyCreateVTable(proxy *MariadbShardProxy, schema 
 		i := 1
 		clusterList := cluster.ShardProxyGetShardClusters()
 		for _, cl := range clusterList {
-			cl.CheckMdbShardServersSchema(proxy)
-			checksum64 := crc64.Checksum([]byte(schema+"_"+cl.GetName()), cluster.crcTable)
+			CheckMdbShardServersSchema(cl, proxy)
+			checksum64 := crc64.Checksum([]byte(schema+"_"+cl.GetName()), cluster.GetCrcTable())
 			query = query + " PARTITION pt" + strconv.Itoa(i) + " COMMENT ='srv \"RW" + strconv.FormatUint(checksum64, 10) + "\", tbl \"" + table + "\", database \"" + schema + "\"'"
 			if i != len(clusterList) {
 				query = query + ",\n"
@@ -429,12 +388,12 @@ func (cluster *Cluster) ShardProxyCreateVTable(proxy *MariadbShardProxy, schema 
 	return nil
 }
 
-func (cluster *Cluster) ShardSetUniversalTable(proxy *MariadbShardProxy, schema string, table string) error {
+func ShardSetUniversalTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy, schema string, table string) error {
 	master := cluster.GetMaster()
 	if master == nil {
 		return errors.New("Universal table no valid master on current cluster")
 	}
-	var duplicates []*ServerMonitor
+	var duplicates []*rmcluster.ServerMonitor
 	for _, cl := range cluster.ShardProxyGetShardClusters() {
 		destmaster := cl.GetMaster()
 		if destmaster == nil {
@@ -463,7 +422,7 @@ func (cluster *Cluster) ShardSetUniversalTable(proxy *MariadbShardProxy, schema 
 
 	for _, pri := range cluster.Proxies {
 		if pr, ok := pri.(*MariadbShardProxy); ok {
-			err := cluster.ShardProxyCreateVTable(pr, schema, table+"_copy", duplicates, false)
+			err := ShardProxyCreateVTable(cluster, pr, schema, table+"_copy", duplicates, false)
 			if err != nil {
 				return err
 			}
@@ -501,7 +460,7 @@ func (cluster *Cluster) ShardSetUniversalTable(proxy *MariadbShardProxy, schema 
 			if err != nil {
 				return err
 			}
-			cluster.ShardProxyCreateVTable(pr, schema, table, duplicates, false)
+			ShardProxyCreateVTable(cluster, pr, schema, table, duplicates, false)
 			for _, cl := range cluster.ShardProxyGetShardClusters() {
 				destmaster := cl.GetMaster()
 				if destmaster == nil {
@@ -541,7 +500,7 @@ func (cluster *Cluster) ShardSetUniversalTable(proxy *MariadbShardProxy, schema 
 	return nil
 }
 
-func (cluster *Cluster) ShardProxyMoveTable(proxy *MariadbShardProxy, schema string, table string, destCluster *Cluster) error {
+func ShardProxyMoveTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy, schema string, table string, destCluster *rmcluster.Cluster) error {
 	master := cluster.GetMaster()
 	if master == nil {
 		return errors.New("Move table no valid master on current cluster")
@@ -565,12 +524,12 @@ func (cluster *Cluster) ShardProxyMoveTable(proxy *MariadbShardProxy, schema str
 	if err != nil {
 		return err
 	}
-	var duplicates []*ServerMonitor
+	var duplicates []*rmcluster.ServerMonitor
 	duplicates = append(duplicates, destmaster)
 
 	for _, pri := range cluster.Proxies {
 		if pr, ok := pri.(*MariadbShardProxy); ok {
-			err := destCluster.ShardProxyCreateVTable(pr, schema, table+"_copy", duplicates, false)
+			err := ShardProxyCreateVTable(destCluster, pr, schema, table+"_copy", duplicates, false)
 			if err != nil {
 				return err
 			}
@@ -621,7 +580,7 @@ func (cluster *Cluster) ShardProxyMoveTable(proxy *MariadbShardProxy, schema str
 				return err
 			}
 
-			err = cluster.ShardProxyCreateVTable(pr, schema, table, duplicates, false)
+			err = ShardProxyCreateVTable(cluster, pr, schema, table, duplicates, false)
 			if err != nil {
 				return err
 			}
@@ -649,7 +608,7 @@ func (cluster *Cluster) ShardProxyMoveTable(proxy *MariadbShardProxy, schema str
 	return nil
 }
 
-func (cluster *Cluster) ShardProxyReshardTable(proxy *MariadbShardProxy, schema string, table string, clusters map[string]*Cluster) error {
+func ShardProxyReshardTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy, schema string, table string, clusters map[string]*rmcluster.Cluster) error {
 
 	master := cluster.GetMaster()
 	if master == nil {
@@ -661,7 +620,7 @@ func (cluster *Cluster) ShardProxyReshardTable(proxy *MariadbShardProxy, schema 
 	}
 	pos := strings.Index(ddl, "(")
 	query := "CREATE OR REPLACE TABLE " + schema + "." + table + "_reshard " + ddl[pos:len(ddl)]
-	var duplicates []*ServerMonitor
+	var duplicates []*rmcluster.ServerMonitor
 	for _, cl := range clusters {
 		master := cl.GetMaster()
 		if master != nil {
@@ -683,7 +642,7 @@ func (cluster *Cluster) ShardProxyReshardTable(proxy *MariadbShardProxy, schema 
 
 	for _, pri := range cluster.Proxies {
 		if pr, ok := pri.(*MariadbShardProxy); ok {
-			err := cluster.ShardProxyCreateVTable(pr, schema, table+"_reshard", duplicates, false)
+			err := ShardProxyCreateVTable(cluster, pr, schema, table+"_reshard", duplicates, false)
 			if err != nil {
 				return err
 			}
@@ -764,7 +723,7 @@ func (cluster *Cluster) ShardProxyReshardTable(proxy *MariadbShardProxy, schema 
 					duplicates = append(duplicates, cl.GetMaster())
 				}
 			}
-			cluster.ShardProxyCreateVTable(pr, schema, table, duplicates, false)
+			ShardProxyCreateVTable(cluster, pr, schema, table, duplicates, false)
 			for _, cl := range clusters {
 
 				master := cl.GetMaster()
@@ -789,18 +748,7 @@ func (cluster *Cluster) ShardProxyReshardTable(proxy *MariadbShardProxy, schema 
 	return nil
 }
 
-func (cluster *Cluster) RunQueryWithLog(server *ServerMonitor, query string) error {
-
-	_, err := server.Conn.Exec(query)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Sharding Proxy %s %s %s", server.URL, query, err)
-		return err
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "Sharding Proxy %s %s", server.URL, query)
-	return nil
-}
-
-func (cluster *Cluster) ShardProxyBootstrap(proxy *MariadbShardProxy) error {
+func ShardProxyBootstrap(cluster *rmcluster.Cluster, proxy *MariadbShardProxy) error {
 
 	var err error
 	if proxy.ShardProxy != nil {
@@ -815,7 +763,7 @@ func (cluster *Cluster) ShardProxyBootstrap(proxy *MariadbShardProxy) error {
 	return err
 }
 
-func (cluster *Cluster) ShardProxyCreateSystemTable(proxy *MariadbShardProxy) error {
+func ShardProxyCreateSystemTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy) error {
 
 	params := "?timeout=60s"
 
@@ -1068,13 +1016,9 @@ func (cluster *Cluster) ShardProxyCreateSystemTable(proxy *MariadbShardProxy) er
 	return nil
 }
 
-func (cluster *Cluster) MdbsproxyCopyTable(oldmaster *ServerMonitor, newmaster *ServerMonitor, proxy *MariadbShardProxy) {
-
-}
-
 // AddShardTable creates the vtable of a table found on several servers, the system and the
 // transient copies (_copy, _back, _old, _reshard) left out.
-func (proxy *MariadbShardProxy) AddShardTable(schema string, table string, duplicates []*ServerMonitor) {
+func (proxy *MariadbShardProxy) AddShardTable(schema string, table string, duplicates []*rmcluster.ServerMonitor) {
 	cluster := proxy.ClusterGroup
 	if schema != "replication_manager_schema" &&
 		!strings.Contains(table, "_copy") &&
@@ -1082,7 +1026,7 @@ func (proxy *MariadbShardProxy) AddShardTable(schema string, table string, dupli
 		!strings.Contains(table, "_old") &&
 		!strings.Contains(table, "_reshard") {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Shard proxy vtable %s.%s found on %d servers", schema, table, len(duplicates))
-		cluster.ShardProxyCreateVTable(proxy, schema, table, duplicates, false)
+		ShardProxyCreateVTable(cluster, proxy, schema, table, duplicates, false)
 	}
 }
 
@@ -1102,23 +1046,23 @@ func (proxy *MariadbShardProxy) RotateDatabaseCredential(credential string) {
 
 // ProxyContainer: the sharding proxy is a MariaDB server: its data, its configuration, its init
 // scripts, its root password from the cluster's secret.
-func (proxy *MariadbShardProxy) ProxyContainer() ProxyContainer {
-	return ProxyContainer{
+func (proxy *MariadbShardProxy) ProxyContainer() rmcluster.ProxyContainer {
+	return rmcluster.ProxyContainer{
 		Image:             "shardproxy_img",
 		ImageLeadingSpace: true,
 		PodRunArgsPrefix:  "-e MYSQL_ROOT_PASSWORD={env.mysql_root_password} -e MYSQL_INITDB_SKIP_TZINFO=yes ",
 		PodRunArgsOwn:     true,
-		PodBinds: []ProxyBind{
-			{BindHost, "/etc/localtime", "/etc/localtime", "ro"},
-			{BindPod, "data", "/var/lib/mysql", "rw"},
-			{BindName, "pod01/etc/mysql", "/etc/mysql", "rw"},
-			{BindName, "init", "/docker-entrypoint-initdb.d", "rw"},
+		PodBinds: []rmcluster.ProxyBind{
+			{Root: rmcluster.BindHost, Path: "/etc/localtime", Target: "/etc/localtime", Mode: "ro"},
+			{Root: rmcluster.BindPod, Path: "data", Target: "/var/lib/mysql", Mode: "rw"},
+			{Root: rmcluster.BindName, Path: "pod01/etc/mysql", Target: "/etc/mysql", Mode: "rw"},
+			{Root: rmcluster.BindName, Path: "init", Target: "/docker-entrypoint-initdb.d", Mode: "rw"},
 		},
-		VolumeBinds: []ProxyBind{
-			{BindHost, "/etc/localtime", "/etc/localtime", "ro"},
-			{BindService, "data", "/var/lib/mysql", "rw"},
-			{BindService, "etc/mysql", "/etc/mysql", "rw"},
-			{BindService, "init", "/docker-entrypoint-initdb.d", "rw"},
+		VolumeBinds: []rmcluster.ProxyBind{
+			{Root: rmcluster.BindHost, Path: "/etc/localtime", Target: "/etc/localtime", Mode: "ro"},
+			{Root: rmcluster.BindService, Path: "data", Target: "/var/lib/mysql", Mode: "rw"},
+			{Root: rmcluster.BindService, Path: "etc/mysql", Target: "/etc/mysql", Mode: "rw"},
+			{Root: rmcluster.BindService, Path: "init", Target: "/docker-entrypoint-initdb.d", Mode: "rw"},
 		},
 		VolumeSecretsEnvironment: "MYSQL_ROOT_PASSWORD=env/SHARDPROXY_ROOT_PASSWORD",
 		VolumeEnvironment:        "MYSQL_INITDB_SKIP_TZINFO=yes",
@@ -1127,7 +1071,7 @@ func (proxy *MariadbShardProxy) ProxyContainer() ProxyContainer {
 
 // EnginesBundle: Spider from MariaDB's own package on an official image (ENGINES_BUNDLE.md).
 func (proxy *MariadbShardProxy) EnginesBundle() []string {
-	return proxy.ClusterGroup.shardProxyEnginesBundle()
+	return proxy.ClusterGroup.ShardProxyEnginesBundle()
 }
 
 func (proxy *MariadbShardProxy) EnginesBundleImage() string { return "shardproxy_img" }
@@ -1138,7 +1082,7 @@ func (prx *MariadbShardProxy) ProvisionProcess() error {
 	cluster := prx.ClusterGroup
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Bootstrap MariaDB Sharding Cluster")
 	// Source name will equal to cluster name
-	srv, _ := cluster.newServerMonitor(prx.Host+":"+prx.GetPort(), prx.User, prx.Pass, true, "", cluster.Name)
+	srv, _ := cluster.NewServerMonitor(prx.Host+":"+prx.GetPort(), prx.User, prx.Pass, true, "", cluster.Name)
 	err := srv.Refresh()
 	if err == nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")
@@ -1146,19 +1090,19 @@ func (prx *MariadbShardProxy) ProvisionProcess() error {
 		return nil
 	}
 	srv.ClusterGroup = cluster
-	err = cluster.localhostProvisionDatabase(srv) // sends nothing: this proxy's result is the one send below
+	err = cluster.LocalhostProvisionDatabase(srv) // sends nothing: this proxy's result is the one send below
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster Failed")
 		return err
 	}
 	srv.Close()
-	cluster.ShardProxyBootstrap(prx)
+	ShardProxyBootstrap(cluster, prx)
 	return nil
 }
 
 // UnprovisionProcess removes the sharding proxy's database process.
 func (prx *MariadbShardProxy) UnprovisionProcess() error {
-	return prx.ClusterGroup.localhostUnprovisionDatabase(prx.ShardProxy)
+	return prx.ClusterGroup.LocalhostUnprovisionDatabase(prx.ShardProxy)
 }
 
 // StartProcess: the sharding proxy's database is shut down, as the localhost start always did.
@@ -1169,3 +1113,26 @@ func (prx *MariadbShardProxy) StartProcess() error {
 
 // StopProcess: nothing, as the localhost stop always did.
 func (prx *MariadbShardProxy) StopProcess() error { return nil }
+
+// DatabaseServer is the monitor of its database server (DatabaseServerProxy).
+func (proxy *MariadbShardProxy) DatabaseServer() *rmcluster.ServerMonitor { return proxy.ShardProxy }
+
+// BootstrapSharding (DatabaseServerProxy) is ShardProxyBootstrap on its cluster.
+func (proxy *MariadbShardProxy) BootstrapSharding() error {
+	return ShardProxyBootstrap(proxy.ClusterGroup, proxy)
+}
+
+// SetUniversalTable (TableSharder) is ShardSetUniversalTable on its cluster.
+func (proxy *MariadbShardProxy) SetUniversalTable(schema string, table string) error {
+	return ShardSetUniversalTable(proxy.ClusterGroup, proxy, schema, table)
+}
+
+// ReshardTable (TableSharder) is ShardProxyReshardTable on its cluster.
+func (proxy *MariadbShardProxy) ReshardTable(schema string, table string, clusters map[string]*rmcluster.Cluster) error {
+	return ShardProxyReshardTable(proxy.ClusterGroup, proxy, schema, table, clusters)
+}
+
+// MoveTable (TableSharder) is ShardProxyMoveTable on its cluster.
+func (proxy *MariadbShardProxy) MoveTable(schema string, table string, destCluster *rmcluster.Cluster) error {
+	return ShardProxyMoveTable(proxy.ClusterGroup, proxy, schema, table, destCluster)
+}

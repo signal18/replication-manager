@@ -1052,8 +1052,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	// (mysqlrouter-pass) appears in any instance. The config fields remain.
 	// end of dead code
 
-	mdbsprx := new(cluster.MariadbShardProxy)
-	mdbsprx.AddFlags(flags, conf)
+	cluster.AddProxyKindFlags(config.ConstProxySpider, flags, conf)
 	cluster.AddProxyKindFlags(config.ConstProxyHaproxy, flags, conf)
 	cluster.AddProxyKindFlags(config.ConstProxySqlproxy, flags, conf)
 	cluster.AddProxyKindFlags(config.ConstProxySphinx, flags, conf)

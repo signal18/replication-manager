@@ -23,7 +23,7 @@ func init() {
 		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
 			return NewProxySQLProxy(placement, cluster, host)
 		},
-		AddFlags: new(ProxySQLProxy).AddFlags,
+		Empty: func() rmcluster.DatabaseProxy { return new(ProxySQLProxy) },
 	})
 }
 
@@ -125,7 +125,7 @@ func (proxy *ProxySQLProxy) UseSSL() string {
 	return "0"
 }
 
-func (proxy *ProxySQLProxy) AddShardProxy(shardproxy *rmcluster.MariadbShardProxy) {
+func (proxy *ProxySQLProxy) AddShardProxy(shardproxy rmcluster.DatabaseProxy) {
 	cluster := proxy.ClusterGroup
 	if !cluster.Conf.ProxysqlOn {
 		return
@@ -136,7 +136,7 @@ func (proxy *ProxySQLProxy) AddShardProxy(shardproxy *rmcluster.MariadbShardProx
 		return
 	}
 	defer psql.Connection.Close()
-	psql.AddShardServer(misc.Unbracket(shardproxy.Host), shardproxy.Port, proxy.UseSSL())
+	psql.AddShardServer(misc.Unbracket(shardproxy.GetHost()), shardproxy.GetPort(), proxy.UseSSL())
 }
 
 func (proxy *ProxySQLProxy) AddQueryRulesProxysql(rules []proxysql.QueryRule) error {
@@ -937,7 +937,7 @@ func (proxy *ProxySQLProxy) Shutdown() {
 }
 
 // AddShardHostGroup adds the sharding proxy's servers to this ProxySQL (AddShardProxy).
-func (proxy *ProxySQLProxy) AddShardHostGroup(shard *rmcluster.MariadbShardProxy) {
+func (proxy *ProxySQLProxy) AddShardHostGroup(shard rmcluster.DatabaseProxy) {
 	proxy.AddShardProxy(shard)
 }
 

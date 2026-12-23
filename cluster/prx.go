@@ -256,7 +256,10 @@ func (cluster *Cluster) newProxyList() error {
 	}
 	if cluster.Conf.MdbsProxyHosts != "" && cluster.Conf.MdbsProxyOn {
 		for k, proxyHost := range strings.Split(cluster.Conf.MdbsProxyHosts, ",") {
-			prx := NewMariadbShardProxy(k, cluster, proxyHost)
+			prx := cluster.newRegisteredProxy(config.ConstProxySpider, k, proxyHost)
+			if prx == nil {
+				continue
+			}
 			cluster.AddProxy(prx)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "New MdbShardProxy proxy created: %s %s", prx.GetHost(), prx.GetPort())
 		}

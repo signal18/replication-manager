@@ -16,13 +16,6 @@ import (
 // code asks for a capability (prx_capability.go), never for a kind. A new assertion anywhere
 // fails the test; one removed fails it too, so the count is lowered in the same pull request.
 var proxyTypeAssertAllowed = map[string]int{
-	// the backends' proxy provisioning: generic in the next step (proxies describe themselves)
-	"cluster/prov_onpremise_prx.go": 3,
-	// inside the proxy implementations: a kind finding its own siblings
-	"cluster/prx_mariadbshardproxy.go": 3,
-	// the sharding proxy's API handlers (a qualified *cluster.MariadbShardProxy, counted since the
-	// lock also reads the selector form): they go with the sharding proxy's move
-	"server/api_cluster.go": 3,
 	// not moved, for the maintainer (#2688): two assertions on the base *Proxy that never match
 	// (no proxy is a bare *Proxy, #2690)
 	"cluster/cluster_has.go":     1,

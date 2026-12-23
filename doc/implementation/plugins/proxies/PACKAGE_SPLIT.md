@@ -17,10 +17,12 @@ plugins/proxies/myproxy/      the embedded proxy
 plugins/proxies/consul/       the Consul registry
 plugins/proxies/external/     the external proxy (a VIP driven by scripts)
 plugins/proxies/janitor/      ProxyJanitor
+plugins/proxies/shardproxy/   the sharding proxy (MariaDB Spider)
 ```
 
-The sharding proxy (`MariadbShardProxy`) is the last one in the cluster package (plan below).
-There is no MySQL Router kind: its keys are registered by no build (#2444).
+No concrete proxy type is left in the cluster package. There is no MySQL Router kind: its keys
+are registered by no build (#2444). `prx_gobetween.go` held two empty functions nobody called: it
+is deleted.
 
 ## The seam: the implementation imports the cluster, the cluster never imports it
 
@@ -31,15 +33,16 @@ func init() {
 	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
 		Type:     config.ConstProxyMaxscale,
 		New:      func(placement int, c *rmcluster.Cluster, host string) rmcluster.DatabaseProxy { ... },
-		AddFlags: new(MaxscaleProxy).AddFlags,
+		Empty:    func() rmcluster.DatabaseProxy { return new(MaxscaleProxy) },
 	})
 }
 ```
 
 `cluster/prx_registry.go` holds the registry: `newProxyList` builds a moved kind with
 `newRegisteredProxy(type, placement, host)` at the place its constructor was called, and the
-server registers its keys with `cluster.AddProxyKindFlags(type, flags, conf)` at the place its
-`AddFlags` was called (same keys, same order). `plugins/proxies` imports the implementations;
+server registers its keys with `cluster.AddProxyKindFlags(type, flags, conf)` (the `AddFlags` of
+the kind's `Empty`, a `new(<Kind>)`) at the place its `AddFlags` was called (same keys, same
+order). `plugins/proxies` imports the implementations;
 `server` imports `plugins/proxies`. The `cluster` package cannot import an implementation (the
 import cycle is a compile error), so the compiler, not a review, refuses the common code any use
 of a moved concrete type: it reaches the proxy through `DatabaseProxy` and the capabilities only.
@@ -105,19 +108,29 @@ prov_onpremise_prx.go asks the capability once. The two implementations stay sep
 lines and cookies differ, and unifying them would change behaviour. Whether the proxy gets a VM of
 its own is the other capability, `OwnHostProxy` (#2659).
 
-## The plan for the last proxy
+## The sharding proxy
 
-**The sharding proxy** (`MariadbShardProxy`): the cluster package holds its whole sharding logic
-as cluster methods taking `*MariadbShardProxy` (`ShardProxyBootstrap`, the universal tables, the
-table move: prx_mariadbshardproxy.go), `QueryRuleRouter.AddShardHostGroup` and ProxyJanitor's
-`AddShardProxy` name it, the three server API handlers assert it, and the on-premise path
-provisions its database server through `onPremiseProvisionDatabase`, which the orchestrators'
-on-premise move rewrites. It moves after that one, with the sharding operations as a capability
-(`TableSharder` extended) and `AddShardHostGroup` taking the sharding proxy's view.
+Its sharding operations were cluster methods taking `*MariadbShardProxy`; they are functions of
+its package, with the cluster as first argument, bodies unchanged. What the common code and the
+API asked of it is a capability:
+
+- `TableSharder` gained `SetUniversalTable`, `ReshardTable` and `MoveTable`: the three API
+  handlers (server/api_cluster.go) asserted `*cluster.MariadbShardProxy`.
+- `DatabaseServerProxy` (`DatabaseServer`, `BootstrapSharding`): the on-premise path provisions,
+  starts and stops the proxy's own database server (prov_onpremise_prx.go).
+- `QueryRuleRouter.AddShardHostGroup` and `cluster.AddShardingHostGroup` take a `DatabaseProxy`:
+  ProxySQL and ProxyJanitor read only its host and port.
+
+The cluster keeps its view of its shards (`ShardProxyGetShardClusters`, `ShardProxyGetHeadCluster`)
+and `RunQueryWithLog`, which the schema checks also use (cluster/cluster_shard.go).
+`refreshMdbsproxy` and `MdbsproxyCopyTable` had no caller: dropped.
+
+## Next
 
 `prx_postgres.go` is no proxy kind but the cluster's checks of the proxies of a PostgreSQL
 cluster; it stays common code (its SQL to `dbhelper`, T1).
 
-When the sharding proxy has moved, `DatabaseProxy` and the capability interfaces move to
-`plugins/proxies` with a narrow `Host` view, and a commercial implementation can live in the
-signer repository as `source/proxies/<name>` like any other family.
+`DatabaseProxy` and the capability interfaces move to `plugins/proxies` with a narrow `Host` view
+of the cluster, once their methods stop naming the cluster's types; the implementations then stop
+importing the cluster package, and a commercial implementation can live in the signer repository
+as `source/proxies/<name>` like any other family.

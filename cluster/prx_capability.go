@@ -21,7 +21,7 @@ type QueryRuleRouter interface {
 	TrackedQueryRules() []proxysql.QueryRule
 	// AddShardHostGroup routes a sharding proxy's servers through this proxy (its sharding
 	// host group).
-	AddShardHostGroup(shard *MariadbShardProxy)
+	AddShardHostGroup(shard DatabaseProxy)
 	// AddShardingQueryRules routes the queries of a sharded table to the sharding host group.
 	AddShardingQueryRules(schema string, table string)
 }
@@ -30,6 +30,12 @@ type QueryRuleRouter interface {
 type TableSharder interface {
 	// AddShardTable declares a table found on several servers (a spider vtable).
 	AddShardTable(schema string, table string, duplicates []*ServerMonitor)
+	// SetUniversalTable federates a table to every master of the sharding (the API).
+	SetUniversalTable(schema string, table string) error
+	// ReshardTable spreads a table over clusters (the API).
+	ReshardTable(schema string, table string, clusters map[string]*Cluster) error
+	// MoveTable moves a table to another cluster of the sharding (the API).
+	MoveTable(schema string, table string, destCluster *Cluster) error
 }
 
 // MonitorAccountHolder monitors the databases with an account of its own, whose password follows
@@ -161,6 +167,17 @@ type HostInstalledProxy interface {
 	OnPremiseStopService() error
 }
 
+// DatabaseServerProxy runs on a database server of its own, which the on-premise path provisions,
+// starts and stops as a database (prov_onpremise_prx.go) before it bootstraps the sharding. The
+// sharding proxy.
+type DatabaseServerProxy interface {
+	DatabaseProxy
+	// DatabaseServer is the monitor of its database server.
+	DatabaseServer() *ServerMonitor
+	// BootstrapSharding creates its system tables and its links to the shards.
+	BootstrapSharding() error
+}
+
 // ReadOnMasterPusher applies proxy-servers-read-on-master live, when the setting changes
 // (PushMaxscaleReadOnMaster), never on the monitoring tick. MaxScale (master_accept_reads).
 type ReadOnMasterPusher interface {
@@ -186,11 +203,4 @@ type OwnHostProxy interface {
 // compile-time: each proxy declares the capabilities it has (the proxies moved under
 // plugins/proxies declare theirs in their own package)
 var (
-	_ TableSharder              = (*MariadbShardProxy)(nil)
-	_ DatabaseUsersHolder       = (*MariadbShardProxy)(nil)
-	_ ContainerProxy            = (*MariadbShardProxy)(nil)
-	_ EnginesBundleProxy        = (*MariadbShardProxy)(nil)
-	_ TemplatedProxy            = (*MariadbShardProxy)(nil)
-	_ SelfServingProxy          = (*MariadbShardProxy)(nil)
-	_ HostProcessProxy          = (*MariadbShardProxy)(nil)
 )

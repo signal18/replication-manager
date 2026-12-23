@@ -26,5 +26,6 @@ import (
 	_ "github.com/signal18/replication-manager/plugins/proxies/maxscale"
 	_ "github.com/signal18/replication-manager/plugins/proxies/myproxy"
 	_ "github.com/signal18/replication-manager/plugins/proxies/proxysql"
+	_ "github.com/signal18/replication-manager/plugins/proxies/shardproxy"
 	_ "github.com/signal18/replication-manager/plugins/proxies/sphinx"
 )

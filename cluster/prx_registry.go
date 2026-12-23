@@ -27,8 +27,9 @@ type ProxyKind struct {
 	Type string
 	// New builds the proxy at the placement-th host of its servers list (newProxyList).
 	New func(placement int, cluster *Cluster, host string) DatabaseProxy
-	// AddFlags registers its configuration keys.
-	AddFlags func(flags *pflag.FlagSet, conf *config.Config)
+	// Empty is a zero proxy of the kind, as new(<Kind>): its AddFlags registers the kind's
+	// configuration keys, and the tests set its base.
+	Empty func() DatabaseProxy
 }
 
 var (
@@ -40,7 +41,7 @@ var (
 // registration of a type, or an incomplete kind, is a build error of the binary: it panics, as
 // database/sql does for a driver registered twice.
 func RegisterProxyKind(kind ProxyKind) {
-	if kind.Type == "" || kind.New == nil || kind.AddFlags == nil {
+	if kind.Type == "" || kind.New == nil || kind.Empty == nil {
 		panic(fmt.Sprintf("proxy kind %q registered without its type, constructor or flags", kind.Type))
 	}
 	proxyKindsMu.Lock()
@@ -66,7 +67,7 @@ func AddProxyKindFlags(typ string, flags *pflag.FlagSet, conf *config.Config) {
 	if !ok {
 		panic(fmt.Sprintf("proxy kind %q is not linked in this binary (import plugins/proxies)", typ))
 	}
-	k.AddFlags(flags, conf)
+	k.Empty().AddFlags(flags, conf)
 }
 
 // newRegisteredProxy builds a proxy of a registered kind; nil, with an error line, when the
@@ -176,3 +177,18 @@ func (cluster *Cluster) ServiceOrchestratorTraits() OrchestratorTraits {
 
 // ShellExport is one export of an on-premise script's environment (shellExport, srv_get.go).
 func ShellExport(name string, value string) string { return shellExport(name, value) }
+
+// ShardProxyEnginesBundle are the engines the sharding proxy's official image needs
+// (shardProxyEnginesBundle, prov_engines_bundle.go).
+func (cluster *Cluster) ShardProxyEnginesBundle() []string { return cluster.shardProxyEnginesBundle() }
+
+// LocalhostProvisionDatabase provisions a database server on the monitor's host
+// (localhostProvisionDatabase, prov_localhost_db.go): the sharding proxy's own server.
+func (cluster *Cluster) LocalhostProvisionDatabase(server *ServerMonitor) error {
+	return cluster.localhostProvisionDatabase(server)
+}
+
+// LocalhostUnprovisionDatabase is localhostUnprovisionDatabase (prov_localhost_db.go).
+func (cluster *Cluster) LocalhostUnprovisionDatabase(server *ServerMonitor) error {
+	return cluster.localhostUnprovisionDatabase(server)
+}

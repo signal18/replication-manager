@@ -21,6 +21,7 @@ import (
 	"github.com/signal18/replication-manager/plugins/proxies/maxscale"
 	"github.com/signal18/replication-manager/plugins/proxies/myproxy"
 	"github.com/signal18/replication-manager/plugins/proxies/proxysql"
+	"github.com/signal18/replication-manager/plugins/proxies/shardproxy"
 	"github.com/signal18/replication-manager/plugins/proxies/sphinx"
 )
 
@@ -54,7 +55,7 @@ func TestProxyGetsHost(t *testing.T) {
 		{"haproxy standby, on the monitor's host", ownHostTestHaproxy("standby"), false},
 		{"haproxy in its constructor, before it joins the cluster", &haproxy.HaproxyProxy{Proxy: Proxy{Type: config.ConstProxyHaproxy}}, true},
 		{"maxscale", &maxscale.MaxscaleProxy{}, false},
-		{"shard proxy", &MariadbShardProxy{}, false},
+		{"shard proxy", &shardproxy.MariadbShardProxy{}, false},
 		{"external", &external.ExternalProxy{}, false},
 		{"myproxy", &myproxy.MyProxyProxy{}, false},
 		{"janitor", &janitor.ProxyJanitor{}, false},
@@ -78,7 +79,7 @@ func TestProxyHostBootstraps(t *testing.T) {
 	var types []string
 	for _, prx := range []DatabaseProxy{
 		&proxysql.ProxySQLProxy{Proxy: Proxy{Type: config.ConstProxySqlproxy}}, ownHostTestHaproxy("runtimeapi"),
-		&maxscale.MaxscaleProxy{Proxy: Proxy{Type: config.ConstProxyMaxscale}}, &MariadbShardProxy{Proxy: Proxy{Type: config.ConstProxySpider}},
+		&maxscale.MaxscaleProxy{Proxy: Proxy{Type: config.ConstProxyMaxscale}}, &shardproxy.MariadbShardProxy{Proxy: Proxy{Type: config.ConstProxySpider}},
 	} {
 		if ProxyGetsHost(prx) {
 			types = append(types, prx.GetType())

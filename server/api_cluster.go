@@ -9289,8 +9289,8 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaUniversalTable(w http.R
 			return
 		}
 		for _, pri := range mycluster.Proxies {
-			if pr, ok := pri.(*cluster.MariadbShardProxy); ok {
-				go mycluster.ShardSetUniversalTable(pr, vars["schemaName"], vars["tableName"])
+			if pr, ok := pri.(cluster.TableSharder); ok {
+				go pr.SetUniversalTable(vars["schemaName"], vars["tableName"])
 			}
 		}
 	} else {
@@ -9325,10 +9325,10 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaReshardTable(w http.Res
 			return
 		}
 		for _, pri := range mycluster.Proxies {
-			if pr, ok := pri.(*cluster.MariadbShardProxy); ok {
+			if pr, ok := pri.(cluster.TableSharder); ok {
 				clusters := mycluster.GetClusterListFromShardProxy(mycluster.Conf.MdbsProxyHosts)
 				if vars["clusterList"] == "" {
-					mycluster.ShardProxyReshardTable(pr, vars["schemaName"], vars["tableName"], clusters)
+					pr.ReshardTable(vars["schemaName"], vars["tableName"], clusters)
 				} else {
 					var clustersFilter map[string]*cluster.Cluster
 					for _, c := range clusters {
@@ -9336,7 +9336,7 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaReshardTable(w http.Res
 							clustersFilter[c.GetName()] = c
 						}
 					}
-					mycluster.ShardProxyReshardTable(pr, vars["schemaName"], vars["tableName"], clustersFilter)
+					pr.ReshardTable(vars["schemaName"], vars["tableName"], clustersFilter)
 				}
 			}
 		}
@@ -9394,8 +9394,8 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaMoveTable(w http.Respon
 
 	// Find shard proxy and move table
 	for _, pri := range mycluster.Proxies {
-		if pr, ok := pri.(*cluster.MariadbShardProxy); ok {
-			mycluster.ShardProxyMoveTable(pr, vars["schemaName"], vars["tableName"], destcluster)
+		if pr, ok := pri.(cluster.TableSharder); ok {
+			pr.MoveTable(vars["schemaName"], vars["tableName"], destcluster)
 			return
 		}
 	}

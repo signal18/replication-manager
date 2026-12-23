@@ -700,7 +700,7 @@ func (cluster *Cluster) DropUser(userform UserForm, reloadACL bool) error {
 	return nil
 }
 
-func (cluster *Cluster) AddShardingHostGroup(proxy *MariadbShardProxy) error {
+func (cluster *Cluster) AddShardingHostGroup(proxy DatabaseProxy) error {
 	if cluster.Conf.ClusterHead != "" {
 		return nil
 	}

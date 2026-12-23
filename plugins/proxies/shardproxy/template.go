@@ -4,7 +4,7 @@
 //          Stephane Varoqui  <svaroqui@gmail.com>
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+package shardproxy
 
 import (
 	"fmt"
@@ -12,11 +12,12 @@ import (
 	"strconv"
 	"strings"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/opensvc"
 )
 
-func (cluster *Cluster) GetShardproxyTemplate(collector opensvc.Collector, servers string, agent opensvc.Host, prx *MariadbShardProxy) (string, error) {
+func GetShardproxyTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, servers string, agent opensvc.Host, prx *MariadbShardProxy) (string, error) {
 
 	ipPods := ""
 
@@ -37,7 +38,7 @@ orchestrate = start
 `
 	conf = conf + cluster.GetPodNetTemplate(collector, pod, i)
 	conf = conf + prx.GetInitContainer(collector)
-	conf = conf + cluster.GetPodDockerShardproxyTemplate(collector, pod)
+	conf = conf + GetPodDockerShardproxyTemplate(cluster, collector, pod)
 	conf = conf + cluster.GetPodPackageTemplate(collector, pod)
 	ipPods = ipPods + `ip_pod` + fmt.Sprintf("%02d", i+1) + ` = ` + prx.Host + `
 `
@@ -79,7 +80,7 @@ server_id = ` + string(prx.Id[2:10]) + `
 	return conf, nil
 }
 
-func (cluster *Cluster) GetPodDockerShardproxyTemplate(collector opensvc.Collector, pod string) string {
+func GetPodDockerShardproxyTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, pod string) string {
 	var vm string
 	if collector.ProvMicroSrv == "docker" {
 		vm = vm + `
@@ -105,7 +106,7 @@ run_args = -e SHARDPROXY_ROOT_PASSWORD={env.mysql_root_password}
  -v {env.base_dir}/pod` + pod + `/init:/docker-entrypoint-initdb.d:rw
 `
 
-		if dockerMinusRm {
+		if rmcluster.DockerMinusRm() {
 			vm = vm + ` --rm
 `
 		}
@@ -114,13 +115,13 @@ run_args = -e SHARDPROXY_ROOT_PASSWORD={env.mysql_root_password}
 }
 
 // TemplateProvisioning: how the collector API provisions it (TemplatedProxy).
-func (proxy *MariadbShardProxy) TemplateProvisioning() ProxyTemplateProvisioning {
-	return ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " ", PlacementGatesDefinition: true}
+func (proxy *MariadbShardProxy) TemplateProvisioning() rmcluster.ProxyTemplateProvisioning {
+	return rmcluster.ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " ", PlacementGatesDefinition: true}
 }
 
 // ServiceTemplate is its collector-API service template (GetShardproxyTemplate).
 func (proxy *MariadbShardProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
-	return proxy.ClusterGroup.GetShardproxyTemplate(collector, servers, agent, proxy)
+	return GetShardproxyTemplate(proxy.ClusterGroup, collector, servers, agent, proxy)
 }
 
 // AlreadyServing: a sharding proxy can be declared in several clusters; one that already answers
@@ -128,7 +129,7 @@ func (proxy *MariadbShardProxy) ServiceTemplate(collector opensvc.Collector, ser
 func (proxy *MariadbShardProxy) AlreadyServing() bool {
 	cluster := proxy.ClusterGroup
 	// Source name will equal to cluster name
-	srv, _ := cluster.newServerMonitor(proxy.GetHost()+":"+proxy.GetPort(), proxy.User, proxy.Pass, true, cluster.GetDomain(), cluster.Name)
+	srv, _ := cluster.NewServerMonitor(proxy.GetHost()+":"+proxy.GetPort(), proxy.User, proxy.Pass, true, cluster.GetDomain(), cluster.Name)
 	err := srv.Refresh()
 	if err == nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")

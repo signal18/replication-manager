@@ -26,7 +26,7 @@ func init() {
 		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
 			return NewConsulProxy(placement, cluster, host)
 		},
-		AddFlags: new(ConsulProxy).AddFlags,
+		Empty: func() rmcluster.DatabaseProxy { return new(ConsulProxy) },
 	})
 }
 

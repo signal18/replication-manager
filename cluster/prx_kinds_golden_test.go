@@ -87,14 +87,11 @@ func TestProxyKindsGolden(t *testing.T) {
 		"janitor": {config.ConstProxyJanitor, 1, "janitor1"}, "maxscale": {config.ConstProxyMaxscale, 1, "maxscale1"},
 		"myproxy": {config.ConstProxyMyProxy, 0, ""}, "proxysql": {config.ConstProxySqlproxy, 1, "proxysql1"},
 		"sphinx": {config.ConstProxySphinx, 1, "sphinx1"}, "haproxy": {config.ConstProxyHaproxy, 1, "haproxy1"},
+		"shardproxy": {config.ConstProxySpider, 1, "shard1"},
 	}
 	build := func(kind string, c *Cluster) DatabaseProxy {
 		if r, ok := registered[kind]; ok {
 			return c.newRegisteredProxy(r.typ, r.placement, r.host)
-		}
-		switch kind {
-		case "shardproxy":
-			return NewMariadbShardProxy(1, c, "shard1")
 		}
 		return nil
 	}

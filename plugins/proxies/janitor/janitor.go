@@ -22,7 +22,7 @@ func init() {
 		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
 			return NewProxyJanitor(placement, cluster, host)
 		},
-		AddFlags: new(ProxyJanitor).AddFlags,
+		Empty: func() rmcluster.DatabaseProxy { return new(ProxyJanitor) },
 	})
 }
 
@@ -100,7 +100,7 @@ func (proxy *ProxyJanitor) UseSSL() string {
 	return "0"
 }
 
-func (proxy *ProxyJanitor) AddShardProxy(shardproxy *rmcluster.MariadbShardProxy) {
+func (proxy *ProxyJanitor) AddShardProxy(shardproxy rmcluster.DatabaseProxy) {
 	cluster := proxy.ClusterGroup
 
 	psql, err := proxy.Connect()
@@ -109,7 +109,7 @@ func (proxy *ProxyJanitor) AddShardProxy(shardproxy *rmcluster.MariadbShardProxy
 		return
 	}
 	defer psql.Connection.Close()
-	psql.AddShardServer(misc.Unbracket(shardproxy.Host), shardproxy.Port, proxy.UseSSL())
+	psql.AddShardServer(misc.Unbracket(shardproxy.GetHost()), shardproxy.GetPort(), proxy.UseSSL())
 }
 
 func (proxy *ProxyJanitor) AddQueryRulesProxysql(rules []proxysql.QueryRule) error {

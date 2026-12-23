@@ -59,10 +59,10 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 	}
 	pri.GetProxyConfig()
 
-	if prx, ok := pri.(*MariadbShardProxy); ok {
+	if prx, ok := pri.(DatabaseServerProxy); ok {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Bootstrap MariaDB Sharding Cluster")
 		// Source name will equal to cluster name
-		srv, _ := cluster.newServerMonitor(prx.Host+":"+prx.GetPort(), prx.User, prx.Pass, true, "", cluster.Name)
+		srv, _ := cluster.newServerMonitor(prx.GetHost()+":"+prx.GetPort(), prx.GetUser(), prx.GetPass(), true, "", cluster.Name)
 		err := srv.Refresh()
 		if err == nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")
@@ -84,7 +84,7 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 			return err
 		}
 		srv.Close()
-		cluster.ShardProxyBootstrap(prx)
+		prx.BootstrapSharding()
 	}
 
 	// ProxySQL, HAProxy: their own installation (plugins/proxies/<name>/onpremise.go)
@@ -114,8 +114,8 @@ func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) erro
 
 func (cluster *Cluster) OnPremiseStartProxyService(pri DatabaseProxy) error {
 	var err error
-	if prx, ok := pri.(*MariadbShardProxy); ok {
-		err = cluster.onPremiseServices().StartDatabaseService(prx.ShardProxy)
+	if prx, ok := pri.(DatabaseServerProxy); ok {
+		err = cluster.onPremiseServices().StartDatabaseService(prx.DatabaseServer())
 	}
 
 	if prx, ok := pri.(HostInstalledProxy); ok {
@@ -127,8 +127,8 @@ func (cluster *Cluster) OnPremiseStartProxyService(pri DatabaseProxy) error {
 
 func (cluster *Cluster) OnPremiseStopProxyService(pri DatabaseProxy) error {
 	var err error
-	if prx, ok := pri.(*MariadbShardProxy); ok {
-		err = prx.ShardProxy.Shutdown()
+	if prx, ok := pri.(DatabaseServerProxy); ok {
+		err = prx.DatabaseServer().Shutdown()
 	}
 
 	if prx, ok := pri.(HostInstalledProxy); ok {

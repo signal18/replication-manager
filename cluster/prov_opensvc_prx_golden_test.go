@@ -13,6 +13,7 @@ import (
 	"github.com/signal18/replication-manager/plugins/proxies/haproxy"
 	"github.com/signal18/replication-manager/plugins/proxies/maxscale"
 	"github.com/signal18/replication-manager/plugins/proxies/proxysql"
+	"github.com/signal18/replication-manager/plugins/proxies/shardproxy"
 	"github.com/signal18/replication-manager/plugins/proxies/sphinx"
 )
 
@@ -56,7 +57,7 @@ func openSVCProxySectionCases() map[string]func() (*Cluster, DatabaseProxy) {
 					c := base()
 					c.Conf.ProvDbDockerEnginesBundle = bundle
 					c.Conf.ProvProxShardingImg = "mariadb:11.4"
-					return c, &MariadbShardProxy{Proxy: Proxy{ClusterGroup: c, Type: config.ConstProxySpider}}
+					return c, &shardproxy.MariadbShardProxy{Proxy: Proxy{ClusterGroup: c, Type: config.ConstProxySpider}}
 				}
 			}
 			for _, img := range []string{"leodido/sphinxsearch:2.2", "manticoresearch/manticore:6.3"} {
