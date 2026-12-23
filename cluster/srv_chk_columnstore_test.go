@@ -10,20 +10,21 @@ import (
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // ColumnStore's own errors (1815) say it serves no query; another error (a table dropped since the
 // dictionary was read, a timeout) is not a down engine.
 func TestColumnstoreDownReason(t *testing.T) {
-	if why := columnstoreDownReason(&mysql.MySQLError{Number: 1815, Message: "Internal error: MCS-2033: Error occurred when calling system catalog."}); !strings.Contains(why, "MCS-2033") {
+	if why := rdbms.ColumnstoreDownReason(&mysql.MySQLError{Number: 1815, Message: "Internal error: MCS-2033: Error occurred when calling system catalog."}); !strings.Contains(why, "MCS-2033") {
 		t.Fatalf("MCS-2033 not seen: %q", why)
 	}
-	if why := columnstoreDownReason(&mysql.MySQLError{Number: 1815, Message: "Internal error: InetStreamSocket::readToMagic: Remote is closed"}); why == "" {
+	if why := rdbms.ColumnstoreDownReason(&mysql.MySQLError{Number: 1815, Message: "Internal error: InetStreamSocket::readToMagic: Remote is closed"}); why == "" {
 		t.Fatal("a closed PrimProc not seen")
 	}
 	for _, err := range []error{nil, &mysql.MySQLError{Number: 1146, Message: "Table doesn't exist"}, errors.New("context deadline exceeded")} {
-		if why := columnstoreDownReason(err); why != "" {
+		if why := rdbms.ColumnstoreDownReason(err); why != "" {
 			t.Fatalf("%v: %q", err, why)
 		}
 	}

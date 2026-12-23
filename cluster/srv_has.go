@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/hostmatch"
 )
 
@@ -292,12 +291,6 @@ func (server *ServerMonitor) HasLogLatch() bool {
 
 func (server *ServerMonitor) HasLogPFSMemory() bool {
 	return server.Observation.HasLogPFSMemoryWith(server.GetCluster().Conf.MonitorPFSMemory)
-}
-
-func (server *ServerMonitor) HasLogPFSSlowQuery() bool {
-	ConsumerVariables, logs, err := dbhelper.GetPFSVariablesConsumer(server.Conn)
-	server.ClusterGroup.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get PFS consumer %s %s", server.URL, err)
-	return ConsumerVariables["SLOW_QUERY_PFS"] == "ON"
 }
 
 func (server *ServerMonitor) HasMySQLGTID() bool {

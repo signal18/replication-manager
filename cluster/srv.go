@@ -1552,8 +1552,11 @@ func (server *ServerMonitor) Refresh() error {
 
 			server.HaveSlowQueryLog = server.HasLogSlowQuery()
 			server.HavePFS = server.HasLogPFS()
-			if server.HavePFS && !server.HasAnyReseedingState() && (!cluster.IsInBackup() || server != cluster.GetBackupServer()) {
-				server.HavePFSSlowQueryLog = server.HasLogPFSSlowQuery()
+			if server.HavePFS && reads.PFSConsumers.Done {
+				// read when no reseed of the server runs and it is not the server of a running backup
+				consumers := reads.PFSConsumers
+				cluster.LogSQL(consumers.Logs, consumers.Err, server.URL, "Monitor", config.LvlDbg, "Could not get PFS consumer %s %s", server.URL, consumers.Err)
+				server.HavePFSSlowQueryLog = consumers.Value["SLOW_QUERY_PFS"] == "ON"
 			}
 			server.HaveMySQLGTID = server.HasMySQLGTID()
 			server.RelayLogSize, _ = strconv.ParseUint(server.Variables.Get("RELAY_LOG_SPACE_LIMIT"), 10, 64)
@@ -1609,9 +1612,7 @@ func (server *ServerMonitor) Refresh() error {
 
 			server.EventStatus, logs, err = reads.Events.Value, reads.Events.Logs, reads.Events.Err
 			cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get events status %s %s", server.URL, err)
-			if err != nil {
-				cluster.SetState("ERR00073", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00073"], server.URL), ErrFrom: "MON"})
-			}
+			server.openReadChecks(rdbms.ChecksEvents, reads) // ERR00073
 			if cluster.StateMachine.GetHeartbeats()%30 == 0 {
 				server.SaveInfos()
 				if !server.GetCluster().hasDesignatedMaster() && server.GetCluster().GetTopology() != config.TopoMultiMasterWsrep {
@@ -1664,9 +1665,7 @@ func (server *ServerMonitor) Refresh() error {
 
 			server.FullProcessList, logs, err = reads.ProcessList.Value, reads.ProcessList.Logs, reads.ProcessList.Err
 			cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get process %s %s", server.URL, err)
-			if err != nil {
-				cluster.SetState("ERR00075", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["ERR00075"], err), ServerUrl: server.URL, ErrFrom: "MON"})
-			}
+			server.openReadChecks(rdbms.ChecksProcessList, reads) // ERR00075
 		}
 	}
 	if server.InCaptureMode {
@@ -1688,19 +1687,15 @@ func (server *ServerMonitor) Refresh() error {
 
 	if !server.DBVersion.IsPostgreSQL() {
 		server.BinlogDumpThreads, logs, err = reads.BinlogDumpThreads.Value, reads.BinlogDumpThreads.Logs, reads.BinlogDumpThreads.Err
-		if err != nil {
-			if rdbms.DiskFull(err) {
-				// No space left on device
-				server.IsFull = true
-				cluster.SetState("WARN0100", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0100"], server.URL, err), ServerUrl: server.URL, ErrFrom: "CONF"})
-				return nil
-			}
+		if rdbms.DiskFull(err) {
+			// No space left on device
+			server.IsFull = true
+			server.openReadChecks(rdbms.ChecksBinlogDumpThreads, reads) // WARN0100
+			return nil
 		}
 		server.IsFull = false
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get binlogDumpthreads status %s %s", server.URL, err)
-		if err != nil {
-			cluster.SetState("ERR00014", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00014"], server.URL, err), ServerUrl: server.URL, ErrFrom: "CONF"})
-		}
+		server.openReadChecks(rdbms.ChecksBinlogDumpThreads, reads) // ERR00014
 
 		if cluster.Conf.MonitorInnoDBStatus {
 			// SHOW ENGINE INNODB STATUS
@@ -1736,7 +1731,7 @@ func (server *ServerMonitor) Refresh() error {
 		// a logical subscriber that received a replicated DDL may have a new table to subscribe
 		server.postgresRefreshSubscriptionOnDDL()
 		// the WAL archive (backup-binlogs) must not pile segments up in pg_wal
-		server.postgresCheckWalArchiver()
+		server.postgresCheckWalArchiver(reads)
 	}
 
 	// a container cap armed by a start or a provision is applied once the server is up
@@ -1872,7 +1867,7 @@ func (server *ServerMonitor) Refresh() error {
 	server.refreshReplicationParallelism()
 
 	server.openChecks(rdbms.ChecksSlowQueries) // WARN0088
-	server.setColumnstoreDownState()
+	server.openChecks(rdbms.ChecksColumnstore) // ERR00142: ColumnStore served no query at its last probe
 	// monitor plugins
 	if !server.DBVersion.IsPostgreSQL() {
 		if cluster.StateMachine.GetHeartbeats()%60 == 0 {
@@ -1883,7 +1878,7 @@ func (server *ServerMonitor) Refresh() error {
 				server.HaveQueryResponseTimeLog = server.HasInstallPlugin("QUERY_RESPONSE_TIME")
 				server.HaveDiskMonitor = server.HasInstallPlugin("DISK")
 				server.checkEnginesBundle()
-				server.checkColumnstoreEngine()
+				server.checkColumnstoreEngine(reads.ColumnstoreProbe)
 				server.HaveSQLErrorLog = server.HasInstallPlugin("SQL_ERROR_LOG")
 			}
 			server.BinlogDumpThreads, logs, err = reads.PluginsBinlogDumpThreads.Value, reads.PluginsBinlogDumpThreads.Logs, reads.PluginsBinlogDumpThreads.Err
@@ -1891,7 +1886,7 @@ func (server *ServerMonitor) Refresh() error {
 				if rdbms.DiskFull(err) {
 					// No space left on device
 					server.IsFull = true
-					cluster.SetState("WARN0100", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0100"], server.URL, err), ServerUrl: server.URL, ErrFrom: "CONF"})
+					server.openReadChecks(rdbms.ChecksPluginsDiskFull, reads) // WARN0100
 					return nil
 				} else {
 					cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get plugins  %s %s", server.URL, err)
@@ -1900,10 +1895,8 @@ func (server *ServerMonitor) Refresh() error {
 			server.IsFull = false
 		}
 		if server.DBVersion.Suffix != "ShardProxy" && server.HaveMetaDataLocksLog {
-			server.MetaDataLocks, err = reads.MetaDataLocks.Value, reads.MetaDataLocks.Err
-			if err != nil {
-				cluster.SetState("WARN0122", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0122"], fmt.Sprintf("Could not get Metat data locks  %s %s", server.URL, err.Error())), ErrFrom: "SRV", ServerUrl: server.URL})
-			}
+			server.MetaDataLocks = reads.MetaDataLocks.Value
+			server.openReadChecks(rdbms.ChecksMetaDataLocks, reads) // WARN0122
 		}
 	}
 	server.CheckMaxConnections()
@@ -1920,7 +1913,7 @@ func (server *ServerMonitor) Refresh() error {
 func (server *ServerMonitor) refreshSettings() rdbms.RefreshSettings {
 	cluster := server.ClusterGroup
 	conf := cluster.Conf
-	return rdbms.RefreshSettings{
+	s := rdbms.RefreshSettings{
 		Host:                         server.Host,
 		MaxscaleBinlog:               conf.MxsBinlogOn,
 		MaxscalePinloki:              conf.MxsBinlogOn && cluster.MaxscaleUsesPinloki(),
@@ -1937,11 +1930,17 @@ func (server *ServerMonitor) refreshSettings() rdbms.RefreshSettings {
 		PFSMemory:                    conf.MonitorPFSMemory,
 		Plugins:                      conf.MonitorPlugins,
 		PluginsTick:                  cluster.StateMachine.GetHeartbeats()%60 == 0,
+		PFSSlowQuery:                 !server.HasAnyReseedingState() && (!cluster.IsInBackup() || server != cluster.GetBackupServer()),
+		ColumnstoreTimeout:           columnstoreProbeTimeout,
 		DiskMonitor:                  server.HaveDiskMonitor,
 		MetaDataLocks:                server.HaveMetaDataLocksLog,
 		GTIDKnown:                    server.GTIDBinlogPos != nil,
 		GTIDExecuted:                 server.GTIDExecuted,
 	}
+	if s.PluginsTick && s.Plugins {
+		s.ColumnstoreSchema, s.ColumnstoreTable = server.columnstoreProbeTable()
+	}
+	return s
 }
 
 // freeze rejects the writes of the master a switchover demotes and shoots its transactions. It returns the

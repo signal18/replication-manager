@@ -12,10 +12,11 @@ package cluster
 
 import (
 	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
@@ -119,13 +120,31 @@ func (server *ServerMonitor) CheckDisks() {
 // (plugins/monitors/rdbms): each finding is the server's state, its message clusterError[Key]
 // with its arguments (or its fixed text), in the cluster's state machine, as before.
 func (server *ServerMonitor) openChecks(group string) {
+	server.openFindings(rdbms.Monitor.Checks(&server.Observation, server.checkSettings(group)))
+}
+
+// openReadChecks opens the states of the checks of one read of a Refresh (the read groups),
+// where the cluster applies that read.
+func (server *ServerMonitor) openReadChecks(group string, reads *rdbms.RefreshReads) {
+	s := server.checkSettings(group)
+	s.Reads = reads
+	server.openFindings(rdbms.Monitor.Checks(&server.Observation, s))
+}
+
+// openFindings opens each finding as the server's state (none named when the check always
+// opened it without one).
+func (server *ServerMonitor) openFindings(findings []rdbms.Finding) {
 	cluster := server.ClusterGroup
-	for _, f := range rdbms.Monitor.Checks(&server.Observation, server.checkSettings(group)) {
+	for _, f := range findings {
 		desc := f.Text
 		if desc == "" {
 			desc = fmt.Sprintf(clusterError[f.Key], f.Args...)
 		}
-		cluster.SetState(f.Key, state.State{ErrType: f.Severity, ErrDesc: desc, ErrFrom: f.From, ServerUrl: server.URL})
+		url := server.URL
+		if f.NoServer {
+			url = ""
+		}
+		cluster.SetState(f.Key, state.State{ErrType: f.Severity, ErrDesc: desc, ErrFrom: f.From, ServerUrl: url})
 	}
 }
 
@@ -142,7 +161,8 @@ func (server *ServerMonitor) checkSettings(group string) rdbms.Settings {
 		HaveSemiSync:         server.HaveSemiSync, HaveInnodbTrxCommit: server.HaveInnodbTrxCommit, HaveChecksum: server.HaveChecksum,
 		HaveBinlogSync: server.HaveBinlogSync, HaveBinlogRow: server.HaveBinlogRow, HaveBinlogAnnotate: server.HaveBinlogAnnotate,
 		HaveBinlogSlowqueries: server.HaveBinlogSlowqueries, HaveBinlogCompress: server.HaveBinlogCompress,
-		HaveBinlogSlaveUpdates: server.HaveBinlogSlaveUpdates, HaveGtidStrictMode: server.HaveGtidStrictMode, Disks: server.Disks}
+		HaveBinlogSlaveUpdates: server.HaveBinlogSlaveUpdates, HaveGtidStrictMode: server.HaveGtidStrictMode, Disks: server.Disks,
+		ColumnstoreDown: server.ColumnstoreDown}
 	if group == rdbms.ChecksMaster || group == rdbms.ChecksReplica {
 		s.Topology = cluster.GetTopology()
 		s.Discovered = cluster.IsDiscovered()

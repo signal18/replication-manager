@@ -7,6 +7,7 @@ package rdbms
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
@@ -44,6 +45,9 @@ type RefreshReads struct {
 	GTIDExecuted  string
 	GTIDRead      bool
 	CaseVariables Read[map[string]string] // the values as the server has them (SensitiveVariables)
+	// PFSConsumers: the performance schema consumers, read when the performance schema is on
+	// and the cluster allows it (RefreshSettings.PFSSlowQuery)
+	PFSConsumers Read[map[string]string]
 
 	GroupReplicationMaster Read[bool]
 	GroupReplicationSlave  Read[bool]
@@ -53,8 +57,10 @@ type RefreshReads struct {
 
 	MasterStatus      Read[dbhelper.MasterStatus]
 	BinlogDumpThreads Read[int]
-	EngineInnoDB      Read[map[string]string]
-	Disks             Read[[]dbhelper.Disk]
+	// Archiver: the PostgreSQL WAL archiver (pg_stat_archiver), read on a server that archives
+	Archiver     Read[dbhelper.PostgresArchiver]
+	EngineInnoDB Read[map[string]string]
+	Disks        Read[[]dbhelper.Disk]
 
 	Status         Read[map[string]string]
 	PFSInstruments Read[map[string]string]
@@ -62,7 +68,10 @@ type RefreshReads struct {
 	Plugins Read[map[string]*dbhelper.Plugin]
 	// PluginsBinlogDumpThreads: the binlog dump threads read again with the plugins
 	PluginsBinlogDumpThreads Read[int]
-	MetaDataLocks            Read[[]dbhelper.MetaDataLock]
+	// ColumnstoreProbe: the read of one row of a ColumnStore table, with the plugins, on a server
+	// whose ColumnStore plugin is active (its Value is the statement)
+	ColumnstoreProbe Read[string]
+	MetaDataLocks    Read[[]dbhelper.MetaDataLock]
 }
 
 // RefreshSettings: the settings the reads of a check depend on, and what the cluster holds of
@@ -89,6 +98,16 @@ type RefreshSettings struct {
 
 	Plugins     bool // monitoring-plugins
 	PluginsTick bool // this check is the one that reads the plugins (every 60 ticks)
+
+	// PFSSlowQuery: the performance schema consumers may be read (no reseed of the server runs
+	// and it is not the server of a running backup)
+	PFSSlowQuery bool
+
+	// ColumnstoreSchema, ColumnstoreTable: the ColumnStore table the probe reads (the first of
+	// the server's table dictionary), "" none; ColumnstoreTimeout bounds the probe
+	ColumnstoreSchema  string
+	ColumnstoreTable   string
+	ColumnstoreTimeout time.Duration
 
 	// the previous checks
 	DiskMonitor   bool   // the DISKS plugin is installed (HaveDiskMonitor)
@@ -176,6 +195,11 @@ func (engine) Refresh(ctx context.Context, db *sqlx.DB, prev *Observation, s Ref
 			return r, err
 		}
 		if !ver.IsPostgreSQL() {
+			if s.PFSSlowQuery && vars["PERFORMANCE_SCHEMA"] == "ON" {
+				// the performance schema slow query consumer (HavePFSSlowQueryLog)
+				consumers, logs, err := dbhelper.GetPFSVariablesConsumer(db)
+				r.PFSConsumers = read(consumers, logs, err)
+			}
 			if s.GroupReplication {
 				// group replication is MySQL/Percona: read on every engine but PostgreSQL (#2170)
 				m, err := dbhelper.IsGroupReplicationMaster(db, ver, s.Host)
@@ -201,7 +225,13 @@ func (engine) Refresh(ctx context.Context, db *sqlx.DB, prev *Observation, s Ref
 
 	threads, logs, err := dbhelper.GetBinlogDumpThreads(db, ver)
 	r.BinlogDumpThreads = read(threads, logs, err)
-	if !ver.IsPostgreSQL() {
+	if ver.IsPostgreSQL() {
+		if mode := r.Variables.Value["ARCHIVE_MODE"]; mode == "ON" || mode == "ALWAYS" {
+			// a server that archives its WAL: the archiver's failures (WARN0232)
+			st, logs, err := dbhelper.PostgresArchiverStatus(db)
+			r.Archiver = read(st, logs, err)
+		}
+	} else {
 		if diskFull(err) {
 			return r, nil // no space left on the server: the check stops
 		}
@@ -239,6 +269,11 @@ func (engine) Refresh(ctx context.Context, db *sqlx.DB, prev *Observation, s Ref
 			r.Plugins = read(plugins, logs, err)
 			p, ok := plugins["METADATA_LOCK_INFO"]
 			metaDataLocks = ok && p.Status == "ACTIVE"
+			if p, ok := plugins["Columnstore"]; ok && p.Status == "ACTIVE" && ver != nil && s.ColumnstoreTable != "" {
+				// ColumnStore loaded: its engine serves queries (ERR00142)
+				q, err := dbhelper.ColumnstoreProbe(db, ver, s.ColumnstoreSchema, s.ColumnstoreTable, s.ColumnstoreTimeout)
+				r.ColumnstoreProbe = read(q, "", err)
+			}
 		}
 		threads, logs, err := dbhelper.GetBinlogDumpThreads(db, ver)
 		r.PluginsBinlogDumpThreads = read(threads, logs, err)

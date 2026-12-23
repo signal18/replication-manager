@@ -5,8 +5,12 @@
 package rdbms
 
 import (
+	"errors"
+	"fmt"
 	"strconv"
+	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 )
@@ -22,6 +26,8 @@ type Finding struct {
 	Domain   string        // the state machine: "" the cluster's (HA), as today
 	Args     []interface{} // the arguments of the clusterError message
 	Text     string        // a fixed description, used instead of the message when set
+	// NoServer: the state names no server (no ServerUrl), as its check always opened it
+	NoServer bool
 }
 
 // The groups of checks, each run where the cluster always ran it.
@@ -32,6 +38,15 @@ const (
 	ChecksDisks       = "disks"        // the DISKS plugin's disks (with the scheduler)
 	ChecksMaster      = "master"       // the topology detection's settings check of the master
 	ChecksReplica     = "replica"      // the topology detection's settings check of a replica
+
+	// the checks of the reads of a Refresh (Settings.Reads), each where the cluster applies its read
+	ChecksEvents            = "events"              // the events read failed (ERR00073)
+	ChecksProcessList       = "processlist"         // the processlist read failed (ERR00075)
+	ChecksBinlogDumpThreads = "binlog-dump-threads" // the binlog dump threads read: disk full (WARN0100) or failed (ERR00014)
+	ChecksPluginsDiskFull   = "plugins-disk-full"   // the binlog dump threads read with the plugins found the disk full (WARN0100)
+	ChecksMetaDataLocks     = "metadata-locks"      // the metadata locks read failed (WARN0122)
+	ChecksWalArchive        = "wal-archive"         // the PostgreSQL WAL archiver fails (WARN0232)
+	ChecksColumnstore       = "columnstore"         // ColumnStore serves no query at its last probe (ERR00142)
 )
 
 // Settings: what the checks read besides the Observation, copied per call.
@@ -60,6 +75,9 @@ type Settings struct {
 
 	ReplicationUsingGtid string // the replica's Using_Gtid (GetReplicationUsingGtid)
 
+	Reads           *RefreshReads // the reads of this check's Refresh (the read groups)
+	ColumnstoreDown string        // why ColumnStore served no query at its last probe, "" it did
+
 	// what the server's last refresh made of its observation (the Have* flags the HA paths read
 	// on the server, set by ServerMonitor.Refresh) and the disks the DISKS plugin reported
 	HaveSemiSync, HaveInnodbTrxCommit, HaveChecksum, HaveBinlogSync, HaveBinlogRow, HaveBinlogAnnotate bool
@@ -69,6 +87,61 @@ type Settings struct {
 
 func (s Settings) server(key, severity, from string, args ...interface{}) Finding {
 	return Finding{Key: key, Severity: severity, From: from, Args: append([]interface{}{s.URL}, args...)}
+}
+
+// ColumnstoreDownReason is the reason a ColumnStore probe error means the engine cannot serve
+// queries (its PrimProc gone, its system catalog unreachable), "" for any other error (the table
+// dropped since the dictionary was read, a timeout of a busy server).
+func ColumnstoreDownReason(err error) string {
+	var me *mysql.MySQLError
+	if err == nil || !errors.As(err, &me) {
+		return ""
+	}
+	// ER_INTERNAL_ERROR: ColumnStore's own errors, the engine's message kept
+	if me.Number == 1815 {
+		return me.Message
+	}
+	return ""
+}
+
+// readChecks: the findings of the reads of a Refresh (the read groups).
+func (s Settings) readChecks() []Finding {
+	r := s.Reads
+	if r == nil {
+		return nil
+	}
+	var out []Finding
+	switch s.Group {
+	case ChecksEvents:
+		if r.Events.Err != nil {
+			out = append(out, Finding{Key: "ERR00073", Severity: config.LvlErr, From: "MON", Args: []interface{}{s.URL}, NoServer: true})
+		}
+	case ChecksProcessList:
+		if err := r.ProcessList.Err; err != nil {
+			out = append(out, Finding{Key: "ERR00075", Severity: config.LvlWarn, From: "MON", Args: []interface{}{err}})
+		}
+	case ChecksBinlogDumpThreads:
+		if err := r.BinlogDumpThreads.Err; diskFull(err) {
+			out = append(out, s.server("WARN0100", config.LvlWarn, "CONF", err)) // no space left on device
+		} else if err != nil {
+			out = append(out, s.server("ERR00014", config.LvlErr, "CONF", err))
+		}
+	case ChecksPluginsDiskFull:
+		if err := r.PluginsBinlogDumpThreads.Err; diskFull(err) {
+			out = append(out, s.server("WARN0100", config.LvlWarn, "CONF", err))
+		}
+	case ChecksMetaDataLocks:
+		if err := r.MetaDataLocks.Err; err != nil {
+			out = append(out, Finding{Key: "WARN0122", Severity: config.LvlWarn, From: "SRV", Args: []interface{}{fmt.Sprintf("Could not get Metat data locks  %s %s", s.URL, err.Error())}})
+		}
+	case ChecksWalArchive:
+		// the archive_command of a segment keeps failing and segments wait in pg_wal: the
+		// primary's disk fills up while they wait
+		if st := r.Archiver.Value; r.Archiver.Done && r.Archiver.Err == nil && st.Ready > 0 && st.LastFailed.After(st.LastArchived) {
+			out = append(out, s.server("WARN0232", "WARNING", "MON", st.Ready, st.FailedCount, st.LastFailed.Format(time.RFC3339)))
+		}
+	}
+	return out
 }
 
 // HasHighNumberSlowQueries: more than 20 slow queries a second since the previous check
@@ -94,6 +167,13 @@ func (engine) Checks(o *Observation, s Settings) []Finding {
 	multi := s.Topology == config.TopoMultiMasterWsrep || s.Topology == config.TopoMultiMasterGrouprep
 	mariadb := o.IsMariaDB()
 	switch s.Group {
+	case ChecksEvents, ChecksProcessList, ChecksBinlogDumpThreads, ChecksPluginsDiskFull, ChecksMetaDataLocks, ChecksWalArchive:
+		return s.readChecks()
+	case ChecksColumnstore:
+		if s.ColumnstoreDown != "" {
+			// the engine serves no query: nothing is restarted, the operator restarts the database
+			add(s.server("ERR00142", config.LvlErr, "MON", s.ColumnstoreDown))
+		}
 	case ChecksVersion:
 		v := o.DBVersion
 		if v.IsMariaDB() && v.LowerReleaseList("10.4.12", "10.5.1") {

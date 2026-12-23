@@ -1,6 +1,6 @@
 # The database monitor (monitor_rdbms) in plugins/monitors/rdbms: its seam
 
-Issue #2702. Status: design; step 1 (section 4) done. The maintainer's priority: the
+Issue #2702. Status: steps 1 to 3 of section 4 done. The maintainer's priority: the
 database monitor first, the app monitors after.
 
 ## 1. What it is today
@@ -97,6 +97,15 @@ the reverse.
    wrote, the states it opened and resolved, the files it saved, the server's fields.
 3. **Checks**: the per-server checks of srv_chk.go that read only the Observation and the
    Settings move to `Engine.Checks`, the cluster opening the states. Golden: the states of step 2.
+   Done: 27 settings and version checks, then the states of a failed read (ERR00073 events,
+   ERR00075 processlist, ERR00014 and WARN0100 binlog dump threads, WARN0122 metadata locks) as
+   the read groups of `Checks` (`Settings.Reads`), each opened where the cluster applies its read
+   (a finding may name no server, `NoServer`, as ERR00073 always did); the PFS slow query consumer,
+   the PostgreSQL WAL archiver and the ColumnStore probe read in `Refresh`, their states (WARN0232,
+   ERR00142) checks. `pg_is_in_recovery()` stays in the native link read (the replication
+   interface, cluster side). What stays in cluster/srv*.go writes or acts (enforcement, jobs,
+   rejoin, backups), compares servers (privileges, grants, binlog budget) or is the connection's
+   (TLS fallback, extra port).
 4. **The HA interface** (design for the maintainer, never coded before his choice): what the
    failover, switchover, rejoin and election need of a server, as an interface the
    `ServerMonitor` answers; written with its case matrix.

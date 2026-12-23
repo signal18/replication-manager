@@ -8,7 +8,6 @@ package cluster
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,8 +16,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/utils/dbhelper"
-	"github.com/signal18/replication-manager/utils/state"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 )
 
 // PostgreSQL WAL archive: the binlog copy of PostgreSQL. With backup-binlogs the server
@@ -115,18 +113,13 @@ func (server *ServerMonitor) postgresRefreshWalArchiveKey() {
 
 // postgresCheckWalArchiver opens WARN0232 when the archiver fails: the archive_command of a
 // segment keeps failing (pg_stat_archiver) and segments wait in pg_wal; the primary's disk
-// fills up while they wait. Each tick, on a server that archives.
-func (server *ServerMonitor) postgresCheckWalArchiver() {
+// fills up while they wait. Each tick, on a server that archives: the engine Refresh read the
+// archiver (plugins/monitors/rdbms), its check is the engine's (rdbms.ChecksWalArchive).
+func (server *ServerMonitor) postgresCheckWalArchiver(reads *rdbms.RefreshReads) {
+	if !reads.Archiver.Done {
+		return
+	}
 	cluster := server.ClusterGroup
-	if server.Conn == nil || server.Variables.Get("ARCHIVE_MODE") != "ON" && server.Variables.Get("ARCHIVE_MODE") != "ALWAYS" {
-		return
-	}
-	st, logs, err := dbhelper.PostgresArchiverStatus(server.Conn)
-	cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not read the archiver status of %s: %s", server.URL, err)
-	if err != nil {
-		return
-	}
-	if st.Ready > 0 && st.LastFailed.After(st.LastArchived) {
-		cluster.SetState("WARN0232", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(cluster.GetErrorList()["WARN0232"], server.URL, st.Ready, st.FailedCount, st.LastFailed.Format(time.RFC3339)), ErrFrom: "MON", ServerUrl: server.URL})
-	}
+	cluster.LogSQL(reads.Archiver.Logs, reads.Archiver.Err, server.URL, "Monitor", config.LvlDbg, "Could not read the archiver status of %s: %s", server.URL, reads.Archiver.Err)
+	server.openReadChecks(rdbms.ChecksWalArchive, reads)
 }

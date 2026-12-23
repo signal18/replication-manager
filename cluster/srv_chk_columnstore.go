@@ -5,16 +5,12 @@
 package cluster
 
 import (
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
-	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/utils/dbhelper"
-	"github.com/signal18/replication-manager/utils/state"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 )
 
 // columnstoreProbeTimeout bounds the ColumnStore probe (a stuck engine never holds the tick long).
@@ -43,50 +39,24 @@ func (server *ServerMonitor) columnstoreProbeTable() (string, string) {
 	return p[0], p[1]
 }
 
-// columnstoreDownReason is the reason a probe error means ColumnStore cannot serve queries (its
-// PrimProc gone, its system catalog unreachable), "" for any other error (the table dropped since
-// the dictionary was read, a timeout of a busy server).
-func columnstoreDownReason(err error) string {
-	var me *mysql.MySQLError
-	if err == nil || !errors.As(err, &me) {
-		return ""
-	}
-	// ER_INTERNAL_ERROR: ColumnStore's own errors, the engine's message kept
-	if me.Number == 1815 {
-		return me.Message
-	}
-	return ""
-}
-
 // checkColumnstoreEngine probes ColumnStore on a server that has it loaded (every 60 ticks) and
 // keeps the result: the probe is a read of one row of one of its ColumnStore tables, the path every
 // ColumnStore query takes. A test child's PrimProc died (SIGSEGV) and every ColumnStore query failed
 // with MCS-2033 for minutes while replication-manager showed nothing.
-func (server *ServerMonitor) checkColumnstoreEngine() {
-	if server.DBVersion == nil || server.DBVersion.IsPostgreSQL() || !server.HasInstallPlugin("Columnstore") {
+// The engine Refresh (plugins/monitors/rdbms) probes it with the plugins, on a server whose
+// ColumnStore plugin is active and whose dictionary knows a ColumnStore table (probe not done:
+// nothing to probe). ERR00142 (HA domain, server level, ERROR: the engine serves no query) is the
+// engine's check (rdbms.ChecksColumnstore), opened every tick while the last probe failed; it
+// closes when the probe answers again. Nothing is restarted by replication-manager: the operator
+// restarts the database (its ColumnStore with it).
+func (server *ServerMonitor) checkColumnstoreEngine(probe rdbms.Read[string]) {
+	if !probe.Done {
 		server.ColumnstoreDown = ""
 		return
 	}
-	schema, table := server.columnstoreProbeTable()
-	if table == "" {
-		server.ColumnstoreDown = ""
-		return
-	}
-	q, err := dbhelper.ColumnstoreProbe(server.Conn, server.DBVersion, schema, table, columnstoreProbeTimeout)
-	if why := columnstoreDownReason(err); why != "" {
-		server.ColumnstoreDown = fmt.Sprintf("%s (%s)", why, q)
+	if why := rdbms.ColumnstoreDownReason(probe.Err); why != "" {
+		server.ColumnstoreDown = fmt.Sprintf("%s (%s)", why, probe.Value)
 		return
 	}
 	server.ColumnstoreDown = ""
-}
-
-// setColumnstoreDownState opens ERR00142 (HA domain, server level, ERROR: the engine serves no
-// query) while the last probe failed; it closes when the probe answers again. Nothing is restarted
-// by replication-manager: the operator restarts the database (its ColumnStore with it).
-func (server *ServerMonitor) setColumnstoreDownState() {
-	if server.ColumnstoreDown == "" {
-		return
-	}
-	cluster := server.ClusterGroup
-	cluster.SetState("ERR00142", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00142"], server.URL, server.ColumnstoreDown), ErrFrom: "MON", ServerUrl: server.URL})
 }
