@@ -26,6 +26,7 @@ import (
 	"github.com/shirou/gopsutil/disk"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/backupmgr"
+	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/splitdump"
 	"github.com/sirupsen/logrus"
 )
@@ -225,6 +226,162 @@ func removeArchiveStageWork(base, work string) {
 	}
 	archiveStagesInUse.Delete(work)
 	os.RemoveAll(work)
+}
+
+// removeAllStagedWork removes a staging work directory of a job, and lstatStagedWork reads what is left of
+// it afterwards (seams of the tests).
+var (
+	removeAllStagedWork = os.RemoveAll
+	lstatStagedWork     = os.Lstat
+)
+
+// errStagedWorkGone: the staging work directory a job names is not there (removed already).
+var errStagedWorkGone = errors.New("the staging directory is already removed")
+
+// parseJobPayload is the payload of a job (its JSON text) as the job reads it: nil and no error when the
+// job has none (an unstaged job may have none), an error when it is not a JSON object of strings.
+func parseJobPayload(text string) (map[string]string, error) {
+	if text == "" {
+		return nil, nil
+	}
+	payload := make(map[string]string)
+	if err := json.Unmarshal([]byte(text), &payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+// archiveStageBase is the backup directory a staging work directory of the source (the URL the job
+// names) is made in: its server's backup directory when the cluster monitors it, else the one the
+// same rule gives for that URL (working directory, cluster, host and port). Nothing is created. The
+// job's payload never names the base: the work directory it names is checked against this.
+func (cluster *Cluster) archiveStageBase(source string) (string, error) {
+	if src := cluster.GetServerFromURL(source); src != nil {
+		return filepath.Clean(src.GetMyBackupDirectoryPath()), nil
+	}
+	host, port, _ := misc.SplitHostPortDB(strings.TrimSpace(source))
+	if n, err := strconv.Atoi(port); err != nil || n <= 0 || strconv.Itoa(n) != port {
+		return "", fmt.Errorf("the source %q of the staged backup has no valid port", source)
+	}
+	if host == "" || host == "." || host == ".." || strings.ContainsAny(host, "/\\\x00") || strings.Contains(host, "..") {
+		return "", fmt.Errorf("the source %q of the staged backup has no valid host name", source)
+	}
+	base := filepath.Clean(cluster.backupDirectoryPathOf(host, port))
+	if filepath.Dir(base) != filepath.Clean(cluster.Conf.WorkingDir+"/"+config.ConstStreamingSubDir+"/"+cluster.Name) {
+		return "", fmt.Errorf("the source %q of the staged backup is not a backup directory of cluster %s", source, cluster.Name)
+	}
+	return base, nil
+}
+
+// ownedStagedWork is the staging work directory a job may remove for the staged backup its payload
+// names, or why it may not. The directory the payload names is only a candidate: it must be directly under
+// the backup directory of the source (the base the rule gives, never one the payload gives), a plain
+// directory (a symbolic link is not), with a regular owner file of a reseed staging that names the same
+// backup, snapshot and source as the payload, and no verification may hold it. The owner file records
+// the backup, snapshot and source of the staging, not the replica or the job it was made for (nothing
+// does), so these checks show consistency with the payload, not a unique job: the path is the identity
+// (a random name this process made for the request that armed the job). Anything missing, malformed or
+// different is a reason and no directory. errStagedWorkGone: nothing to remove.
+func (cluster *Cluster) ownedStagedWork(s *stagedArchiveBackup) (string, error) {
+	if s.Work == "" {
+		return "", errors.New("the job's payload names no staging directory")
+	}
+	if s.ID <= 0 || s.Snapshot == "" || s.Source == "" {
+		return "", fmt.Errorf("the job's payload does not identify its staged backup (id %d, snapshot %q, source %q)", s.ID, s.Snapshot, s.Source)
+	}
+	base, err := cluster.archiveStageBase(s.Source)
+	if err != nil {
+		return "", err
+	}
+	work := filepath.Clean(s.Work)
+	if filepath.Dir(work) != base || !strings.HasPrefix(filepath.Base(work), archiveStageWorkPrefix) {
+		return "", fmt.Errorf("%s is not a staging directory of %s", work, base)
+	}
+	info, err := os.Lstat(work)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", errStagedWorkGone
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsDir() {
+		return "", fmt.Errorf("%s is not a plain directory", work)
+	}
+	ownerInfo, err := os.Lstat(filepath.Join(work, archiveStageOwnerFile))
+	if err != nil {
+		return "", fmt.Errorf("%s has no owner file: %w", work, err)
+	}
+	if !ownerInfo.Mode().IsRegular() {
+		return "", fmt.Errorf("the owner file of %s is not a regular file", work)
+	}
+	o, err := readArchiveStageOwner(work)
+	if err != nil {
+		return "", fmt.Errorf("the owner file of %s is not readable: %w", work, err)
+	}
+	switch {
+	case o.Purpose != stagePurposeReseed || o.RunID != "":
+		return "", fmt.Errorf("%s belongs to a %s, not to a reseed", work, o.Purpose)
+	case o.BackupID != s.ID:
+		return "", fmt.Errorf("%s belongs to backup %d, the job's is backup %d", work, o.BackupID, s.ID)
+	case o.Snapshot != s.Snapshot:
+		return "", fmt.Errorf("%s holds snapshot %s, the job's is snapshot %s", work, o.Snapshot, s.Snapshot)
+	case o.Server != s.Source:
+		return "", fmt.Errorf("%s was staged for %s, the job's source is %s", work, o.Server, s.Source)
+	}
+	if purpose, held := archiveStagesInUse.Load(work); held && purpose != stagePurposeReseed {
+		return "", fmt.Errorf("%s is held by a %s", work, purpose)
+	}
+	return work, nil
+}
+
+// removeJobStagedWork removes the staging directory of the staged backup a reseed job carries, when
+// the payload's directory passes ownedStagedWork, whichever way the job ended. A directory that does not
+// pass is left, with the reason logged. What is reported is what was observed after the removal: the
+// directory is gone (removed), still there (the removal failed) or its state could not be read (not
+// confirmed); a removal is never reported that was not observed, and the registration of a directory
+// that may remain is kept. A job without a staged selection has nothing to remove.
+func (server *ServerMonitor) removeJobStagedWork(task string, s *stagedArchiveBackup) {
+	if s == nil {
+		return
+	}
+	cluster := server.ClusterGroup
+	work, err := cluster.ownedStagedWork(s)
+	if errors.Is(err, errStagedWorkGone) {
+		return
+	}
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn,
+			"The staged copy of backup %d of the %s job of %s is not removed by the job: %s. It stays where it is; a staging of an archived backup in that backup directory is refused while it is there, until it is removed by hand or, with a valid owner file and a source still monitored, it is older than %s and unused",
+			s.ID, task, server.URL, err, staleStagedWorkAge)
+		return
+	}
+	removeErr := removeAllStagedWork(work)
+	_, statErr := lstatStagedWork(work)
+	switch {
+	case errors.Is(statErr, fs.ErrNotExist):
+		// observed: the directory is not there
+		archiveStagesInUse.Delete(work)
+		if removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn,
+				"Removed the staged copy %s of backup %d of the %s job of %s, although the removal reported: %s", work, s.ID, task, server.URL, removeErr)
+			return
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Removed the staged copy %s of backup %d of the %s job of %s", work, s.ID, task, server.URL)
+	case statErr == nil:
+		// observed: the directory is still there, whatever the removal reported
+		reason := "the directory is still there"
+		if removeErr != nil {
+			reason = removeErr.Error() + "; the directory is still there"
+		}
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr,
+			"The staged copy %s of backup %d of the %s job of %s could not be removed: %s. It is left; a staging of an archived backup in that backup directory is refused while it is there, until it is removed by hand or, with a valid owner file and a source still monitored, it is older than %s and unused",
+			work, s.ID, task, server.URL, reason, staleStagedWorkAge)
+	default:
+		// not observed: the directory may or may not be there; its registration is kept
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr,
+			"The removal of the staged copy %s of backup %d of the %s job of %s could not be confirmed: its state can not be read (%s; the removal reported: %v). It may still be there; a staging of an archived backup in that backup directory is refused while it is, until it is removed by hand or, with a valid owner file and a source still monitored, it is older than %s and unused",
+			work, s.ID, task, server.URL, statErr, removeErr, staleStagedWorkAge)
+	}
 }
 
 // recordedPosition is the position of a record as one comparable string.

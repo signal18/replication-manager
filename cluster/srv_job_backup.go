@@ -4522,8 +4522,12 @@ func (server *ServerMonitor) JobReseedBackupScript() error {
 // without creating it on disk. Use GetMyBackupDirectory when the directory
 // needs to exist, e.g. before writing a backup file.
 func (server *ServerMonitor) GetMyBackupDirectoryPath() string {
-	cluster := server.ClusterGroup
-	return cluster.Conf.WorkingDir + "/" + config.ConstStreamingSubDir + "/" + cluster.Name + "/" + server.Host + "_" + server.Port + "/"
+	return server.ClusterGroup.backupDirectoryPathOf(server.Host, server.Port)
+}
+
+// backupDirectoryPathOf is the backup directory of the server of this host and port, monitored or not.
+func (cluster *Cluster) backupDirectoryPathOf(host, port string) string {
+	return cluster.Conf.WorkingDir + "/" + config.ConstStreamingSubDir + "/" + cluster.Name + "/" + host + "_" + port + "/"
 }
 
 func (server *ServerMonitor) GetMyBackupDirectory() string {
@@ -7975,6 +7979,31 @@ func logicalReseedPosition(restored *splitdump.Metadata, meta *backupmgr.BackupM
 func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	cluster := server.ClusterGroup
 	master := cluster.GetMaster()
+
+	// The payload is read and parsed once, first: an archived backup the request fetched and staged is
+	// this job's to remove whichever way the job ends, an early refusal below included (the primary is
+	// gone, the replica is no longer armed). Only the directory the payload names, once it passes the
+	// checks of removeJobStagedWork, is removed. A payload that can not be read names no staged backup
+	// and is reported here, so an early refusal does not hide it; a job with no payload (an unstaged job)
+	// has nothing to report.
+	jobPayload := ""
+	if taskInfo := server.JobResults.Get(task); taskInfo != nil {
+		jobPayload = taskInfo.Payload
+	}
+	payload, payloadErr := parseJobPayload(jobPayload)
+	if payloadErr != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Invalid payload for %s on %s: %s; no staged backup can be identified from it", task, server.URL, payloadErr)
+	}
+	stagedBackup := stagedSelectionFromPayload(payload) // an archived backup the request fetched and checked (explicit id)
+	stagedReleased := false
+	releaseStaged := func() {
+		if !stagedReleased {
+			stagedReleased = true
+			server.removeJobStagedWork(task, stagedBackup)
+		}
+	}
+	defer releaseStaged()
+
 	if err := server.refuseColumnstoreReplicaDump(); err != nil {
 		return err
 	}
@@ -7997,7 +8026,6 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	payloadBackupPath := ""
 	selectedBackupID, selectedBackupSource := "", "" // the backup the request chose and checked (#2398)
 	requestStopAttempted := false                    // the request attempted to stop the link and recorded it (WARN0252)
-	var stagedBackup *stagedArchiveBackup            // an archived backup the request fetched and checked (explicit id)
 	splitUser := false
 	splitUserOverride := false
 	skipMetadata := false
@@ -8015,49 +8043,43 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		return parsed, true
 	}
 
-	if taskInfo := server.JobResults.Get(task); taskInfo != nil && taskInfo.Payload != "" {
-		payload := make(map[string]string)
-		if err := json.Unmarshal([]byte(taskInfo.Payload), &payload); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Invalid payload for %s on %s: %s", task, server.URL, err)
-		} else {
-			if v := strings.TrimSpace(payload["backup_type"]); v != "" {
-				backupType = v
-			}
-			if v := strings.TrimSpace(payload["backup_path"]); v != "" {
-				payloadBackupPath = filepath.Clean(v)
-			}
-			selectedBackupID = strings.TrimSpace(payload[reseedSelectedBackupID])
-			selectedBackupSource = strings.TrimSpace(payload[reseedSelectedBackupSource])
-			requestStopAttempted = strings.TrimSpace(payload[reseedRequestStopAttempted]) == "true"
-			stagedBackup = stagedSelectionFromPayload(payload)
-			if parsed, ok := parseBool(payload["split_user"]); ok {
-				splitUser = parsed
-			}
-			if parsed, ok := parseBool(payload["split_user_override"]); ok {
-				splitUserOverride = parsed
-			}
-			if parsed, ok := parseBool(payload["skip_metadata"]); ok {
-				skipMetadata = parsed
-			}
-			if parsed, ok := parseBool(payload["is_pitr"]); ok {
-				isPITR = parsed
-			}
+	if payloadErr == nil && payload != nil {
+		if v := strings.TrimSpace(payload["backup_type"]); v != "" {
+			backupType = v
+		}
+		if v := strings.TrimSpace(payload["backup_path"]); v != "" {
+			payloadBackupPath = filepath.Clean(v)
+		}
+		selectedBackupID = strings.TrimSpace(payload[reseedSelectedBackupID])
+		selectedBackupSource = strings.TrimSpace(payload[reseedSelectedBackupSource])
+		requestStopAttempted = strings.TrimSpace(payload[reseedRequestStopAttempted]) == "true"
+		if parsed, ok := parseBool(payload["split_user"]); ok {
+			splitUser = parsed
+		}
+		if parsed, ok := parseBool(payload["split_user_override"]); ok {
+			splitUserOverride = parsed
+		}
+		if parsed, ok := parseBool(payload["skip_metadata"]); ok {
+			skipMetadata = parsed
+		}
+		if parsed, ok := parseBool(payload["is_pitr"]); ok {
+			isPITR = parsed
 		}
 	}
 
 	defer func() {
+		// the staged copy goes first: the replica is released once it is removed, as it was
+		releaseStaged()
 		if server.HasReseedingState(task) {
 			server.SetInReseedBackup("")
 		}
 	}()
 
 	// An archived backup the request chose by id and staged: restored from its copy, with its
-	// own record, or refused. Its work directory is the request's, removed when the job ends.
+	// own record, or refused. Its work directory is the request's, removed when the job ends
+	// (releaseStaged, above).
 	var stagedMeta *backupmgr.BackupMetadata
 	if stagedBackup != nil {
-		if src := cluster.GetServerFromURL(stagedBackup.Source); src != nil {
-			defer removeArchiveStageWork(filepath.Clean(src.GetMyBackupDirectory()), stagedBackup.Work)
-		}
 		rec, err := server.recheckStagedArchiveBackup(newReseedProbe(master), stagedBackup, master)
 		if err != nil {
 			server.setLogicalJobRefusal(master, err.Error(), requestStopAttempted)

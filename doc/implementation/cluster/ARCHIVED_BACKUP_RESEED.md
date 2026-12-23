@@ -53,7 +53,9 @@ snapshot reference, destination, completeness and position of the record, the ex
 work directory and the digest of its files, and the coverage, read now with the target's `server_id`.
 It returns the chosen record, which the restore uses instead of the server's last backup's metadata
 (`matchLogicalReseedBackupMeta` matches by `Dest`). The staged path is the restore's, with no
-fallback to a discovered or last backup. The work directory is removed when the job ends.
+fallback to a discovered or last backup. The work directory is removed when the job ends, on every exit:
+the job reads its staged selection before its first refusal, so a job refused early (no primary, the replica
+no longer armed, super read-only, a ColumnStore replica, a source no longer monitored) removes its copy too.
 
 ## What the checks establish
 
@@ -93,6 +95,22 @@ verified automatically.
   only when it holds a valid owner file (`.owner.json`), is directly under the backup directory, is not held
   by a verification of this process and no server of the cluster is reseeding. A job that still wanted it
   refuses at its recheck; it never restores another backup.
+- What a job removes when it ends is only the directory its payload names, once that directory passes
+  these checks: directly under the backup directory of the source (the one the rule gives for the source's
+  URL, whether or not the cluster still monitors the source; the payload never names it), a plain directory
+  (not a link), with a regular owner file of a reseed staging that names the same backup, snapshot and
+  source as the payload, and not held by a verification. The owner file records the backup, the snapshot and
+  the source of the staging, not the replica or the job it was made for, so these checks show consistency
+  with the payload, not a unique job: the identity is the path, a random name made for the request that
+  armed the job. Anything else (no payload selection, no owner file, another backup, snapshot, source,
+  cluster or purpose, a link, a path outside) is left where it is and the reason is logged as a warning.
+  What is logged after a removal is what was observed after it: removed (the directory is gone), could not
+  be removed (it is still there), or not confirmed (its state could not be read; its use stays registered);
+  a removal is never reported that was not observed. A payload that is present and cannot be read is
+  logged ("Invalid payload", also when the job is refused early) and identifies no directory; a job with
+  no payload is an ordinary unstaged job and logs nothing. A copy left that way is not removed by the
+  24-hour rule when its source is no longer monitored: that rule runs from a staging of the source's own
+  backup directory.
 - `backup-load-script`: refused. The script is called with the replica, the primary, the ports, the
   credentials and the cluster name; it is not told which backup to restore, so the chosen and checked backup
   can not be the one it restores. The request is refused before the fetch, the job and any change of the
