@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/plugins/orchestrators/localhost"
 )
 
@@ -80,53 +81,69 @@ func (o *localhostOrchestrator) Check() error {
 
 func (o *localhostOrchestrator) Nodes() ([]Agent, error) { return o.cluster.localhostBackend().Nodes() }
 
-func (o *localhostOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.localhostProvisionDatabase(server)
-}
+// The Service of the localhost backend: each method resolves the description to its service
+// (serviceOf) and calls what the per-kind method of the same action called.
 
-func (o *localhostOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.localhostUnprovisionDatabase(server)
-}
-
-func (o *localhostOrchestrator) StartDatabaseService(server *ServerMonitor) error {
-	c := o.cluster
-	return c.localhostBackend().Start(c.describeServiceIdentity(server), localhostDatabase(server), localhostHandle{server})
-}
-
-// StopDatabaseService stops the database with a SQL shutdown, as the on-premise backend does
-// (the result of the shutdown is not returned, as before).
-func (o *localhostOrchestrator) StopDatabaseService(server *ServerMonitor) error {
-	server.Shutdown()
-	return nil
-}
-
-func (o *localhostOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
-	prx.GetProxyConfig()
-	if p, ok := prx.(HostProcessProxy); ok {
-		return p.ProvisionProcess()
+func (o *localhostOrchestrator) Provision(d ServiceDescription) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.cluster.localhostProvisionDatabase(ref.server)
+	case orchestrators.KindProxy:
+		prx := ref.proxy
+		prx.GetProxyConfig()
+		if p, ok := prx.(HostProcessProxy); ok {
+			return p.ProvisionProcess()
+		}
+		return nil
 	}
-	return nil
+	return o.unsupportedOrchestrator.Provision(d)
 }
 
-func (o *localhostOrchestrator) UnprovisionProxyService(prx DatabaseProxy) error {
-	if p, ok := prx.(HostProcessProxy); ok {
-		return p.UnprovisionProcess()
+func (o *localhostOrchestrator) Unprovision(d ServiceDescription) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.cluster.localhostUnprovisionDatabase(ref.server)
+	case orchestrators.KindProxy:
+		if p, ok := ref.proxy.(HostProcessProxy); ok {
+			return p.UnprovisionProcess()
+		}
+		return nil
 	}
-	return nil
+	return o.unsupportedOrchestrator.Unprovision(d)
 }
 
-func (o *localhostOrchestrator) StartProxyService(prx DatabaseProxy) error {
-	if p, ok := prx.(HostProcessProxy); ok {
-		p.StartProcess()
+func (o *localhostOrchestrator) Start(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		c := o.cluster
+		return c.localhostBackend().Start(c.describeServiceIdentity(ref.server), localhostDatabase(ref.server), localhostHandle{ref.server})
+	case orchestrators.KindProxy:
+		if p, ok := ref.proxy.(HostProcessProxy); ok {
+			p.StartProcess()
+		}
+		return nil
 	}
-	return nil
+	return o.unsupportedOrchestrator.Start(d, node)
 }
 
-func (o *localhostOrchestrator) StopProxyService(prx DatabaseProxy) error {
-	if p, ok := prx.(HostProcessProxy); ok {
-		p.StopProcess()
+// Stop: a database with a SQL shutdown, as the on-premise backend does (the result of the
+// shutdown is not returned, as before).
+func (o *localhostOrchestrator) Stop(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		ref.server.Shutdown()
+		return nil
+	case orchestrators.KindProxy:
+		if p, ok := ref.proxy.(HostProcessProxy); ok {
+			p.StopProcess()
+		}
+		return nil
 	}
-	return nil
+	return o.unsupportedOrchestrator.Stop(d, node)
 }
 
 // localhostBackend is the backend with the cluster's settings.

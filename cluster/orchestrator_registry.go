@@ -258,132 +258,93 @@ func (u *unsupportedOrchestrator) Check() error                            { ret
 func (u *unsupportedOrchestrator) Layout(*ServerMonitor) ServiceLayout     { return ServiceLayout{} }
 func (u *unsupportedOrchestrator) ProxyLayout(DatabaseProxy) ServiceLayout { return ServiceLayout{} }
 
-func (u *unsupportedOrchestrator) ProvisionDatabaseService(*ServerMonitor) error {
-	return notSupported("ProvisionDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Provision(d ServiceDescription) error {
+	return notSupported(legacyOp("Provision", d), u.orch)
 }
-func (u *unsupportedOrchestrator) UnprovisionDatabaseService(*ServerMonitor) error {
-	return notSupported("UnprovisionDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Unprovision(d ServiceDescription) error {
+	return notSupported(legacyOp("Unprovision", d), u.orch)
 }
-func (u *unsupportedOrchestrator) StartDatabaseService(*ServerMonitor) error {
-	return notSupported("StartDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Start(d ServiceDescription, _ string) error {
+	return notSupported(legacyOp("Start", d), u.orch)
 }
-func (u *unsupportedOrchestrator) StopDatabaseService(*ServerMonitor) error {
-	return notSupported("StopDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Stop(d ServiceDescription, _ string) error {
+	return notSupported(legacyOp("Stop", d), u.orch)
 }
-func (u *unsupportedOrchestrator) RestartDatabaseService(*ServerMonitor, string, string) error {
-	return notSupported("RestartDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Restart(d ServiceDescription, _ string, _ string) error {
+	return notSupported(legacyOp("Restart", d), u.orch)
 }
-func (u *unsupportedOrchestrator) FreezeDatabaseService(*ServerMonitor) error {
-	return notSupported("FreezeDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Freeze(d ServiceDescription) error {
+	return notSupported(legacyOp("Freeze", d), u.orch)
 }
-func (u *unsupportedOrchestrator) UnfreezeDatabaseService(*ServerMonitor) error {
-	return notSupported("UnfreezeDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Unfreeze(d ServiceDescription) error {
+	return notSupported(legacyOp("Unfreeze", d), u.orch)
 }
-func (u *unsupportedOrchestrator) UpdateDatabaseServiceConfig(*ServerMonitor, bool) error {
-	return notSupported("UpdateDatabaseServiceConfig", u.orch)
+func (u *unsupportedOrchestrator) Abort(d ServiceDescription) error {
+	return notSupported(legacyOp("Abort", d), u.orch)
 }
-func (u *unsupportedOrchestrator) RefreshDatabaseServiceDefinition(*ServerMonitor, bool) error {
-	return notSupported("RefreshDatabaseServiceDefinition", u.orch)
+func (u *unsupportedOrchestrator) ClearInstanceState(d ServiceDescription, _ string) error {
+	return notSupported(legacyOp("ClearInstanceState", d), u.orch)
 }
-func (u *unsupportedOrchestrator) UpgradeDatabaseService(*ServerMonitor) error {
-	return notSupported("UpgradeDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Refresh(d ServiceDescription, how Refresh) error {
+	return notSupported(legacyRefreshOp(d, how), u.orch)
 }
-func (u *unsupportedOrchestrator) DatabaseServiceDefinition(*ServerMonitor) ([]byte, error) {
-	return nil, notSupported("DatabaseServiceDefinition", u.orch)
+func (u *unsupportedOrchestrator) Definition(d ServiceDescription) ([]byte, []byte, error) {
+	return nil, nil, notSupported(legacyOp("Definition", d), u.orch)
 }
-func (u *unsupportedOrchestrator) RenderDatabaseServiceDefinition(*ServerMonitor) error {
-	return notSupported("RenderDatabaseServiceDefinition", u.orch)
+func (u *unsupportedOrchestrator) Instances(d ServiceDescription) ([]ServiceInstance, error) {
+	return nil, notSupported(legacyOp("Instances", d), u.orch)
 }
-func (u *unsupportedOrchestrator) DatabaseServiceImage(*ServerMonitor) (string, error) {
-	return "", notSupported("DatabaseServiceImage", u.orch)
+func (u *unsupportedOrchestrator) Resize(d ServiceDescription) error {
+	return notSupported(legacyOp("Resize", d), u.orch)
 }
-func (u *unsupportedOrchestrator) DatabaseWorkingNode(*ServerMonitor) (string, error) {
-	return "", notSupported("DatabaseWorkingNode", u.orch)
+func (u *unsupportedOrchestrator) Reload(d ServiceDescription) error {
+	return notSupported(legacyOp("Reload", d), u.orch)
 }
-func (u *unsupportedOrchestrator) AbortDatabaseService(*ServerMonitor) error {
-	return notSupported("AbortDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) ConfigKey(d ServiceDescription, _ string) ([]byte, error) {
+	return nil, notSupported(legacyOp("ConfigKey", d), u.orch)
 }
-func (u *unsupportedOrchestrator) ClearDatabaseInstanceState(*ServerMonitor, string) error {
-	return notSupported("ClearDatabaseInstanceState", u.orch)
+func (u *unsupportedOrchestrator) SetConfigKey(d ServiceDescription, _ string, _ string) error {
+	return notSupported(legacyOp("SetConfigKey", d), u.orch)
 }
-func (u *unsupportedOrchestrator) RemoveDatabaseBootstrapOption(*ServerMonitor) error {
-	return notSupported("RemoveDatabaseBootstrapOption", u.orch)
+func (u *unsupportedOrchestrator) Upgrade(d ServiceDescription) error {
+	return notSupported(legacyOp("Upgrade", d), u.orch)
 }
-
-func (u *unsupportedOrchestrator) ProvisionProxyService(DatabaseProxy) error {
-	return notSupported("ProvisionProxyService", u.orch)
+func (u *unsupportedOrchestrator) PrepareTestDatabase(d ServiceDescription) error {
+	return notSupported(legacyOp("PrepareTestDatabase", d), u.orch)
 }
-func (u *unsupportedOrchestrator) UnprovisionProxyService(DatabaseProxy) error {
-	return notSupported("UnprovisionProxyService", u.orch)
+func (u *unsupportedOrchestrator) WorkingNode(d ServiceDescription) (string, error) {
+	return "", notSupported(legacyOp("WorkingNode", d), u.orch)
 }
-func (u *unsupportedOrchestrator) StartProxyService(DatabaseProxy) error {
-	return notSupported("StartProxyService", u.orch)
+func (u *unsupportedOrchestrator) InstanceNodes(d ServiceDescription) ([]string, error) {
+	return nil, notSupported(legacyOp("InstanceNodes", d), u.orch)
 }
-func (u *unsupportedOrchestrator) StopProxyService(DatabaseProxy) error {
-	return notSupported("StopProxyService", u.orch)
+func (u *unsupportedOrchestrator) RunningImage(d ServiceDescription) (string, error) {
+	return "", notSupported(legacyOp("RunningImage", d), u.orch)
 }
-func (u *unsupportedOrchestrator) RefreshProxyServiceDefinition(DatabaseProxy) error {
-	return notSupported("RefreshProxyServiceDefinition", u.orch)
+func (u *unsupportedOrchestrator) ConfigCurrent(d ServiceDescription) (bool, error) {
+	return false, notSupported(legacyOp("ConfigCurrent", d), u.orch)
 }
-func (u *unsupportedOrchestrator) ProxyWorkingNode(DatabaseProxy) (string, error) {
-	return "", notSupported("ProxyWorkingNode", u.orch)
+func (u *unsupportedOrchestrator) ArmResourceCap(d ServiceDescription) error {
+	return notSupported(legacyOp("ArmResourceCap", d), u.orch)
 }
-func (u *unsupportedOrchestrator) AbortProxyService(DatabaseProxy) error {
-	return notSupported("AbortProxyService", u.orch)
+func (u *unsupportedOrchestrator) ApplyResourceCap(d ServiceDescription) error {
+	return notSupported(legacyOp("ApplyResourceCap", d), u.orch)
 }
-func (u *unsupportedOrchestrator) ClearProxyInstanceState(DatabaseProxy, string) error {
-	return notSupported("ClearProxyInstanceState", u.orch)
+func (u *unsupportedOrchestrator) ResourceCap(d ServiceDescription) (int, int, error) {
+	return 0, 0, notSupported(legacyOp("ResourceCap", d), u.orch)
 }
-
-func (u *unsupportedOrchestrator) ProvisionAppService(*App) error {
-	return notSupported("ProvisionAppService", u.orch)
+func (u *unsupportedOrchestrator) ProvisionRoutes(d ServiceDescription) error {
+	return notSupported(legacyOp("ProvisionRoutes", d), u.orch)
 }
-func (u *unsupportedOrchestrator) UnprovisionAppService(*App) error {
-	return notSupported("UnprovisionAppService", u.orch)
+func (u *unsupportedOrchestrator) WithdrawRoutes(d ServiceDescription) error {
+	return notSupported(legacyOp("WithdrawRoutes", d), u.orch)
 }
-func (u *unsupportedOrchestrator) StartAppService(*App, string) error {
-	return notSupported("StartAppService", u.orch)
+func (u *unsupportedOrchestrator) WithdrawDropped(d ServiceDescription, _ *config.AppConfig) error {
+	return notSupported(legacyOp("WithdrawDropped", d), u.orch)
 }
-func (u *unsupportedOrchestrator) StopAppService(*App, string) error {
-	return notSupported("StopAppService", u.orch)
+func (u *unsupportedOrchestrator) HostStatus(d ServiceDescription) (HostStatus, error) {
+	return HostStatus{}, notSupported(legacyOp("HostStatus", d), u.orch)
 }
-func (u *unsupportedOrchestrator) RestartAppService(*App, string, string) error {
-	return notSupported("RestartAppService", u.orch)
-}
-func (u *unsupportedOrchestrator) UpdateAppConfig(*App) error {
-	return notSupported("UpdateAppConfig", u.orch)
-}
-func (u *unsupportedOrchestrator) AppConfigCurrent(*App) (bool, error) {
-	return false, notSupported("AppConfigCurrent", u.orch)
-}
-func (u *unsupportedOrchestrator) RefreshAppServiceDefinition(*App) error {
-	return notSupported("RefreshAppServiceDefinition", u.orch)
-}
-func (u *unsupportedOrchestrator) ProvisionAppRoutes(*App) error {
-	return notSupported("ProvisionAppRoutes", u.orch)
-}
-func (u *unsupportedOrchestrator) WithdrawAppRoutes(*App) error {
-	return notSupported("WithdrawAppRoutes", u.orch)
-}
-func (u *unsupportedOrchestrator) AbortAppService(*App) error {
-	return notSupported("AbortAppService", u.orch)
-}
-func (u *unsupportedOrchestrator) ClearAppInstanceState(*App, string) error {
-	return notSupported("ClearAppInstanceState", u.orch)
-}
-func (u *unsupportedOrchestrator) ReloadAppService(*App) error {
-	return notSupported("ReloadAppService", u.orch)
-}
-func (u *unsupportedOrchestrator) AppInstanceNodes(*App) ([]string, error) {
-	return nil, notSupported("AppInstanceNodes", u.orch)
-}
-func (u *unsupportedOrchestrator) AppServiceStopped(*App, string) (bool, string, error) {
-	return false, "", notSupported("AppServiceStopped", u.orch)
-}
-func (u *unsupportedOrchestrator) ServiceInstances(string) ([]ServiceInstance, error) {
-	return nil, notSupported("ServiceInstances", u.orch)
-}
-
 func (u *unsupportedOrchestrator) SecretStore() orchestratorStore {
 	return &notSupportedStore{orch: u.orch}
 }
@@ -397,44 +358,12 @@ func (u *unsupportedOrchestrator) RotateDatabasePassword(string) error {
 func (u *unsupportedOrchestrator) UnprovisionSecret() error {
 	return notSupported("UnprovisionSecret", u.orch)
 }
-
 func (u *unsupportedOrchestrator) TerminalCommand(TerminalRequest) (TerminalCommand, error) {
 	return TerminalCommand{}, notSupported("TerminalCommand", u.orch)
 }
 func (u *unsupportedOrchestrator) DefaultContainer(TerminalTarget) (string, bool) { return "", false }
-
-func (u *unsupportedOrchestrator) StopHost(*ServerMonitor) error {
-	return notSupported("StopHost", u.orch)
-}
-func (u *unsupportedOrchestrator) StartHost(*ServerMonitor) error {
-	return notSupported("StartHost", u.orch)
-}
-func (u *unsupportedOrchestrator) RebootHost(*ServerMonitor) error {
-	return notSupported("RebootHost", u.orch)
-}
-func (u *unsupportedOrchestrator) HostStatus(*ServerMonitor) (HostStatus, error) {
-	return HostStatus{}, notSupported("HostStatus", u.orch)
-}
-func (u *unsupportedOrchestrator) ProvisionHost(HostTarget) error {
-	return notSupported("ProvisionHost", u.orch)
-}
-func (u *unsupportedOrchestrator) ArmDatabaseResourceCap(*ServerMonitor) error {
-	return notSupported("ArmDatabaseResourceCap", u.orch)
-}
-func (u *unsupportedOrchestrator) ApplyDatabaseResourceCap(*ServerMonitor) error {
-	return notSupported("ApplyDatabaseResourceCap", u.orch)
-}
-func (u *unsupportedOrchestrator) PrepareTestDatabase(*ServerMonitor) error {
-	return notSupported("PrepareTestDatabase", u.orch)
-}
 func (u *unsupportedOrchestrator) DatabaseResizer() (ResourceResizer, error) {
 	return nil, notSupported("DatabaseResizer", u.orch)
-}
-func (u *unsupportedOrchestrator) ResizeDatabaseCPU(*ServerMonitor, bool) error {
-	return notSupported("ResizeDatabaseCPU", u.orch)
-}
-func (u *unsupportedOrchestrator) PushDatabaseServiceDefinition(*ServerMonitor) error {
-	return notSupported("PushDatabaseServiceDefinition", u.orch)
 }
 func (u *unsupportedOrchestrator) RunsJobsContainer() bool { return false }
 func (u *unsupportedOrchestrator) ApplyDatabaseTagDefaults() error {
@@ -445,24 +374,6 @@ func (u *unsupportedOrchestrator) FreeServicePort() (string, error) {
 }
 func (u *unsupportedOrchestrator) ServiceDomain(string) (string, error) {
 	return "", notSupported("ServiceDomain", u.orch)
-}
-func (u *unsupportedOrchestrator) RefreshProxyWorkingAgent(*Proxy) error {
-	return notSupported("RefreshProxyWorkingAgent", u.orch)
-}
-func (u *unsupportedOrchestrator) AppResourceCap(*App) (int, int, error) {
-	return 0, 0, notSupported("AppResourceCap", u.orch)
-}
-func (u *unsupportedOrchestrator) ApplyAppResourceCap(*App) error {
-	return notSupported("ApplyAppResourceCap", u.orch)
-}
-func (u *unsupportedOrchestrator) AppConfigKey(*App, string) ([]byte, error) {
-	return nil, notSupported("AppConfigKey", u.orch)
-}
-func (u *unsupportedOrchestrator) SetAppConfigKey(*App, string, string) error {
-	return notSupported("SetAppConfigKey", u.orch)
-}
-func (u *unsupportedOrchestrator) WithdrawDroppedApp(*App, *config.AppConfig) error {
-	return notSupported("WithdrawDroppedApp", u.orch)
 }
 func (u *unsupportedOrchestrator) FollowAdminPassword(string) error {
 	return notSupported("FollowAdminPassword", u.orch)
@@ -475,9 +386,6 @@ func (u *unsupportedOrchestrator) CheckDatabaseSecret() error {
 }
 func (u *unsupportedOrchestrator) ScrapeResourceSensors() error {
 	return notSupported("ScrapeResourceSensors", u.orch)
-}
-func (u *unsupportedOrchestrator) UnprovisionHost(HostTarget) error {
-	return notSupported("UnprovisionHost", u.orch)
 }
 
 // notSupportedStore is the secret store of a backend without a shared secret: every write

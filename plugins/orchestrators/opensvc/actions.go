@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 )
 
 // The agent's answers the lifecycle actions read, and the retries built on them. Every action of
@@ -126,35 +127,7 @@ func StartWhenStopped(start func() error, deadline, pause time.Duration) error {
 
 // AllNodes: no node, ALL or * means every instance.
 func AllNodes(node string) bool {
-	return node == "" || strings.ToUpper(node) == "ALL" || node == "*"
-}
-
-// InstancesStopped judges the daemon's instances of a service (the one on node, every one when
-// node is "", ALL or *): stopped when none is available (avail up, warn or stdby up) and none is
-// in an action (a monitor state ending in "ing": stopping, shutting, starting...). An instance
-// whose stop failed is not stopped: the wait reports it at its deadline. No instance (none on
-// that node) is stopped. detail lists what was read.
-func InstancesStopped(states []opensvc.InstanceStateV3, node string) (bool, string, error) {
-	all := AllNodes(node)
-	stopped := true
-	parts := []string{}
-	for _, st := range states {
-		if !all && !strings.EqualFold(st.Node, node) {
-			continue
-		}
-		avail, mon := st.Avail, st.MonitorState
-		parts = append(parts, fmt.Sprintf("%s avail %q monitor %q", st.Node, avail, mon))
-		switch {
-		case strings.HasSuffix(mon, "ing"), strings.HasSuffix(mon, "failed"):
-			stopped = false
-		case avail == "up", avail == "warn", avail == "stdby up":
-			stopped = false
-		}
-	}
-	if len(parts) == 0 {
-		return true, "no instance", nil
-	}
-	return stopped, strings.Join(parts, ", "), nil
+	return orchestrators.AllNodes(node)
 }
 
 // RetryWhenIdle: run the action; on "already in progress" abort once, then retry every 2 s

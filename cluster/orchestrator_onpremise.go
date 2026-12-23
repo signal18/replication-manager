@@ -81,50 +81,68 @@ func (o *onPremiseOrchestrator) Check() error {
 
 func (o *onPremiseOrchestrator) Nodes() ([]Agent, error) { return o.backend.Nodes() }
 
-// ProvisionDatabaseService runs the bootstrap of a database server over SSH and returns its
-// result (design 2.2). On a backend that drives the hosts the server's VM is created first
-// (provisionHostFirst, prov_host_guest.go).
-func (o *onPremiseOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	if err := o.cluster.provisionHostFirst(DatabaseHost(server)); err != nil {
-		return err
+// The Service of the on-premise backend: each method resolves the description to its service
+// (serviceOf) and calls what the per-kind method of the same action called. The backends built
+// over it (proxmox, script) embed it and add the host (KindHost) or the contract.
+
+// Provision runs the bootstrap of a database server over SSH and returns its result (design
+// 2.2). On a backend that drives the hosts the server's VM is created first (provisionHostFirst,
+// prov_host_guest.go). A proxy's provisioning (prov_onpremise_prx.go).
+func (o *onPremiseOrchestrator) Provision(d ServiceDescription) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		if err := o.cluster.provisionHostFirst(DatabaseHost(ref.server)); err != nil {
+			return err
+		}
+		return o.cluster.applyDatabaseHostConfiguration(ref.server)
+	case orchestrators.KindProxy:
+		return o.cluster.OnPremiseProvisionProxyService(ref.proxy)
 	}
-	return o.cluster.applyDatabaseHostConfiguration(server)
+	return o.unsupportedOrchestrator.Provision(d)
 }
 
-// UnprovisionDatabaseService: an on-premise host keeps its database; on a backend that drives
-// the hosts, the VM it created for the server is destroyed (unprovisionHostAfter,
-// prov_host_guest.go).
-func (o *onPremiseOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.unprovisionHostAfter(DatabaseHost(server))
+// Unprovision: an on-premise host keeps its database; on a backend that drives the hosts, the
+// VM it created for the server is destroyed (unprovisionHostAfter, prov_host_guest.go).
+func (o *onPremiseOrchestrator) Unprovision(d ServiceDescription) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.cluster.unprovisionHostAfter(DatabaseHost(ref.server))
+	case orchestrators.KindProxy:
+		return o.cluster.OnPremiseUnprovisionProxyService(ref.proxy)
+	}
+	return o.unsupportedOrchestrator.Unprovision(d)
 }
 
-func (o *onPremiseOrchestrator) StartDatabaseService(server *ServerMonitor) error {
-	return o.backend.StartDatabase(onPremiseDatabase(server))
+func (o *onPremiseOrchestrator) Start(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.backend.StartDatabase(onPremiseDatabase(ref.server))
+	case orchestrators.KindProxy:
+		return o.cluster.OnPremiseStartProxyService(ref.proxy)
+	}
+	return o.unsupportedOrchestrator.Start(d, node)
 }
 
-func (o *onPremiseOrchestrator) StopDatabaseService(server *ServerMonitor) error {
-	return o.backend.StopDatabase(onPremiseDatabase(server))
+func (o *onPremiseOrchestrator) Stop(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.backend.StopDatabase(onPremiseDatabase(ref.server))
+	case orchestrators.KindProxy:
+		return o.cluster.OnPremiseStopProxyService(ref.proxy)
+	}
+	return o.unsupportedOrchestrator.Stop(d, node)
 }
 
-// UpgradeDatabaseService runs the onpremise-ssh-upgrade-db-script.
-func (o *onPremiseOrchestrator) UpgradeDatabaseService(server *ServerMonitor) error {
-	return o.backend.UpgradeDatabase(onPremiseDatabase(server))
-}
-
-func (o *onPremiseOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.OnPremiseProvisionProxyService(prx)
-}
-
-func (o *onPremiseOrchestrator) UnprovisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.OnPremiseUnprovisionProxyService(prx)
-}
-
-func (o *onPremiseOrchestrator) StartProxyService(prx DatabaseProxy) error {
-	return o.cluster.OnPremiseStartProxyService(prx)
-}
-
-func (o *onPremiseOrchestrator) StopProxyService(prx DatabaseProxy) error {
-	return o.cluster.OnPremiseStopProxyService(prx)
+// Upgrade runs the onpremise-ssh-upgrade-db-script.
+func (o *onPremiseOrchestrator) Upgrade(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.unsupportedOrchestrator.Upgrade(d)
+	}
+	return o.backend.UpgradeDatabase(onPremiseDatabase(o.cluster.serviceOf(d).server))
 }
 
 // TerminalCommand is the SSH login on the service's host, as server_tty.go builds it.

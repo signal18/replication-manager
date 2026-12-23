@@ -127,7 +127,7 @@ func (cluster *Cluster) appCapInForce(app *App) (memMB int, cpuPct int, ok bool)
 	if cluster.appCapOverride != nil {
 		return cluster.appCapOverride(app)
 	}
-	memMB, cpuPct, err := cluster.serviceOrchestrator().AppResourceCap(app)
+	memMB, cpuPct, err := cluster.serviceOrchestrator().ResourceCap(cluster.describeAppIdentity(app))
 	if err != nil {
 		return 0, 0, false
 	}
@@ -310,7 +310,7 @@ func appPlanGrows(oldMem, newMem, oldCores, newCores string) bool {
 // (ApplyAppResourceCap): nothing on a backend without such a cap.
 func (app *App) applyResourceCap() {
 	if cluster := app.ClusterGroup; cluster != nil {
-		cluster.serviceOrchestrator().ApplyAppResourceCap(app)
+		cluster.serviceOrchestrator().ApplyResourceCap(cluster.describeAppIdentity(app))
 	}
 }
 

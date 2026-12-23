@@ -25,17 +25,17 @@ type pushRecordingOrchestrator struct {
 func (o *pushRecordingOrchestrator) Name() string               { return "recorder" }
 func (o *pushRecordingOrchestrator) Type() string               { return config.ConstOrchestratorOpenSVC }
 func (o *pushRecordingOrchestrator) Traits() OrchestratorTraits { return OrchestratorTraits{} }
-func (o *pushRecordingOrchestrator) RefreshAppServiceDefinition(*App) error {
+func (o *pushRecordingOrchestrator) Refresh(d ServiceDescription, how Refresh) error {
+	if how.Scope == refreshConfig {
+		o.pushed++
+		o.held = o.c.appMapsDigest(o.c.serviceOf(d).app)
+		return nil
+	}
 	o.refreshed++
 	return nil
 }
-func (o *pushRecordingOrchestrator) UpdateAppConfig(app *App) error {
-	o.pushed++
-	o.held = o.c.appMapsDigest(app)
-	return nil
-}
-func (o *pushRecordingOrchestrator) AppConfigCurrent(app *App) (bool, error) {
-	return o.held == o.c.appMapsDigest(app), nil
+func (o *pushRecordingOrchestrator) ConfigCurrent(d ServiceDescription) (bool, error) {
+	return o.held == o.c.appMapsDigest(o.c.serviceOf(d).app), nil
 }
 
 // The restart action pushes an app's variable maps (the configurator's script) when the ones the

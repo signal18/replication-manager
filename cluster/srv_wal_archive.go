@@ -100,7 +100,7 @@ func (server *ServerMonitor) postgresRefreshWalArchiveKey() {
 	if cluster.Conf.BackupBinlogs {
 		v = "on"
 	}
-	err := cluster.serviceOrchestrator().SetAppConfigKey(app, "PG_WAL_ARCHIVE", v) // create updates an existing key
+	err := cluster.serviceOrchestrator().SetConfigKey(cluster.describeAppIdentity(app), "PG_WAL_ARCHIVE", v) // create updates an existing key
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return // a backend without config keys (OpenSVC only)
 	}

@@ -272,7 +272,7 @@ func (server *ServerMonitor) checkPostgresJobsVersion() error {
 	newsum := fmt.Sprintf("%x", sha256.Sum256([]byte(embedded)))
 	if server.pgJobsScriptSum == "" {
 		// read once from the orchestrator; kept in memory until a refresh changes it
-		delivered, err := orch.AppConfigKey(app, appJobsScriptKey)
+		delivered, err := orch.ConfigKey(cluster.describeAppIdentity(app), appJobsScriptKey)
 		if err != nil {
 			return err
 		}
@@ -282,7 +282,7 @@ func (server *ServerMonitor) checkPostgresJobsVersion() error {
 		return nil
 	}
 	cluster.SetState("WARN0147", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0147"], server.URL, newsum, server.pgJobsScriptSum, "jobs script changed"), ErrFrom: "JOB", ServerUrl: server.URL})
-	if err := orch.SetAppConfigKey(app, appJobsScriptKey, embedded); err != nil { // create updates an existing key (409)
+	if err := orch.SetConfigKey(cluster.describeAppIdentity(app), appJobsScriptKey, embedded); err != nil { // create updates an existing key (409)
 		return fmt.Errorf("jobs script refresh on %s: %w", server.URL, err)
 	}
 	server.pgJobsScriptSum = newsum

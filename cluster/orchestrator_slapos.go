@@ -54,28 +54,46 @@ func (o *slapOSOrchestrator) Check() error {
 
 func (o *slapOSOrchestrator) Nodes() ([]Agent, error) { return o.backend.Nodes() }
 
-func (o *slapOSOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
+// The Service of the SlapOS backend: the description resolved to its service (serviceOf) for
+// its handle, the identity with the software release delivery. A proxy is started and stopped
+// only.
+
+func (o *slapOSOrchestrator) Provision(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.unsupportedOrchestrator.Provision(d)
+	}
+	server := o.cluster.serviceOf(d).server
 	return o.backend.Provision(o.describe(server), databaseHandle{server})
 }
 
-func (o *slapOSOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
+func (o *slapOSOrchestrator) Unprovision(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.unsupportedOrchestrator.Unprovision(d)
+	}
+	server := o.cluster.serviceOf(d).server
 	return o.backend.Unprovision(o.describe(server), databaseHandle{server})
 }
 
-func (o *slapOSOrchestrator) StartDatabaseService(server *ServerMonitor) error {
-	return o.backend.Start(o.describe(server), databaseHandle{server})
+func (o *slapOSOrchestrator) Start(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.backend.Start(o.describe(ref.server), databaseHandle{ref.server})
+	case orchestrators.KindProxy:
+		return o.backend.Start(o.describeProxy(ref.proxy), proxyHandle{ref.proxy})
+	}
+	return o.unsupportedOrchestrator.Start(d, node)
 }
 
-func (o *slapOSOrchestrator) StopDatabaseService(server *ServerMonitor) error {
-	return o.backend.Stop(o.describe(server), databaseHandle{server})
-}
-
-func (o *slapOSOrchestrator) StartProxyService(prx DatabaseProxy) error {
-	return o.backend.Start(o.describeProxy(prx), proxyHandle{prx})
-}
-
-func (o *slapOSOrchestrator) StopProxyService(prx DatabaseProxy) error {
-	return o.backend.Stop(o.describeProxy(prx), proxyHandle{prx})
+func (o *slapOSOrchestrator) Stop(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.backend.Stop(o.describe(ref.server), databaseHandle{ref.server})
+	case orchestrators.KindProxy:
+		return o.backend.Stop(o.describeProxy(ref.proxy), proxyHandle{ref.proxy})
+	}
+	return o.unsupportedOrchestrator.Stop(d, node)
 }
 
 // describe is the server's identity, delivered by a software release (SERVICE_DESCRIPTION.md

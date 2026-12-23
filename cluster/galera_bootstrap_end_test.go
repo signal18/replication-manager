@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"errors"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -29,8 +30,11 @@ type bootstrapOptionOrchestrator struct {
 	*recordingOrchestrator
 }
 
-func (o *bootstrapOptionOrchestrator) RemoveDatabaseBootstrapOption(s *ServerMonitor) error {
-	return o.record("RemoveDatabaseBootstrapOption " + s.URL)
+func (o *bootstrapOptionOrchestrator) Refresh(d ServiceDescription, how Refresh) error {
+	if d.Kind == orchestrators.KindDatabase && how.Scope == refreshBootstrapOption {
+		return o.record("RemoveDatabaseBootstrapOption " + d.URL)
+	}
+	return o.recordingOrchestrator.Refresh(d, how)
 }
 
 // galeraEndTestCluster is a Galera cluster of three servers, all failed (the cluster entirely
@@ -405,7 +409,7 @@ func TestOpenSVCRemoveDatabaseBootstrapOptionAdapter(t *testing.T) {
 	orch := newOpenSVCOrchestrator(cl, config.ConstOrchestratorOpenSVC)
 
 	cl.Conf.ProvOpensvcUseCollectorAPI = true
-	if err := orch.RemoveDatabaseBootstrapOption(server); !errors.Is(err, ErrOrchestratorNotSupported) {
+	if err := orch.Refresh(cl.describeServiceIdentity(server), Refresh{Scope: refreshBootstrapOption}); !errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatalf("collector API: %v, want ErrOrchestratorNotSupported", err)
 	}
 	if _, reads, writes := agent.state(); reads+writes != 0 {
@@ -414,7 +418,7 @@ func TestOpenSVCRemoveDatabaseBootstrapOptionAdapter(t *testing.T) {
 
 	cl.Conf.ProvOpensvcUseCollectorAPI = false
 	cl.SetOrchestratorVersion("v3")
-	if err := orch.RemoveDatabaseBootstrapOption(server); err != nil {
+	if err := orch.Refresh(cl.describeServiceIdentity(server), Refresh{Scope: refreshBootstrapOption}); err != nil {
 		t.Fatalf("v3: %v", err)
 	}
 	if conf, _, writes := agent.state(); writes != 1 || osvcbackend.ConfigValue(conf, "container#db", "command") != "" {

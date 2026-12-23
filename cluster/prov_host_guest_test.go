@@ -59,16 +59,16 @@ func hostContractCluster(t *testing.T, typ string) (*Cluster, *ServerMonitor) {
 func TestProxmoxVMCreationNeedsDeliveredExecutable(t *testing.T) {
 	cl, server := hostContractCluster(t, config.ConstOrchestratorProxmox)
 	o := cl.rawOrchestrator().(*proxmoxOrchestrator)
-	err := o.ProvisionHost(DatabaseHost(server))
+	err := o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server)))
 	if err == nil || !strings.Contains(err.Error(), "orchestrator-proxmox") {
 		t.Fatalf("no executable: %v", err)
 	}
 	cl.Conf.ProvDbHostTemplate = ""
-	if err := o.ProvisionHost(DatabaseHost(server)); err != nil {
+	if err := o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server))); err != nil {
 		t.Fatalf("no template, nothing to create: %v", err)
 	}
 	cl.Conf.ProvDbHostVmids = server.URL + "=pve1/101"
-	if err := o.UnprovisionHost(DatabaseHost(server)); err != nil || cl.Conf.ProvDbHostVmids == "" {
+	if err := o.Unprovision(o.cluster.describeHostIdentity(DatabaseHost(server))); err != nil || cl.Conf.ProvDbHostVmids == "" {
 		t.Fatalf("kept without its executable: %v %q", err, cl.Conf.ProvDbHostVmids)
 	}
 }
@@ -164,11 +164,11 @@ func TestDeliveredVMCreationNeedsExecutable(t *testing.T) {
 		t.Fatalf("openstack built %T", cl.Orchestrator())
 	}
 	cl.Conf.ProvDbHostTemplate = "debian-12-generic"
-	if err := o.ProvisionHost(DatabaseHost(server)); err == nil || !strings.Contains(err.Error(), "orchestrator-openstack") {
+	if err := o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server))); err == nil || !strings.Contains(err.Error(), "orchestrator-openstack") {
 		t.Fatalf("no executable: %v", err)
 	}
 	cl.Conf.ProvDbHostTemplate = ""
-	if err := o.ProvisionHost(DatabaseHost(server)); err != nil {
+	if err := o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server))); err != nil {
 		t.Fatalf("no template: %v", err)
 	}
 }

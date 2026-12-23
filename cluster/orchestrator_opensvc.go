@@ -104,147 +104,91 @@ func (o *openSVCOrchestrator) NodeStats() ([]NodeStats, error) {
 	return svc.GetDaemonNodeStats()
 }
 
-func (o *openSVCOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.OpenSVCProvisionDatabaseService(server)
-}
+// The Service of the OpenSVC backend: each method resolves the description to its service
+// (serviceOf) and calls what the per-kind method of the same action called.
 
-func (o *openSVCOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.OpenSVCUnprovisionDatabaseService(server)
-}
-
-func (o *openSVCOrchestrator) StartDatabaseService(server *ServerMonitor) error {
-	return o.cluster.OpenSVCStartDatabaseService(server)
-}
-
-func (o *openSVCOrchestrator) StopDatabaseService(server *ServerMonitor) error {
-	return o.cluster.OpenSVCStopDatabaseService(server)
-}
-
-// RestartDatabaseService is the atomic restart of one resource (container#jobs); without a
-// resource id the caller runs stop, wait, start, as prov.go does today.
-func (o *openSVCOrchestrator) RestartDatabaseService(server *ServerMonitor, node string, rid string) error {
-	if rid == "" {
-		return notSupported("RestartDatabaseService", o)
+func (o *openSVCOrchestrator) Provision(d ServiceDescription) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.cluster.OpenSVCProvisionDatabaseService(ref.server)
+	case orchestrators.KindProxy:
+		return o.cluster.OpenSVCProvisionProxyService(ref.proxy)
+	case orchestrators.KindApp:
+		return o.cluster.OpenSVCProvisionAppService(ref.app)
 	}
-	return o.cluster.OpenSVCRestartDatabaseService(server, node, rid)
+	return o.unsupportedOrchestrator.Provision(d)
 }
 
-// FreezeDatabaseService and UnfreezeDatabaseService are the v3 instance freeze; on the
-// collector API (v2) they do nothing, as prov.go's today.
-func (o *openSVCOrchestrator) FreezeDatabaseService(server *ServerMonitor) error {
-	return o.cluster.openSVCFreezeDatabaseService(server)
-}
-
-func (o *openSVCOrchestrator) UnfreezeDatabaseService(server *ServerMonitor) error {
-	return o.cluster.openSVCUnfreezeDatabaseService(server)
-}
-
-func (o *openSVCOrchestrator) UpdateDatabaseServiceConfig(server *ServerMonitor, forcePull bool) error {
-	return o.cluster.OpenSVCUpdateDatabaseServiceConfig(server, forcePull)
-}
-
-// RefreshDatabaseServiceDefinition is the full re-render and push of the service definition
-// (OpenSVCUpdateDatabaseTemplate), the v3 API only: the collector API has no such call.
-// keepImage is the restart rule of UpgradeDatabaseDeploymentOnStart (#1861), which calls it
-// through the interface (#2686).
-func (o *openSVCOrchestrator) RefreshDatabaseServiceDefinition(server *ServerMonitor, keepImage bool) error {
-	svc := o.cluster.OpenSVCConnect()
-	if !svc.IsV3() {
-		return notSupported("RefreshDatabaseServiceDefinition", o)
+func (o *openSVCOrchestrator) Unprovision(d ServiceDescription) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.cluster.OpenSVCUnprovisionDatabaseService(ref.server)
+	case orchestrators.KindProxy:
+		return o.cluster.OpenSVCUnprovisionProxyService(ref.proxy)
+	case orchestrators.KindApp:
+		return o.cluster.OpenSVCUnprovisionAppService(ref.app)
 	}
-	if keepImage {
-		if img := o.cluster.openSVCCurrentDatabaseImage(server); img != "" && img != o.cluster.Conf.ProvDbImg {
-			o.cluster.LogModulePrintf(o.cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-				"Restart keeps the image %s runs (%s), prov-db-image %s is for the rolling upgrade", server.URL, img, o.cluster.Conf.ProvDbImg)
-			server.DeployImageOverride = img
-			defer func() { server.DeployImageOverride = "" }()
+	return o.unsupportedOrchestrator.Unprovision(d)
+}
+
+func (o *openSVCOrchestrator) Start(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.cluster.OpenSVCStartDatabaseService(ref.server)
+	case orchestrators.KindProxy:
+		return o.cluster.OpenSVCStartProxyService(ref.proxy)
+	case orchestrators.KindApp:
+		return o.cluster.OpenSVCStartAppService(ref.app, node)
+	}
+	return o.unsupportedOrchestrator.Start(d, node)
+}
+
+func (o *openSVCOrchestrator) Stop(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.cluster.OpenSVCStopDatabaseService(ref.server)
+	case orchestrators.KindProxy:
+		return o.cluster.OpenSVCStopProxyService(ref.proxy)
+	case orchestrators.KindApp:
+		return o.cluster.OpenSVCStopAppService(ref.app, node)
+	}
+	return o.unsupportedOrchestrator.Stop(d, node)
+}
+
+// Restart: a database's is the atomic restart of one resource (container#jobs); without a
+// resource id the caller runs stop, wait, start, as prov.go does today. An app's restart.
+func (o *openSVCOrchestrator) Restart(d ServiceDescription, node string, rid string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		if rid == "" {
+			return notSupported("RestartDatabaseService", o)
 		}
+		return o.cluster.OpenSVCRestartDatabaseService(ref.server, node, rid)
+	case orchestrators.KindApp:
+		return o.cluster.OpenSVCRestartAppService(ref.app, node, rid)
 	}
-	return o.cluster.OpenSVCUpdateDatabaseTemplate(server)
+	return o.unsupportedOrchestrator.Restart(d, node, rid)
 }
 
-// ArmDatabaseResourceCap arms the pg update of the PG slice (ArmOpenSVCPGCap).
-func (o *openSVCOrchestrator) ArmDatabaseResourceCap(server *ServerMonitor) error {
-	server.ArmOpenSVCPGCap()
-	return nil
-}
-
-// ApplyDatabaseResourceCap runs the armed pg update and the cap reconciliation, off the tick.
-func (o *openSVCOrchestrator) ApplyDatabaseResourceCap(server *ServerMonitor) error {
-	server.ApplyOpenSVCPGCapIfPending()
-	return nil
-}
-
-// PrepareTestDatabase creates the jobs table the dbjobs container reads.
-func (o *openSVCOrchestrator) PrepareTestDatabase(server *ServerMonitor) error {
-	return server.JobsCreateTable()
-}
-
-// DatabaseResizer is the live pg update of the container cgroup.
-func (o *openSVCOrchestrator) DatabaseResizer() (ResourceResizer, error) {
-	return openSVCResizer{o.cluster}, nil
-}
-
-// ResizeDatabaseCPU moves pg_cpu_quota on the PG slice, v3 only, when the cap lives on the
-// slice (prov-db-docker-run-args-limit off).
-func (o *openSVCOrchestrator) ResizeDatabaseCPU(server *ServerMonitor, grow bool) error {
-	if o.cluster.Conf.ProvDBDockerRunArgsLimit {
-		return notSupported("ResizeDatabaseCPU", o)
+// Freeze and Unfreeze are the v3 instance freeze of a database; on the collector API (v2) they
+// do nothing, as prov.go's today.
+func (o *openSVCOrchestrator) Freeze(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.unsupportedOrchestrator.Freeze(d)
 	}
-	if svc := o.cluster.OpenSVCConnect(); svc.IsV3() {
-		if err := o.cluster.openSVCResizeCPU(server); err != nil {
-			return fmt.Errorf("Live cpu cgroup resize failed on %s (DB tuning applied, container cap unchanged): %s", server.URL, err)
-		}
+	return o.cluster.openSVCFreezeDatabaseService(o.cluster.serviceOf(d).server)
+}
+
+func (o *openSVCOrchestrator) Unfreeze(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.unsupportedOrchestrator.Unfreeze(d)
 	}
-	return nil
-}
-
-// PushDatabaseServiceDefinition is update-opensvc-template (OpenSVCUpdateDatabaseTemplate).
-func (o *openSVCOrchestrator) PushDatabaseServiceDefinition(server *ServerMonitor) error {
-	return o.cluster.OpenSVCUpdateDatabaseTemplate(server)
-}
-
-// RunsJobsContainer: the jobs container of a docker or podman service.
-func (o *openSVCOrchestrator) RunsJobsContainer() bool {
-	return o.cluster.Conf.ProvType == "docker" || o.cluster.Conf.ProvType == "podman"
-}
-
-// ServiceDomain: <cluster>.svc.<prov-orchestrator-cluster> with prov-net-cni.
-func (o *openSVCOrchestrator) ServiceDomain(clusterName string) (string, error) {
-	if !o.cluster.Conf.ProvNetCNI {
-		return "", notSupported("ServiceDomain", o)
-	}
-	return "." + clusterName + ".svc." + o.cluster.Conf.ProvOrchestratorCluster, nil
-}
-
-func (o *openSVCOrchestrator) DatabaseServiceDefinition(server *ServerMonitor) ([]byte, error) {
-	return o.cluster.GetDatabaseServiceConfig(server), nil
-}
-
-// RenderDatabaseServiceDefinition renders the database template of the API version in use.
-func (o *openSVCOrchestrator) RenderDatabaseServiceDefinition(server *ServerMonitor) error {
-	var err error
-	if svc := o.cluster.OpenSVCConnect(); svc.IsV3() {
-		_, err = server.GenerateDBTemplateV3()
-	} else {
-		_, err = server.GenerateDBTemplateV2()
-	}
-	return err
-}
-
-func (o *openSVCOrchestrator) DatabaseServiceImage(server *ServerMonitor) (string, error) {
-	img := o.cluster.openSVCCurrentDatabaseImage(server)
-	if img == "" {
-		return "", fmt.Errorf("image of %s unknown: the service configuration could not be read", server.URL)
-	}
-	return img, nil
-}
-
-func (o *openSVCOrchestrator) DatabaseWorkingNode(server *ServerMonitor) (string, error) {
-	if err := o.cluster.openSVCRefreshWorkingAgent(server); err != nil {
-		return "", err
-	}
-	return server.GetWorkingAgent(), nil
+	return o.cluster.openSVCUnfreezeDatabaseService(o.cluster.serviceOf(d).server)
 }
 
 // openSVCNotSupported turns the OpenSVC API-version refusals into the interface's sentinel;
@@ -256,131 +200,260 @@ func openSVCNotSupported(err error) error {
 	return err
 }
 
-func (o *openSVCOrchestrator) AbortDatabaseService(server *ServerMonitor) error {
-	return openSVCNotSupported(o.cluster.OpenSVCAbortDatabaseService(server))
+func (o *openSVCOrchestrator) Abort(d ServiceDescription) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return openSVCNotSupported(o.cluster.OpenSVCAbortDatabaseService(ref.server))
+	case orchestrators.KindProxy:
+		return openSVCNotSupported(o.cluster.OpenSVCAbortProxyService(ref.proxy))
+	case orchestrators.KindApp:
+		return openSVCNotSupported(o.cluster.OpenSVCAbortAppService(ref.app))
+	}
+	return o.unsupportedOrchestrator.Abort(d)
 }
 
-func (o *openSVCOrchestrator) ClearDatabaseInstanceState(server *ServerMonitor, node string) error {
-	return openSVCNotSupported(o.cluster.OpenSVCClearDatabaseInstanceState(server, node))
+func (o *openSVCOrchestrator) ClearInstanceState(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return openSVCNotSupported(o.cluster.OpenSVCClearDatabaseInstanceState(ref.server, node))
+	case orchestrators.KindProxy:
+		return openSVCNotSupported(o.cluster.OpenSVCClearProxyInstanceState(ref.proxy, node))
+	case orchestrators.KindApp:
+		return openSVCNotSupported(o.cluster.OpenSVCClearAppInstanceState(ref.app, node))
+	}
+	return o.unsupportedOrchestrator.ClearInstanceState(d, node)
 }
 
-// RemoveDatabaseBootstrapOption is the v3 patch of container#db.command, the one a start that
-// joins applies (galeraCommandPatch). v2 keeps the option in a per-pod section, not covered, as
-// at a start (#2350); the collector API has no such call.
-func (o *openSVCOrchestrator) RemoveDatabaseBootstrapOption(server *ServerMonitor) error {
+// Refresh: a database's image and pull policy (RefreshImage); its full re-render and push
+// (OpenSVCUpdateDatabaseTemplate), live on the v3 API only (the collector API has no such call)
+// or inert until its restart (the rolling upgrade's push); the v3 patch of container#db.command
+// that removes the Galera bootstrap option (galeraCommandPatch; v2 keeps the option in a per-pod
+// section, not covered, as at a start, #2350). An app's config maps (update-opensvc-config) or
+// its whole definition. KeepImage is the restart rule of UpgradeDatabaseDeploymentOnStart
+// (#1861): the image the service runs, read from its configuration.
+func (o *openSVCOrchestrator) Refresh(d ServiceDescription, how Refresh) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		server := ref.server
+		switch how.Scope {
+		case orchestrators.RefreshImage:
+			return o.cluster.OpenSVCUpdateDatabaseServiceConfig(server, how.ForcePull)
+		case orchestrators.RefreshBootstrapOption:
+			svc := o.cluster.OpenSVCConnect()
+			if o.cluster.Conf.ProvOpensvcUseCollectorAPI || !svc.IsV3() {
+				return notSupported("RemoveDatabaseBootstrapOption", o)
+			}
+			return o.cluster.openSVCRemoveGaleraBootstrapCommandV3(svc, server)
+		case orchestrators.RefreshDefinition:
+			if how.Inert {
+				return o.cluster.OpenSVCUpdateDatabaseTemplate(server)
+			}
+			svc := o.cluster.OpenSVCConnect()
+			if !svc.IsV3() {
+				return notSupported("RefreshDatabaseServiceDefinition", o)
+			}
+			if how.KeepImage {
+				if img := o.cluster.openSVCCurrentDatabaseImage(server); img != "" && img != o.cluster.Conf.ProvDbImg {
+					o.cluster.LogModulePrintf(o.cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+						"Restart keeps the image %s runs (%s), prov-db-image %s is for the rolling upgrade", server.URL, img, o.cluster.Conf.ProvDbImg)
+					server.DeployImageOverride = img
+					defer func() { server.DeployImageOverride = "" }()
+				}
+			}
+			return o.cluster.OpenSVCUpdateDatabaseTemplate(server)
+		}
+	case orchestrators.KindApp:
+		switch how.Scope {
+		case orchestrators.RefreshConfig:
+			return o.cluster.OpenSVCUpdateAppConfig(ref.app)
+		case orchestrators.RefreshDefinition:
+			return o.cluster.OpenSVCUpdateAppTemplate(ref.app)
+		}
+	}
+	return o.unsupportedOrchestrator.Refresh(d, how)
+}
+
+// Definition renders the database template of the API version in use, without pushing it.
+func (o *openSVCOrchestrator) Definition(d ServiceDescription) ([]byte, []byte, error) {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.unsupportedOrchestrator.Definition(d)
+	}
+	server := o.cluster.serviceOf(d).server
+	var rendered []byte
+	var err error
+	if svc := o.cluster.OpenSVCConnect(); svc.IsV3() {
+		rendered, err = server.GenerateDBTemplateV3()
+	} else {
+		rendered, err = server.GenerateDBTemplateV2()
+	}
+	return nil, rendered, err
+}
+
+// Instances reads the instances of a service from the v3 daemon state; the v2 collector API
+// does not tell.
+func (o *openSVCOrchestrator) Instances(d ServiceDescription) ([]ServiceInstance, error) {
 	svc := o.cluster.OpenSVCConnect()
-	if o.cluster.Conf.ProvOpensvcUseCollectorAPI || !svc.IsV3() {
-		return notSupported("RemoveDatabaseBootstrapOption", o)
+	if !svc.IsV3() {
+		return nil, notSupported("ServiceInstances", o)
 	}
-	return o.cluster.openSVCRemoveGaleraBootstrapCommandV3(svc, server)
-}
-
-func (o *openSVCOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.OpenSVCProvisionProxyService(prx)
-}
-
-func (o *openSVCOrchestrator) UnprovisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.OpenSVCUnprovisionProxyService(prx)
-}
-
-func (o *openSVCOrchestrator) StartProxyService(prx DatabaseProxy) error {
-	return o.cluster.OpenSVCStartProxyService(prx)
-}
-
-func (o *openSVCOrchestrator) StopProxyService(prx DatabaseProxy) error {
-	return o.cluster.OpenSVCStopProxyService(prx)
-}
-
-func (o *openSVCOrchestrator) RefreshProxyWorkingAgent(proxy *Proxy) error {
-	return o.cluster.openSVCRefreshProxyWorkingAgent(proxy)
-}
-
-func (o *openSVCOrchestrator) ProxyWorkingNode(prx DatabaseProxy) (string, error) {
-	if err := prx.GetWorkingOrchestratorNode(); err != nil {
-		return "", err
+	states, err := svc.GetInstanceStatesV3(d.ServiceName)
+	if err != nil {
+		return nil, err
 	}
-	return prx.GetWorkingAgent(), nil
+	out := make([]ServiceInstance, 0, len(states))
+	for _, st := range states {
+		out = append(out, ServiceInstance{Node: st.Node, Avail: st.Avail, MonitorState: st.MonitorState, Frozen: st.Frozen,
+			Stopped: st.Stopped, Provisioned: st.Provisioned})
+	}
+	return out, nil
 }
 
-func (o *openSVCOrchestrator) AbortProxyService(prx DatabaseProxy) error {
-	return openSVCNotSupported(o.cluster.OpenSVCAbortProxyService(prx))
-}
-
-func (o *openSVCOrchestrator) ClearProxyInstanceState(prx DatabaseProxy, node string) error {
-	return openSVCNotSupported(o.cluster.OpenSVCClearProxyInstanceState(prx, node))
-}
-
-func (o *openSVCOrchestrator) ProvisionAppService(app *App) error {
-	return o.cluster.OpenSVCProvisionAppService(app)
-}
-
-func (o *openSVCOrchestrator) UnprovisionAppService(app *App) error {
-	return o.cluster.OpenSVCUnprovisionAppService(app)
-}
-
-func (o *openSVCOrchestrator) StartAppService(app *App, node string) error {
-	return o.cluster.OpenSVCStartAppService(app, node)
-}
-
-func (o *openSVCOrchestrator) StopAppService(app *App, node string) error {
-	return o.cluster.OpenSVCStopAppService(app, node)
-}
-
-func (o *openSVCOrchestrator) RestartAppService(app *App, node string, rid string) error {
-	return o.cluster.OpenSVCRestartAppService(app, node, rid)
-}
-
-func (o *openSVCOrchestrator) UpdateAppConfig(app *App) error {
-	return o.cluster.OpenSVCUpdateAppConfig(app)
-}
-
-func (o *openSVCOrchestrator) AppConfigCurrent(app *App) (bool, error) {
-	return o.cluster.OpenSVCAppConfigCurrent(app)
-}
-
-func (o *openSVCOrchestrator) RefreshAppServiceDefinition(app *App) error {
-	return o.cluster.OpenSVCUpdateAppTemplate(app)
-}
-
-func (o *openSVCOrchestrator) ProvisionAppRoutes(app *App) error {
-	return o.cluster.OpenSVCProvisionRoute(app)
-}
-
-func (o *openSVCOrchestrator) WithdrawAppRoutes(app *App) error {
-	return o.cluster.withdrawGatewayRoutes(app)
-}
-
-func (o *openSVCOrchestrator) AbortAppService(app *App) error {
-	return openSVCNotSupported(o.cluster.OpenSVCAbortAppService(app))
-}
-
-func (o *openSVCOrchestrator) ClearAppInstanceState(app *App, node string) error {
-	return openSVCNotSupported(o.cluster.OpenSVCClearAppInstanceState(app, node))
-}
-
-func (o *openSVCOrchestrator) AppResourceCap(app *App) (int, int, error) {
-	return o.cluster.openSVCAppResourceCap(app)
-}
-
-func (o *openSVCOrchestrator) ApplyAppResourceCap(app *App) error {
-	app.ApplyOpenSVCPGCapIfPending()
+// Resize moves a database's pg_cpu_quota on the PG slice, v3 only, when the cap lives on the
+// slice (prov-db-docker-run-args-limit off).
+func (o *openSVCOrchestrator) Resize(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.unsupportedOrchestrator.Resize(d)
+	}
+	server := o.cluster.serviceOf(d).server
+	if o.cluster.Conf.ProvDBDockerRunArgsLimit {
+		return notSupported("ResizeDatabaseCPU", o)
+	}
+	if svc := o.cluster.OpenSVCConnect(); svc.IsV3() {
+		if err := o.cluster.openSVCResizeCPU(server); err != nil {
+			return fmt.Errorf("Live cpu cgroup resize failed on %s (DB tuning applied, container cap unchanged): %s", server.URL, err)
+		}
+	}
 	return nil
 }
 
-func (o *openSVCOrchestrator) AppConfigKey(app *App, key string) ([]byte, error) {
+// Reload runs an app's task#reload on each node (reloadAppTask).
+func (o *openSVCOrchestrator) Reload(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindApp {
+		return o.unsupportedOrchestrator.Reload(d)
+	}
+	return o.cluster.reloadAppTask(o.cluster.serviceOf(d).app)
+}
+
+func (o *openSVCOrchestrator) ConfigKey(d ServiceDescription, key string) ([]byte, error) {
+	if d.Kind != orchestrators.KindApp {
+		return o.unsupportedOrchestrator.ConfigKey(d, key)
+	}
+	app := o.cluster.serviceOf(d).app
 	svc := o.cluster.OpenSVCConnect()
 	return svc.GetConfigKeyValueV3(o.cluster.Name, app.Name, key)
 }
 
-func (o *openSVCOrchestrator) SetAppConfigKey(app *App, key string, value string) error {
+func (o *openSVCOrchestrator) SetConfigKey(d ServiceDescription, key string, value string) error {
+	if d.Kind != orchestrators.KindApp {
+		return o.unsupportedOrchestrator.SetConfigKey(d, key, value)
+	}
+	app := o.cluster.serviceOf(d).app
 	svc := o.cluster.OpenSVCConnect()
 	return svc.CreateConfigKeyValue(o.cluster.Name, app.Name, key, value)
 }
 
-// WithdrawDroppedApp withdraws the app's gateway routes and the managed CNAMEs of its routes
+// PrepareTestDatabase creates the jobs table the dbjobs container reads.
+func (o *openSVCOrchestrator) PrepareTestDatabase(d ServiceDescription) error {
+	return o.cluster.serviceOf(d).server.JobsCreateTable()
+}
+
+// WorkingNode: a database's working agent (openSVCRefreshWorkingAgent), a proxy's
+// (openSVCRefreshProxyWorkingAgent, the RefreshProxyWorkingAgent of the proxies package).
+func (o *openSVCOrchestrator) WorkingNode(d ServiceDescription) (string, error) {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		if err := o.cluster.openSVCRefreshWorkingAgent(ref.server); err != nil {
+			return "", err
+		}
+		return ref.server.GetWorkingAgent(), nil
+	case orchestrators.KindProxy:
+		if err := o.cluster.openSVCRefreshProxyWorkingAgent(ref.workingProxy); err != nil {
+			return "", err
+		}
+		return ref.workingProxy.GetWorkingAgent(), nil
+	}
+	return o.unsupportedOrchestrator.WorkingNode(d)
+}
+
+// InstanceNodes reads the instances of an app service from the v3 daemon state; the v2
+// collector API acts on the service as a whole.
+func (o *openSVCOrchestrator) InstanceNodes(d ServiceDescription) ([]string, error) {
+	if d.Kind != orchestrators.KindApp {
+		return o.unsupportedOrchestrator.InstanceNodes(d)
+	}
+	svc := o.cluster.OpenSVCConnect()
+	if !svc.IsV3() {
+		return nil, notSupported("AppInstanceNodes", o)
+	}
+	return svc.GetServiceNodeFromStateV3(o.cluster.serviceOf(d).app.GetServiceName())
+}
+
+func (o *openSVCOrchestrator) RunningImage(d ServiceDescription) (string, error) {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.unsupportedOrchestrator.RunningImage(d)
+	}
+	server := o.cluster.serviceOf(d).server
+	img := o.cluster.openSVCCurrentDatabaseImage(server)
+	if img == "" {
+		return "", fmt.Errorf("image of %s unknown: the service configuration could not be read", server.URL)
+	}
+	return img, nil
+}
+
+func (o *openSVCOrchestrator) ConfigCurrent(d ServiceDescription) (bool, error) {
+	if d.Kind != orchestrators.KindApp {
+		return o.unsupportedOrchestrator.ConfigCurrent(d)
+	}
+	return o.cluster.OpenSVCAppConfigCurrent(o.cluster.serviceOf(d).app)
+}
+
+// ArmResourceCap arms the pg update of a database's PG slice (ArmOpenSVCPGCap).
+func (o *openSVCOrchestrator) ArmResourceCap(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.unsupportedOrchestrator.ArmResourceCap(d)
+	}
+	o.cluster.serviceOf(d).server.ArmOpenSVCPGCap()
+	return nil
+}
+
+// ApplyResourceCap runs the armed pg update (and a database's cap reconciliation), off the tick.
+func (o *openSVCOrchestrator) ApplyResourceCap(d ServiceDescription) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		ref.server.ApplyOpenSVCPGCapIfPending()
+		return nil
+	case orchestrators.KindApp:
+		ref.app.ApplyOpenSVCPGCapIfPending()
+		return nil
+	}
+	return o.unsupportedOrchestrator.ApplyResourceCap(d)
+}
+
+func (o *openSVCOrchestrator) ResourceCap(d ServiceDescription) (int, int, error) {
+	if d.Kind != orchestrators.KindApp {
+		return o.unsupportedOrchestrator.ResourceCap(d)
+	}
+	return o.cluster.openSVCAppResourceCap(o.cluster.serviceOf(d).app)
+}
+
+func (o *openSVCOrchestrator) ProvisionRoutes(d ServiceDescription) error {
+	return o.cluster.OpenSVCProvisionRoute(o.cluster.serviceOf(d).app)
+}
+
+func (o *openSVCOrchestrator) WithdrawRoutes(d ServiceDescription) error {
+	return o.cluster.withdrawGatewayRoutes(o.cluster.serviceOf(d).app)
+}
+
+// WithdrawDropped withdraws the app's gateway routes and the managed CNAMEs of its routes
 // (curepipe 2026-10-02: a dropped app kept its HAProxy fragment and its CNAME).
-func (o *openSVCOrchestrator) WithdrawDroppedApp(app *App, appcnf *config.AppConfig) error {
+func (o *openSVCOrchestrator) WithdrawDropped(d ServiceDescription, appcnf *config.AppConfig) error {
 	cluster := o.cluster
+	app := cluster.serviceOf(d).app
 	if err := cluster.withdrawGatewayRoutes(app); err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Drop app %s: gateway routes not withdrawn: %s", app.GetName(), err)
 	}
@@ -405,52 +478,22 @@ func (o *openSVCOrchestrator) ScrapeResourceSensors() error {
 	return nil
 }
 
-// ReloadAppService runs the app's task#reload on each node (reloadAppTask).
-func (o *openSVCOrchestrator) ReloadAppService(app *App) error {
-	return o.cluster.reloadAppTask(app)
+// DatabaseResizer is the live pg update of the container cgroup.
+func (o *openSVCOrchestrator) DatabaseResizer() (ResourceResizer, error) {
+	return openSVCResizer{o.cluster}, nil
 }
 
-// AppInstanceNodes reads the instances of the app service from the v3 daemon state; the v2
-// collector API acts on the service as a whole.
-func (o *openSVCOrchestrator) AppInstanceNodes(app *App) ([]string, error) {
-	svc := o.cluster.OpenSVCConnect()
-	if !svc.IsV3() {
-		return nil, notSupported("AppInstanceNodes", o)
-	}
-	return svc.GetServiceNodeFromStateV3(app.GetServiceName())
+// RunsJobsContainer: the jobs container of a docker or podman service.
+func (o *openSVCOrchestrator) RunsJobsContainer() bool {
+	return o.cluster.Conf.ProvType == "docker" || o.cluster.Conf.ProvType == "podman"
 }
 
-// AppServiceStopped reads the instances of the app service from the v3 daemon state
-// (openSVCInstancesStopped); the v2 collector API does not tell.
-func (o *openSVCOrchestrator) AppServiceStopped(app *App, node string) (bool, string, error) {
-	svc := o.cluster.OpenSVCConnect()
-	if !svc.IsV3() {
-		return false, "", notSupported("AppServiceStopped", o)
+// ServiceDomain: <cluster>.svc.<prov-orchestrator-cluster> with prov-net-cni.
+func (o *openSVCOrchestrator) ServiceDomain(clusterName string) (string, error) {
+	if !o.cluster.Conf.ProvNetCNI {
+		return "", notSupported("ServiceDomain", o)
 	}
-	states, err := svc.GetInstanceStatesV3(app.GetServiceName())
-	if err != nil {
-		return false, "", err
-	}
-	return osvcbackend.InstancesStopped(states, node)
-}
-
-// ServiceInstances reads the instances of a service from the v3 daemon state, as AppServiceStopped
-// does; the v2 collector API does not tell.
-func (o *openSVCOrchestrator) ServiceInstances(serviceName string) ([]ServiceInstance, error) {
-	svc := o.cluster.OpenSVCConnect()
-	if !svc.IsV3() {
-		return nil, notSupported("ServiceInstances", o)
-	}
-	states, err := svc.GetInstanceStatesV3(serviceName)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]ServiceInstance, 0, len(states))
-	for _, st := range states {
-		out = append(out, ServiceInstance{Node: st.Node, Avail: st.Avail, MonitorState: st.MonitorState, Frozen: st.Frozen,
-			Stopped: st.Stopped, Provisioned: st.Provisioned})
-	}
-	return out, nil
+	return "." + clusterName + ".svc." + o.cluster.Conf.ProvOrchestratorCluster, nil
 }
 
 func (o *openSVCOrchestrator) SecretStore() orchestratorStore { return o.cluster.openSVCStore() }
@@ -1597,7 +1640,7 @@ func (cluster *Cluster) openSVCRefreshWorkingAgent(server *ServerMonitor) error 
 
 // openSVCRefreshProxyWorkingAgent sets the proxy's working agent to the node the daemon runs
 // its service on (GetWorkingOrchestratorNode).
-func (cluster *Cluster) openSVCRefreshProxyWorkingAgent(proxy *Proxy) error {
+func (cluster *Cluster) openSVCRefreshProxyWorkingAgent(proxy workingAgentProxy) error {
 	agents, err := cluster.openSVCBackend().RunningNodes(cluster.Name + "/svc/" + proxy.GetName())
 	if err != nil {
 		return err

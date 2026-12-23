@@ -7,6 +7,7 @@ package cluster
 import (
 	"encoding/json"
 	"errors"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -99,24 +100,24 @@ func TestProxmoxHostFacet(t *testing.T) {
 	db2 := &ServerMonitor{Name: "db2", Host: "10.0.0.2", Port: "3306", URL: "10.0.0.2:3306", ClusterGroup: cl}
 	db3 := &ServerMonitor{Name: "db3", Host: "10.0.0.3", Port: "3306", URL: "10.0.0.3:3306", ClusterGroup: cl}
 
-	st, err := orch.HostStatus(db1)
+	st, err := orch.HostStatus(cl.DescribeDatabaseHost(db1))
 	if err != nil || st.Node != "pve1" || st.VMID != "101" || st.State != "running" || st.Uptime != 120*time.Second {
 		t.Fatalf("HostStatus db1: %+v %v", st, err)
 	}
-	if err := orch.StopHost(db1); err != nil {
+	if err := orch.Stop(cl.DescribeDatabaseHost(db1), ""); err != nil {
 		t.Fatalf("StopHost: %v", err)
 	}
-	if err := orch.StartHost(db1); err != nil {
+	if err := orch.Start(cl.DescribeDatabaseHost(db1), ""); err != nil {
 		t.Fatalf("StartHost: %v", err)
 	}
-	if err := orch.RebootHost(db1); err != nil {
+	if err := orch.Restart(cl.DescribeDatabaseHost(db1), "", ""); err != nil {
 		t.Fatalf("RebootHost: %v", err)
 	}
 	// db2's VM is stopped: a reboot starts it
-	if err := orch.RebootHost(db2); err != nil {
+	if err := orch.Restart(cl.DescribeDatabaseHost(db2), "", ""); err != nil {
 		t.Fatalf("RebootHost db2: %v", err)
 	}
-	if _, err := orch.HostStatus(db3); err == nil || !strings.Contains(err.Error(), "10.0.0.3:3306") {
+	if _, err := orch.HostStatus(cl.DescribeDatabaseHost(db3)); err == nil || !strings.Contains(err.Error(), "10.0.0.3:3306") {
 		t.Fatalf("a server without a VM must be an error naming it, got %v", err)
 	}
 
@@ -139,11 +140,11 @@ func TestProxmoxHostFacet(t *testing.T) {
 
 	// the other backends answer the sentinel on the host facet
 	other := &Cluster{Name: "op", Conf: &config.Config{ProvOrchestrator: config.ConstOrchestratorOnPremise}}
-	if err := other.Orchestrator().RebootHost(db1); !errors.Is(err, ErrOrchestratorNotSupported) {
+	if err := other.Orchestrator().Restart(other.DescribeDatabaseHost(db1), "", ""); !errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatalf("on-premise RebootHost: %v", err)
 	}
 	// a not-supported answer of the proxmox backend names proxmox, not the embedded adapter
-	if err := orch.FreezeDatabaseService(db1); err == nil || !strings.Contains(err.Error(), "(proxmox)") {
+	if err := orch.Freeze(cl.describeServiceIdentity(db1)); err == nil || !strings.Contains(err.Error(), "(proxmox)") {
 		t.Fatalf("proxmox freeze: %v", err)
 	}
 }
@@ -202,21 +203,24 @@ func (o *recordingHostOrchestrator) Type() string { return config.ConstOrchestra
 func (o *recordingHostOrchestrator) Traits() OrchestratorTraits {
 	return OrchestratorTraits{HasHost: true}
 }
-func (o *recordingHostOrchestrator) RebootHost(s *ServerMonitor) error {
+func (o *recordingHostOrchestrator) Restart(d ServiceDescription, node, rid string) error {
+	if d.Kind != orchestrators.KindHost {
+		return o.unsupportedOrchestrator.Restart(d, node, rid)
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.calls = append(o.calls, "reboot "+s.URL)
+	o.calls = append(o.calls, "reboot "+d.URL)
 	o.rebootedAt = time.Now()
 	if o.cluster != nil {
-		o.deadlineSeen = o.cluster.hostActionDeadline(s)
+		o.deadlineSeen = o.cluster.hostActionDeadline(o.cluster.serviceOf(d).server)
 	}
 	time.Sleep(o.rebootTakes)
 	return o.rebootErr
 }
-func (o *recordingHostOrchestrator) HostStatus(s *ServerMonitor) (HostStatus, error) {
+func (o *recordingHostOrchestrator) HostStatus(d ServiceDescription) (HostStatus, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.calls = append(o.calls, "status "+s.URL)
+	o.calls = append(o.calls, "status "+d.URL)
 	if o.statusErr != nil && !o.rebootedAt.IsZero() {
 		return HostStatus{State: "unknown"}, o.statusErr
 	}

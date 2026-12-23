@@ -63,7 +63,7 @@ func TestDeliveredOrchestratorWire(t *testing.T) {
 		}
 		return v.(state.State).ErrDesc
 	}
-	err = o.ProvisionHost(DatabaseHost(server))
+	err = o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server)))
 	if err == nil || !errors.Is(err, pluginsig.ErrWrongWire) || !strings.Contains(err.Error(), "orchestrator wire 1") || !strings.Contains(err.Error(), "orchestrator wire 2") {
 		t.Fatalf("a wire-1 executable: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestDeliveredOrchestratorWire(t *testing.T) {
 		t.Fatalf("ERR00149 of the provisioning: %q", d)
 	}
 	cl.Conf.ProvDbHostVmids = server.URL + "=pve1/101"
-	if err := o.UnprovisionHost(DatabaseHost(server)); err != nil || cl.Conf.ProvDbHostVmids != server.URL+"=pve1/101" {
+	if err := o.Unprovision(o.cluster.describeHostIdentity(DatabaseHost(server))); err != nil || cl.Conf.ProvDbHostVmids != server.URL+"=pve1/101" {
 		t.Fatalf("the VM and its entry are kept: %v %q", err, cl.Conf.ProvDbHostVmids)
 	}
 	if d := failure(scriptActionUnprovisionHost); !strings.Contains(d, "wrong wire version") {
@@ -91,7 +91,7 @@ func TestDeliveredOrchestratorWire(t *testing.T) {
 	if err := os.Remove(exe); err != nil {
 		t.Fatal(err)
 	}
-	if err := o.ProvisionHost(DatabaseHost(server)); err == nil || !strings.Contains(err.Error(), "not installed") {
+	if err := o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server))); err == nil || !strings.Contains(err.Error(), "not installed") {
 		t.Fatalf("no executable: %v", err)
 	}
 	for _, action := range []string{scriptActionProvisionHost, scriptActionUnprovisionHost} {

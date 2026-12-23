@@ -282,14 +282,14 @@ func TestArmDatabaseResourceCapThroughInterface(t *testing.T) {
 		return &ServerMonitor{URL: "db:3306", ClusterGroup: cl, Datadir: t.TempDir()}
 	}
 	s := mk(config.ConstOrchestratorOpenSVC, false)
-	s.ClusterGroup.serviceOrchestrator().ArmDatabaseResourceCap(s)
+	s.ClusterGroup.serviceOrchestrator().ArmResourceCap(s.ClusterGroup.describeServiceIdentity(s))
 	if !s.hasCookie(cookiePGCapPending) {
 		t.Fatalf("om3 with the cap on the slice: the cookie must be armed")
 	}
 	for _, orch := range []string{config.ConstOrchestratorKubernetes, config.ConstOrchestratorOnPremise, config.ConstOrchestratorLocalhost,
 		config.ConstOrchestratorSlapOS, config.ConstOrchestratorProxmox, config.ConstOrchestratorScript, config.ConstOrchestratorOpenStack, "unknown"} {
 		s := mk(orch, false)
-		s.ClusterGroup.serviceOrchestrator().ArmDatabaseResourceCap(s)
+		s.ClusterGroup.serviceOrchestrator().ArmResourceCap(s.ClusterGroup.describeServiceIdentity(s))
 		if s.hasCookie(cookiePGCapPending) {
 			t.Fatalf("%s: never armed", orch)
 		}

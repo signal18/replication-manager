@@ -211,7 +211,7 @@ func assistantObserve(orch cluster.Orchestrator, f *assistantFacts) {
 	for i, u := range units {
 		go func(i int, service string) {
 			defer inFlight.Add(-1)
-			in, err := orch.ServiceInstances(service)
+			in, err := orch.Instances(cluster.ServiceDescription{ServiceName: service})
 			results <- read{i: i, instances: in, err: err}
 		}(i, u.service)
 	}

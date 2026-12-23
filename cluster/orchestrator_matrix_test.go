@@ -47,74 +47,49 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"Nodes":     allBackends(implemented),
 	"Storages":  backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"NodeStats": backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	// DatabaseOrchestrator
-	"ProvisionDatabaseService":         allBackends(implemented),
-	"UnprovisionDatabaseService":       allBackends(implemented),
-	"StartDatabaseService":             allBackends(implemented),
-	"StopDatabaseService":              backends(implemented, implemented, implemented, legacyDiffers, implemented),
-	"RestartDatabaseService":           backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"FreezeDatabaseService":            backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"UnfreezeDatabaseService":          backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"UpdateDatabaseServiceConfig":      backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"RefreshDatabaseServiceDefinition": backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"UpgradeDatabaseService":           backends(notSupportedS, notSupportedS, implemented, notSupportedS, notSupportedS),
-	"DatabaseServiceDefinition":        backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"RenderDatabaseServiceDefinition":  backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"DatabaseServiceImage":             backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"DatabaseWorkingNode":              backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"AbortDatabaseService":             backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"ClearDatabaseInstanceState":       backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	// the Galera bootstrap option lives in an OpenSVC service definition only (#2636)
-	"RemoveDatabaseBootstrapOption": openSVCOnly(),
-	// the common code's own dispatch moved behind the interface (ORCHESTRATOR_INTERFACE.md 15)
-	"ArmDatabaseResourceCap":        openSVCOnly(),
-	"ApplyDatabaseResourceCap":      openSVCOnly(),
-	"PrepareTestDatabase":           openSVCOnly(),
-	"DatabaseResizer":               allBackends(implemented),
-	"ResizeDatabaseCPU":             backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"PushDatabaseServiceDefinition": openSVCOnly(),
-	"RunsJobsContainer":             backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"ApplyDatabaseTagDefaults":      backends(notSupportedS, notSupportedS, notSupportedS, implemented, notSupportedS),
-	"FreeServicePort":               backends(notSupportedS, notSupportedS, notSupportedS, implemented, notSupportedS),
-	"ServiceDomain":                 backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"RefreshProxyWorkingAgent":      openSVCOnly(),
-	"AppResourceCap":                openSVCOnly(),
-	"ApplyAppResourceCap":           openSVCOnly(),
-	"AppConfigKey":                  openSVCOnly(),
-	"SetAppConfigKey":               openSVCOnly(),
-	"WithdrawDroppedApp":            openSVCOnly(),
-	"FollowAdminPassword":           backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"WriteClusterConfigKey":         openSVCOnly(),
-	"CheckDatabaseSecret":           openSVCOnly(),
-	"ScrapeResourceSensors":         openSVCOnly(),
-	// ProxyOrchestrator
-	"ProvisionProxyService":         backends(implemented, implemented, implemented, implemented, notSupportedS),
-	"UnprovisionProxyService":       backends(implemented, implemented, implemented, implemented, notSupportedS),
-	"StartProxyService":             allBackends(implemented),
-	"StopProxyService":              allBackends(implemented),
-	"RefreshProxyServiceDefinition": allBackends(notSupportedS),
-	"ProxyWorkingNode":              backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"AbortProxyService":             backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"ClearProxyInstanceState":       backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	// AppOrchestrator: OpenSVC only today.
-	"ProvisionAppService":         openSVCOnly(),
-	"UnprovisionAppService":       openSVCOnly(),
-	"StartAppService":             openSVCOnly(),
-	"StopAppService":              openSVCOnly(),
-	"RestartAppService":           openSVCOnly(),
-	"UpdateAppConfig":             openSVCOnly(),
-	"AppConfigCurrent":            openSVCOnly(),
-	"RefreshAppServiceDefinition": openSVCOnly(),
-	"ProvisionAppRoutes":          openSVCOnly(),
-	"WithdrawAppRoutes":           openSVCOnly(),
-	"AbortAppService":             openSVCOnly(),
-	"ClearAppInstanceState":       openSVCOnly(),
-	"AppInstanceNodes":            openSVCOnly(),
-	"AppServiceStopped":           openSVCOnly(),
-	"ReloadAppService":            openSVCOnly(),
-
-	// ServiceObserver: the v3 daemon's observed state (Vigie's state of a cluster)
-	"ServiceInstances": openSVCOnly(),
+	// Service: one service whatever its kind (SERVICE_DESCRIPTION.md section 8); a backend
+	// that has the action for one kind declares the method
+	"Provision":          allBackends(implemented),
+	"Unprovision":        allBackends(implemented),
+	"Start":              allBackends(implemented),
+	"Stop":               backends(implemented, implemented, implemented, legacyDiffers, implemented),
+	"Restart":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"Freeze":             openSVCOnly(),
+	"Unfreeze":           openSVCOnly(),
+	"Abort":              openSVCOnly(),
+	"ClearInstanceState": openSVCOnly(),
+	"Refresh":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"Definition":         openSVCOnly(),
+	"Instances":          openSVCOnly(),
+	"Resize":             backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"Reload":             openSVCOnly(),
+	"ConfigKey":          openSVCOnly(),
+	"SetConfigKey":       openSVCOnly(),
+	// the named leftovers of section 8
+	"Upgrade":             backends(notSupportedS, notSupportedS, implemented, notSupportedS, notSupportedS),
+	"PrepareTestDatabase": openSVCOnly(),
+	"WorkingNode":         openSVCOnly(),
+	"InstanceNodes":       openSVCOnly(),
+	"RunningImage":        openSVCOnly(),
+	"ConfigCurrent":       openSVCOnly(),
+	"ArmResourceCap":      openSVCOnly(),
+	"ApplyResourceCap":    openSVCOnly(),
+	"ResourceCap":         openSVCOnly(),
+	"ProvisionRoutes":     openSVCOnly(),
+	"WithdrawRoutes":      openSVCOnly(),
+	"WithdrawDropped":     openSVCOnly(),
+	// the host (VM) of a hypervisor backend: proxmox (init)
+	"HostStatus": allBackends(notSupportedS),
+	// DatabaseBackend and the backend's own reads
+	"DatabaseResizer":          allBackends(implemented),
+	"RunsJobsContainer":        backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"ApplyDatabaseTagDefaults": backends(notSupportedS, notSupportedS, notSupportedS, implemented, notSupportedS),
+	"FreeServicePort":          backends(notSupportedS, notSupportedS, notSupportedS, implemented, notSupportedS),
+	"ServiceDomain":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"ScrapeResourceSensors":    openSVCOnly(),
+	"FollowAdminPassword":      backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"WriteClusterConfigKey":    openSVCOnly(),
+	"CheckDatabaseSecret":      openSVCOnly(),
 	// SecretOrchestrator
 	"SecretStore":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"ServerSecretStore":      backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
@@ -124,21 +99,13 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	// TerminalOrchestrator
 	"TerminalCommand":  backends(implemented, notSupportedS, implemented, notSupportedS, notSupportedS),
 	"DefaultContainer": backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	// HostOrchestrator (step 3b, design 10.4): only a backend that drives a hypervisor
-	"StopHost":   allBackends(notSupportedS),
-	"StartHost":  allBackends(notSupportedS),
-	"RebootHost": allBackends(notSupportedS),
-	"HostStatus": allBackends(notSupportedS),
-	// the VM creation and destruction at provisioning (prov_proxmox_host.go)
-	"ProvisionHost":   allBackends(notSupportedS),
-	"UnprovisionHost": allBackends(notSupportedS),
 }
 
 // The proxmox column: the on-premise backend's cells (it embeds the on-premise adapter for
-// the services, design 10.4) and the host facet implemented.
+// the services, design 10.4) and the methods of its host half (KindHost) implemented.
 func init() {
-	hostMethods := map[string]bool{"StopHost": true, "StartHost": true, "RebootHost": true, "HostStatus": true,
-		"ProvisionHost": true, "UnprovisionHost": true}
+	hostMethods := map[string]bool{"Provision": true, "Unprovision": true, "Start": true, "Stop": true,
+		"Restart": true, "HostStatus": true}
 	for method, row := range orchestratorMatrix {
 		if hostMethods[method] {
 			row[config.ConstOrchestratorProxmox] = implemented

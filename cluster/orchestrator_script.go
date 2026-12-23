@@ -18,8 +18,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
+	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -491,71 +492,143 @@ func (o *scriptOrchestrator) Nodes() ([]Agent, error) {
 	return agents, nil
 }
 
-func (o *scriptOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	c := o.dbCall("provision", server)
+// The Service of the script contract: the executable answers each action of a database, a
+// proxy or the host (KindHost) under one; an exit 3 leaves it to the on-premise generic path
+// (orGeneric) where the action has one. Each method resolves the description to its service
+// (serviceOf) and runs what the per-kind method of the same action ran.
+
+func (o *scriptOrchestrator) Provision(d ServiceDescription) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		c := o.dbCall("provision", ref.server)
+		c.long = true
+		return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.Provision(d) })
+	case orchestrators.KindProxy:
+		c := o.proxyCall("provision", ref.proxy)
+		c.long = true
+		return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.Provision(d) })
+	case orchestrators.KindHost:
+		return o.provisionHost(ref.host())
+	}
+	return o.onPremiseOrchestrator.Provision(d)
+}
+
+func (o *scriptOrchestrator) Unprovision(d ServiceDescription) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		c := o.dbCall("unprovision", ref.server)
+		c.long = true
+		return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.Unprovision(d) })
+	case orchestrators.KindProxy:
+		c := o.proxyCall("unprovision", ref.proxy)
+		c.long = true
+		return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.Unprovision(d) })
+	case orchestrators.KindHost:
+		return o.cluster.unprovisionHostThroughContract(o, ref.host())
+	}
+	return o.onPremiseOrchestrator.Unprovision(d)
+}
+
+func (o *scriptOrchestrator) Start(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.orGeneric(o.dbCall("start", ref.server), func() error { return o.onPremiseOrchestrator.Start(d, node) })
+	case orchestrators.KindProxy:
+		return o.orGeneric(o.proxyCall("start", ref.proxy), func() error { return o.onPremiseOrchestrator.Start(d, node) })
+	case orchestrators.KindHost:
+		_, err := o.hostActionOn(scriptActionHostStart, ref.host(), false)
+		return err
+	}
+	return o.onPremiseOrchestrator.Start(d, node)
+}
+
+func (o *scriptOrchestrator) Stop(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.orGeneric(o.dbCall("stop", ref.server), func() error { return o.onPremiseOrchestrator.Stop(d, node) })
+	case orchestrators.KindProxy:
+		return o.orGeneric(o.proxyCall("stop", ref.proxy), func() error { return o.onPremiseOrchestrator.Stop(d, node) })
+	case orchestrators.KindHost:
+		_, err := o.hostActionOn(scriptActionHostStop, ref.host(), false)
+		return err
+	}
+	return o.onPremiseOrchestrator.Stop(d, node)
+}
+
+// Restart: a database's restart (no generic path: exit 3 is not supported, the caller runs stop,
+// wait, start); the reboot of a host.
+func (o *scriptOrchestrator) Restart(d ServiceDescription, node string, rid string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		_, err := o.run(o.dbCall("restart", ref.server, "REPLICATION_MANAGER_NODE="+node, "REPLICATION_MANAGER_RID="+rid))
+		return err
+	case orchestrators.KindHost:
+		_, err := o.hostActionOn(scriptActionHostReboot, ref.host(), false)
+		return err
+	}
+	return o.onPremiseOrchestrator.Restart(d, node, rid)
+}
+
+func (o *scriptOrchestrator) Freeze(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.onPremiseOrchestrator.Freeze(d)
+	}
+	_, err := o.run(o.dbCall("freeze", o.cluster.serviceOf(d).server))
+	return err
+}
+
+func (o *scriptOrchestrator) Unfreeze(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.onPremiseOrchestrator.Unfreeze(d)
+	}
+	_, err := o.run(o.dbCall("unfreeze", o.cluster.serviceOf(d).server))
+	return err
+}
+
+// Refresh: a database's update-service-config (the image and its pull policy) and its
+// refresh-service-definition (live, the kept image in REPLICATION_MANAGER_KEEP_IMAGE).
+func (o *scriptOrchestrator) Refresh(d ServiceDescription, how Refresh) error {
+	if d.Kind == orchestrators.KindDatabase && !how.Inert {
+		server := o.cluster.serviceOf(d).server
+		switch how.Scope {
+		case orchestrators.RefreshImage:
+			_, err := o.run(o.dbCall("update-service-config", server, "REPLICATION_MANAGER_FORCE_PULL="+strconv.FormatBool(how.ForcePull)))
+			return err
+		case orchestrators.RefreshDefinition:
+			_, err := o.run(o.dbCall("refresh-service-definition", server, "REPLICATION_MANAGER_KEEP_IMAGE="+strconv.FormatBool(how.KeepImage)))
+			return err
+		}
+	}
+	return o.onPremiseOrchestrator.Refresh(d, how)
+}
+
+func (o *scriptOrchestrator) Upgrade(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.onPremiseOrchestrator.Upgrade(d)
+	}
+	c := o.dbCall("upgrade", o.cluster.serviceOf(d).server)
 	c.long = true
-	return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.ProvisionDatabaseService(server) })
+	return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.Upgrade(d) })
 }
 
-func (o *scriptOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	c := o.dbCall("unprovision", server)
-	c.long = true
-	return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.UnprovisionDatabaseService(server) })
-}
-
-func (o *scriptOrchestrator) StartDatabaseService(server *ServerMonitor) error {
-	return o.orGeneric(o.dbCall("start", server), func() error { return o.onPremiseOrchestrator.StartDatabaseService(server) })
-}
-
-func (o *scriptOrchestrator) StopDatabaseService(server *ServerMonitor) error {
-	return o.orGeneric(o.dbCall("stop", server), func() error { return o.onPremiseOrchestrator.StopDatabaseService(server) })
-}
-
-// RestartDatabaseService: an exit 3 answers not supported, the caller runs stop, wait, start.
-func (o *scriptOrchestrator) RestartDatabaseService(server *ServerMonitor, node string, rid string) error {
-	_, err := o.run(o.dbCall("restart", server, "REPLICATION_MANAGER_NODE="+node, "REPLICATION_MANAGER_RID="+rid))
-	return err
-}
-
-func (o *scriptOrchestrator) FreezeDatabaseService(server *ServerMonitor) error {
-	_, err := o.run(o.dbCall("freeze", server))
-	return err
-}
-
-func (o *scriptOrchestrator) UnfreezeDatabaseService(server *ServerMonitor) error {
-	_, err := o.run(o.dbCall("unfreeze", server))
-	return err
-}
-
-func (o *scriptOrchestrator) UpdateDatabaseServiceConfig(server *ServerMonitor, forcePull bool) error {
-	_, err := o.run(o.dbCall("update-service-config", server, "REPLICATION_MANAGER_FORCE_PULL="+strconv.FormatBool(forcePull)))
-	return err
-}
-
-func (o *scriptOrchestrator) RefreshDatabaseServiceDefinition(server *ServerMonitor, keepImage bool) error {
-	_, err := o.run(o.dbCall("refresh-service-definition", server, "REPLICATION_MANAGER_KEEP_IMAGE="+strconv.FormatBool(keepImage)))
-	return err
-}
-
-// UpgradeDatabaseService is the upgrade action (the client's host step, section 10.3); an exit
-// 3 is the on-premise upgrade script over SSH.
-func (o *scriptOrchestrator) UpgradeDatabaseService(server *ServerMonitor) error {
-	c := o.dbCall("upgrade", server)
-	c.long = true
-	return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.UpgradeDatabaseService(server) })
-}
-
-func (o *scriptOrchestrator) DatabaseServiceDefinition(server *ServerMonitor) ([]byte, error) {
-	return o.run(o.dbCall("service-definition", server))
-}
-
-func (o *scriptOrchestrator) DatabaseServiceImage(server *ServerMonitor) (string, error) {
-	out, err := o.run(o.dbCall("service-image", server))
+func (o *scriptOrchestrator) RunningImage(d ServiceDescription) (string, error) {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.onPremiseOrchestrator.RunningImage(d)
+	}
+	out, err := o.run(o.dbCall("service-image", o.cluster.serviceOf(d).server))
 	return lastAnswerLine(out), err
 }
 
-func (o *scriptOrchestrator) DatabaseWorkingNode(server *ServerMonitor) (string, error) {
-	out, err := o.run(o.dbCall("working-node", server))
+func (o *scriptOrchestrator) WorkingNode(d ServiceDescription) (string, error) {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.onPremiseOrchestrator.WorkingNode(d)
+	}
+	out, err := o.run(o.dbCall("working-node", o.cluster.serviceOf(d).server))
 	return lastAnswerLine(out), err
 }
 
@@ -563,26 +636,6 @@ func (o *scriptOrchestrator) DatabaseWorkingNode(server *ServerMonitor) (string,
 func lastAnswerLine(out []byte) string {
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	return strings.TrimSpace(lines[len(lines)-1])
-}
-
-func (o *scriptOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
-	c := o.proxyCall("provision", prx)
-	c.long = true
-	return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.ProvisionProxyService(prx) })
-}
-
-func (o *scriptOrchestrator) UnprovisionProxyService(prx DatabaseProxy) error {
-	c := o.proxyCall("unprovision", prx)
-	c.long = true
-	return o.orGeneric(c, func() error { return o.onPremiseOrchestrator.UnprovisionProxyService(prx) })
-}
-
-func (o *scriptOrchestrator) StartProxyService(prx DatabaseProxy) error {
-	return o.orGeneric(o.proxyCall("start", prx), func() error { return o.onPremiseOrchestrator.StartProxyService(prx) })
-}
-
-func (o *scriptOrchestrator) StopProxyService(prx DatabaseProxy) error {
-	return o.orGeneric(o.proxyCall("stop", prx), func() error { return o.onPremiseOrchestrator.StopProxyService(prx) })
 }
 
 // hostAction runs a host action of the contract on a database server and reads its answer.
@@ -632,23 +685,12 @@ func parseHostAnswer(out []byte) (HostAnswer, error) {
 	return ans, nil
 }
 
-func (o *scriptOrchestrator) StopHost(server *ServerMonitor) error {
-	_, err := o.hostAction(scriptActionHostStop, server, false)
-	return err
-}
-
-func (o *scriptOrchestrator) StartHost(server *ServerMonitor) error {
-	_, err := o.hostAction(scriptActionHostStart, server, false)
-	return err
-}
-
-func (o *scriptOrchestrator) RebootHost(server *ServerMonitor) error {
-	_, err := o.hostAction(scriptActionHostReboot, server, false)
-	return err
-}
-
-func (o *scriptOrchestrator) HostStatus(server *ServerMonitor) (HostStatus, error) {
-	ans, err := o.hostAction(scriptActionHostStatus, server, false)
+// HostStatus is the status action of the host under a database server.
+func (o *scriptOrchestrator) HostStatus(d ServiceDescription) (HostStatus, error) {
+	if d.Kind != orchestrators.KindHost {
+		return o.onPremiseOrchestrator.HostStatus(d)
+	}
+	ans, err := o.hostActionOn(scriptActionHostStatus, o.cluster.serviceOf(d).host(), false)
 	if err != nil {
 		return HostStatus{State: "unknown"}, err
 	}
@@ -659,28 +701,20 @@ func (o *scriptOrchestrator) HostStatus(server *ServerMonitor) (HostStatus, erro
 	return HostStatus{Node: ans.Node, VMID: ans.VMID, State: state, Uptime: time.Duration(ans.Uptime) * time.Second}, nil
 }
 
-// ProvisionHost asks the executable for the VM of a database server or a proxy (provision-host,
+// provisionHost asks the executable for the VM of a database server or a proxy (provision-host,
 // kind database or proxy) and waits for it to be ready for the on-premise provisioning
-// (provisionHostThroughContract, prov_host_guest.go); an exit 3 is nothing to create.
-func (o *scriptOrchestrator) ProvisionHost(t HostTarget) error {
+// (provisionHostThroughContract, prov_host_guest.go); an exit 3 is nothing to create. The
+// unprovision (unprovision-host) destroys only a VM the executable created (its tag); an exit 3
+// is nothing to destroy.
+func (o *scriptOrchestrator) provisionHost(t HostTarget) error {
 	if o.cluster.hostTemplate(t) != "" {
-		// a VM asked (a template set) and no executable to create it: the provisioning stops and
-		// says why, never an SSH bootstrap against a host that does not exist (as on Proxmox)
 		if _, err := o.executableFor(scriptActionProvisionHost, t.URL(), true); err != nil {
 			return fmt.Errorf("no VM created for %s from %s: %w", t.URL(), hostTemplateSetting(t), err)
 		}
 	} else if t.Kind() == hostKindProxy {
-		// no proxy VM asked: the proxy runs on a host the operator provides (T14)
 		return nil
 	}
 	return o.cluster.provisionHostThroughContract(o, t)
-}
-
-// UnprovisionHost asks the executable to destroy the VM of a database server or a proxy
-// (unprovision-host), which it does only for a VM it created (its tag); an exit 3 is nothing to
-// destroy.
-func (o *scriptOrchestrator) UnprovisionHost(t HostTarget) error {
-	return o.cluster.unprovisionHostThroughContract(o, t)
 }
 
 // hostServicePorts are the TCP ports the service of a host listens on, for a backend that opens

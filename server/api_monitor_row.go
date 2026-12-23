@@ -178,7 +178,7 @@ func (repman *ReplicationManager) handlerMuxAppReload(w http.ResponseWriter, r *
 		answer(http.StatusNotFound, "App Not Found")
 		return
 	}
-	err := mycluster.Orchestrator().ReloadAppService(app)
+	err := mycluster.ReloadAppService(app)
 	switch {
 	case errors.Is(err, cluster.ErrAppNoReload), errors.Is(err, cluster.ErrAppNoReloadTask):
 		answer(http.StatusBadRequest, "App "+app.Name+": "+err.Error())

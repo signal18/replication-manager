@@ -322,14 +322,16 @@ func (cluster *Cluster) describeApp(app *App) ServiceDescription {
 }
 
 // describeServiceIdentity is a database server's identity and placement only: what a lifecycle
-// action of a backend that renders nothing reads (SlapOS, localhost).
+// action of a backend that renders nothing reads (SlapOS, localhost), and the description every
+// Service method gets from the common code; the backend resolves it to the server (serviceOf).
 func (cluster *Cluster) describeServiceIdentity(server *ServerMonitor) ServiceDescription {
 	d := ServiceDescription{Kind: orchestrators.KindDatabase, Namespace: cluster.Name}
 	if server != nil {
-		d.Name, d.ServiceName, d.URL, d.Host = server.Name, server.ServiceName, server.URL, server.Host
+		d.ID, d.Name, d.ServiceName, d.URL, d.Host = server.Id, server.Name, server.ServiceName, server.URL, server.Host
 		d.Placement = orchestrators.Placement{Agent: server.Agent, Node: serverNode(server)}
 		d.Database = &orchestrators.DatabaseService{Port: server.Port}
 	}
+	cluster.registerService(serviceKey(d), serviceRef{server: server})
 	return d
 }
 
@@ -337,10 +339,15 @@ func (cluster *Cluster) describeServiceIdentity(server *ServerMonitor) ServiceDe
 func (cluster *Cluster) describeProxyIdentity(prx DatabaseProxy) ServiceDescription {
 	d := ServiceDescription{Kind: orchestrators.KindProxy, Namespace: cluster.Name}
 	if prx != nil {
-		d.Name, d.ServiceName, d.URL, d.Host = prx.GetName(), prx.GetServiceName(), prx.GetURL(), prx.GetHost()
+		d.ID, d.Name, d.ServiceName, d.URL, d.Host = prx.GetId(), prx.GetName(), prx.GetServiceName(), prx.GetURL(), prx.GetHost()
 		d.Placement = orchestrators.Placement{Agent: prx.GetAgent(), Node: prx.GetAgent()}
 		d.Proxy = &orchestrators.ProxyService{Type: prx.GetType(), Port: prx.GetPort()}
 	}
+	ref := serviceRef{proxy: prx}
+	if prx != nil {
+		ref.workingProxy = prx
+	}
+	cluster.registerService(serviceKey(d), ref)
 	return d
 }
 

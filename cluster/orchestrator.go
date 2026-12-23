@@ -9,7 +9,6 @@ package cluster
 import (
 	"fmt"
 
-	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
@@ -45,7 +44,9 @@ var ErrOrchestratorNotSupported = orchestrators.ErrOrchestratorNotSupported
 // one synthesized from the cluster's prov-orchestrator and its flat keys, see
 // newOrchestratorList); the cluster's servers resolve to one of them (cluster.orchestrator).
 //
-// Every method is synchronous and returns its error. A facet whose concept does not exist
+// Every method is synchronous and returns its error. The service methods take the identity
+// description of the service (describeServiceIdentity and its siblings), which the backend
+// resolves to the service through the cluster (serviceOf, orchestrator_service.go). A facet whose concept does not exist
 // on a backend returns ErrOrchestratorNotSupported, never nil. The orchestration itself
 // (the fan-out, the cookies, the failover state, provisioningMutex, the client script hooks
 // of prov_scripts.go) stays in prov.go and calls these methods; it is not in the interface.
@@ -53,27 +54,41 @@ var ErrOrchestratorNotSupported = orchestrators.ErrOrchestratorNotSupported
 type Orchestrator interface {
 	OrchestratorInfo
 	NodeInventory
-	DatabaseOrchestrator
-	ProxyOrchestrator
-	AppOrchestrator
+	// a service, whatever its kind (database, proxy, app, the host under one), and the named
+	// leftovers of section 8 of SERVICE_DESCRIPTION.md
+	orchestrators.Service
+	orchestrators.Upgrader
+	orchestrators.TestDatabasePreparer
+	orchestrators.InstanceReads
+	orchestrators.ConfigMaps
+	orchestrators.ResourceCaps
+	orchestrators.AppRoutes
+	orchestrators.HostStatusReader
+	orchestrators.Terminal
+	DatabaseBackend
 	SecretOrchestrator
-	TerminalOrchestrator
-	HostOrchestrator
-	ServiceObserver
 }
 
-// ServiceObserver reads what the orchestrator observes of a service, without acting on it.
-type ServiceObserver interface {
-	// ServiceInstances is each instance of the service named serviceName (a database server's, a
-	// proxy's or an app's GetServiceName) as the orchestrator observes it now: its node, its
-	// availability, its monitor state, frozen, stopped on purpose, provisioned. None: the
-	// service does not exist there. ErrOrchestratorNotSupported: the orchestrator does not tell
-	// (the monitor's own state of the service is then all there is).
-	ServiceInstances(serviceName string) ([]ServiceInstance, error)
-	// ScrapeResourceSensors measures the apps and proxies of the cluster from the backend's own
-	// metrics and records the readings (the compute sensor). ErrOrchestratorNotSupported: the
-	// backend gives none.
-	ScrapeResourceSensors() error
+// DatabaseBackend are the backend-level facts and loops of the cluster's databases that take no
+// service: the common code's loops over Service they become (section 8) are left for later.
+type DatabaseBackend interface {
+	// DatabaseResizer is the live resource resizer of the cluster's databases.
+	// ErrOrchestratorNotSupported: no live resize, a restart applies the new size.
+	DatabaseResizer() (ResourceResizer, error)
+	// RunsJobsContainer: the database services run a jobs container that logs in to
+	// replication-manager at each run (cluster_sec_job_login.go). False: no such container.
+	RunsJobsContainer() bool
+	// ApplyDatabaseTagDefaults adjusts the cluster's database tags to what the backend can run,
+	// once at the cluster's initialization. ErrOrchestratorNotSupported: the tags stay.
+	ApplyDatabaseTagDefaults() error
+	// FreeServicePort is a free TCP port on the host the services of the cluster run on, for a
+	// service a plan adds (SetServicePlan). ErrOrchestratorNotSupported: the backend places the
+	// services itself.
+	FreeServicePort() (string, error)
+	// ServiceDomain is the DNS domain the services of the cluster named clusterName resolve in,
+	// with its leading dot, "" for none. ErrOrchestratorNotSupported: the backend gives the
+	// services no domain of its own (the host domain may, GetDomain).
+	ServiceDomain(clusterName string) (string, error)
 }
 
 // OrchestratorInfo identifies an orchestrator and states what it can do.
@@ -98,156 +113,14 @@ type NodeInventory interface {
 	// storage classes.
 	Storages() ([]Storage, error)
 	NodeStats() ([]NodeStats, error)
+	// ScrapeResourceSensors measures the apps and proxies of the cluster from the backend's own
+	// metrics and records the readings (the compute sensor). ErrOrchestratorNotSupported: the
+	// backend gives none.
+	ScrapeResourceSensors() error
 }
 
 // NodeStats is the per-node usage an orchestrator reports; OpenSVC is the only producer today.
 type NodeStats = opensvc.DaemonNodeStats
-
-// DatabaseOrchestrator drives one database service.
-type DatabaseOrchestrator interface {
-	ProvisionDatabaseService(server *ServerMonitor) error
-	UnprovisionDatabaseService(server *ServerMonitor) error
-	StartDatabaseService(server *ServerMonitor) error
-	StopDatabaseService(server *ServerMonitor) error
-	// RestartDatabaseService is the backend's own restart (an atomic restart with a resource
-	// id, a pod replacement). ErrOrchestratorNotSupported: the caller runs stop, wait, start.
-	RestartDatabaseService(server *ServerMonitor, node string, rid string) error
-	FreezeDatabaseService(server *ServerMonitor) error
-	UnfreezeDatabaseService(server *ServerMonitor) error
-	// UpdateDatabaseServiceConfig pushes the image and its pull policy.
-	UpdateDatabaseServiceConfig(server *ServerMonitor, forcePull bool) error
-	// RefreshDatabaseServiceDefinition re-renders and pushes the whole service definition
-	// (image, resources, run args, env, volumes), #1775. keepImage keeps the image the
-	// service runs, whatever prov-db-image says (a restart never changes the version).
-	RefreshDatabaseServiceDefinition(server *ServerMonitor, keepImage bool) error
-	// UpgradeDatabaseService is the backend's own upgrade (the on-premise script).
-	// ErrOrchestratorNotSupported: the caller runs the two-phase pull.
-	UpgradeDatabaseService(server *ServerMonitor) error
-	// DatabaseServiceDefinition is the definition as the backend holds it.
-	DatabaseServiceDefinition(server *ServerMonitor) ([]byte, error)
-	// RenderDatabaseServiceDefinition renders the definition the backend would receive,
-	// without pushing it: the check a reprovision runs before it destroys a server.
-	// ErrOrchestratorNotSupported: the backend has no definition to render.
-	RenderDatabaseServiceDefinition(server *ServerMonitor) error
-	// DatabaseServiceImage is the image the service runs today.
-	DatabaseServiceImage(server *ServerMonitor) (string, error)
-	DatabaseWorkingNode(server *ServerMonitor) (string, error)
-	AbortDatabaseService(server *ServerMonitor) error
-	ClearDatabaseInstanceState(server *ServerMonitor, node string) error
-	// RemoveDatabaseBootstrapOption removes from the server's service definition the start
-	// option that bootstraps a new cluster (Galera's --wsrep_new_cluster), once the cluster runs
-	// without it (#2636): the next start of the service, whoever runs it, joins. Nothing
-	// restarts. No such option in the definition: nothing is written.
-	// ErrOrchestratorNotSupported: the backend writes no bootstrap option in a definition (the
-	// empty member list of the rendered configuration is the bootstrap, rendered again at each
-	// start), or not where this version of its API is covered (OpenSVC v2: a per-pod section).
-	RemoveDatabaseBootstrapOption(server *ServerMonitor) error
-	// ArmDatabaseResourceCap marks the server for the live apply of its container's resource cap
-	// once it is up (a provision, a start, a restart): the backend applies the cap only on such an
-	// update (OpenSVC's pg update of the PG slice). ErrOrchestratorNotSupported: the cap is in the
-	// definition and applied with it.
-	ArmDatabaseResourceCap(server *ServerMonitor) error
-	// ApplyDatabaseResourceCap runs, at each refresh of a connected server, the cap armed by
-	// ArmDatabaseResourceCap and the periodic reconciliation of the cap with prov-db-*, off the
-	// tick. ErrOrchestratorNotSupported: nothing to apply.
-	ApplyDatabaseResourceCap(server *ServerMonitor) error
-	// PrepareTestDatabase prepares a provisioned database for the test bootstrap (prov.go,
-	// test mode): the jobs table of a backend whose jobs read it. ErrOrchestratorNotSupported:
-	// nothing to prepare.
-	PrepareTestDatabase(server *ServerMonitor) error
-	// DatabaseResizer is the live resource resizer of the cluster's databases.
-	// ErrOrchestratorNotSupported: no live resize, a restart applies the new size.
-	DatabaseResizer() (ResourceResizer, error)
-	// ResizeDatabaseCPU moves the container's cpu cap live after the cpu tuning of the database
-	// (ResizeDynamicResources); the error says what failed, the cap unchanged.
-	// ErrOrchestratorNotSupported: the container's cpu is not moved live.
-	ResizeDatabaseCPU(server *ServerMonitor, grow bool) error
-	// PushDatabaseServiceDefinition pushes the definition rendered now, inert until the service
-	// restarts: the step a rolling upgrade runs on every node before the restarts
-	// (DefinitionPushedBeforeRestart). ErrOrchestratorNotSupported: no such push.
-	PushDatabaseServiceDefinition(server *ServerMonitor) error
-	// RunsJobsContainer: the database services run a jobs container that logs in to
-	// replication-manager at each run (cluster_sec_job_login.go). False: no such container.
-	RunsJobsContainer() bool
-	// ApplyDatabaseTagDefaults adjusts the cluster's database tags to what the backend can run,
-	// once at the cluster's initialization. ErrOrchestratorNotSupported: the tags stay.
-	ApplyDatabaseTagDefaults() error
-	// FreeServicePort is a free TCP port on the host the services of the cluster run on, for a
-	// service a plan adds (SetServicePlan). ErrOrchestratorNotSupported: the backend places the
-	// services itself.
-	FreeServicePort() (string, error)
-	// ServiceDomain is the DNS domain the services of the cluster named clusterName resolve in,
-	// with its leading dot, "" for none. ErrOrchestratorNotSupported: the backend gives the
-	// services no domain of its own (the host domain may, GetDomain).
-	ServiceDomain(clusterName string) (string, error)
-}
-
-// ProxyOrchestrator drives one proxy service.
-type ProxyOrchestrator interface {
-	ProvisionProxyService(prx DatabaseProxy) error
-	UnprovisionProxyService(prx DatabaseProxy) error
-	StartProxyService(prx DatabaseProxy) error
-	StopProxyService(prx DatabaseProxy) error
-	RefreshProxyServiceDefinition(prx DatabaseProxy) error
-	ProxyWorkingNode(prx DatabaseProxy) (string, error)
-	// RefreshProxyWorkingAgent sets the proxy's working agent to the node the backend runs its
-	// service on. ErrOrchestratorNotSupported: the backend does not tell.
-	RefreshProxyWorkingAgent(proxy *Proxy) error
-	AbortProxyService(prx DatabaseProxy) error
-	ClearProxyInstanceState(prx DatabaseProxy, node string) error
-}
-
-// AppOrchestrator drives one app service.
-type AppOrchestrator interface {
-	ProvisionAppService(app *App) error
-	UnprovisionAppService(app *App) error
-	StartAppService(app *App, node string) error
-	StopAppService(app *App, node string) error
-	RestartAppService(app *App, node string, rid string) error
-	// UpdateAppConfig pushes the variable maps and secrets without a restart.
-	UpdateAppConfig(app *App) error
-	// AppConfigCurrent tells whether the variable maps the orchestrator holds for the app are the
-	// ones repman renders now (appMapsDigest), read from the orchestrator, never from repman's memory.
-	AppConfigCurrent(app *App) (bool, error)
-	// RefreshAppServiceDefinition re-renders and pushes the whole definition without a restart.
-	RefreshAppServiceDefinition(app *App) error
-	ProvisionAppRoutes(app *App) error
-	WithdrawAppRoutes(app *App) error
-	AbortAppService(app *App) error
-	ClearAppInstanceState(app *App, node string) error
-	// AppInstanceNodes lists the nodes that run an instance of the app, so an action acts on
-	// one instance at a time (OpenSVC v3). ErrOrchestratorNotSupported: the app is acted on
-	// as a whole service.
-	AppInstanceNodes(app *App) ([]string, error)
-	// AppServiceStopped reads the orchestrator's observed state of the app (the instance on
-	// node, every instance when node is "", ALL or *): stopped when no instance runs and none
-	// is still in its stop. detail says what was read, for the logs and the action state. An
-	// error is a stop the orchestrator reports failed, or a read that failed;
-	// ErrOrchestratorNotSupported: the orchestrator does not tell, the app's monitor state
-	// decides.
-	AppServiceStopped(app *App, node string) (stopped bool, detail string, err error)
-	// ReloadAppService makes the running app reload its configuration (its template's
-	// APP_RELOAD_COMMAND, the step a live resize ends with), on each of its instances.
-	ReloadAppService(app *App) error
-	// AppResourceCap is the container cap the app's service runs under, read from the backend
-	// (its definition), never remembered: memory in MB, cpu in percent of one core.
-	// ErrOrchestratorNotSupported: the backend does not tell.
-	AppResourceCap(app *App) (memMB int, cpuPct int, err error)
-	// ApplyAppResourceCap runs, at a refresh that sees the app running, the cap armed at its
-	// start (OpenSVC's pg update of the PG slice), off the refresh. ErrOrchestratorNotSupported:
-	// nothing to apply.
-	ApplyAppResourceCap(app *App) error
-	// AppConfigKey reads the config key of the app's service. ErrOrchestratorNotSupported: the
-	// backend keeps no config key for a service.
-	AppConfigKey(app *App, key string) ([]byte, error)
-	// SetAppConfigKey creates or updates the config key of the app's service.
-	// ErrOrchestratorNotSupported: the backend keeps no config key for a service.
-	SetAppConfigKey(app *App, key string, value string) error
-	// WithdrawDroppedApp removes what a dropped app left on the backend: its gateway routes and
-	// the managed DNS names of its routes (cluster_del.go). ErrOrchestratorNotSupported: nothing
-	// was left.
-	WithdrawDroppedApp(app *App, appcnf *config.AppConfig) error
-}
 
 // SecretOrchestrator is the shared secret the services of a cluster read.
 type SecretOrchestrator interface {
@@ -274,35 +147,7 @@ type SecretOrchestrator interface {
 }
 
 // TerminalOrchestrator opens a shell on a service: in its container, or on its host.
-type TerminalOrchestrator interface {
-	TerminalCommand(req TerminalRequest) (TerminalCommand, error)
-	// DefaultContainer is the container a shell opens in when the request names none.
-	DefaultContainer(target TerminalTarget) (string, bool)
-}
-
-// HostOrchestrator is the host under a database server or a proxy (its VM), for a backend that
-// drives a hypervisor (design section 10.4). The other backends answer
-// ErrOrchestratorNotSupported. The service on the host stays the DatabaseOrchestrator's (the
-// ProxyOrchestrator's): a host backend owns the machine and nothing inside it. Each method
-// returns once the hypervisor reports the action done, bounded by prov-db-host-reboot-timeout.
-// The power and status methods act on database servers (the rolling upgrade's host step); the
-// creation and destruction on both kinds (HostTarget).
-type HostOrchestrator interface {
-	// StopHost shuts the VM down cleanly (never a hard power-off: the guest holds a database).
-	StopHost(server *ServerMonitor) error
-	StartHost(server *ServerMonitor) error
-	// RebootHost reboots the VM: a clean shutdown, then a start.
-	RebootHost(server *ServerMonitor) error
-	HostStatus(server *ServerMonitor) (HostStatus, error)
-	// ProvisionHost creates the VM of a database server or a proxy that has none, from the
-	// backend's template (prov-db-host-template, prov-proxy-host-template), before its service
-	// is provisioned in it; nil when there is nothing to create (no template set, the service
-	// already has a VM).
-	ProvisionHost(target HostTarget) error
-	// UnprovisionHost destroys the VM of a database server or a proxy after its service is
-	// unprovisioned, only when the backend created it; a VM it did not create is kept.
-	UnprovisionHost(target HostTarget) error
-}
+type TerminalOrchestrator = orchestrators.Terminal
 
 // notSupported is the error every unsupported method returns.
 func notSupported(op string, orch OrchestratorInfo) error {

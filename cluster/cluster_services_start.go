@@ -259,7 +259,7 @@ func (cluster *Cluster) startService(s ServiceRun) error {
 	case "app":
 		for _, a := range cluster.GetAppsCopy() {
 			if a != nil && a.Name == s.Name {
-				err := cluster.Orchestrator().StartAppService(a, "")
+				err := cluster.Orchestrator().Start(cluster.describeAppIdentity(a), "")
 				if errors.Is(err, ErrOrchestratorNotSupported) {
 					return fmt.Errorf("the cluster's orchestrator does not start apps: %w", err)
 				}

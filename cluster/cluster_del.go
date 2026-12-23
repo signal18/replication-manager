@@ -237,7 +237,7 @@ func (cluster *Cluster) RemoveAppMonitor(host string, port string) error {
 		// What the app left on the gateway and in the DNS goes with it (curepipe
 		// 2026-10-02: a dropped app kept its HAProxy fragment and its CNAME), and so does
 		// its provision cookie, so a new app of the same name starts clean.
-		cluster.serviceOrchestrator().WithdrawDroppedApp(app, appcnf)
+		cluster.serviceOrchestrator().WithdrawDropped(cluster.describeAppIdentity(app), appcnf)
 		cluster.revokeAppAPIToken(appcnf) // its API token (#2158) goes with it
 		app.DelProvisionCookie()
 		cluster.RunDropMonitorScript(cluster.monitorHookApp(appcnf, app))

@@ -1735,7 +1735,7 @@ func (server *ServerMonitor) Refresh() error {
 	}
 
 	// a container cap armed by a start or a provision is applied once the server is up
-	cluster.serviceOrchestrator().ApplyDatabaseResourceCap(server)
+	cluster.serviceOrchestrator().ApplyResourceCap(cluster.describeServiceIdentity(server))
 
 	// Set channel source name is dangerous with multi cluster
 
@@ -2964,7 +2964,7 @@ func linksUseGTID(links ReplicationList) bool {
 // GetWorkingOrchestratorNode sets the server's working agent to the node its backend runs its
 // service on (DatabaseWorkingNode): nothing on a backend that does not tell.
 func (server *ServerMonitor) GetWorkingOrchestratorNode() error {
-	_, err := server.ClusterGroup.serviceOrchestrator().DatabaseWorkingNode(server)
+	_, err := server.ClusterGroup.serviceOrchestrator().WorkingNode(server.ClusterGroup.describeServiceIdentity(server))
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return nil
 	}

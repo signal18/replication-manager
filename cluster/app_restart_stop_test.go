@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/plugins/monitors"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 )
 
@@ -26,24 +26,24 @@ import (
 func TestOpenSVCInstancesStopped(t *testing.T) {
 	cases := []struct {
 		name   string
-		states []opensvc.InstanceStateV3
+		states []ServiceInstance
 		node   string
 		want   bool
 	}{
-		{"running", []opensvc.InstanceStateV3{{Node: "n1", Avail: "up", MonitorState: "idle"}}, "", false},
-		{"stopping, container already down", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "stopping"}}, "", false},
-		{"stop asked, not begun", []opensvc.InstanceStateV3{{Node: "n1", Avail: "up", MonitorState: "idle"}}, "ALL", false},
-		{"partly down", []opensvc.InstanceStateV3{{Node: "n1", Avail: "warn", MonitorState: "idle"}}, "", false},
-		{"stop failed", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "stop failed"}}, "", false},
-		{"stopped", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "stopped"}}, "", true},
-		{"stopped, idle", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "idle"}, {Node: "n2", Avail: "n/a", MonitorState: "idle"}}, "*", true},
-		{"one of two still up", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "idle"}, {Node: "n2", Avail: "up", MonitorState: "idle"}}, "", false},
-		{"node given: its instance stopped, the other up", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "idle"}, {Node: "n2", Avail: "up", MonitorState: "idle"}}, "N1", true},
-		{"node given: its instance stopping", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "stopping"}, {Node: "n2", Avail: "up", MonitorState: "idle"}}, "n1", false},
+		{"running", []ServiceInstance{{Node: "n1", Avail: "up", MonitorState: "idle"}}, "", false},
+		{"stopping, container already down", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "stopping"}}, "", false},
+		{"stop asked, not begun", []ServiceInstance{{Node: "n1", Avail: "up", MonitorState: "idle"}}, "ALL", false},
+		{"partly down", []ServiceInstance{{Node: "n1", Avail: "warn", MonitorState: "idle"}}, "", false},
+		{"stop failed", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "stop failed"}}, "", false},
+		{"stopped", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "stopped"}}, "", true},
+		{"stopped, idle", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "idle"}, {Node: "n2", Avail: "n/a", MonitorState: "idle"}}, "*", true},
+		{"one of two still up", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "idle"}, {Node: "n2", Avail: "up", MonitorState: "idle"}}, "", false},
+		{"node given: its instance stopped, the other up", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "idle"}, {Node: "n2", Avail: "up", MonitorState: "idle"}}, "N1", true},
+		{"node given: its instance stopping", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "stopping"}, {Node: "n2", Avail: "up", MonitorState: "idle"}}, "n1", false},
 		{"no instance", nil, "", true},
 	}
 	for _, c := range cases {
-		got, detail, err := osvcbackend.InstancesStopped(c.states, c.node)
+		got, detail, err := orchestrators.InstancesStopped(c.states, c.node)
 		if err != nil || got != c.want {
 			t.Errorf("%s: stopped=%v (%s) err=%v, want %v", c.name, got, detail, err, c.want)
 		}
@@ -90,8 +90,8 @@ type stopRecordingOrchestrator struct {
 	nodeReads     int
 }
 
-func (o *stopRecordingOrchestrator) StartAppService(*App, string) error { return nil }
-func (o *stopRecordingOrchestrator) AppInstanceNodes(*App) ([]string, error) {
+func (o *stopRecordingOrchestrator) Start(ServiceDescription, string) error { return nil }
+func (o *stopRecordingOrchestrator) InstanceNodes(ServiceDescription) ([]string, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.nodeReads++
@@ -110,23 +110,26 @@ func newStopRecordingOrchestrator() *stopRecordingOrchestrator {
 func (o *stopRecordingOrchestrator) Name() string               { return "recorder" }
 func (o *stopRecordingOrchestrator) Type() string               { return config.ConstOrchestratorOpenSVC }
 func (o *stopRecordingOrchestrator) Traits() OrchestratorTraits { return OrchestratorTraits{} }
-func (o *stopRecordingOrchestrator) StopAppService(*App, string) error {
+func (o *stopRecordingOrchestrator) Stop(ServiceDescription, string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.stopCalls++
 	return nil
 }
-func (o *stopRecordingOrchestrator) AppServiceStopped(*App, string) (bool, string, error) {
+
+// Instances: the app's instance on n1, stopping for stoppingReads reads (or never stopped), then
+// stopped (the common code judges them, orchestrators.InstancesStopped).
+func (o *stopRecordingOrchestrator) Instances(ServiceDescription) ([]ServiceInstance, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.notSupported {
-		return false, "", notSupported("AppServiceStopped", o)
+		return nil, notSupported("ServiceInstances", o)
 	}
 	o.reads++
 	if o.never || o.reads <= o.stoppingReads {
-		return false, `n1 avail "down" monitor "stopping"`, nil
+		return []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "stopping"}}, nil
 	}
-	return true, `n1 avail "down" monitor "stopped"`, nil
+	return []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "stopped"}}, nil
 }
 
 func stopTestApp(t *testing.T, orch Orchestrator) (*Cluster, *App) {

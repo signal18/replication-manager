@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -18,8 +19,8 @@ import (
 // run. prov-<type>-<action>-pre-script runs before the action, prov-<type>-<action>-post-script
 // after it (config/prov_action_scripts.go), the same for every backend. Two callers only:
 // scriptedOrchestrator, the cluster's orchestrator as the accessors hand it out (each action
-// method of DatabaseOrchestrator, ProxyOrchestrator, AppOrchestrator, HostOrchestrator that the
-// common code runs on a service), and the five database actions of prov.go whose generic path
+// method of the Service that the common code runs on a database, a proxy, an app or the host
+// under one), and the five database actions of prov.go whose generic path
 // lives in the cluster (restart, freeze, unfreeze, update-config, upgrade), so their scripts
 // bracket the generic path too. Design: doc/implementation/cluster/PROV_ACTION_SCRIPTS.md.
 
@@ -334,82 +335,61 @@ func unwrapOrchestrator(o Orchestrator) Orchestrator {
 	return o
 }
 
-func (o scriptedOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.runProvAction(dbProvAction("provision", server), func() error { return o.Orchestrator.ProvisionDatabaseService(server) })
+// provActionOf is the action on the service a description describes, as its scripts see it
+// (the description resolved to its service, serviceOf). The scripts of a database, a proxy, an
+// app and the host under one.
+func (o scriptedOrchestrator) provActionOf(action string, d ServiceDescription, node string) provAction {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindProxy:
+		return proxyProvAction(action, ref.proxy)
+	case orchestrators.KindApp:
+		return appProvAction(action, ref.app, node)
+	case orchestrators.KindHost:
+		return hostProvAction(action, ref.host())
+	}
+	return dbProvAction(action, ref.server)
 }
 
-func (o scriptedOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.runProvAction(dbProvAction("unprovision", server), func() error { return o.Orchestrator.UnprovisionDatabaseService(server) })
+func (o scriptedOrchestrator) Provision(d ServiceDescription) error {
+	return o.cluster.runProvAction(o.provActionOf("provision", d, ""), func() error { return o.Orchestrator.Provision(d) })
 }
 
-func (o scriptedOrchestrator) StartDatabaseService(server *ServerMonitor) error {
-	return o.cluster.runProvAction(dbProvAction("start", server), func() error { return o.Orchestrator.StartDatabaseService(server) })
+func (o scriptedOrchestrator) Unprovision(d ServiceDescription) error {
+	return o.cluster.runProvAction(o.provActionOf("unprovision", d, ""), func() error { return o.Orchestrator.Unprovision(d) })
 }
 
-func (o scriptedOrchestrator) StopDatabaseService(server *ServerMonitor) error {
-	return o.cluster.runProvAction(dbProvAction("stop", server), func() error { return o.Orchestrator.StopDatabaseService(server) })
+func (o scriptedOrchestrator) Start(d ServiceDescription, node string) error {
+	return o.cluster.runProvAction(o.provActionOf("start", d, node), func() error { return o.Orchestrator.Start(d, node) })
 }
 
-func (o scriptedOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.runProvAction(proxyProvAction("provision", prx), func() error { return o.Orchestrator.ProvisionProxyService(prx) })
+func (o scriptedOrchestrator) Stop(d ServiceDescription, node string) error {
+	return o.cluster.runProvAction(o.provActionOf("stop", d, node), func() error { return o.Orchestrator.Stop(d, node) })
 }
 
-func (o scriptedOrchestrator) UnprovisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.runProvAction(proxyProvAction("unprovision", prx), func() error { return o.Orchestrator.UnprovisionProxyService(prx) })
+// Restart: the restart of an app and the reboot of a host; a database's restart passes through
+// (prov.go runs its scripts around the generic path), a proxy has none.
+func (o scriptedOrchestrator) Restart(d ServiceDescription, node string, rid string) error {
+	switch d.Kind {
+	case orchestrators.KindApp:
+		return o.cluster.runProvAction(o.provActionOf("restart", d, node), func() error { return o.Orchestrator.Restart(d, node, rid) })
+	case orchestrators.KindHost:
+		return o.cluster.runProvAction(o.provActionOf("reboot", d, node), func() error { return o.Orchestrator.Restart(d, node, rid) })
+	}
+	return o.Orchestrator.Restart(d, node, rid)
 }
 
-func (o scriptedOrchestrator) StartProxyService(prx DatabaseProxy) error {
-	return o.cluster.runProvAction(proxyProvAction("start", prx), func() error { return o.Orchestrator.StartProxyService(prx) })
+// Refresh: the update-config of an app; a database's passes through (prov.go runs its scripts).
+func (o scriptedOrchestrator) Refresh(d ServiceDescription, how Refresh) error {
+	if d.Kind == orchestrators.KindApp && how.Scope == orchestrators.RefreshConfig {
+		return o.cluster.runProvAction(o.provActionOf("update-config", d, ""), func() error { return o.Orchestrator.Refresh(d, how) })
+	}
+	return o.Orchestrator.Refresh(d, how)
 }
 
-func (o scriptedOrchestrator) StopProxyService(prx DatabaseProxy) error {
-	return o.cluster.runProvAction(proxyProvAction("stop", prx), func() error { return o.Orchestrator.StopProxyService(prx) })
-}
-
-func (o scriptedOrchestrator) ProvisionAppService(app *App) error {
-	return o.cluster.runProvAction(appProvAction("provision", app, ""), func() error { return o.Orchestrator.ProvisionAppService(app) })
-}
-
-func (o scriptedOrchestrator) UnprovisionAppService(app *App) error {
-	return o.cluster.runProvAction(appProvAction("unprovision", app, ""), func() error { return o.Orchestrator.UnprovisionAppService(app) })
-}
-
-func (o scriptedOrchestrator) StartAppService(app *App, node string) error {
-	return o.cluster.runProvAction(appProvAction("start", app, node), func() error { return o.Orchestrator.StartAppService(app, node) })
-}
-
-func (o scriptedOrchestrator) StopAppService(app *App, node string) error {
-	return o.cluster.runProvAction(appProvAction("stop", app, node), func() error { return o.Orchestrator.StopAppService(app, node) })
-}
-
-func (o scriptedOrchestrator) RestartAppService(app *App, node string, rid string) error {
-	return o.cluster.runProvAction(appProvAction("restart", app, node), func() error { return o.Orchestrator.RestartAppService(app, node, rid) })
-}
-
-func (o scriptedOrchestrator) UpdateAppConfig(app *App) error {
-	return o.cluster.runProvAction(appProvAction("update-config", app, ""), func() error { return o.Orchestrator.UpdateAppConfig(app) })
-}
-
-func (o scriptedOrchestrator) ReloadAppService(app *App) error {
-	return o.cluster.runProvAction(appProvAction("reload", app, ""), func() error { return o.Orchestrator.ReloadAppService(app) })
-}
-
-func (o scriptedOrchestrator) ProvisionHost(t HostTarget) error {
-	return o.cluster.runProvAction(hostProvAction("provision", t), func() error { return o.Orchestrator.ProvisionHost(t) })
-}
-
-func (o scriptedOrchestrator) UnprovisionHost(t HostTarget) error {
-	return o.cluster.runProvAction(hostProvAction("unprovision", t), func() error { return o.Orchestrator.UnprovisionHost(t) })
-}
-
-func (o scriptedOrchestrator) StartHost(server *ServerMonitor) error {
-	return o.cluster.runProvAction(hostProvAction("start", DatabaseHost(server)), func() error { return o.Orchestrator.StartHost(server) })
-}
-
-func (o scriptedOrchestrator) StopHost(server *ServerMonitor) error {
-	return o.cluster.runProvAction(hostProvAction("stop", DatabaseHost(server)), func() error { return o.Orchestrator.StopHost(server) })
-}
-
-func (o scriptedOrchestrator) RebootHost(server *ServerMonitor) error {
-	return o.cluster.runProvAction(hostProvAction("reboot", DatabaseHost(server)), func() error { return o.Orchestrator.RebootHost(server) })
+func (o scriptedOrchestrator) Reload(d ServiceDescription) error {
+	if d.Kind == orchestrators.KindApp {
+		return o.cluster.runProvAction(o.provActionOf("reload", d, ""), func() error { return o.Orchestrator.Reload(d) })
+	}
+	return o.Orchestrator.Reload(d)
 }

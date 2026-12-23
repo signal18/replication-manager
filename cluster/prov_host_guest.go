@@ -472,8 +472,8 @@ func (cluster *Cluster) waitGuestCloudInit(ctx context.Context, t HostTarget, ad
 }
 
 // provisionHostFirst creates the VM of a database server or a proxy before its on-premise
-// provisioning, on a backend that drives the hosts (ProvisionHost: nil when there is nothing to
-// create).
+// provisioning, on a backend that drives the hosts (the Provision of its host, KindHost: nil when
+// there is nothing to create).
 func (cluster *Cluster) provisionHostFirst(t HostTarget) error {
 	if !t.valid() {
 		return errors.New("no service to create a host for")
@@ -482,7 +482,7 @@ func (cluster *Cluster) provisionHostFirst(t HostTarget) error {
 	if !orch.Traits().HasHost {
 		return nil
 	}
-	if err := orch.ProvisionHost(t); err != nil {
+	if err := orch.Provision(cluster.describeHostIdentity(t)); err != nil {
 		cluster.logHostVM(config.LvlErr, "%s", err)
 		return err
 	}
@@ -490,7 +490,8 @@ func (cluster *Cluster) provisionHostFirst(t HostTarget) error {
 }
 
 // unprovisionHostAfter destroys the VM the backend created for a database server or a proxy,
-// after its on-premise unprovisioning, on a backend that drives the hosts (UnprovisionHost).
+// after its on-premise unprovisioning, on a backend that drives the hosts (the Unprovision of its
+// host, KindHost).
 func (cluster *Cluster) unprovisionHostAfter(t HostTarget) error {
 	if !t.valid() {
 		return errors.New("no service to destroy a host of")
@@ -499,7 +500,7 @@ func (cluster *Cluster) unprovisionHostAfter(t HostTarget) error {
 	if !orch.Traits().HasHost {
 		return nil
 	}
-	if err := orch.UnprovisionHost(t); err != nil {
+	if err := orch.Unprovision(cluster.describeHostIdentity(t)); err != nil {
 		cluster.logHostVM(config.LvlErr, "%s", err)
 		return err
 	}

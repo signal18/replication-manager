@@ -9,7 +9,6 @@ package cluster
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	k8sbackend "github.com/signal18/replication-manager/plugins/orchestrators/kubernetes"
 	"github.com/signal18/replication-manager/utils/state"
 	appsv1 "k8s.io/api/apps/v1"
@@ -94,56 +94,90 @@ func (o *k8sOrchestrator) Storages() ([]Storage, error) {
 	return storages, nil
 }
 
-func (o *k8sOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.K8SProvisionDatabaseService(server)
+// The Service of the Kubernetes backend: each method resolves the description to its service
+// (serviceOf) and calls what the per-kind method of the same action called. No app service, no
+// freeze, no proxy definition refresh: not supported.
+
+func (o *k8sOrchestrator) Provision(d ServiceDescription) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.cluster.K8SProvisionDatabaseService(ref.server)
+	case orchestrators.KindProxy:
+		return o.cluster.K8SProvisionProxyService(ref.proxy)
+	}
+	return o.unsupportedOrchestrator.Provision(d)
 }
 
-func (o *k8sOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.K8SUnprovisionDatabaseService(server)
+func (o *k8sOrchestrator) Unprovision(d ServiceDescription) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.cluster.K8SUnprovisionDatabaseService(ref.server)
+	case orchestrators.KindProxy:
+		return o.cluster.K8SUnprovisionProxyService(ref.proxy)
+	}
+	return o.unsupportedOrchestrator.Unprovision(d)
 }
 
-func (o *k8sOrchestrator) StartDatabaseService(server *ServerMonitor) error {
-	return o.cluster.K8SStartDatabaseService(server)
+func (o *k8sOrchestrator) Start(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.cluster.K8SStartDatabaseService(ref.server)
+	case orchestrators.KindProxy:
+		return o.cluster.K8SStartProxyService(ref.proxy)
+	}
+	return o.unsupportedOrchestrator.Start(d, node)
 }
 
-func (o *k8sOrchestrator) StopDatabaseService(server *ServerMonitor) error {
-	return o.cluster.K8SStopDatabaseService(server)
+func (o *k8sOrchestrator) Stop(d ServiceDescription, node string) error {
+	ref := o.cluster.serviceOf(d)
+	switch d.Kind {
+	case orchestrators.KindDatabase:
+		return o.cluster.K8SStopDatabaseService(ref.server)
+	case orchestrators.KindProxy:
+		return o.cluster.K8SStopProxyService(ref.proxy)
+	}
+	return o.unsupportedOrchestrator.Stop(d, node)
 }
 
-// RestartDatabaseService is the rolling pod replacement prov.go uses for a Kubernetes
-// restart; node and rid have no meaning there.
-func (o *k8sOrchestrator) RestartDatabaseService(server *ServerMonitor, node string, rid string) error {
-	return o.cluster.K8SForceRepullDatabaseService(server)
+// Restart is the rolling pod replacement prov.go uses for a Kubernetes database restart; node
+// and rid have no meaning there.
+func (o *k8sOrchestrator) Restart(d ServiceDescription, node string, rid string) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.unsupportedOrchestrator.Restart(d, node, rid)
+	}
+	return o.cluster.K8SForceRepullDatabaseService(o.cluster.serviceOf(d).server)
 }
 
-func (o *k8sOrchestrator) UpdateDatabaseServiceConfig(server *ServerMonitor, forcePull bool) error {
-	return o.cluster.K8SUpdateDatabaseServiceConfig(server, forcePull)
+// Refresh: a database's image and pull policy (RefreshImage), and today's Deployment update for
+// its definition (the image and its pull policy, not the full pod spec: #1775 lists the full
+// spec as the gap to write), KeepImage kept by the backend's own patch.
+func (o *k8sOrchestrator) Refresh(d ServiceDescription, how Refresh) error {
+	if d.Kind == orchestrators.KindDatabase && !how.Inert {
+		server := o.cluster.serviceOf(d).server
+		switch how.Scope {
+		case orchestrators.RefreshImage:
+			return o.cluster.K8SUpdateDatabaseServiceConfig(server, how.ForcePull)
+		case orchestrators.RefreshDefinition:
+			return o.cluster.k8sUpdateDatabaseServiceConfigKeepImage(server, how.KeepImage)
+		}
+	}
+	return o.unsupportedOrchestrator.Refresh(d, how)
 }
 
-// RefreshDatabaseServiceDefinition is today's Deployment update: the image and its pull
-// policy, not the full pod spec (#1775 lists the full spec as the gap to write).
-func (o *k8sOrchestrator) RefreshDatabaseServiceDefinition(server *ServerMonitor, keepImage bool) error {
-	return o.cluster.k8sUpdateDatabaseServiceConfigKeepImage(server, keepImage)
-}
-
-func (o *k8sOrchestrator) DatabaseServiceDefinition(server *ServerMonitor) ([]byte, error) {
-	return json.Marshal(o.cluster.K8SGetDatabaseManifests(server))
-}
-
-func (o *k8sOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.K8SProvisionProxyService(prx)
-}
-
-func (o *k8sOrchestrator) UnprovisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.K8SUnprovisionProxyService(prx)
-}
-
-func (o *k8sOrchestrator) StartProxyService(prx DatabaseProxy) error {
-	return o.cluster.K8SStartProxyService(prx)
-}
-
-func (o *k8sOrchestrator) StopProxyService(prx DatabaseProxy) error {
-	return o.cluster.K8SStopProxyService(prx)
+// Resize: the Pod resize patch carries the whole prov-db-* pair, so the cpu step lands with it;
+// confirmation is asynchronous (completePendingK8sMemoryResize on the tick).
+func (o *k8sOrchestrator) Resize(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.unsupportedOrchestrator.Resize(d)
+	}
+	server := o.cluster.serviceOf(d).server
+	if _, err := o.cluster.resourceResizer().ConfigResize(server, d.Resources.Grow); err != nil {
+		return fmt.Errorf("Live cpu Pod resize failed on %s (DB tuning applied, container cap unchanged): %s", server.URL, err)
+	}
+	return nil
 }
 
 func (o *k8sOrchestrator) SecretStore() orchestratorStore { return o.cluster.k8sStore() }
@@ -184,15 +218,6 @@ func (o *k8sOrchestrator) DatabaseResizer() (ResourceResizer, error) {
 		return k8sResizer{o.cluster}, nil
 	}
 	return scriptResizer{o.cluster}, nil
-}
-
-// ResizeDatabaseCPU: the Pod resize patch carries the whole prov-db-* pair, so the cpu step lands
-// with it; confirmation is asynchronous (completePendingK8sMemoryResize on the tick).
-func (o *k8sOrchestrator) ResizeDatabaseCPU(server *ServerMonitor, grow bool) error {
-	if _, err := o.cluster.resourceResizer().ConfigResize(server, grow); err != nil {
-		return fmt.Errorf("Live cpu Pod resize failed on %s (DB tuning applied, container cap unchanged): %s", server.URL, err)
-	}
-	return nil
 }
 
 // ServiceDomain: the headless Service's per-pod domain with prov-net-cni, none without (a bare

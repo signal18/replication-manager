@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"errors"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"strings"
 	"testing"
 
@@ -138,7 +139,10 @@ type failingProvisionOrchestrator struct {
 	*recordingOrchestrator
 }
 
-func (o *failingProvisionOrchestrator) ProvisionDatabaseService(*ServerMonitor) error {
+func (o *failingProvisionOrchestrator) Provision(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.recordingOrchestrator.Provision(d)
+	}
 	o.record("ProvisionDatabaseService")
 	return errors.New("the service could not be created")
 }

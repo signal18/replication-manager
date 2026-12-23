@@ -11,12 +11,13 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/utils/proxmox"
 )
 
 // proxmoxOrchestrator is the Proxmox VE backend of the Orchestrator interface (design
 // section 10.4): the on-premise backend's service operations (SSH into the guest, the
-// embedded onPremiseOrchestrator, unchanged) plus the HostOrchestrator facet, the VM under
+// embedded onPremiseOrchestrator, unchanged) plus the host half of its Service (KindHost), the VM under
 // each database server driven through the Proxmox REST API. The VM of a server is named by
 // prov-db-host-vmids (host=node/vmid); the API by proxmox-api-url and proxmox-api-token (a
 // secret, never logged: F10).
@@ -114,36 +115,36 @@ func (o *proxmoxOrchestrator) hostAction(server *ServerMonitor, action string, r
 	return nil
 }
 
-// StopHost shuts the VM down cleanly (the API's shutdown, never its hard stop).
-func (o *proxmoxOrchestrator) StopHost(server *ServerMonitor) error {
+// stopHost shuts the VM down cleanly (the API's shutdown, never its hard stop).
+func (o *proxmoxOrchestrator) stopHost(server *ServerMonitor) error {
 	return o.hostAction(server, "shutdown", func(ctx context.Context, c *proxmox.Client, vm hostVMRef) (string, error) {
 		return c.ShutdownVM(ctx, vm.Node, vm.VMID)
 	})
 }
 
-func (o *proxmoxOrchestrator) StartHost(server *ServerMonitor) error {
+func (o *proxmoxOrchestrator) startHost(server *ServerMonitor) error {
 	return o.hostAction(server, "start", func(ctx context.Context, c *proxmox.Client, vm hostVMRef) (string, error) {
 		return c.StartVM(ctx, vm.Node, vm.VMID)
 	})
 }
 
-// RebootHost reboots the VM; a VM found stopped is started (a reboot of a stopped VM is
+// rebootHost reboots the VM; a VM found stopped is started (a reboot of a stopped VM is
 // refused by the API, and the caller wants it running).
-func (o *proxmoxOrchestrator) RebootHost(server *ServerMonitor) error {
-	st, err := o.HostStatus(server)
+func (o *proxmoxOrchestrator) rebootHost(server *ServerMonitor) error {
+	st, err := o.hostStatus(server)
 	if err != nil {
 		// the reboot is asked anyway: the API refuses it if the VM cannot be rebooted
 		o.cluster.LogModulePrintf(o.cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
 			"Proxmox: status of the VM of %s before its reboot failed, asking the reboot anyway: %s", server.URL, err)
 	} else if st.State == "stopped" {
-		return o.StartHost(server)
+		return o.startHost(server)
 	}
 	return o.hostAction(server, "reboot", func(ctx context.Context, c *proxmox.Client, vm hostVMRef) (string, error) {
 		return c.RebootVM(ctx, vm.Node, vm.VMID)
 	})
 }
 
-func (o *proxmoxOrchestrator) HostStatus(server *ServerMonitor) (HostStatus, error) {
+func (o *proxmoxOrchestrator) hostStatus(server *ServerMonitor) (HostStatus, error) {
 	vm, err := o.vm(server)
 	if err != nil {
 		return HostStatus{State: "unknown"}, err
@@ -168,14 +169,14 @@ func (o *proxmoxOrchestrator) HostStatus(server *ServerMonitor) (HostStatus, err
 	return HostStatus{Node: vm.Node, VMID: vm.VMID, State: state, Uptime: time.Duration(st.Uptime) * time.Second}, nil
 }
 
-// ProvisionHost creates the VM of a database server (prov-db-host-template) or a proxy
+// provisionHost creates the VM of a database server (prov-db-host-template) or a proxy
 // (prov-proxy-host-template) that has none in prov-db-host-vmids. The creation is the delivered
 // orchestrator-proxmox's (a commercial implementation, through the script contract's
 // provision-host: provisionHostThroughContract), which builds the template first when it does
 // not exist (prov-db-host-image-url, prov-db-host-image-checksum); nil when the kind's template is
 // not set (the creation off, T14). With a template and no delivered executable, the provisioning
 // stops here and says why.
-func (o *proxmoxOrchestrator) ProvisionHost(t HostTarget) error {
+func (o *proxmoxOrchestrator) provisionHost(t HostTarget) error {
 	template := o.cluster.hostTemplate(t)
 	if template == "" {
 		return nil
@@ -194,10 +195,10 @@ func hostTemplateSetting(t HostTarget) string {
 	return "prov-db-host-template"
 }
 
-// UnprovisionHost destroys the VM of a database server or a proxy through the delivered
+// unprovisionHost destroys the VM of a database server or a proxy through the delivered
 // orchestrator-proxmox (unprovision-host), which destroys only a VM carrying the cluster's tag;
 // without the executable the VM and its entry are kept.
-func (o *proxmoxOrchestrator) UnprovisionHost(t HostTarget) error {
+func (o *proxmoxOrchestrator) unprovisionHost(t HostTarget) error {
 	vm, ok, err := o.cluster.hostVMOf(t)
 	if err != nil || !ok {
 		return err
@@ -207,6 +208,75 @@ func (o *proxmoxOrchestrator) UnprovisionHost(t HostTarget) error {
 		return nil
 	}
 	return o.cluster.unprovisionHostThroughContract(o.contract, t)
+}
+
+// The host half of the proxmox backend's Service (KindHost): the VM under a database server or
+// a proxy; every other description is the on-premise backend's (embedded). The power actions and
+// the status act on a database server's VM, as the rolling upgrade's host step and the API use
+// them.
+
+func (o *proxmoxOrchestrator) Provision(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindHost {
+		return o.onPremiseOrchestrator.Provision(d)
+	}
+	return o.provisionHost(o.cluster.serviceOf(d).host())
+}
+
+func (o *proxmoxOrchestrator) Unprovision(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindHost {
+		return o.onPremiseOrchestrator.Unprovision(d)
+	}
+	return o.unprovisionHost(o.cluster.serviceOf(d).host())
+}
+
+// hostServer is the database server whose VM a power action or the status acts on; false for
+// another description (the on-premise backend's) or a proxy's host (no power action there).
+func (o *proxmoxOrchestrator) hostServer(d ServiceDescription) (*ServerMonitor, bool) {
+	if d.Kind != orchestrators.KindHost || d.Guest != orchestrators.KindDatabase {
+		return nil, false
+	}
+	return o.cluster.serviceOf(d).server, true
+}
+
+func (o *proxmoxOrchestrator) Start(d ServiceDescription, node string) error {
+	if d.Kind != orchestrators.KindHost {
+		return o.onPremiseOrchestrator.Start(d, node)
+	}
+	server, ok := o.hostServer(d)
+	if !ok {
+		return o.unsupportedOrchestrator.Start(d, node)
+	}
+	return o.startHost(server)
+}
+
+func (o *proxmoxOrchestrator) Stop(d ServiceDescription, node string) error {
+	if d.Kind != orchestrators.KindHost {
+		return o.onPremiseOrchestrator.Stop(d, node)
+	}
+	server, ok := o.hostServer(d)
+	if !ok {
+		return o.unsupportedOrchestrator.Stop(d, node)
+	}
+	return o.stopHost(server)
+}
+
+func (o *proxmoxOrchestrator) Restart(d ServiceDescription, node string, rid string) error {
+	if d.Kind != orchestrators.KindHost {
+		return o.onPremiseOrchestrator.Restart(d, node, rid)
+	}
+	server, ok := o.hostServer(d)
+	if !ok {
+		return o.unsupportedOrchestrator.Restart(d, node, rid)
+	}
+	return o.rebootHost(server)
+}
+
+func (o *proxmoxOrchestrator) HostStatus(d ServiceDescription) (HostStatus, error) {
+	server, ok := o.hostServer(d)
+	if !ok {
+		return o.unsupportedOrchestrator.HostStatus(d)
+	}
+	return o.hostStatus(server)
 }
 
 // parseHostTemplate reads prov-db-host-template: node/vmid, the template a server's VM is

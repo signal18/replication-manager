@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/sirupsen/logrus"
 )
@@ -57,55 +58,34 @@ func (o *scriptActionOrchestrator) act(name string) error {
 	return o.fail
 }
 
-func (o *scriptActionOrchestrator) ProvisionDatabaseService(*ServerMonitor) error {
-	return o.act("provision")
+func (o *scriptActionOrchestrator) Provision(ServiceDescription) error   { return o.act("provision") }
+func (o *scriptActionOrchestrator) Unprovision(ServiceDescription) error { return o.act("unprovision") }
+func (o *scriptActionOrchestrator) Start(ServiceDescription, string) error {
+	return o.act("start")
 }
-func (o *scriptActionOrchestrator) UnprovisionDatabaseService(*ServerMonitor) error {
-	return o.act("unprovision")
-}
-func (o *scriptActionOrchestrator) StartDatabaseService(*ServerMonitor) error { return o.act("start") }
-func (o *scriptActionOrchestrator) StopDatabaseService(*ServerMonitor) error  { return o.act("stop") }
-func (o *scriptActionOrchestrator) RestartDatabaseService(*ServerMonitor, string, string) error {
-	if o.noRestart {
-		return notSupported("restart", o)
+func (o *scriptActionOrchestrator) Stop(ServiceDescription, string) error { return o.act("stop") }
+func (o *scriptActionOrchestrator) Restart(d ServiceDescription, _ string, _ string) error {
+	switch d.Kind {
+	case orchestrators.KindHost:
+		return o.act("reboot")
+	case orchestrators.KindDatabase:
+		if o.noRestart {
+			return notSupported("restart", o)
+		}
 	}
 	return o.act("restart")
 }
-func (o *scriptActionOrchestrator) FreezeDatabaseService(*ServerMonitor) error {
-	return o.act("freeze")
+func (o *scriptActionOrchestrator) Freeze(ServiceDescription) error   { return o.act("freeze") }
+func (o *scriptActionOrchestrator) Unfreeze(ServiceDescription) error { return o.act("unfreeze") }
+func (o *scriptActionOrchestrator) Refresh(d ServiceDescription, how Refresh) error {
+	if how.Scope == refreshImage || how.Scope == refreshConfig {
+		return o.act("update-config")
+	}
+	return o.unsupportedOrchestrator.Refresh(d, how)
 }
-func (o *scriptActionOrchestrator) UnfreezeDatabaseService(*ServerMonitor) error {
-	return o.act("unfreeze")
-}
-func (o *scriptActionOrchestrator) UpdateDatabaseServiceConfig(*ServerMonitor, bool) error {
-	return o.act("update-config")
-}
-func (o *scriptActionOrchestrator) UpgradeDatabaseService(*ServerMonitor) error {
-	return o.act("upgrade")
-}
-func (o *scriptActionOrchestrator) ArmDatabaseResourceCap(*ServerMonitor) error { return nil }
-func (o *scriptActionOrchestrator) ProvisionProxyService(DatabaseProxy) error {
-	return o.act("provision")
-}
-func (o *scriptActionOrchestrator) UnprovisionProxyService(DatabaseProxy) error {
-	return o.act("unprovision")
-}
-func (o *scriptActionOrchestrator) StartProxyService(DatabaseProxy) error { return o.act("start") }
-func (o *scriptActionOrchestrator) StopProxyService(DatabaseProxy) error  { return o.act("stop") }
-func (o *scriptActionOrchestrator) ProvisionAppService(*App) error        { return o.act("provision") }
-func (o *scriptActionOrchestrator) UnprovisionAppService(*App) error      { return o.act("unprovision") }
-func (o *scriptActionOrchestrator) StartAppService(*App, string) error    { return o.act("start") }
-func (o *scriptActionOrchestrator) StopAppService(*App, string) error     { return o.act("stop") }
-func (o *scriptActionOrchestrator) RestartAppService(*App, string, string) error {
-	return o.act("restart")
-}
-func (o *scriptActionOrchestrator) UpdateAppConfig(*App) error       { return o.act("update-config") }
-func (o *scriptActionOrchestrator) ReloadAppService(*App) error      { return o.act("reload") }
-func (o *scriptActionOrchestrator) ProvisionHost(HostTarget) error   { return o.act("provision") }
-func (o *scriptActionOrchestrator) UnprovisionHost(HostTarget) error { return o.act("unprovision") }
-func (o *scriptActionOrchestrator) StartHost(*ServerMonitor) error   { return o.act("start") }
-func (o *scriptActionOrchestrator) StopHost(*ServerMonitor) error    { return o.act("stop") }
-func (o *scriptActionOrchestrator) RebootHost(*ServerMonitor) error  { return o.act("reboot") }
+func (o *scriptActionOrchestrator) Upgrade(ServiceDescription) error        { return o.act("upgrade") }
+func (o *scriptActionOrchestrator) ArmResourceCap(ServiceDescription) error { return nil }
+func (o *scriptActionOrchestrator) Reload(ServiceDescription) error         { return o.act("reload") }
 
 // scriptTestProxy is the proxy of the tests: what the scripts read of it.
 type scriptTestProxy struct {
@@ -120,6 +100,10 @@ func (p *scriptTestProxy) GetURL() string  { return "prx1:6032" }
 func (p *scriptTestProxy) GetName() string { return "prx1" }
 func (p *scriptTestProxy) GetId() string   { return "p1" }
 func (p *scriptTestProxy) GetType() string { return config.ConstProxySqlproxy }
+
+// its identity description (describeProxyIdentity)
+func (p *scriptTestProxy) GetServiceName() string { return "c1/svc/prx1" }
+func (p *scriptTestProxy) GetAgent() string       { return "" }
 
 type scriptTestEnv struct {
 	cl     *Cluster
@@ -194,8 +178,8 @@ func (e *scriptTestEnv) actions() []struct {
 		typ, action string
 		run         func() error
 	}{
-		{"db", "provision", func() error { return o.ProvisionDatabaseService(s) }},
-		{"db", "unprovision", func() error { return o.UnprovisionDatabaseService(s) }},
+		{"db", "provision", func() error { return o.Provision(cl.describeServiceIdentity(s)) }},
+		{"db", "unprovision", func() error { return o.Unprovision(cl.describeServiceIdentity(s)) }},
 		{"db", "start", func() error { return cl.StartDatabaseService(s) }},
 		{"db", "stop", func() error { return cl.StopDatabaseService(s) }},
 		{"db", "restart", func() error { return cl.RestartDatabaseService(s, "", "") }},
@@ -203,22 +187,22 @@ func (e *scriptTestEnv) actions() []struct {
 		{"db", "unfreeze", func() error { return cl.UnfreezeDatabaseService(s) }},
 		{"db", "update-config", func() error { return cl.UpdateDatabaseServiceConfig(s, false) }},
 		{"db", "upgrade", func() error { return cl.UpgradeDatabaseService(s) }},
-		{"proxy", "provision", func() error { return o.ProvisionProxyService(p) }},
-		{"proxy", "unprovision", func() error { return o.UnprovisionProxyService(p) }},
-		{"proxy", "start", func() error { return o.StartProxyService(p) }},
-		{"proxy", "stop", func() error { return o.StopProxyService(p) }},
-		{"app", "provision", func() error { return o.ProvisionAppService(a) }},
-		{"app", "unprovision", func() error { return o.UnprovisionAppService(a) }},
-		{"app", "start", func() error { return o.StartAppService(a, "n1") }},
-		{"app", "stop", func() error { return o.StopAppService(a, "n1") }},
-		{"app", "restart", func() error { return o.RestartAppService(a, "n1", "") }},
-		{"app", "update-config", func() error { return o.UpdateAppConfig(a) }},
-		{"app", "reload", func() error { return o.ReloadAppService(a) }},
-		{"host", "provision", func() error { return o.ProvisionHost(DatabaseHost(s)) }},
-		{"host", "unprovision", func() error { return o.UnprovisionHost(ProxyHost(p)) }},
-		{"host", "start", func() error { return o.StartHost(s) }},
-		{"host", "stop", func() error { return o.StopHost(s) }},
-		{"host", "reboot", func() error { return o.RebootHost(s) }},
+		{"proxy", "provision", func() error { return o.Provision(cl.describeProxyIdentity(p)) }},
+		{"proxy", "unprovision", func() error { return o.Unprovision(cl.describeProxyIdentity(p)) }},
+		{"proxy", "start", func() error { return o.Start(cl.describeProxyIdentity(p), "") }},
+		{"proxy", "stop", func() error { return o.Stop(cl.describeProxyIdentity(p), "") }},
+		{"app", "provision", func() error { return o.Provision(cl.describeAppIdentity(a)) }},
+		{"app", "unprovision", func() error { return o.Unprovision(cl.describeAppIdentity(a)) }},
+		{"app", "start", func() error { return o.Start(cl.describeAppIdentity(a), "n1") }},
+		{"app", "stop", func() error { return o.Stop(cl.describeAppIdentity(a), "n1") }},
+		{"app", "restart", func() error { return o.Restart(cl.describeAppIdentity(a), "n1", "") }},
+		{"app", "update-config", func() error { return o.Refresh(cl.describeAppIdentity(a), Refresh{Scope: refreshConfig}) }},
+		{"app", "reload", func() error { return o.Reload(cl.describeAppIdentity(a)) }},
+		{"host", "provision", func() error { return o.Provision(cl.describeHostIdentity(DatabaseHost(s))) }},
+		{"host", "unprovision", func() error { return o.Unprovision(cl.describeHostIdentity(ProxyHost(p))) }},
+		{"host", "start", func() error { return o.Start(cl.DescribeDatabaseHost(s), "") }},
+		{"host", "stop", func() error { return o.Stop(cl.DescribeDatabaseHost(s), "") }},
+		{"host", "reboot", func() error { return o.Restart(cl.DescribeDatabaseHost(s), "", "") }},
 	}
 }
 
@@ -299,7 +283,7 @@ func TestProvActionPreScriptFailureCancels(t *testing.T) {
 func TestProvActionPostScriptFailureKeepsAction(t *testing.T) {
 	e := newScriptTestEnv(t)
 	os.WriteFile(filepath.Join(e.dir, "fail-post"), nil, 0o644)
-	if err := e.cl.Orchestrator().StartProxyService(e.proxy); err != nil {
+	if err := e.cl.Orchestrator().Start(e.cl.describeProxyIdentity(e.proxy), ""); err != nil {
 		t.Fatalf("a failed post-script failed the action: %v", err)
 	}
 	if got := e.lines(t); len(got) != 3 || got[1] != "action start" {
@@ -311,7 +295,7 @@ func TestProvActionPostScriptFailureKeepsAction(t *testing.T) {
 	}
 	os.Remove(filepath.Join(e.dir, "fail-post"))
 	e.orch.fail = errors.New("backend down")
-	if err := e.cl.Orchestrator().StopProxyService(e.proxy); err == nil || err.Error() != "backend down" {
+	if err := e.cl.Orchestrator().Stop(e.cl.describeProxyIdentity(e.proxy), ""); err == nil || err.Error() != "backend down" {
 		t.Fatalf("the action's error is not returned: %v", err)
 	}
 	env, _ := os.ReadFile(filepath.Join(e.dir, "env-post"))
@@ -347,7 +331,7 @@ func TestProvActionEmptyKeyRunsNothing(t *testing.T) {
 func TestProvActionNotSupportedNoPostScript(t *testing.T) {
 	e := newScriptTestEnv(t)
 	e.orch.fail = notSupported("stop", e.orch)
-	if err := e.cl.Orchestrator().StopProxyService(e.proxy); !errors.Is(err, ErrOrchestratorNotSupported) {
+	if err := e.cl.Orchestrator().Stop(e.cl.describeProxyIdentity(e.proxy), ""); !errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatal(err)
 	}
 	if got := e.lines(t); len(got) != 2 {
@@ -452,8 +436,8 @@ func TestProvActionFailureSurvivesRebuiltTarget(t *testing.T) {
 	e := newScriptTestEnv(t)
 	os.WriteFile(filepath.Join(e.dir, "fail-pre"), nil, 0o644)
 	e.cl.StopDatabaseService(e.server)
-	e.cl.Orchestrator().StopAppService(e.app, "")
-	e.cl.Orchestrator().StopProxyService(e.proxy)
+	e.cl.Orchestrator().Stop(e.cl.describeAppIdentity(e.app), "")
+	e.cl.Orchestrator().Stop(e.cl.describeProxyIdentity(e.proxy), "")
 	e.cl.Servers = serverList{&ServerMonitor{URL: e.server.URL, Host: e.server.Host, Port: e.server.Port, ClusterGroup: e.cl}}
 	e.cl.Apps = appList{&App{Name: e.app.Name, Id: e.app.Id}}
 	e.cl.Proxies = proxyList{&scriptTestProxy{}}

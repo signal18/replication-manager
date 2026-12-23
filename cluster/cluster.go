@@ -29,20 +29,20 @@ import (
 	"sync/atomic"
 	"time"
 
-	replwire "github.com/signal18/replication-manager/plugins/replication/wire"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
+	replwire "github.com/signal18/replication-manager/plugins/replication/wire"
 
 	"github.com/bluele/logrus_slack"
 
 	"github.com/pelletier/go-toml"
 	"github.com/signal18/replication-manager/cluster/configurator"
-	"github.com/signal18/replication-manager/plugins/logs"
 	"github.com/signal18/replication-manager/cluster/nbc"
-	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
 	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/logs"
+	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/router/maxscale"
 	"github.com/signal18/replication-manager/utils/alert/mailer"
 	"github.com/signal18/replication-manager/utils/alert/pushover"
@@ -107,6 +107,7 @@ type Cluster struct {
 	// read through Orchestrator() and orchestrator(server), never directly.
 	Orchestrators      map[string]Orchestrator `json:"-"`
 	orchestratorsMutex sync.RWMutex            `json:"-"`
+	serviceRefs        serviceRefs             `json:"-"` // the services the descriptions handed to the orchestrator resolve to (orchestrator_service.go)
 	// orchestratorFailures are the orchestrator actions that failed, by target@action, until the
 	// same action succeeds, and the host actions a refused executable was not asked, by
 	// refused:<orchestrator>:target@action, until it is accepted (ERR00149, orchestrator_script.go)

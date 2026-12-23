@@ -19,6 +19,10 @@ const (
 	KindDatabase ServiceKind = "database"
 	KindProxy    ServiceKind = "proxy"
 	KindApp      ServiceKind = "app"
+	// KindHost is the host (VM) under a database server or a proxy, for a backend that drives a
+	// hypervisor: its Provision and Unprovision create and destroy the VM, its Start, Stop and
+	// Restart are the VM's power actions. Guest says which service the host runs.
+	KindHost ServiceKind = "host"
 )
 
 // DeliveryKind is how the product reaches the service (section 8).
@@ -87,6 +91,8 @@ type Resources struct {
 	// CPURequestCores is the configured cores of the service (prov-db-cpu-cores), the Kubernetes
 	// request; 0 when unset or not a number.
 	CPURequestCores float64
+	// Grow: a live resize (Service.Resize) grows the caps, which orders its steps.
+	Grow bool
 }
 
 // Volume is the data volume of a service.
@@ -266,6 +272,8 @@ type EnvVar struct {
 // ServiceDescription is one service as every backend sees it.
 type ServiceDescription struct {
 	Kind ServiceKind
+	// Guest is the kind of the service a KindHost description's host runs (database or proxy).
+	Guest ServiceKind
 	// ID is the service's identifier in replication-manager, for the logs.
 	ID string
 	// Name is the service's own name (db1); ServiceName its name in the orchestrator

@@ -71,7 +71,7 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 		}
 		srv.ClusterGroup = cluster
 		// sends nothing: this proxy's result is its one send below (#2628); the Refresh is the check
-		perr := cluster.onPremiseServices().ProvisionDatabaseService(srv)
+		perr := cluster.onPremiseServices().Provision(cluster.describeServiceIdentity(srv))
 		if perr != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster provisioning: %s", perr)
 		}
@@ -115,7 +115,7 @@ func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) erro
 func (cluster *Cluster) OnPremiseStartProxyService(pri DatabaseProxy) error {
 	var err error
 	if prx, ok := pri.(DatabaseServerProxy); ok {
-		err = cluster.onPremiseServices().StartDatabaseService(serverOfHandle(prx.DatabaseServer()))
+		err = cluster.onPremiseServices().Start(cluster.describeServiceIdentity(serverOfHandle(prx.DatabaseServer())), "")
 	}
 
 	if prx, ok := pri.(HostInstalledProxy); ok {

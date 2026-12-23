@@ -45,7 +45,8 @@ func (cluster *Cluster) GetBootstrapDRURLs() string { return cluster.bootstrapDR
 
 // RefreshProxyWorkingAgent: the backend whose service operations the cluster uses tells the node.
 func (cluster *Cluster) RefreshProxyWorkingAgent(prx *Proxy) error {
-	return cluster.serviceOrchestrator().RefreshProxyWorkingAgent(prx)
+	_, err := cluster.serviceOrchestrator().WorkingNode(cluster.describeBaseProxyIdentity(prx))
+	return err
 }
 
 // proxyServer is a server as the proxies see it (proxies.Server); nil stays nil. The predicates

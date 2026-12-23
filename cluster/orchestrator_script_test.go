@@ -61,7 +61,7 @@ service-image) printf 'line1\nmariadb:11.4\n' ;;
 esac
 exit 0`)
 
-	if err := o.RefreshDatabaseServiceDefinition(server, true); err != nil {
+	if err := o.Refresh(o.cluster.describeServiceIdentity(server), Refresh{KeepImage: true}); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.TrimSpace(readScriptOut(t, dir+"/argv")); got != "refresh-service-definition database 127.0.0.1 3306 test-cluster" {
@@ -88,10 +88,10 @@ exit 0`)
 		t.Fatalf("stdin is not JSON: %v", err)
 	}
 
-	if err := o.FreezeDatabaseService(server); !errors.Is(err, ErrOrchestratorNotSupported) {
+	if err := o.Freeze(o.cluster.describeServiceIdentity(server)); !errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatalf("exit 3: %v", err)
 	}
-	err := o.UnfreezeDatabaseService(server)
+	err := o.Unfreeze(o.cluster.describeServiceIdentity(server))
 	if err == nil || errors.Is(err, ErrOrchestratorNotSupported) || !strings.Contains(err.Error(), "it broke badly") || !strings.Contains(err.Error(), "exit 1") {
 		t.Fatalf("exit 1: %v", err)
 	}
@@ -105,16 +105,16 @@ exit 0`)
 	if strings.Contains(strings.Join(cl.StateMachine.GetStates(), " "), "s3cret-db-pass") {
 		t.Fatal("a secret in the state")
 	}
-	if img, err := o.DatabaseServiceImage(server); err != nil || img != "mariadb:11.4" {
+	if img, err := o.RunningImage(o.cluster.describeServiceIdentity(server)); err != nil || img != "mariadb:11.4" {
 		t.Fatalf("image %q %v", img, err)
 	}
 	// a third of 3 s: the upgrade's sleep is killed (long: the whole 3 s)
-	if err := o.UpgradeDatabaseService(server); err == nil || !strings.Contains(err.Error(), "killed") {
+	if err := o.Upgrade(o.cluster.describeServiceIdentity(server)); err == nil || !strings.Contains(err.Error(), "killed") {
 		t.Fatalf("timeout: %v", err)
 	}
 	// the same action succeeding closes it: the next tick does not open it again
 	cl.Conf.ProvOrchestratorScript = fakeOrchestratorScript(t, dir, "exit 0")
-	if err := o.UnfreezeDatabaseService(server); err != nil {
+	if err := o.Unfreeze(o.cluster.describeServiceIdentity(server)); err != nil {
 		t.Fatal(err)
 	}
 	cl.StateMachine.ClearState()   // the end of the tick of the failure
@@ -129,13 +129,13 @@ host-status) echo progress; echo '{"vmid":"101","node":"pve1","state":"running",
 provision-host) exit 3 ;;
 esac
 exit 0`)
-	st, err := o.HostStatus(server)
+	st, err := o.HostStatus(o.cluster.DescribeDatabaseHost(server))
 	if err != nil || st.VMID != "101" || st.Node != "pve1" || st.State != "running" || st.Uptime.Seconds() != 42 {
 		t.Fatalf("host status %+v %v", st, err)
 	}
 	// provision-host: an exit 3 is nothing to create
 	cl.Conf.OnPremiseSSHPrivateKey = ""
-	if err := o.ProvisionHost(DatabaseHost(server)); err != nil {
+	if err := o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server))); err != nil {
 		// the spec needs a key: the exit 3 is reached only with one, so accept the spec refusal
 		if !strings.Contains(err.Error(), "no VM created") {
 			t.Fatalf("provision-host: %v", err)
@@ -155,10 +155,10 @@ func TestScriptOrchestratorDeliveredMissing(t *testing.T) {
 	if !ok || o.Type() != config.ConstOrchestratorOpenStack {
 		t.Fatalf("openstack built %T", cl.Orchestrator())
 	}
-	if _, err := o.HostStatus(server); !errors.Is(err, ErrOrchestratorNotSupported) {
+	if _, err := o.HostStatus(o.cluster.DescribeDatabaseHost(server)); !errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatalf("no executable: %v", err)
 	}
-	if err := o.UnprovisionHost(DatabaseHost(server)); err != nil {
+	if err := o.Unprovision(o.cluster.describeHostIdentity(DatabaseHost(server))); err != nil {
 		t.Fatalf("nothing recorded, nothing to destroy: %v", err)
 	}
 }

@@ -121,7 +121,7 @@ func TestOrchestratorResolvesClusterOrchestrator(t *testing.T) {
 	if _, ok := unwrapOrchestrator(orch).(*nullOrchestrator); !ok {
 		t.Fatalf("Orchestrator() of an unknown type is a %T, want *nullOrchestrator", orch)
 	}
-	if err := orch.StartDatabaseService(nil); !errors.Is(err, ErrOrchestratorNotSupported) {
+	if err := orch.Start(unknown.describeServiceIdentity(nil), ""); !errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatalf("null orchestrator start: %v", err)
 	}
 	if len(unknown.Orchestrators) != 0 {

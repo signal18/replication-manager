@@ -24,7 +24,7 @@ import (
 // stop of its database and the upgrade of its packages:
 //
 //	prov-db-host-upgrade-script in the guest (the client's hook: kernel and packages, F6)
-//	orch.RebootHost(server)          the VM, through the hypervisor
+//	orch.Restart(cluster.DescribeDatabaseHost(server), "", "")          the VM, through the hypervisor
 //	wait for the VM running and its SSH port answering, bounded by prov-db-host-reboot-timeout
 //
 // then the database upgrade goes on as without the step. The step is off by default (T14).
@@ -82,7 +82,7 @@ func (cluster *Cluster) rollingUpgradeHostStep(server *ServerMonitor) error {
 	defer cluster.hostStepDeadlines.Delete(server.URL)
 	// the boot identity before the reboot: the VM is back only once it booted again
 	boot := hostBootBefore(orch, server)
-	if err := orch.RebootHost(server); err != nil {
+	if err := orch.Restart(cluster.DescribeDatabaseHost(server), "", ""); err != nil {
 		return fmt.Errorf("reboot of the VM %s/%s of %s failed, the VM may be stopped or mid-reboot (check it in Proxmox, then run the rolling upgrade again): %w",
 			vm.Node, vm.VMID, server.URL, err)
 	}
@@ -118,7 +118,7 @@ type hostBoot struct {
 // hostBootBefore reads the VM's uptime right before the reboot is asked.
 func hostBootBefore(orch Orchestrator, server *ServerMonitor) hostBoot {
 	b := hostBoot{asked: time.Now()}
-	if st, err := orch.HostStatus(server); err == nil && st.State == "running" {
+	if st, err := orch.HostStatus(server.ClusterGroup.DescribeDatabaseHost(server)); err == nil && st.State == "running" {
 		b.uptime, b.known = st.Uptime, true
 	}
 	return b
@@ -151,7 +151,7 @@ func (cluster *Cluster) waitHostBack(server *ServerMonitor, orch Orchestrator, b
 	address := net.JoinHostPort(misc.Unbracket(server.Host), strconv.Itoa(cluster.Conf.OnPremiseSSHPort))
 	last := "no answer yet"
 	for {
-		st, err := orch.HostStatus(server)
+		st, err := orch.HostStatus(cluster.DescribeDatabaseHost(server))
 		var apiErr *proxmox.APIError
 		switch {
 		case errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&

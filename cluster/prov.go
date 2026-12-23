@@ -121,7 +121,7 @@ func (cluster *Cluster) Bootstrap() error {
 			return errors.New("Abording test, can't create bench table")
 		}
 		for _, server := range cluster.ownServers() {
-			cluster.serviceOrchestrator().PrepareTestDatabase(server)
+			cluster.serviceOrchestrator().PrepareTestDatabase(cluster.describeServiceIdentity(server))
 		}
 	}
 	return nil
@@ -165,7 +165,7 @@ func (cluster *Cluster) ProvisionServices() error {
 		hasConfigPath[server.HostCnf] = server.HasConfigPathCookie()
 		server.DelConfigPathCookie() // remove the config path cookie since we are going to provision it
 		server.WipeDeltaConfig()
-		startServiceOp(dbResults, func() error { return cluster.orchestrator(server).ProvisionDatabaseService(server) })
+		startServiceOp(dbResults, func() error { return cluster.orchestrator(server).Provision(cluster.describeServiceIdentity(server)) })
 		// Galera is always serialized: the bootstrap node first, then each joiner takes
 		// its SST alone; started together, two joiners raced for the one donor and Galera
 		// aborted the second ("Will never receive state", dev3 galera-sst 2026-10-10)
@@ -186,7 +186,7 @@ func (cluster *Cluster) ProvisionServices() error {
 		} else {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Provisionning done for database %s", server.ServiceName)
 			server.SetProvisionCookie()
-			cluster.serviceOrchestrator().ArmDatabaseResourceCap(server)
+			cluster.serviceOrchestrator().ArmResourceCap(cluster.describeServiceIdentity(server))
 			server.DelReprovisionCookie()
 			server.DelRestartCookie()
 		}
@@ -204,7 +204,7 @@ func (cluster *Cluster) ProvisionServices() error {
 	proxies := cluster.Proxies
 	prxResults := make(chan error, len(proxies))
 	for _, prx := range proxies {
-		startServiceOp(prxResults, func() error { return cluster.proxyOrchestrator(prx).ProvisionProxyService(prx) })
+		startServiceOp(prxResults, func() error { return cluster.proxyOrchestrator(prx).Provision(cluster.describeProxyIdentity(prx)) })
 	}
 	// every proxy's result is read, while the mutex is held: the loop read only the values of
 	// type *Proxy, which no proxy is (each is a *HaproxyProxy, *ProxySQLProxy...), so no
@@ -243,7 +243,7 @@ func (cluster *Cluster) InitDatabaseService(server *ServerMonitor) error {
 	// a full provision after this one must not bootstrap beside it (#2643)
 	cluster.dbServicesRemoved.Store(false)
 	result := make(chan error, 1)
-	startServiceOp(result, func() error { return cluster.orchestrator(server).ProvisionDatabaseService(server) })
+	startServiceOp(result, func() error { return cluster.orchestrator(server).Provision(cluster.describeServiceIdentity(server)) })
 	err := <-result
 	release()
 	if errors.Is(err, ErrOrchestratorNotSupported) {
@@ -277,7 +277,7 @@ func (cluster *Cluster) InitProxyService(prx DatabaseProxy) error {
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
 	result := make(chan error, 1)
-	startServiceOp(result, func() error { return cluster.proxyOrchestrator(prx).ProvisionProxyService(prx) })
+	startServiceOp(result, func() error { return cluster.proxyOrchestrator(prx).Provision(cluster.describeProxyIdentity(prx)) })
 	err := <-result
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		// no proxy service on this orchestrator (SlapOS, an unknown type): nothing was
@@ -316,7 +316,7 @@ func (cluster *Cluster) InitAppService(app *App) error {
 	// One provision/unprovision operation of the cluster at a time (#1769).
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
-	err := cluster.Orchestrator().ProvisionAppService(app)
+	err := cluster.Orchestrator().Provision(cluster.describeAppIdentity(app))
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return nil // an orchestrator without app services: nothing to provision, as before
 	}
@@ -344,7 +344,7 @@ func (cluster *Cluster) Unprovision() error {
 	proxies := cluster.Proxies
 	prxResults := make(chan error, len(proxies))
 	for _, prx := range proxies {
-		startServiceOp(prxResults, func() error { return cluster.proxyOrchestrator(prx).UnprovisionProxyService(prx) })
+		startServiceOp(prxResults, func() error { return cluster.proxyOrchestrator(prx).Unprovision(cluster.describeProxyIdentity(prx)) })
 	}
 	for _, prx := range proxies {
 		err := <-prxResults
@@ -368,7 +368,7 @@ func (cluster *Cluster) Unprovision() error {
 	ownDB := cluster.ownServers()
 	dbResults := make(chan error, len(ownDB))
 	for _, server := range ownDB {
-		startServiceOp(dbResults, func() error { return cluster.orchestrator(server).UnprovisionDatabaseService(server) })
+		startServiceOp(dbResults, func() error { return cluster.orchestrator(server).Unprovision(cluster.describeServiceIdentity(server)) })
 	}
 	allGone := true
 	for _, server := range ownDB {
@@ -416,7 +416,7 @@ func (cluster *Cluster) UnprovisionProxyService(prx DatabaseProxy) error {
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
 	result := make(chan error, 1)
-	startServiceOp(result, func() error { return cluster.proxyOrchestrator(prx).UnprovisionProxyService(prx) })
+	startServiceOp(result, func() error { return cluster.proxyOrchestrator(prx).Unprovision(cluster.describeProxyIdentity(prx)) })
 	err := <-result
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		// no proxy service on this orchestrator: nothing to remove (design 9.4); SlapOS waited
@@ -441,7 +441,7 @@ func (cluster *Cluster) UnprovisionDatabaseService(server *ServerMonitor) error 
 	defer cluster.provisioningMutex.Unlock()
 	cluster.ResetCrashes()
 	result := make(chan error, 1)
-	startServiceOp(result, func() error { return cluster.orchestrator(server).UnprovisionDatabaseService(server) })
+	startServiceOp(result, func() error { return cluster.orchestrator(server).Unprovision(cluster.describeServiceIdentity(server)) })
 	err := <-result
 	if err == nil {
 		cluster.ForgetInstance(server) // clean slate: datadir, crash events, tracked state (cookies included)
@@ -456,7 +456,7 @@ func (cluster *Cluster) UnprovisionDatabaseService(server *ServerMonitor) error 
 // nothing, the scripts still run: they may be the client's own push).
 func (cluster *Cluster) UpdateDatabaseServiceConfig(server *ServerMonitor, forcePull bool) error {
 	return cluster.runProvAction(dbProvAction("update-config", server), func() error {
-		err := cluster.serviceOrchestrator().UpdateDatabaseServiceConfig(server, forcePull)
+		err := cluster.serviceOrchestrator().Refresh(cluster.describeServiceIdentity(server), Refresh{Scope: refreshImage, ForcePull: forcePull})
 		if errors.Is(err, ErrOrchestratorNotSupported) {
 			return nil
 		}
@@ -478,7 +478,7 @@ func (cluster *Cluster) upgradeDatabaseService(server *ServerMonitor) error {
 		// the backend's upgrade: the on-premise upgrade script, or the script contract's upgrade
 		// action (the client's host step, ORCHESTRATOR_INTERFACE.md 10.3) with the on-premise one
 		// on an exit 3
-		err = cluster.orchestrator(server).UpgradeDatabaseService(server)
+		err = cluster.orchestrator(server).Upgrade(cluster.describeServiceIdentity(server))
 	} else {
 		// Same two-phase pull/clean cycle RollingUpgrade (cluster_roll.go) runs
 		// per node, applied here to a single server via the shared
@@ -522,7 +522,7 @@ func (cluster *Cluster) UpgradeDatabaseDeploymentOnStart(server *ServerMonitor, 
 	// the backend's full re-render and push (RefreshDatabaseServiceDefinition): OpenSVC on the
 	// v3 API only (the v2 legacy path keeps a restart deployment-neutral rather than failing it),
 	// Kubernetes the Deployment pod template; none elsewhere
-	err := cluster.serviceOrchestrator().RefreshDatabaseServiceDefinition(server, keepImage)
+	err := cluster.serviceOrchestrator().Refresh(cluster.describeServiceIdentity(server), Refresh{KeepImage: keepImage})
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return nil
 	}
@@ -569,7 +569,7 @@ func (cluster *Cluster) StopDatabaseServiceClean(server *ServerMonitor) error {
 
 func (cluster *Cluster) StopDatabaseService(server *ServerMonitor) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Stopping database service %s", server.ServiceName)
-	err := cluster.orchestrator(server).StopDatabaseService(server)
+	err := cluster.orchestrator(server).Stop(cluster.describeServiceIdentity(server), "")
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
@@ -581,7 +581,7 @@ func (cluster *Cluster) StopDatabaseService(server *ServerMonitor) error {
 
 func (cluster *Cluster) StopProxyService(server DatabaseProxy) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Stopping Proxy service %s", cluster.Name+"/svc/"+server.GetName())
-	err := cluster.proxyOrchestrator(server).StopProxyService(server)
+	err := cluster.proxyOrchestrator(server).Stop(cluster.describeProxyIdentity(server), "")
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
@@ -593,7 +593,7 @@ func (cluster *Cluster) StopProxyService(server DatabaseProxy) error {
 
 func (cluster *Cluster) StartProxyService(server DatabaseProxy) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Starting Proxy service %s", cluster.Name+"/svc/"+server.GetName())
-	err := cluster.proxyOrchestrator(server).StartProxyService(server)
+	err := cluster.proxyOrchestrator(server).Start(cluster.describeProxyIdentity(server), "")
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
@@ -637,7 +637,7 @@ func (cluster *Cluster) ShutdownDatabase(server *ServerMonitor) error {
 
 func (cluster *Cluster) StartDatabaseService(server *ServerMonitor) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Starting Database service %s", server.ServiceName)
-	err := cluster.orchestrator(server).StartDatabaseService(server)
+	err := cluster.orchestrator(server).Start(cluster.describeServiceIdentity(server), "")
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
@@ -645,7 +645,7 @@ func (cluster *Cluster) StartDatabaseService(server *ServerMonitor) error {
 		server.DelRestartCookie()
 		// om3 applies the PG slice keywords only on an instance pg update: a started
 		// server is re-capped once it is up, like a provisioned one (PR #1899 review)
-		cluster.serviceOrchestrator().ArmDatabaseResourceCap(server)
+		cluster.serviceOrchestrator().ArmResourceCap(cluster.describeServiceIdentity(server))
 	}
 	server.SetConfigRefreshCookie()
 	return err
@@ -667,14 +667,14 @@ func (cluster *Cluster) restartDatabaseService(server *ServerMonitor, node strin
 	// prov-kube-image-force-pull's ImagePullPolicy: Always actually take effect on demand),
 	// lighter than a full stop/start cycle for a plain restart.
 	orch := cluster.serviceOrchestrator()
-	err = orch.RestartDatabaseService(server, node, rid)
+	err = orch.Restart(cluster.describeServiceIdentity(server), node, rid)
 	if !errors.Is(err, ErrOrchestratorNotSupported) {
 		if err == nil {
 			server.DelRestartContainerCookie()
 			server.SetRestartParams("", "")
 			// the restarted container is re-capped once up: OpenSVC only today (the pg update of the
 			// PG slice); any backend that answers both a restart and a cap gets the same
-			orch.ArmDatabaseResourceCap(server)
+			orch.ArmResourceCap(cluster.describeServiceIdentity(server))
 		}
 		return err
 	}
@@ -1186,7 +1186,7 @@ func (cluster *Cluster) ProvisionRotatePasswords(password string) error {
 // backend without a freeze does nothing: the scripts may be the client's own freeze).
 func (cluster *Cluster) FreezeDatabaseService(server *ServerMonitor) error {
 	return cluster.runProvAction(dbProvAction("freeze", server), func() error {
-		err := cluster.serviceOrchestrator().FreezeDatabaseService(server)
+		err := cluster.serviceOrchestrator().Freeze(cluster.describeServiceIdentity(server))
 		if errors.Is(err, ErrOrchestratorNotSupported) {
 			return nil
 		}
@@ -1198,7 +1198,7 @@ func (cluster *Cluster) FreezeDatabaseService(server *ServerMonitor) error {
 // The client's prov-db-unfreeze-pre-script and -post-script run around it, as the freeze's.
 func (cluster *Cluster) UnfreezeDatabaseService(server *ServerMonitor) error {
 	return cluster.runProvAction(dbProvAction("unfreeze", server), func() error {
-		err := cluster.serviceOrchestrator().UnfreezeDatabaseService(server)
+		err := cluster.serviceOrchestrator().Unfreeze(cluster.describeServiceIdentity(server))
 		if errors.Is(err, ErrOrchestratorNotSupported) {
 			return nil
 		}

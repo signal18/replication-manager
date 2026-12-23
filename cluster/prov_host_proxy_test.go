@@ -41,7 +41,7 @@ exit 0`)
 	cl.Conf.ProvDbHostImageURL, cl.Conf.ProvDbHostImageChecksum = "https://example.test/img.qcow2", strings.Repeat("AB", 64)
 	o := cl.rawOrchestrator().(*scriptOrchestrator)
 	prx := testHostProxy(cl)
-	err := o.ProvisionHost(ProxyHost(prx))
+	err := o.Provision(o.cluster.describeHostIdentity(ProxyHost(prx)))
 	if err == nil || !strings.Contains(err.Error(), "stop here") {
 		t.Fatalf("provision: %v", err)
 	}
@@ -62,7 +62,7 @@ exit 0`)
 	if cl.Conf.ProvDbHostVmids != "10.0.0.8:6032=pve1/301" {
 		t.Fatalf("not recorded: %q", cl.Conf.ProvDbHostVmids)
 	}
-	if err := o.UnprovisionHost(ProxyHost(prx)); err != nil || cl.Conf.ProvDbHostVmids != "" {
+	if err := o.Unprovision(o.cluster.describeHostIdentity(ProxyHost(prx))); err != nil || cl.Conf.ProvDbHostVmids != "" {
 		t.Fatalf("unprovision: %v %q", err, cl.Conf.ProvDbHostVmids)
 	}
 	if argv, _ := os.ReadFile(filepath.Join(dir, "argv")); !strings.HasPrefix(string(argv), "unprovision-host proxy ") {
@@ -77,18 +77,18 @@ func TestProxyHostOffWithoutTemplate(t *testing.T) {
 	dir := t.TempDir()
 	cl.Conf.ProvOrchestratorScript = fakeOrchestratorScript(t, dir, `exit 1`)
 	o := cl.rawOrchestrator().(*scriptOrchestrator)
-	if err := o.ProvisionHost(ProxyHost(testHostProxy(cl))); err != nil {
+	if err := o.Provision(o.cluster.describeHostIdentity(ProxyHost(testHostProxy(cl)))); err != nil {
 		t.Fatalf("script: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "argv")); err == nil {
 		t.Fatal("the executable was run for a proxy without a template")
 	}
 	cl, _ = hostContractCluster(t, config.ConstOrchestratorProxmox)
-	if err := cl.Orchestrator().ProvisionHost(ProxyHost(testHostProxy(cl))); err != nil {
+	if err := cl.Orchestrator().Provision(cl.describeHostIdentity(ProxyHost(testHostProxy(cl)))); err != nil {
 		t.Fatalf("proxmox: %v", err)
 	}
 	cl.Conf.ProvProxyHostTemplate = "pve1/9100"
-	if err := cl.Orchestrator().ProvisionHost(ProxyHost(testHostProxy(cl))); err == nil || !strings.Contains(err.Error(), "prov-proxy-host-template") {
+	if err := cl.Orchestrator().Provision(cl.describeHostIdentity(ProxyHost(testHostProxy(cl)))); err == nil || !strings.Contains(err.Error(), "prov-proxy-host-template") {
 		t.Fatalf("proxmox without its executable: %v", err)
 	}
 }

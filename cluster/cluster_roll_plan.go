@@ -296,7 +296,7 @@ func (cluster *Cluster) PrepareRollingUpgrade(target, explicit string) (*Rolling
 			if srv == nil {
 				continue
 			}
-			if err := orch.PushDatabaseServiceDefinition(srv); err != nil {
+			if err := orch.Refresh(cluster.describeServiceIdentity(srv), Refresh{Inert: true}); err != nil {
 				cluster.Conf.ProvDbImg, cluster.Conf.ProvDbImgResolved = prevImg, prevRecord
 				cluster.Save()
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr,

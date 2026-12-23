@@ -291,7 +291,7 @@ func (cluster *Cluster) endGaleraBootstrap(node *ServerMonitor) {
 	}
 	cluster.unpinGaleraBootstrap()
 	for _, s := range members {
-		err := cluster.orchestrator(s).RemoveDatabaseBootstrapOption(s)
+		err := cluster.orchestrator(s).Refresh(cluster.describeServiceIdentity(s), Refresh{Scope: refreshBootstrapOption})
 		switch {
 		case errors.Is(err, ErrOrchestratorNotSupported):
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlDbg,

@@ -582,7 +582,7 @@ func (cluster *Cluster) ResizeDynamicResources(dim resizeDimension, grow bool) {
 			if dim == resizeCPU {
 				// the container's cpu cap follows live where the backend moves it (the OpenSVC PG
 				// slice, the Kubernetes Pod resize); the DB tuning above is applied either way
-				if err := cluster.serviceOrchestrator().ResizeDatabaseCPU(server, grow); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
+				if err := cluster.serviceOrchestrator().Resize(cluster.describeResize(server, grow)); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "%s", err)
 				}
 			}
