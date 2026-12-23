@@ -4,13 +4,12 @@
 //          Stephane Varoqui  <svaroqui@gmail.com>
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+package haproxy
 
 import (
 	"bufio"
 	"bytes"
 	"errors"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"os"
 	"path/filepath"
@@ -19,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/router/haproxy"
 	"github.com/signal18/replication-manager/utils/state"
@@ -29,7 +30,7 @@ func TestHaproxyHasAvailableReader(t *testing.T) {
 	tests := []struct {
 		name     string
 		topology string
-		backends []Backend
+		backends []rmcluster.Backend
 		want     bool
 	}{
 		{
@@ -41,46 +42,46 @@ func TestHaproxyHasAvailableReader(t *testing.T) {
 		{
 			name:     "only master entry UP",
 			topology: config.TopoMasterSlave,
-			backends: []Backend{
-				{Host: "127.0.0.1", Port: "3306", Status: stateMaster, PrxStatus: "UP"},
+			backends: []rmcluster.Backend{
+				{Host: "127.0.0.1", Port: "3306", Status: rmcluster.StateMaster, PrxStatus: "UP"},
 			},
 			want: false,
 		},
 		{
 			name:     "master UP and slave DRAIN",
 			topology: config.TopoMasterSlave,
-			backends: []Backend{
-				{Host: "127.0.0.1", Port: "3306", Status: stateMaster, PrxStatus: "UP"},
-				{Host: "127.0.0.1", Port: "3307", Status: stateSlave, PrxStatus: "DRAIN"},
+			backends: []rmcluster.Backend{
+				{Host: "127.0.0.1", Port: "3306", Status: rmcluster.StateMaster, PrxStatus: "UP"},
+				{Host: "127.0.0.1", Port: "3307", Status: rmcluster.StateSlave, PrxStatus: "DRAIN"},
 			},
 			want: false,
 		},
 		{
 			name:     "master DRAIN and slave UP",
 			topology: config.TopoMasterSlave,
-			backends: []Backend{
-				{Host: "127.0.0.1", Port: "3306", Status: stateMaster, PrxStatus: "DRAIN"},
-				{Host: "127.0.0.1", Port: "3307", Status: stateSlave, PrxStatus: "UP"},
+			backends: []rmcluster.Backend{
+				{Host: "127.0.0.1", Port: "3306", Status: rmcluster.StateMaster, PrxStatus: "DRAIN"},
+				{Host: "127.0.0.1", Port: "3307", Status: rmcluster.StateSlave, PrxStatus: "UP"},
 			},
 			want: true,
 		},
 		{
-			// Regression test: a Wsrep leader's repman state is stateWsrep, never
-			// stateMaster, so its read-backend row must be excluded by host/port
+			// Regression test: a Wsrep leader's repman state is rmcluster.StateWsrep, never
+			// rmcluster.StateMaster, so its read-backend row must be excluded by host/port
 			// identity against cluster.GetMaster(), not by Status.
 			name:     "wsrep leader only entry UP is excluded",
 			topology: config.TopoMultiMasterWsrep,
-			backends: []Backend{
-				{Host: "127.0.0.1", Port: "3306", Status: stateWsrep, PrxStatus: "UP"},
+			backends: []rmcluster.Backend{
+				{Host: "127.0.0.1", Port: "3306", Status: rmcluster.StateWsrep, PrxStatus: "UP"},
 			},
 			want: false,
 		},
 		{
 			name:     "wsrep leader UP plus a second wsrep node UP returns true",
 			topology: config.TopoMultiMasterWsrep,
-			backends: []Backend{
-				{Host: "127.0.0.1", Port: "3306", Status: stateWsrep, PrxStatus: "UP"},
-				{Host: "127.0.0.1", Port: "3307", Status: stateWsrep, PrxStatus: "UP"},
+			backends: []rmcluster.Backend{
+				{Host: "127.0.0.1", Port: "3306", Status: rmcluster.StateWsrep, PrxStatus: "UP"},
+				{Host: "127.0.0.1", Port: "3307", Status: rmcluster.StateWsrep, PrxStatus: "UP"},
 			},
 			want: true,
 		},
@@ -97,10 +98,10 @@ func TestHaproxyHasAvailableReader(t *testing.T) {
 			cluster.Servers[1].Port = "3307"
 
 			cluster.Topology = tt.topology
-			cluster.master = cluster.Servers[0]
-			cluster.vmaster = cluster.Servers[0]
+			cluster.SetMasterForTesting(cluster.Servers[0])
+			cluster.SetVirtualMasterForTesting(cluster.Servers[0])
 
-			proxy := &HaproxyProxy{Proxy: Proxy{BackendsRead: tt.backends, ClusterGroup: cluster}}
+			proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{BackendsRead: tt.backends, ClusterGroup: cluster}}
 			if got := proxy.HasAvailableReader(); got != tt.want {
 				t.Errorf("HasAvailableReader() = %v, want %v", got, tt.want)
 			}
@@ -114,7 +115,7 @@ func TestHaproxyMasterShouldBeReader(t *testing.T) {
 		readOnMaster bool
 		noSlave      bool
 		topology     string
-		backends     []Backend
+		backends     []rmcluster.Backend
 		want         bool
 	}{
 		{
@@ -122,9 +123,9 @@ func TestHaproxyMasterShouldBeReader(t *testing.T) {
 			readOnMaster: true,
 			noSlave:      false,
 			topology:     config.TopoMasterSlave,
-			backends: []Backend{
-				{Status: stateMaster, PrxStatus: "DRAIN"},
-				{Status: stateSlave, PrxStatus: "UP"},
+			backends: []rmcluster.Backend{
+				{Status: rmcluster.StateMaster, PrxStatus: "DRAIN"},
+				{Status: rmcluster.StateSlave, PrxStatus: "UP"},
 			},
 			want: true,
 		},
@@ -133,8 +134,8 @@ func TestHaproxyMasterShouldBeReader(t *testing.T) {
 			readOnMaster: false,
 			noSlave:      false,
 			topology:     config.TopoMasterSlave,
-			backends: []Backend{
-				{Status: stateMaster, PrxStatus: "DRAIN"},
+			backends: []rmcluster.Backend{
+				{Status: rmcluster.StateMaster, PrxStatus: "DRAIN"},
 			},
 			want: false,
 		},
@@ -143,9 +144,9 @@ func TestHaproxyMasterShouldBeReader(t *testing.T) {
 			readOnMaster: false,
 			noSlave:      true,
 			topology:     config.TopoMasterSlave,
-			backends: []Backend{
-				{Status: stateMaster, PrxStatus: "DRAIN"},
-				{Status: stateSlave, PrxStatus: "UP"},
+			backends: []rmcluster.Backend{
+				{Status: rmcluster.StateMaster, PrxStatus: "DRAIN"},
+				{Status: rmcluster.StateSlave, PrxStatus: "UP"},
 			},
 			want: false,
 		},
@@ -154,9 +155,9 @@ func TestHaproxyMasterShouldBeReader(t *testing.T) {
 			readOnMaster: false,
 			noSlave:      true,
 			topology:     config.TopoMasterSlave,
-			backends: []Backend{
-				{Status: stateMaster, PrxStatus: "DRAIN"},
-				{Status: stateSlave, PrxStatus: "MAINT"},
+			backends: []rmcluster.Backend{
+				{Status: rmcluster.StateMaster, PrxStatus: "DRAIN"},
+				{Status: rmcluster.StateSlave, PrxStatus: "MAINT"},
 			},
 			want: true,
 		},
@@ -165,9 +166,9 @@ func TestHaproxyMasterShouldBeReader(t *testing.T) {
 			readOnMaster: false,
 			noSlave:      true,
 			topology:     config.TopoActivePassive,
-			backends: []Backend{
-				{Status: stateMaster, PrxStatus: "DRAIN"},
-				{Status: stateSlave, PrxStatus: "UP"},
+			backends: []rmcluster.Backend{
+				{Status: rmcluster.StateMaster, PrxStatus: "DRAIN"},
+				{Status: rmcluster.StateSlave, PrxStatus: "UP"},
 			},
 			want: true,
 		},
@@ -184,7 +185,7 @@ func TestHaproxyMasterShouldBeReader(t *testing.T) {
 			cluster.Configurator.ClusterConfig.PRXServersReadOnMaster = tt.readOnMaster
 			cluster.Configurator.ClusterConfig.PRXServersReadOnMasterNoSlave = tt.noSlave
 
-			proxy := &HaproxyProxy{Proxy: Proxy{BackendsRead: tt.backends, ClusterGroup: cluster}}
+			proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{BackendsRead: tt.backends, ClusterGroup: cluster}}
 
 			if got := proxy.masterShouldBeReader(); got != tt.want {
 				t.Errorf("masterShouldBeReader() = %v, want %v", got, tt.want)
@@ -237,19 +238,19 @@ func TestHaproxyRefreshMasterFallbackSamePass(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateMaintenance
+	slave.State = rmcluster.StateMaintenance
 	slave.IsMaintenance = true
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -286,7 +287,7 @@ func TestHaproxyRefreshMasterFallbackSamePass(t *testing.T) {
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -324,7 +325,7 @@ func TestHaproxyRefreshMasterFallbackSamePass(t *testing.T) {
 
 // TestHaproxyRefreshMasterDrainSamePass reproduces the reverse same-pass
 // transition: a slave just came back from maintenance (repman state is
-// stateSlave, not in maintenance) but HAProxy stats still report it MAINT,
+// rmcluster.StateSlave, not in maintenance) but HAProxy stats still report it MAINT,
 // while the master/leader's service_read entry is UP (the no-slave fallback
 // reader). Refresh() must bring the slave back to ready and, in the same
 // pass, re-drain the master since a slave reader is available again.
@@ -347,19 +348,19 @@ func TestHaproxyRefreshMasterDrainSamePass(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.IsMaintenance = false
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -396,7 +397,7 @@ func TestHaproxyRefreshMasterDrainSamePass(t *testing.T) {
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -458,7 +459,7 @@ func TestHaproxyRefreshMasterStaleMaintSamePass(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.IsMaintenance = false
 	master.ClusterGroup = cluster
 
@@ -466,12 +467,12 @@ func TestHaproxyRefreshMasterStaleMaintSamePass(t *testing.T) {
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.IsMaintenance = false
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -508,7 +509,7 @@ func TestHaproxyRefreshMasterStaleMaintSamePass(t *testing.T) {
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -574,18 +575,18 @@ func TestHaproxyRefreshSkipsSetMasterInStandbyMode(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	// Every server appears in service_write (standby's actual config shape),
 	// not just the master.
@@ -598,7 +599,7 @@ func TestHaproxyRefreshSkipsSetMasterInStandbyMode(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -639,18 +640,18 @@ func TestHaproxyRefreshSkipsSetMasterFallbackInStandbyMode(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	// No rows for service_write at all -- foundMasterInStat stays false,
 	// forcing the fallback branch regardless of resolution logic.
@@ -661,7 +662,7 @@ func TestHaproxyRefreshSkipsSetMasterFallbackInStandbyMode(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -706,19 +707,19 @@ func TestHaproxyRefreshNeverMutatesWriteBackendInStandbyMode(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.IsSlave = true
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	// standby has no active health check, so both rows report UP in
 	// service_write regardless of who's actually leader, matching the live
@@ -732,7 +733,7 @@ func TestHaproxyRefreshNeverMutatesWriteBackendInStandbyMode(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -782,19 +783,19 @@ func TestHaproxyRefreshNeverMutatesWriteBackendInExternalCheckMode(t *testing.T)
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.IsSlave = true
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	// checkmaster hasn't excluded the stale replica yet (or is momentarily
 	// lagging) -- both rows report UP in service_write.
@@ -807,7 +808,7 @@ func TestHaproxyRefreshNeverMutatesWriteBackendInExternalCheckMode(t *testing.T)
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -859,7 +860,7 @@ func TestHaproxyRefreshNeverMutatesReadBackendInExternalCheckMode(t *testing.T) 
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// slave1 broke replication but checkslave's external-check hasn't
@@ -870,12 +871,12 @@ func TestHaproxyRefreshNeverMutatesReadBackendInExternalCheckMode(t *testing.T) 
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlaveErr
+	slave.State = rmcluster.StateSlaveErr
 	slave.IsSlave = true
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "server1", "UP", "127.0.0.1:3306"),
@@ -885,7 +886,7 @@ func TestHaproxyRefreshNeverMutatesReadBackendInExternalCheckMode(t *testing.T) 
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -935,7 +936,7 @@ func TestHaproxyRefreshNeverMutatesReadBackendInStandbyMode(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// slave1 broke replication but Init() hasn't re-rendered since -- HAProxy
@@ -945,12 +946,12 @@ func TestHaproxyRefreshNeverMutatesReadBackendInStandbyMode(t *testing.T) {
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlaveErr
+	slave.State = rmcluster.StateSlaveErr
 	slave.IsSlave = true
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "server1", "UP", "127.0.0.1:3306"),
@@ -960,7 +961,7 @@ func TestHaproxyRefreshNeverMutatesReadBackendInStandbyMode(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -1025,26 +1026,26 @@ backend {{.Name}}
 	master.Id = "server1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "server2"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.IsSlave = true
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	datadir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(datadir, "var"), 0755); err != nil {
 		t.Fatalf("failed to create datadir/var: %v", err)
 	}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Datadir:      datadir,
 		Version:      "test", // non-empty, skips GetVersion()
@@ -1173,16 +1174,16 @@ backend {{.Name}}
 		master.Id = "server1"
 		master.Host = "127.0.0.1"
 		master.Port = "3306"
-		master.State = stateMaster
+		master.State = rmcluster.StateMaster
 		master.ClusterGroup = cluster
-		cluster.master = master
+		cluster.SetMasterForTesting(master)
 
 		datadir = t.TempDir()
 		if err := os.MkdirAll(filepath.Join(datadir, "var"), 0755); err != nil {
 			t.Fatalf("failed to create datadir/var: %v", err)
 		}
 
-		proxy := &HaproxyProxy{Proxy: Proxy{
+		proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 			ClusterGroup: cluster,
 			Datadir:      datadir,
 			Version:      "test",
@@ -1247,7 +1248,7 @@ func TestHaproxyInitWritesLocalhostCheckScriptsInExternalCheckMode(t *testing.T)
 	cluster.Name = "ahmadcluster"
 
 	shareDir := t.TempDir()
-	tmplBytes, err := os.ReadFile("../share/haproxy_config.template")
+	tmplBytes, err := os.ReadFile("../../../share/haproxy_config.template")
 	if err != nil {
 		t.Fatalf("failed to read the real haproxy_config.template: %v", err)
 	}
@@ -1270,16 +1271,16 @@ func TestHaproxyInitWritesLocalhostCheckScriptsInExternalCheckMode(t *testing.T)
 	master.Id = "server1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
-	cluster.master = master
+	cluster.SetMasterForTesting(master)
 
 	datadir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(datadir, "var"), 0755); err != nil {
 		t.Fatalf("failed to create datadir/var: %v", err)
 	}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Datadir:      datadir,
 		Version:      "test",
@@ -1356,7 +1357,7 @@ func TestHaproxyInitSkipsCheckScriptsInRuntimeAPIMode(t *testing.T) {
 	cluster.Topology = config.TopoMasterSlave
 
 	shareDir := t.TempDir()
-	tmplBytes, err := os.ReadFile("../share/haproxy_config.template")
+	tmplBytes, err := os.ReadFile("../../../share/haproxy_config.template")
 	if err != nil {
 		t.Fatalf("failed to read the real haproxy_config.template: %v", err)
 	}
@@ -1377,16 +1378,16 @@ func TestHaproxyInitSkipsCheckScriptsInRuntimeAPIMode(t *testing.T) {
 	master.Id = "server1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
-	cluster.master = master
+	cluster.SetMasterForTesting(master)
 
 	datadir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(datadir, "var"), 0755); err != nil {
 		t.Fatalf("failed to create datadir/var: %v", err)
 	}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Datadir:      datadir,
 		Version:      "test",
@@ -1433,7 +1434,7 @@ func TestHaproxyInitStandbyDoesNotWriteCheckScripts(t *testing.T) {
 	cluster.Topology = config.TopoMasterSlave
 
 	shareDir := t.TempDir()
-	tmplBytes, err := os.ReadFile("../share/haproxy_config.template")
+	tmplBytes, err := os.ReadFile("../../../share/haproxy_config.template")
 	if err != nil {
 		t.Fatalf("failed to read the real haproxy_config.template: %v", err)
 	}
@@ -1454,16 +1455,16 @@ func TestHaproxyInitStandbyDoesNotWriteCheckScripts(t *testing.T) {
 	master.Id = "server1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
-	cluster.master = master
+	cluster.SetMasterForTesting(master)
 
 	datadir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(datadir, "var"), 0755); err != nil {
 		t.Fatalf("failed to create datadir/var: %v", err)
 	}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Datadir:      datadir,
 		Version:      "test",
@@ -1515,7 +1516,7 @@ func TestHaproxyInitStandbyExcludesBrokenReplicationFromReadBackend(t *testing.T
 	cluster.Topology = config.TopoMasterSlave
 
 	shareDir := t.TempDir()
-	tmplBytes, err := os.ReadFile("../share/haproxy_config.template")
+	tmplBytes, err := os.ReadFile("../../../share/haproxy_config.template")
 	if err != nil {
 		t.Fatalf("failed to read the real haproxy_config.template: %v", err)
 	}
@@ -1544,7 +1545,7 @@ func TestHaproxyInitStandbyExcludesBrokenReplicationFromReadBackend(t *testing.T
 	master.Id = "server1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// server2 broke replication -- matches the real incident this whole
@@ -1559,19 +1560,19 @@ func TestHaproxyInitStandbyExcludesBrokenReplicationFromReadBackend(t *testing.T
 	slave.Id = "server2"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlaveErr
+	slave.State = rmcluster.StateSlaveErr
 	slave.IsSlave = true
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	datadir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(datadir, "var"), 0755); err != nil {
 		t.Fatalf("failed to create datadir/var: %v", err)
 	}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Datadir:      datadir,
 		Version:      "test",
@@ -1617,7 +1618,7 @@ func TestHaproxyInitStandbyRespectsReadOnMasterSettings(t *testing.T) {
 			readOnMaster: false,
 			noSlave:      false,
 			topology:     config.TopoMasterSlave,
-			slaveState:   stateSlave,
+			slaveState:   rmcluster.StateSlave,
 			wantMaster:   false,
 			wantSlave:    true,
 		},
@@ -1626,7 +1627,7 @@ func TestHaproxyInitStandbyRespectsReadOnMasterSettings(t *testing.T) {
 			readOnMaster: true,
 			noSlave:      false,
 			topology:     config.TopoMasterSlave,
-			slaveState:   stateSlave,
+			slaveState:   rmcluster.StateSlave,
 			wantMaster:   true,
 			wantSlave:    true,
 		},
@@ -1635,7 +1636,7 @@ func TestHaproxyInitStandbyRespectsReadOnMasterSettings(t *testing.T) {
 			readOnMaster: false,
 			noSlave:      true,
 			topology:     config.TopoMasterSlave,
-			slaveState:   stateSlave,
+			slaveState:   rmcluster.StateSlave,
 			wantMaster:   false,
 			wantSlave:    true,
 		},
@@ -1653,7 +1654,7 @@ func TestHaproxyInitStandbyRespectsReadOnMasterSettings(t *testing.T) {
 			readOnMaster: false,
 			noSlave:      true,
 			topology:     config.TopoActivePassive,
-			slaveState:   stateSlave,
+			slaveState:   rmcluster.StateSlave,
 			wantMaster:   true,
 			wantSlave:    true,
 		},
@@ -1675,7 +1676,7 @@ func TestHaproxyInitStandbyRespectsReadOnMasterSettings(t *testing.T) {
 			readOnMaster: false,
 			noSlave:      true,
 			topology:     config.TopoMasterSlave,
-			slaveState:   stateFailed,
+			slaveState:   rmcluster.StateFailed,
 			wantMaster:   true,
 			wantSlave:    true,
 		},
@@ -1691,7 +1692,7 @@ func TestHaproxyInitStandbyRespectsReadOnMasterSettings(t *testing.T) {
 			cluster.Topology = tt.topology
 
 			shareDir := t.TempDir()
-			tmplBytes, err := os.ReadFile("../share/haproxy_config.template")
+			tmplBytes, err := os.ReadFile("../../../share/haproxy_config.template")
 			if err != nil {
 				t.Fatalf("failed to read the real haproxy_config.template: %v", err)
 			}
@@ -1714,7 +1715,7 @@ func TestHaproxyInitStandbyRespectsReadOnMasterSettings(t *testing.T) {
 			master.Id = "server1"
 			master.Host = "127.0.0.1"
 			master.Port = "3306"
-			master.State = stateMaster
+			master.State = rmcluster.StateMaster
 			master.ClusterGroup = cluster
 
 			slave := cluster.Servers[1]
@@ -1725,15 +1726,15 @@ func TestHaproxyInitStandbyRespectsReadOnMasterSettings(t *testing.T) {
 			slave.IsSlave = true
 			slave.ClusterGroup = cluster
 
-			cluster.master = master
-			cluster.slaves = []*ServerMonitor{slave}
+			cluster.SetMasterForTesting(master)
+			cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 			datadir := t.TempDir()
 			if err := os.MkdirAll(filepath.Join(datadir, "var"), 0755); err != nil {
 				t.Fatalf("failed to create datadir/var: %v", err)
 			}
 
-			proxy := &HaproxyProxy{Proxy: Proxy{
+			proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 				ClusterGroup: cluster,
 				Datadir:      datadir,
 				Version:      "test",
@@ -1844,7 +1845,7 @@ backend {{.Name}}
 	master.Id = "server1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// server2 just broke replication -- matches the real incident ("Server
@@ -1854,12 +1855,12 @@ backend {{.Name}}
 	slave.Id = "server2"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlaveErr
+	slave.State = rmcluster.StateSlaveErr
 	slave.IsSlave = true
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("ahmad_write", "server1", "UP", "127.0.0.1:3306"),
@@ -1874,7 +1875,7 @@ backend {{.Name}}
 		t.Fatalf("failed to create datadir/var: %v", err)
 	}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -1926,7 +1927,7 @@ func TestHaproxyFailoverPopulatesWriteBackendInExternalCheckMode(t *testing.T) {
 	cluster.Topology = config.TopoMasterSlave
 
 	shareDir := t.TempDir()
-	tmplBytes, err := os.ReadFile("../share/haproxy_config.template")
+	tmplBytes, err := os.ReadFile("../../../share/haproxy_config.template")
 	if err != nil {
 		t.Fatalf("failed to read the real haproxy_config.template: %v", err)
 	}
@@ -1952,7 +1953,7 @@ func TestHaproxyFailoverPopulatesWriteBackendInExternalCheckMode(t *testing.T) {
 	oldMaster.Id = "server1"
 	oldMaster.Host = "127.0.0.1"
 	oldMaster.Port = "3306"
-	oldMaster.State = stateSlave
+	oldMaster.State = rmcluster.StateSlave
 	oldMaster.IsSlave = true
 	oldMaster.ClusterGroup = cluster
 
@@ -1960,18 +1961,18 @@ func TestHaproxyFailoverPopulatesWriteBackendInExternalCheckMode(t *testing.T) {
 	newMaster.Id = "server2"
 	newMaster.Host = "127.0.0.1"
 	newMaster.Port = "3307"
-	newMaster.State = stateMaster
+	newMaster.State = rmcluster.StateMaster
 	newMaster.ClusterGroup = cluster
 
-	cluster.master = newMaster
-	cluster.slaves = []*ServerMonitor{oldMaster}
+	cluster.SetMasterForTesting(newMaster)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{oldMaster})
 
 	datadir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(datadir, "var"), 0755); err != nil {
 		t.Fatalf("failed to create datadir/var: %v", err)
 	}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Datadir:      datadir,
 		Version:      "test",
@@ -2016,7 +2017,7 @@ func TestHaproxyInitWriteBackendSurvivesUnresolvedLeaderInExternalCheckMode(t *t
 	cluster.Topology = config.TopoMasterSlave
 
 	shareDir := t.TempDir()
-	tmplBytes, err := os.ReadFile("../share/haproxy_config.template")
+	tmplBytes, err := os.ReadFile("../../../share/haproxy_config.template")
 	if err != nil {
 		t.Fatalf("failed to read the real haproxy_config.template: %v", err)
 	}
@@ -2035,7 +2036,7 @@ func TestHaproxyInitWriteBackendSurvivesUnresolvedLeaderInExternalCheckMode(t *t
 		HttpPort:               "10001",
 	}
 
-	// No cluster.master assigned, and no server has State == stateMaster --
+	// No cluster.master assigned, and no server has State == rmcluster.StateMaster --
 	// IsLeader() is false for both, matching Init()'s very first call on a
 	// cluster the monitoring loop hasn't finished discovering yet.
 	server1 := cluster.Servers[0]
@@ -2055,7 +2056,7 @@ func TestHaproxyInitWriteBackendSurvivesUnresolvedLeaderInExternalCheckMode(t *t
 		t.Fatalf("failed to create datadir/var: %v", err)
 	}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Datadir:      datadir,
 		Version:      "test",
@@ -2095,7 +2096,7 @@ func TestHaproxyInitWriteBackendUsesLeaderAliasInRuntimeAPIMode(t *testing.T) {
 	cluster.Topology = config.TopoMasterSlave
 
 	shareDir := t.TempDir()
-	tmplBytes, err := os.ReadFile("../share/haproxy_config.template")
+	tmplBytes, err := os.ReadFile("../../../share/haproxy_config.template")
 	if err != nil {
 		t.Fatalf("failed to read the real haproxy_config.template: %v", err)
 	}
@@ -2116,15 +2117,15 @@ func TestHaproxyInitWriteBackendUsesLeaderAliasInRuntimeAPIMode(t *testing.T) {
 	master.Id = "server1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
-	cluster.master = master
+	cluster.SetMasterForTesting(master)
 
 	slave := cluster.Servers[1]
 	slave.Id = "server2"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.IsSlave = true
 	slave.ClusterGroup = cluster
 
@@ -2133,7 +2134,7 @@ func TestHaproxyInitWriteBackendUsesLeaderAliasInRuntimeAPIMode(t *testing.T) {
 		t.Fatalf("failed to create datadir/var: %v", err)
 	}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Datadir:      datadir,
 		Version:      "test",
@@ -2172,7 +2173,7 @@ func TestHaproxyInitWriteBackendLeaderPlaceholderWhenUnresolvedInRuntimeAPIMode(
 	cluster.Topology = config.TopoMasterSlave
 
 	shareDir := t.TempDir()
-	tmplBytes, err := os.ReadFile("../share/haproxy_config.template")
+	tmplBytes, err := os.ReadFile("../../../share/haproxy_config.template")
 	if err != nil {
 		t.Fatalf("failed to read the real haproxy_config.template: %v", err)
 	}
@@ -2189,7 +2190,7 @@ func TestHaproxyInitWriteBackendLeaderPlaceholderWhenUnresolvedInRuntimeAPIMode(
 		ProvOrchestrator:       config.ConstOrchestratorLocalhost,
 	}
 
-	// No cluster.master assigned, and no server has State == stateMaster --
+	// No cluster.master assigned, and no server has State == rmcluster.StateMaster --
 	// IsLeader() is false for both, matching Init()'s very first call on a
 	// cluster the monitoring loop hasn't finished discovering yet.
 	server1 := cluster.Servers[0]
@@ -2209,7 +2210,7 @@ func TestHaproxyInitWriteBackendLeaderPlaceholderWhenUnresolvedInRuntimeAPIMode(
 		t.Fatalf("failed to create datadir/var: %v", err)
 	}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Datadir:      datadir,
 		Version:      "test",
@@ -2370,18 +2371,18 @@ func TestHaproxyReconcileAddsMissingServer(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	// slave1 is absent from HAProxy's stat output entirely: it has not been
 	// added to the read backend yet.
@@ -2392,7 +2393,7 @@ func TestHaproxyReconcileAddsMissingServer(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -2453,18 +2454,18 @@ func TestHaproxyReconcileAddsMissingIPv6Server(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "[2001:db8::1]"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -2473,7 +2474,7 @@ func TestHaproxyReconcileAddsMissingIPv6Server(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -2494,7 +2495,7 @@ func TestHaproxyReconcileAddsMissingIPv6Server(t *testing.T) {
 }
 
 // TestHaproxyReconcileNewServerNotReadiedSamePass adds a replica with broken
-// replication (stateSlaveErr) and confirms it stays drained, never readied
+// replication (rmcluster.StateSlaveErr) and confirms it stays drained, never readied
 // — not in the add pass (never went through eligibility checks), and not on
 // the following pass either, once HAProxy reports it as DRAIN.
 func TestHaproxyReconcileNewServerNotReadiedSamePass(t *testing.T) {
@@ -2517,7 +2518,7 @@ func TestHaproxyReconcileNewServerNotReadiedSamePass(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// slave1 has broken replication: it must never be exposed as a ready
@@ -2526,11 +2527,11 @@ func TestHaproxyReconcileNewServerNotReadiedSamePass(t *testing.T) {
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlaveErr
+	slave.State = rmcluster.StateSlaveErr
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	masterOnlyStat := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -2539,7 +2540,7 @@ func TestHaproxyReconcileNewServerNotReadiedSamePass(t *testing.T) {
 
 	host, port, getCommands, setStatResponse := startFakeHaproxyMutable(t, masterOnlyStat)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -2619,18 +2620,18 @@ func TestHaproxyReconcileSkipsWhenGated(t *testing.T) {
 			master.Id = "master1"
 			master.Host = "127.0.0.1"
 			master.Port = "3306"
-			master.State = stateMaster
+			master.State = rmcluster.StateMaster
 			master.ClusterGroup = cluster
 
 			slave := cluster.Servers[1]
 			slave.Id = "slave1"
 			slave.Host = "127.0.0.1"
 			slave.Port = "3307"
-			slave.State = stateSlave
+			slave.State = rmcluster.StateSlave
 			slave.ClusterGroup = cluster
 
-			cluster.master = master
-			cluster.slaves = []*ServerMonitor{slave}
+			cluster.SetMasterForTesting(master)
+			cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 			statResponse := strings.Join([]string{
 				haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -2639,7 +2640,7 @@ func TestHaproxyReconcileSkipsWhenGated(t *testing.T) {
 
 			host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-			proxy := &HaproxyProxy{Proxy: Proxy{
+			proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 				ClusterGroup: cluster,
 				Host:         host,
 				Port:         port,
@@ -2685,11 +2686,11 @@ func TestHaproxyReconcileIgnoresOverlappingBackendName(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = nil
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting(nil)
 
 	// "service_read_shadow" is a distinct backend that merely contains
 	// "service_read" as a substring; "shadow1" belongs to it, not to the
@@ -2703,7 +2704,7 @@ func TestHaproxyReconcileIgnoresOverlappingBackendName(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -2748,11 +2749,11 @@ func TestHaproxyReconcileRemovesStaleServer(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = nil
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting(nil)
 
 	// "decommissioned1" is a read-backend entry HAProxy still has, but its
 	// host (127.0.0.1:9999) matches no server in the current cluster.
@@ -2764,7 +2765,7 @@ func TestHaproxyReconcileRemovesStaleServer(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -2832,11 +2833,11 @@ func TestHaproxyReconcileDelServerSuccessResponseNotMisreported(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = nil
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting(nil)
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -2879,7 +2880,7 @@ func TestHaproxyReconcileDelServerSuccessResponseNotMisreported(t *testing.T) {
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -2953,7 +2954,7 @@ func TestHaproxySetStateLogLevelDowngradesNoSuchServer(t *testing.T) {
 // result (see GetConfigProxyModule/RuntimeAPIAddr — runtimeapi is no longer
 // resolver-backed, so a K8s/OpenSVC proxy reconciles the same as any other).
 func TestHaproxyReconcileReadBackendServersActiveRequiresAllConditions(t *testing.T) {
-	newBaseCluster := func(t *testing.T) *Cluster {
+	newBaseCluster := func(t *testing.T) *rmcluster.Cluster {
 		cluster := setupTestCluster(t, 1)
 		cluster.StateMachine = new(state.StateMachine)
 		cluster.StateMachine.Init()
@@ -2969,26 +2970,26 @@ func TestHaproxyReconcileReadBackendServersActiveRequiresAllConditions(t *testin
 
 	tests := []struct {
 		name    string
-		mutate  func(cluster *Cluster, proxy *HaproxyProxy)
+		mutate  func(cluster *rmcluster.Cluster, proxy *HaproxyProxy)
 		want    bool
 		explain string
 	}{
 		{
 			name:    "all conditions hold",
-			mutate:  func(cluster *Cluster, proxy *HaproxyProxy) {},
+			mutate:  func(cluster *rmcluster.Cluster, proxy *HaproxyProxy) {},
 			want:    true,
 			explain: "baseline: bootstrap on, supported version, runtimeapi, no DNS",
 		},
 		{
 			name: "bootstrap-servers off (the default)",
-			mutate: func(cluster *Cluster, proxy *HaproxyProxy) {
+			mutate: func(cluster *rmcluster.Cluster, proxy *HaproxyProxy) {
 				cluster.Conf.HaproxyAPIBootstrapServers = false
 			},
 			want: false,
 		},
 		{
 			name: "HAProxy version below 2.6",
-			mutate: func(cluster *Cluster, proxy *HaproxyProxy) {
+			mutate: func(cluster *rmcluster.Cluster, proxy *HaproxyProxy) {
 				proxy.Version = "HAProxy version 2.4.0-1 2021/01/01"
 			},
 			want:    false,
@@ -2996,7 +2997,7 @@ func TestHaproxyReconcileReadBackendServersActiveRequiresAllConditions(t *testin
 		},
 		{
 			name: "haproxy-mode != runtimeapi",
-			mutate: func(cluster *Cluster, proxy *HaproxyProxy) {
+			mutate: func(cluster *rmcluster.Cluster, proxy *HaproxyProxy) {
 				cluster.Conf.HaproxyMode = "standby"
 			},
 			want:    false,
@@ -3004,7 +3005,7 @@ func TestHaproxyReconcileReadBackendServersActiveRequiresAllConditions(t *testin
 		},
 		{
 			name: "resolver-backed proxy (HasDNS) does not affect the result",
-			mutate: func(cluster *Cluster, proxy *HaproxyProxy) {
+			mutate: func(cluster *rmcluster.Cluster, proxy *HaproxyProxy) {
 				cluster.Configurator.SetTags(configurator.TypeProxy, []string{"dns"})
 			},
 			want:    true,
@@ -3017,7 +3018,7 @@ func TestHaproxyReconcileReadBackendServersActiveRequiresAllConditions(t *testin
 			cluster := newBaseCluster(t)
 			defer cleanupTestCluster(t, cluster)
 
-			proxy := &HaproxyProxy{Proxy: Proxy{
+			proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 				ClusterGroup: cluster,
 				Host:         "127.0.0.1",
 				Port:         "1999",
@@ -3073,7 +3074,7 @@ func TestHaproxyReconcileBudgetDefersExcessWork(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// slave1 is missing from HAProxy's stat output — would normally trigger
@@ -3082,11 +3083,11 @@ func TestHaproxyReconcileBudgetDefersExcessWork(t *testing.T) {
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -3096,7 +3097,7 @@ func TestHaproxyReconcileBudgetDefersExcessWork(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -3200,18 +3201,18 @@ func TestHaproxyReconcileBudgetCheckedInsideHelpers(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -3257,7 +3258,7 @@ func TestHaproxyReconcileBudgetCheckedInsideHelpers(t *testing.T) {
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -3343,18 +3344,18 @@ func TestHaproxyReconcileRemovalDeadlineIsIndependentOfAddDeadline(t *testing.T)
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	// decommissioned1 is stale (no matching cluster.Servers entry) —
 	// removal work, competing with slave1's add work for budget.
@@ -3408,7 +3409,7 @@ func TestHaproxyReconcileRemovalDeadlineIsIndependentOfAddDeadline(t *testing.T)
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -3487,7 +3488,7 @@ func TestHaproxyReconcileAddressCorrectionIgnoresBudget(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// slave1 kept its Id but was reprovisioned onto a new address; HAProxy
@@ -3497,11 +3498,11 @@ func TestHaproxyReconcileAddressCorrectionIgnoresBudget(t *testing.T) {
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3399"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -3511,7 +3512,7 @@ func TestHaproxyReconcileAddressCorrectionIgnoresBudget(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -3566,11 +3567,11 @@ func TestHaproxyReconcileRemovesStaleServerWithoutWaitBelowVersion3(t *testing.T
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = nil
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting(nil)
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -3580,7 +3581,7 @@ func TestHaproxyReconcileRemovesStaleServerWithoutWaitBelowVersion3(t *testing.T
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -3632,7 +3633,7 @@ func TestHaproxyReconcileUpdatesChangedAddress(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// slave1 kept its Id but was reprovisioned onto a new address; HAProxy
@@ -3641,11 +3642,11 @@ func TestHaproxyReconcileUpdatesChangedAddress(t *testing.T) {
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3399"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -3655,7 +3656,7 @@ func TestHaproxyReconcileUpdatesChangedAddress(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -3701,7 +3702,7 @@ func TestHaproxyReconcileNoFalseMismatchForUnchangedIPv6Address(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// IPv6, bracketed, matching how ServerMonitor.Host stores it elsewhere
@@ -3710,11 +3711,11 @@ func TestHaproxyReconcileNoFalseMismatchForUnchangedIPv6Address(t *testing.T) {
 	slave.Id = "slave1"
 	slave.Host = "[2001:db8::1]"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -3724,7 +3725,7 @@ func TestHaproxyReconcileNoFalseMismatchForUnchangedIPv6Address(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -3769,7 +3770,7 @@ func TestHaproxyReconcileUpdatesChangedIPv6Address(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// slave1 kept its Id but was reprovisioned onto a new IPv6 address;
@@ -3778,11 +3779,11 @@ func TestHaproxyReconcileUpdatesChangedIPv6Address(t *testing.T) {
 	slave.Id = "slave1"
 	slave.Host = "[2001:db8::2]"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -3792,7 +3793,7 @@ func TestHaproxyReconcileUpdatesChangedIPv6Address(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -3850,18 +3851,18 @@ func TestHaproxyReconcileSkipsAddressUpdateOnDNSCluster(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "db-slave1.internal"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	// HAProxy reports slave1's resolved connection IP, not the FQDN
 	// cluster.Servers has for it — this must not be treated as a mismatch.
@@ -3873,7 +3874,7 @@ func TestHaproxyReconcileSkipsAddressUpdateOnDNSCluster(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -3926,7 +3927,7 @@ func TestHaproxyReconcileUpdatesChangedAddressForIPServerBehindDNSProxy(t *testi
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// slave1 kept its Id but was reprovisioned onto a new IP address;
@@ -3937,11 +3938,11 @@ func TestHaproxyReconcileUpdatesChangedAddressForIPServerBehindDNSProxy(t *testi
 	slave.Id = "slave1"
 	slave.Host = "10.0.0.99"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -3951,7 +3952,7 @@ func TestHaproxyReconcileUpdatesChangedAddressForIPServerBehindDNSProxy(t *testi
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -4014,11 +4015,11 @@ func TestHaproxyRefreshMatchesRuntimeAPIWriteRowByIPWithoutFQDNTranslation(t *te
 	master.Host = "clustera-1.db.clustera.svc.cluster.local"
 	master.IP = "10.244.3.3"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = nil
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting(nil)
 
 	// "show stat" reports the real resolved connect IP, matching what the
 	// Runtime API already corrected it to (ServerMonitor.RuntimeAPIAddr) —
@@ -4031,7 +4032,7 @@ func TestHaproxyRefreshMatchesRuntimeAPIWriteRowByIPWithoutFQDNTranslation(t *te
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -4100,11 +4101,11 @@ func TestHaproxyRefreshMatchesRuntimeAPIWriteRowByFQDNWithoutBootstrapFlag(t *te
 	master.Host = "clustera-1.db.clustera.svc.cluster.local"
 	master.IP = "10.244.3.3"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = nil
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting(nil)
 
 	// "show servers state" is what lets HasDNS() code translate "show
 	// stat"'s reported connect IP back to the FQDN cluster.Servers holds —
@@ -4139,7 +4140,7 @@ func TestHaproxyRefreshMatchesRuntimeAPIWriteRowByFQDNWithoutBootstrapFlag(t *te
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -4194,7 +4195,7 @@ func TestHaproxyReconcileAddsMissingMemberOnDNSClusterWhenResolved(t *testing.T)
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// slave1 is missing from HAProxy's stat output — would normally trigger
@@ -4203,11 +4204,11 @@ func TestHaproxyReconcileAddsMissingMemberOnDNSClusterWhenResolved(t *testing.T)
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -4216,7 +4217,7 @@ func TestHaproxyReconcileAddsMissingMemberOnDNSClusterWhenResolved(t *testing.T)
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -4270,7 +4271,7 @@ func TestHaproxyReconcileSkipsAddingMemberWithUnresolvedAddress(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// slave1 is missing from HAProxy's stat output and configured with an
@@ -4280,14 +4281,14 @@ func TestHaproxyReconcileSkipsAddingMemberWithUnresolvedAddress(t *testing.T) {
 	slave.Id = "slave1"
 	slave.Host = "db-slave1.internal"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 	if slave.IP != "" {
 		t.Fatalf("test setup error: expected slave.IP to be unresolved")
 	}
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -4296,7 +4297,7 @@ func TestHaproxyReconcileSkipsAddingMemberWithUnresolvedAddress(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -4349,11 +4350,11 @@ func TestHaproxyReconcileStillDrainsStaleServerOnDNSCluster(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = nil
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting(nil)
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -4363,7 +4364,7 @@ func TestHaproxyReconcileStillDrainsStaleServerOnDNSCluster(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -4417,11 +4418,11 @@ func TestHaproxyReconcileMarksServerNonPurgeableAfterDelServerRefusal(t *testing
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = nil
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting(nil)
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -4461,7 +4462,7 @@ func TestHaproxyReconcileMarksServerNonPurgeableAfterDelServerRefusal(t *testing
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -4545,11 +4546,11 @@ func TestHaproxyReconcileSkipsRedundantDrainForConfirmedMaintNonPurgeableServer(
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = nil
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting(nil)
 
 	var mu sync.Mutex
 	statResponse := strings.Join([]string{
@@ -4590,7 +4591,7 @@ func TestHaproxyReconcileSkipsRedundantDrainForConfirmedMaintNonPurgeableServer(
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -4664,18 +4665,18 @@ func TestHaproxyReconcileRollsBackServerWhenDrainFailsAfterAdd(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -4716,7 +4717,7 @@ func TestHaproxyReconcileRollsBackServerWhenDrainFailsAfterAdd(t *testing.T) {
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -4773,18 +4774,18 @@ func TestHaproxyReconcileRollsBackServerWhenEnableHealthFailsAfterAdd(t *testing
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -4825,7 +4826,7 @@ func TestHaproxyReconcileRollsBackServerWhenEnableHealthFailsAfterAdd(t *testing
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -4885,18 +4886,18 @@ func TestHaproxyReconcileBlocksReadyAfterRollbackFails(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	masterOnlyStat := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -4943,7 +4944,7 @@ func TestHaproxyReconcileBlocksReadyAfterRollbackFails(t *testing.T) {
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -5036,18 +5037,18 @@ func TestHaproxyReconcileAddServerErrorResponseStopsEnable(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -5088,7 +5089,7 @@ func TestHaproxyReconcileAddServerErrorResponseStopsEnable(t *testing.T) {
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -5148,18 +5149,18 @@ func TestHaproxyReconcileAddServerSuccessResponseCompletesSequence(t *testing.T)
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -5200,7 +5201,7 @@ func TestHaproxyReconcileAddServerSuccessResponseCompletesSequence(t *testing.T)
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -5265,19 +5266,19 @@ func TestHaproxyReconcileSkipsServerInMaintenance(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateMaintenance
+	slave.State = rmcluster.StateMaintenance
 	slave.IsMaintenance = true
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -5286,7 +5287,7 @@ func TestHaproxyReconcileSkipsServerInMaintenance(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -5337,10 +5338,10 @@ func TestHaproxyRefreshDialsIPv6RuntimeAPIEndpoint(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
-	cluster.master = master
-	cluster.slaves = nil
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting(nil)
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -5370,7 +5371,7 @@ func TestHaproxyRefreshDialsIPv6RuntimeAPIEndpoint(t *testing.T) {
 
 	// Unbracketed — see the doc comment above for why that specific form
 	// is what actually exercises the bug.
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         "::1",
 		Port:         port,
@@ -5413,7 +5414,7 @@ func TestHaproxyRefreshDoesNotForceStatusWhenMaintenanceCorrectionSkipped(t *tes
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	// Repman considers slave1 healthy and not in maintenance; HAProxy will
@@ -5422,12 +5423,12 @@ func TestHaproxyRefreshDoesNotForceStatusWhenMaintenanceCorrectionSkipped(t *tes
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.IsMaintenance = false
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	statResponse := strings.Join([]string{
 		haproxyStatRow("service_write", "master1", "UP", "127.0.0.1:3306"),
@@ -5437,7 +5438,7 @@ func TestHaproxyRefreshDoesNotForceStatusWhenMaintenanceCorrectionSkipped(t *tes
 
 	host, port, getCommands := startFakeHaproxy(t, statResponse)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -5504,7 +5505,7 @@ func TestHaproxySetReadBackendMaintenanceNoOpInExternalCheckMode(t *testing.T) {
 
 	host, port, getCommands := startFakeHaproxy(t, "")
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -5630,7 +5631,7 @@ func TestSetAddrFailedRecognizesRealHaproxySuccessResponses(t *testing.T) {
 // logged at ERROR despite the correction having genuinely succeeded.
 func TestHaproxyRefreshMasterFixIPChangeNotMisreportedAsError(t *testing.T) {
 	cluster := setupTestCluster(t, 2)
-	cluster.Status = ConstMonitorActif // the leader fix is the ACTIVE's decision (GH-1847)
+	cluster.Status = rmcluster.ConstMonitorActif // the leader fix is the ACTIVE's decision (GH-1847)
 	defer cleanupTestCluster(t, cluster)
 
 	cluster.StateMachine = new(state.StateMachine)
@@ -5650,18 +5651,18 @@ func TestHaproxyRefreshMasterFixIPChangeNotMisreportedAsError(t *testing.T) {
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	var logBuf bytes.Buffer
 	cluster.Logrus = logrus.New()
@@ -5712,7 +5713,7 @@ func TestHaproxyRefreshMasterFixIPChangeNotMisreportedAsError(t *testing.T) {
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -5769,7 +5770,7 @@ func TestHaproxyRefreshMasterFixIPChangeNotMisreportedAsError(t *testing.T) {
 // synchronously for it.
 func TestHaproxyRefreshGenuineMasterFixFailureRecordedAsStateNotFlooded(t *testing.T) {
 	cluster := setupTestCluster(t, 2)
-	cluster.Status = ConstMonitorActif // the leader fix is the ACTIVE's decision (GH-1847)
+	cluster.Status = rmcluster.ConstMonitorActif // the leader fix is the ACTIVE's decision (GH-1847)
 	defer cleanupTestCluster(t, cluster)
 
 	cluster.StateMachine = new(state.StateMachine)
@@ -5789,18 +5790,18 @@ func TestHaproxyRefreshGenuineMasterFixFailureRecordedAsStateNotFlooded(t *testi
 	master.Id = "master1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
 
 	slave := cluster.Servers[1]
 	slave.Id = "slave1"
 	slave.Host = "127.0.0.1"
 	slave.Port = "3307"
-	slave.State = stateSlave
+	slave.State = rmcluster.StateSlave
 	slave.ClusterGroup = cluster
 
-	cluster.master = master
-	cluster.slaves = []*ServerMonitor{slave}
+	cluster.SetMasterForTesting(master)
+	cluster.SetSlavesForTesting([]*rmcluster.ServerMonitor{slave})
 
 	var logBuf bytes.Buffer
 	cluster.Logrus = logrus.New()
@@ -5843,7 +5844,7 @@ func TestHaproxyRefreshGenuineMasterFixFailureRecordedAsStateNotFlooded(t *testi
 		}
 	}()
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Host:         host,
 		Port:         port,
@@ -5881,7 +5882,7 @@ func TestHaproxyBootstrapServersEnabledRetainsProvisionedValue(t *testing.T) {
 	defer cleanupTestCluster(t, cluster)
 	cluster.Conf = &config.Config{}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{ClusterGroup: cluster, Datadir: t.TempDir()}}
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{ClusterGroup: cluster, Datadir: t.TempDir()}}
 
 	// Never recorded: defaults false regardless of the live setting.
 	cluster.Conf.HaproxyAPIBootstrapServers = true
@@ -5941,16 +5942,16 @@ func TestHaproxyInitSyncsBootstrapServersCookieOnRealRender(t *testing.T) {
 	master.Id = "server1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
-	cluster.master = master
+	cluster.SetMasterForTesting(master)
 
 	datadir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(datadir, "var"), 0755); err != nil {
 		t.Fatalf("failed to create datadir/var: %v", err)
 	}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Datadir:      datadir,
 		Version:      "test",
@@ -5977,7 +5978,7 @@ func TestHaproxyUnprovisionClearsBootstrapServersCookie(t *testing.T) {
 	cluster := setupTestCluster(t, 1)
 	defer cleanupTestCluster(t, cluster)
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Datadir:      t.TempDir(),
 	}}
@@ -6027,16 +6028,16 @@ func TestHaproxyInitDoesNotUpdateBootstrapServersCookieOnReloadFailure(t *testin
 	master.Id = "server1"
 	master.Host = "127.0.0.1"
 	master.Port = "3306"
-	master.State = stateMaster
+	master.State = rmcluster.StateMaster
 	master.ClusterGroup = cluster
-	cluster.master = master
+	cluster.SetMasterForTesting(master)
 
 	datadir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(datadir, "var"), 0755); err != nil {
 		t.Fatalf("failed to create datadir/var: %v", err)
 	}
 
-	proxy := &HaproxyProxy{Proxy: Proxy{
+	proxy := &HaproxyProxy{Proxy: rmcluster.Proxy{
 		ClusterGroup: cluster,
 		Datadir:      datadir,
 		Version:      "test",

@@ -96,8 +96,8 @@ func TestProxysqlUserFollowsTheSecret(t *testing.T) {
 	if got := cl.GetProxysqlUser(); got != "external" {
 		t.Fatalf("user set at runtime: %q, want external", got)
 	}
-	if prx := NewProxySQLProxy(0, cl, "proxysql1"); prx.User != "external" {
-		t.Fatalf("a new proxy logs in as %q, want external", prx.User)
+	if prx := cl.newRegisteredProxy(config.ConstProxySqlproxy, 0, "proxysql1"); prx.GetUser() != "external" {
+		t.Fatalf("a new proxy logs in as %q, want external", prx.GetUser())
 	}
 }
 
@@ -121,10 +121,10 @@ func TestAddedProxysqlKeepsItsLogin(t *testing.T) {
 	}
 	found := false
 	for _, p := range cl.Proxies {
-		if prx, ok := p.(*ProxySQLProxy); ok {
+		if prx := p; prx.GetType() == config.ConstProxySqlproxy {
 			found = true
-			if prx.User != "external" || prx.Pass != "proxypass" {
-				t.Fatalf("the added proxy logs in as %s:%s, want external:proxypass", prx.User, prx.Pass)
+			if prx.GetUser() != "external" || prx.GetPass() != "proxypass" {
+				t.Fatalf("the added proxy logs in as %s:%s, want external:proxypass", prx.GetUser(), prx.GetPass())
 			}
 		}
 	}

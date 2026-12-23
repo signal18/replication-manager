@@ -4,7 +4,7 @@
 //          Stephane Varoqui  <svaroqui@gmail.com>
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+package external
 
 import (
 	"errors"
@@ -12,17 +12,33 @@ import (
 	"sync"
 
 	_ "github.com/go-sql-driver/mysql"
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/spf13/pflag"
 )
 
-type ExternalProxy struct {
-	Proxy
+func init() {
+	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+		Type: config.ConstProxyExternal,
+		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
+			return NewExternalProxy(placement, cluster, host)
+		},
+		AddFlags: new(ExternalProxy).AddFlags,
+	})
 }
 
-func NewExternalProxy(placement int, cluster *Cluster, proxyHost string) *ExternalProxy {
+// compile-time: the capabilities it declares (cluster/prx_capability.go)
+var (
+	_ rmcluster.DatabaseProxy = (*ExternalProxy)(nil)
+)
+
+type ExternalProxy struct {
+	rmcluster.Proxy
+}
+
+func NewExternalProxy(placement int, cluster *rmcluster.Cluster, proxyHost string) *ExternalProxy {
 	prx := new(ExternalProxy)
 
 	prx.Type = config.ConstProxyExternal
@@ -36,7 +52,7 @@ func NewExternalProxy(placement int, cluster *Cluster, proxyHost string) *Extern
 		prx.Name = prx.Host
 	}
 	// Source name will equal to cluster name
-	prx.ShardProxy, _ = cluster.newServerMonitor(prx.Host+":"+prx.Port, prx.User, prx.Pass, true, "", cluster.Name)
+	prx.ShardProxy, _ = cluster.NewServerMonitor(prx.Host+":"+prx.Port, prx.User, prx.Pass, true, "", cluster.Name)
 	if prx.ShardProxy != nil {
 		//DB Version always exist due to nature of new
 		prx.ShardProxy.DBVersion.Suffix = "ShardProxy"
@@ -59,7 +75,7 @@ func (proxy *ExternalProxy) Refresh() error {
 	cluster := proxy.ClusterGroup
 	if proxy.ShardProxy == nil {
 		//proxy.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxy,config.LvlErr, "Sharding proxy refresh no database monitor yet initialize")
-		proxy.ClusterGroup.StateMachine.AddState("ERR00086", state.State{ErrType: "WARNING", ErrDesc: clusterError["ERR00086"], ErrFrom: "PROXY", ServerUrl: proxy.GetURL()})
+		proxy.ClusterGroup.StateMachine.AddState("ERR00086", state.State{ErrType: "WARNING", ErrDesc: config.ClusterError["ERR00086"], ErrFrom: "PROXY", ServerUrl: proxy.GetURL()})
 		return errors.New("Sharding proxy refresh no database monitor yet initialize")
 	}
 	wg := new(sync.WaitGroup)
@@ -81,7 +97,7 @@ func (proxy *ExternalProxy) Refresh() error {
 	proxy.BackendsRead = nil
 	srv := cluster.GetMaster()
 	if srv != nil {
-		var bke = Backend{
+		var bke = rmcluster.Backend{
 			Host:           srv.Host,
 			Port:           srv.Port,
 			PrxName:        srv.Host + ":" + srv.Port,
@@ -96,7 +112,7 @@ func (proxy *ExternalProxy) Refresh() error {
 
 		proxy.BackendsWrite = append(proxy.BackendsWrite, bke)
 
-		var bkeread = Backend{
+		var bkeread = rmcluster.Backend{
 			Host:           srv.Host,
 			Port:           srv.Port,
 			PrxName:        srv.Host + ":" + proxy.Port,
@@ -112,7 +128,7 @@ func (proxy *ExternalProxy) Refresh() error {
 	}
 	// Internal network fallback (cluster_net.go): ProxySQL's own cumulative byte
 	// counters, SQL traffic only (Source=status), when no pod sensor reports.
-	proxy.ingestNetFromBackends()
+	proxy.IngestNetFromBackends()
 	return nil
 }
 
@@ -124,6 +140,6 @@ func (proxy *ExternalProxy) BackendsStateChange() {
 	proxy.Init()
 }
 
-func (proxy *ExternalProxy) SetMaintenance(s *ServerMonitor) {
+func (proxy *ExternalProxy) SetMaintenance(s *rmcluster.ServerMonitor) {
 	proxy.Init()
 }

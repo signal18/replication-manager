@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/helloyi/go-sshclient"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/spf13/pflag"
 )
 
@@ -83,15 +85,42 @@ func (cluster *Cluster) newRegisteredProxy(typ string, placement int, host strin
 
 // Server states a proxy reads on the cluster's servers (srv.go).
 const (
-	StateMaster = stateMaster
-	StateSlave  = stateSlave
-	StateFailed = stateFailed
+	StateMaster      = stateMaster
+	StateSlave       = stateSlave
+	StateFailed      = stateFailed
+	StateUnconn      = stateUnconn
+	StateMaintenance = stateMaintenance
+	StateSlaveErr    = stateSlaveErr
+	StateSlaveLate   = stateSlaveLate
+	StateRelay       = stateRelay
+	StateRelayErr    = stateRelayErr
+	StateRelayLate   = stateRelayLate
+	StateWsrep       = stateWsrep
+	StateWsrepDonor  = stateWsrepDonor
+	StateWsrepLate   = stateWsrepLate
 )
 
 // ProxyHostSuffix is the DNS suffix a proxy constructor appends to the proxy's short name
-// (proxyHostSuffix, for a proxy of no child cluster, whose type gets a VM or not: proxyGetsHost).
-func (cluster *Cluster) ProxyHostSuffix(prx DatabaseProxy) string {
-	return cluster.proxyHostSuffix("", proxyGetsHost(prx))
+// (proxyHostSuffix: head is the parent cluster of a child cluster, "" otherwise; whether the
+// proxy's type gets a VM is proxyGetsHost).
+func (cluster *Cluster) ProxyHostSuffix(head string, prx DatabaseProxy) string {
+	return cluster.proxyHostSuffix(head, proxyGetsHost(prx))
+}
+
+// CredentialUserLabel names a credential's user in a log line by the credential's key, never by
+// the user string (credentialUserLabel, F10).
+func CredentialUserLabel(key string) string { return credentialUserLabel(key) }
+
+// IsPostgresCluster tells whether the cluster's servers are PostgreSQL (isPostgresCluster).
+func (cluster *Cluster) IsPostgresCluster() bool { return cluster.isPostgresCluster() }
+
+// GetOldMaster is the master the last failover or switchover replaced (oldMaster).
+func (cluster *Cluster) GetOldMaster() *ServerMonitor { return cluster.oldMaster }
+
+// ProxySQLClearUsers are the database users a proxy in front of a PostgreSQL cluster gets in
+// clear, and whether two of them conflict (proxySQLClearUsers, prx_postgres.go).
+func (cluster *Cluster) ProxySQLClearUsers() (users []*dbhelper.Grant, conflict bool) {
+	return cluster.proxySQLClearUsers()
 }
 
 // DockerImageRepository is an image reference without its tag, digest and Docker Hub host
@@ -106,3 +135,44 @@ func DockerMinusRm() bool { return dockerMinusRm }
 // this one (the proxies under plugins/proxies), which cannot reach its unexported state. The
 // monitor never calls it.
 func (cluster *Cluster) SetMasterForTesting(master *ServerMonitor) { cluster.master = master }
+
+// SetVirtualMasterForTesting sets the cluster's virtual master (vmaster), for the same tests.
+func (cluster *Cluster) SetVirtualMasterForTesting(master *ServerMonitor) { cluster.vmaster = master }
+
+// SetSlavesForTesting sets the cluster's replicas (slaves), for the same tests.
+func (cluster *Cluster) SetSlavesForTesting(slaves []*ServerMonitor) { cluster.slaves = slaves }
+
+// GetElectedMaster is the cluster's elected master, nil when none (master; GetMaster falls back on
+// the virtual master).
+func (cluster *Cluster) GetElectedMaster() *ServerMonitor { return cluster.master }
+
+// NewServerMonitor builds the monitor of a server (newServerMonitor): a proxy's own database
+// server (the sharding proxy's, the external proxy's).
+func (cluster *Cluster) NewServerMonitor(url string, user string, pass string, compute bool, domain string, source string) (*ServerMonitor, error) {
+	return cluster.newServerMonitor(url, user, pass, compute, domain, source)
+}
+
+// IngestNetFromBackends records the network units of the proxy's backends (ingestNetFromBackends,
+// cluster_net.go).
+func (proxy *Proxy) IngestNetFromBackends() { proxy.ingestNetFromBackends() }
+
+// OnPremiseConnectProxyToProvision opens the SSH connection a proxy's provisioning installs it
+// through (onPremiseConnectProxyToProvision, prov_onpremise_prx.go).
+func (cluster *Cluster) OnPremiseConnectProxyToProvision(prx DatabaseProxy) (*sshclient.Client, error) {
+	return cluster.onPremiseConnectProxyToProvision(prx)
+}
+
+// ProxyRunsOnMonitor tells whether the proxy runs on the monitor's own host (proxyRunsOnMonitor,
+// orchestrator_registry.go: an HAProxy in haproxy-mode = standby).
+func (cluster *Cluster) ProxyRunsOnMonitor(prx DatabaseProxy) bool {
+	return cluster.proxyRunsOnMonitor(prx)
+}
+
+// ServiceOrchestratorTraits are the traits of the backend whose service operations the cluster
+// uses (serviceOrchestrator, orchestrator_registry.go).
+func (cluster *Cluster) ServiceOrchestratorTraits() OrchestratorTraits {
+	return cluster.serviceOrchestrator().Traits()
+}
+
+// ShellExport is one export of an on-premise script's environment (shellExport, srv_get.go).
+func ShellExport(name string, value string) string { return shellExport(name, value) }

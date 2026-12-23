@@ -41,7 +41,7 @@ func TestOpenSVCProxyTemplateCarriesStartTimeout(t *testing.T) {
 	cluster := setupTestCluster(t, 1)
 	defer cleanupTestCluster(t, cluster)
 	cluster.Conf = &config.Config{ProvProxType: "docker", ProvType: "docker", ProvProxDiskType: "volume", ProvProxyStartTimeout: "3m"}
-	proxy := &HaproxyProxy{Proxy: Proxy{ClusterGroup: cluster}}
+	proxy := newTestKindProxy(cluster, config.ConstProxyHaproxy, func(b *Proxy) { *b = Proxy{ClusterGroup: cluster} })
 	sections := cluster.OpenSVCGetProxyTemplateSectionMap("db1:3306", proxy)
 	prx, ok := sections["container#prx"]
 	if !ok {
@@ -78,7 +78,7 @@ func TestOpenSVCPauseContainerTimeoutAndPriority(t *testing.T) {
 	if got := srv.OpenSVCGetDBDefaultSection()["priority"]; got != openSVCPriorityDatabase {
 		t.Fatalf("database priority: want %s, got %q", openSVCPriorityDatabase, got)
 	}
-	prx := &HaproxyProxy{Proxy: Proxy{ClusterGroup: cluster}}
+	prx := newTestKindProxy(cluster, config.ConstProxyHaproxy, func(b *Proxy) { *b = Proxy{ClusterGroup: cluster} })
 	if got := prx.OpenSVCGetProxyDefaultSection()["priority"]; got != openSVCPriorityProxy {
 		t.Fatalf("proxy priority: want %s, got %q", openSVCPriorityProxy, got)
 	}

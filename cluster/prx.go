@@ -215,28 +215,41 @@ func (cluster *Cluster) newProxyList() error {
 	}
 	if cluster.Conf.HaproxyHosts != "" && cluster.Conf.HaproxyOn {
 		for k, proxyHost := range strings.Split(cluster.Conf.HaproxyHosts, ",") {
-			prx := NewHaproxyProxy(k, cluster, proxyHost)
+			prx := cluster.newRegisteredProxy(config.ConstProxyHaproxy, k, proxyHost)
+			if prx == nil {
+				continue
+			}
 			cluster.AddProxy(prx)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "New HA Proxy created: %s %s", prx.GetHost(), prx.GetPort())
 		}
 	}
 	if cluster.Conf.ExtProxyVIP != "" && cluster.Conf.ExtProxyOn {
 		for k, proxyHost := range strings.Split(cluster.Conf.ExtProxyVIP, ",") {
-			prx := NewExternalProxy(k, cluster, proxyHost)
+			prx := cluster.newRegisteredProxy(config.ConstProxyExternal, k, proxyHost)
+			if prx == nil {
+				continue
+			}
 			cluster.AddProxy(prx)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "New external proxy created: %s %s", prx.GetHost(), prx.GetPort())
 		}
 	}
 	if cluster.Conf.ProxysqlHosts != "" && cluster.Conf.ProxysqlOn {
 		for k, proxyHost := range strings.Split(cluster.Conf.ProxysqlHosts, ",") {
-			prx := NewProxySQLProxy(k, cluster, proxyHost)
+			// plugins/proxies/proxysql
+			prx := cluster.newRegisteredProxy(config.ConstProxySqlproxy, k, proxyHost)
+			if prx == nil {
+				continue
+			}
 			cluster.AddProxy(prx)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "New ProxySQL proxy created: %s %s", prx.GetHost(), prx.GetPort())
 		}
 	}
 	if cluster.Conf.ProxyJanitorHosts != "" {
 		for k, proxyHost := range strings.Split(cluster.Conf.ProxyJanitorHosts, ",") {
-			prx := NewProxyJanitor(k, cluster, proxyHost)
+			prx := cluster.newRegisteredProxy(config.ConstProxyJanitor, k, proxyHost)
+			if prx == nil {
+				continue
+			}
 			cluster.AddProxy(prx)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "New ProxyJanitor proxy created: %s %s", prx.GetHost(), prx.GetPort())
 		}
@@ -260,13 +273,15 @@ func (cluster *Cluster) newProxyList() error {
 		}
 	}
 	if cluster.Conf.MyproxyOn {
-		prx := NewMyProxyProxy(0, cluster, "")
-		cluster.AddProxy(prx)
+		if prx := cluster.newRegisteredProxy(config.ConstProxyMyProxy, 0, ""); prx != nil {
+			cluster.AddProxy(prx)
+		}
 	}
 
 	if cluster.Conf.RegistryConsul {
-		prx := NewConsulProxy(0, cluster, "")
-		cluster.AddProxy(prx)
+		if prx := cluster.newRegisteredProxy(config.ConstProxyConsul, 0, ""); prx != nil {
+			cluster.AddProxy(prx)
+		}
 	}
 
 	stagingList := strings.Split(cluster.Conf.StagingProxyHosts, ",")

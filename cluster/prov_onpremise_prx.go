@@ -87,17 +87,9 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 		cluster.ShardProxyBootstrap(prx)
 	}
 
-	if prx, ok := pri.(*ProxySQLProxy); ok {
-		err := cluster.OnPremiseProvisionProxySQLService(prx)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap Proxysql Failed")
-			return err
-		}
-	}
-
-	if prx, ok := pri.(*HaproxyProxy); ok {
-		err := cluster.OnPremiseProvisionHaProxyService(prx)
-		return err
+	// ProxySQL, HAProxy: their own installation (plugins/proxies/<name>/onpremise.go)
+	if prx, ok := pri.(HostInstalledProxy); ok {
+		return prx.OnPremiseProvisionService()
 	}
 
 	return nil
@@ -110,12 +102,8 @@ func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) erro
 	// a shard proxy's database server: an on-premise host keeps its database, nothing to remove
 	// (the on-premise UnprovisionDatabaseService only reports, and the result is the one send below)
 
-	if prx, ok := pri.(*HaproxyProxy); ok {
-		cluster.OnPremiseUnprovisionHaProxyService(prx)
-	}
-
-	if prx, ok := pri.(*ProxySQLProxy); ok {
-		cluster.OnPremiseUnprovisionProxySQLService(prx)
+	if prx, ok := pri.(HostInstalledProxy); ok {
+		prx.OnPremiseUnprovisionService()
 	}
 
 	if !proxyGetsHost(pri) {
@@ -130,12 +118,8 @@ func (cluster *Cluster) OnPremiseStartProxyService(pri DatabaseProxy) error {
 		err = cluster.onPremiseServices().StartDatabaseService(prx.ShardProxy)
 	}
 
-	if prx, ok := pri.(*HaproxyProxy); ok {
-		err = cluster.OnPremiseStartHaProxyService(prx)
-	}
-
-	if prx, ok := pri.(*ProxySQLProxy); ok {
-		err = cluster.OnPremiseStartProxySQLService(prx)
+	if prx, ok := pri.(HostInstalledProxy); ok {
+		err = prx.OnPremiseStartService()
 	}
 
 	return err
@@ -147,11 +131,8 @@ func (cluster *Cluster) OnPremiseStopProxyService(pri DatabaseProxy) error {
 		err = prx.ShardProxy.Shutdown()
 	}
 
-	if prx, ok := pri.(*HaproxyProxy); ok {
-		err = cluster.OnPremiseStopHaproxyService(prx)
-	}
-	if prx, ok := pri.(*ProxySQLProxy); ok {
-		err = cluster.OnPremiseStopProxySQLService(prx)
+	if prx, ok := pri.(HostInstalledProxy); ok {
+		err = prx.OnPremiseStopService()
 	}
 
 	return err

@@ -4,16 +4,17 @@
 //          Stephane Varoqui  <svaroqui@gmail.com>
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+package haproxy
 
 import (
 	"fmt"
 	"log"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/opensvc"
 )
 
-func (cluster *Cluster) GetHaproxyTemplate(collector opensvc.Collector, servers string, agent opensvc.Host, prx *HaproxyProxy) (string, error) {
+func getHaproxyTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, servers string, agent opensvc.Host, prx *HaproxyProxy) (string, error) {
 
 	conf := `
 [DEFAULT]
@@ -33,14 +34,14 @@ orchestrate = start
 	//`
 	conf = conf + prx.GetInitContainer(collector)
 	conf = conf + cluster.GetPodNetTemplate(collector, pod, i)
-	conf = conf + cluster.GetPodDockerHaproxyTemplate(collector, pod)
+	conf = conf + getPodDockerHaproxyTemplate(cluster, collector, pod)
 	conf = conf + cluster.GetPodPackageTemplate(collector, pod)
 	conf = conf + cluster.GetProxiesEnv(collector, servers, agent, prx)
 	log.Println(conf)
 	return conf, nil
 }
 
-func (cluster *Cluster) GetPodDockerHaproxyTemplate(collector opensvc.Collector, pod string) string {
+func getPodDockerHaproxyTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, pod string) string {
 	var vm string
 	if collector.ProvProxMicroSrv == "docker" {
 		vm = vm + `
@@ -61,7 +62,7 @@ run_args = -v {env.base_dir}/pod` + pod + `/init/checkslave:/usr/bin/checkslave:
     -v /etc/localtime:/etc/localtime:ro
     -v {env.base_dir}/pod` + pod + `/etc:/usr/local/etc/haproxy:rw
 `
-		if dockerMinusRm {
+		if rmcluster.DockerMinusRm() {
 			vm = vm + ` --rm
 `
 		}
@@ -82,11 +83,11 @@ command = -c "exec haproxy -W -db -f /usr/local/etc/haproxy/haproxy_check.cfg"
 }
 
 // TemplateProvisioning: how the collector API provisions it (TemplatedProxy).
-func (proxy *HaproxyProxy) TemplateProvisioning() ProxyTemplateProvisioning {
-	return ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " "}
+func (proxy *HaproxyProxy) TemplateProvisioning() rmcluster.ProxyTemplateProvisioning {
+	return rmcluster.ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " "}
 }
 
-// ServiceTemplate is its collector-API service template (GetHaproxyTemplate).
+// ServiceTemplate is its collector-API service template (getHaproxyTemplate).
 func (proxy *HaproxyProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
-	return proxy.ClusterGroup.GetHaproxyTemplate(collector, servers, agent, proxy)
+	return getHaproxyTemplate(proxy.ClusterGroup, collector, servers, agent, proxy)
 }

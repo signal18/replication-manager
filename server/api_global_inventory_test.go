@@ -10,6 +10,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	proxysqlprx "github.com/signal18/replication-manager/plugins/proxies/proxysql"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -26,7 +27,7 @@ func TestGlobalInventory(t *testing.T) {
 	srv := &cluster.ServerMonitor{Id: "db1", Name: "db1:3306", Host: "db1", Port: "3306", State: "Master", Agent: "node1",
 		DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4, Release: 2}}
 	cl.Servers = append(cl.Servers, srv)
-	prx := &cluster.ProxySQLProxy{}
+	prx := &proxysqlprx.ProxySQLProxy{}
 	prx.Id, prx.Name, prx.Host, prx.Port, prx.Type, prx.State = "px1", "px1", "px1", "6032", config.ConstProxySqlproxy, "ProxyRunning"
 	prx.Pass, prx.ClusterGroup = "proxy-secret", cl
 	cl.Proxies = append(cl.Proxies, prx)

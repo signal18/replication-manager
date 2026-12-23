@@ -1,12 +1,13 @@
-package cluster
+package janitor
 
 import (
 	"errors"
 	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"strconv"
 	"strings"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/router/proxysql"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -15,11 +16,26 @@ import (
 	"github.com/spf13/pflag"
 )
 
-type ProxyJanitor struct {
-	Proxy
+func init() {
+	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+		Type: config.ConstProxyJanitor,
+		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
+			return NewProxyJanitor(placement, cluster, host)
+		},
+		AddFlags: new(ProxyJanitor).AddFlags,
+	})
 }
 
-func NewProxyJanitor(placement int, cluster *Cluster, proxyHost string) *ProxyJanitor {
+// compile-time: the capabilities it declares (cluster/prx_capability.go)
+var (
+	_ rmcluster.DatabaseProxy = (*ProxyJanitor)(nil)
+)
+
+type ProxyJanitor struct {
+	rmcluster.Proxy
+}
+
+func NewProxyJanitor(placement int, cluster *rmcluster.Cluster, proxyHost string) *ProxyJanitor {
 	conf := cluster.Conf
 	prx := new(ProxyJanitor)
 	prx.Name = proxyHost
@@ -84,12 +100,12 @@ func (proxy *ProxyJanitor) UseSSL() string {
 	return "0"
 }
 
-func (proxy *ProxyJanitor) AddShardProxy(shardproxy *MariadbShardProxy) {
+func (proxy *ProxyJanitor) AddShardProxy(shardproxy *rmcluster.MariadbShardProxy) {
 	cluster := proxy.ClusterGroup
 
 	psql, err := proxy.Connect()
 	if err != nil {
-		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00051"], err), ErrFrom: "MON"})
+		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
 		return
 	}
 	defer psql.Connection.Close()
@@ -101,7 +117,7 @@ func (proxy *ProxyJanitor) AddQueryRulesProxysql(rules []proxysql.QueryRule) err
 
 	psql, err := proxy.Connect()
 	if err != nil {
-		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00051"], err), ErrFrom: "MON"})
+		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
 		return err
 	}
 	defer psql.Connection.Close()
@@ -117,7 +133,7 @@ func (proxy *ProxyJanitor) Init() {
 
 	psql, err := proxy.Connect()
 	if err != nil {
-		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00051"], err), ErrFrom: "MON"})
+		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
 		return
 	}
 	defer psql.Connection.Close()
@@ -129,7 +145,7 @@ func (proxy *ProxyJanitor) Init() {
 	//	return
 	for _, s := range cluster.Proxies {
 		if s.GetType() != config.ConstProxyJanitor {
-			if s.GetState() == stateUnconn || s.IsIgnored() {
+			if s.GetState() == rmcluster.StateUnconn || s.IsIgnored() {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxyJanitor, config.LvlErr, "ProxyJanitor add backend %s as offline (%s)", s.GetURL(), err)
 				err = psql.AddOfflineServer(misc.Unbracket(s.GetHost()), strconv.Itoa(s.GetWritePort()), proxy.UseSSL())
 				if err != nil {
@@ -158,7 +174,7 @@ func (proxy *ProxyJanitor) CertificatesReload() error {
 	cluster := proxy.ClusterGroup
 	psql, err := proxy.Connect()
 	if err != nil {
-		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00051"], err), ErrFrom: "MON"})
+		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
 		return err
 	}
 	defer psql.Connection.Close()
@@ -192,7 +208,7 @@ func (proxy *ProxyJanitor) Refresh() error {
 
 	psql, err := proxy.Connect()
 	if err != nil {
-		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00051"], err), ErrFrom: "MON"})
+		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
 		cluster.StateMachine.CopyOldStateFromUnknowServer(proxy.Name)
 		return err
 	}
@@ -207,7 +223,7 @@ func (proxy *ProxyJanitor) Refresh() error {
 		if s.GetType() != config.ConstProxyJanitor {
 			isFoundBackendWrite := true
 			proxysqlHostgroup, proxysqlServerStatus, proxysqlServerConnections, proxysqlByteOut, proxysqlByteIn, proxysqlLatency, err := psql.GetStatsForHostWrite(misc.Unbracket(s.GetHost()), strconv.Itoa(s.GetWritePort()))
-			var bke = Backend{
+			var bke = rmcluster.Backend{
 				Host:           s.GetHost(),
 				Port:           strconv.Itoa(s.GetWritePort()),
 				Status:         s.GetState(),
@@ -233,14 +249,14 @@ func (proxy *ProxyJanitor) Refresh() error {
 
 				// if proxy writer set offline in ProxyJanitor
 
-				if s.GetPrevState() == stateUnconn || s.GetPrevState() == stateFailed || (len(proxy.BackendsWrite) == 0 || !isFoundBackendWrite) {
+				if s.GetPrevState() == rmcluster.StateUnconn || s.GetPrevState() == rmcluster.StateFailed || (len(proxy.BackendsWrite) == 0 || !isFoundBackendWrite) {
 					// if the proxy comes back from a previously failed or standalone state, reintroduce it in
 					// the appropriate HostGroup
 					errstr := ""
 					if err != nil {
 						errstr = err.Error()
 					}
-					cluster.SetState("ERR00071", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00071"], proxy.Name, s.GetURL(), errstr), ErrFrom: "PRX", ServerUrl: proxy.Name})
+					cluster.SetState("ERR00071", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00071"], proxy.Name, s.GetURL(), errstr), ErrFrom: "PRX", ServerUrl: proxy.Name})
 					if psql.ExistAsWriterOrOffline(misc.Unbracket(s.GetHost()), strconv.Itoa(s.GetWritePort())) {
 						err = psql.SetOnline(misc.Unbracket(s.GetHost()), strconv.Itoa(s.GetWritePort()))
 						if err != nil {
@@ -263,7 +279,7 @@ func (proxy *ProxyJanitor) Refresh() error {
 	if s != nil {
 		myprxusermap, _, err := dbhelper.GetProxySQLUsers(psql.Connection, "mysql_users")
 		if err != nil {
-			cluster.SetState("ERR00053", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00053"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
+			cluster.SetState("ERR00053", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00053"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
 		}
 		uniUsers := make(map[string]*dbhelper.Grant)
 		dupUsers := make(map[string]string)
@@ -278,13 +294,13 @@ func (proxy *ProxyJanitor) Refresh() error {
 					//		cluster.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxyJanitor,config.LvlErr, "lookup %s %s%v", u.User, proxy.GetJanitorDomain(), s.Users)
 					// create domain user in master
 					logs, err := dbhelper.DuplicateUserPassword(s.Conn, s.DBVersion, u.User, u.Host, u.User+"@"+proxy.GetJanitorDomain())
-					cluster.LogSQL(logs, err, cluster.master.URL, "Add Janitor user to leader", config.LvlDbg, "Refresh ProxyJanitor")
+					cluster.LogSQL(logs, err, cluster.GetElectedMaster().URL, "Add Janitor user to leader", config.LvlDbg, "Refresh ProxyJanitor")
 
 				}
 				user, ok = uniUsers[u.User+":"+u.Password]
 				if ok {
 					dupUsers[user.User] = user.User
-					cluster.SetState("ERR00057", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00057"], user.User), ErrFrom: "MON", ServerUrl: proxy.Name})
+					cluster.SetState("ERR00057", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00057"], user.User), ErrFrom: "MON", ServerUrl: proxy.Name})
 				} else {
 					if u.Password != "" && u.Password != "invalid" {
 						if u.User != cluster.GetDbUser() {
@@ -305,7 +321,7 @@ func (proxy *ProxyJanitor) Refresh() error {
 				psql.AddFastRouting(user.User+"@"+proxy.GetJanitorDomain(), "replication_manager_schema", strconv.FormatUint(proxy.GetCluster().GetUniqueId(), 10))
 
 				if err != nil {
-					cluster.SetState("ERR00054", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00054"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
+					cluster.SetState("ERR00054", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00054"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
 				} else {
 					changedUser = true
 				}
@@ -329,11 +345,11 @@ func (proxy *ProxyJanitor) Refresh() error {
 	}
 	/*proxy.QueryRules, err = psql.GetQueryRulesRuntime()
 	if err != nil {
-		cluster.SetState("WARN0092", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0092"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
+		cluster.SetState("WARN0092", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["WARN0092"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
 	}*/
 	proxy.Variables, err = psql.GetVariables()
 	if err != nil {
-		cluster.SetState("WARN0098", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0098"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
+		cluster.SetState("WARN0098", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["WARN0098"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
 	}
 
 	if proxy.Variables["MYSQL-MULTIPLEXING"] == "TRUE" {
@@ -369,7 +385,7 @@ func (proxy *ProxyJanitor) BackendsStateChange() {
 	//proxy.Refresh()
 }
 
-func (proxy *ProxyJanitor) SetMaintenance(s *ServerMonitor) {
+func (proxy *ProxyJanitor) SetMaintenance(s *rmcluster.ServerMonitor) {
 
 }
 
@@ -377,7 +393,7 @@ func (proxy *ProxyJanitor) RotateMonitoringPasswords(password string) {
 	cluster := proxy.ClusterGroup
 	psql, err := proxy.Connect()
 	if err != nil {
-		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00051"], err), ErrFrom: "MON"})
+		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
 		return
 	}
 	defer psql.Connection.Close()
@@ -417,7 +433,7 @@ func (proxy *ProxyJanitor) RotateProxyPasswords(password string) {
 	cluster := proxy.ClusterGroup
 	psql, err := proxy.Connect()
 	if err != nil {
-		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00051"], err), ErrFrom: "MON"})
+		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
 		return
 	}
 	defer psql.Connection.Close()
@@ -443,7 +459,7 @@ func (proxy *ProxyJanitor) Shutdown() {
 	cluster := proxy.ClusterGroup
 	psql, err := proxy.Connect()
 	if err != nil {
-		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00051"], err), ErrFrom: "MON"})
+		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
 		return
 	}
 	defer psql.Connection.Close()

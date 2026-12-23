@@ -1037,15 +1037,13 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.IntVar(&conf.PRXServersBackendMaxConnections, "proxy-servers-backend-max-connections", 1000, "Max connections on backends ")
 	flags.StringVar(&conf.PRXServersChangeStateScript, "proxy-servers-state-change-script", "", "Proxy state change script")
 
-	externalprx := new(cluster.ExternalProxy)
-	externalprx.AddFlags(flags, conf)
+	cluster.AddProxyKindFlags(config.ConstProxyExternal, flags, conf)
 
 	// the proxies under plugins/proxies: their kinds are registered by the init of their packages,
 	// which Go runs before this package's (the import of plugins/proxies above)
 	cluster.AddProxyKindFlags(config.ConstProxyMaxscale, flags, conf)
 
-	proxyjanitorprx := new(cluster.ProxyJanitor)
-	proxyjanitorprx.AddFlags(flags, conf)
+	cluster.AddProxyKindFlags(config.ConstProxyJanitor, flags, conf)
 
 	// TODO: this seems dead code / unimplemented
 	// start
@@ -1056,17 +1054,13 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 
 	mdbsprx := new(cluster.MariadbShardProxy)
 	mdbsprx.AddFlags(flags, conf)
-	haprx := new(cluster.HaproxyProxy)
-	haprx.AddFlags(flags, conf)
-	proxysqlprx := new(cluster.ProxySQLProxy)
-	proxysqlprx.AddFlags(flags, conf)
+	cluster.AddProxyKindFlags(config.ConstProxyHaproxy, flags, conf)
+	cluster.AddProxyKindFlags(config.ConstProxySqlproxy, flags, conf)
 	cluster.AddProxyKindFlags(config.ConstProxySphinx, flags, conf)
 
-	myproxyprx := new(cluster.MyProxyProxy)
-	myproxyprx.AddFlags(flags, conf)
+	cluster.AddProxyKindFlags(config.ConstProxyMyProxy, flags, conf)
 
-	consulprx := new(cluster.ConsulProxy)
-	consulprx.AddFlags(flags, conf)
+	cluster.AddProxyKindFlags(config.ConstProxyConsul, flags, conf)
 
 	flags.BoolVar(&conf.Spider, "spider", false, "Turn on spider detection")
 

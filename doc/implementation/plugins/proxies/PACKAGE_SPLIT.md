@@ -8,10 +8,19 @@ proxy's internals. This split puts each implementation in its own package, in th
 for every family (ORCHESTRATOR_INTERFACE.md 15.4):
 
 ```
-plugins/proxies/            the family: links the built-in implementations into the binary
-plugins/proxies/maxscale/   MaxScale
-plugins/proxies/sphinx/     SphinxSearch / Manticore
+plugins/proxies/              the family: links the built-in implementations into the binary
+plugins/proxies/proxysql/     ProxySQL
+plugins/proxies/haproxy/      HAProxy
+plugins/proxies/maxscale/     MaxScale
+plugins/proxies/sphinx/       SphinxSearch / Manticore
+plugins/proxies/myproxy/      the embedded proxy
+plugins/proxies/consul/       the Consul registry
+plugins/proxies/external/     the external proxy (a VIP driven by scripts)
+plugins/proxies/janitor/      ProxyJanitor
 ```
+
+The sharding proxy (`MariadbShardProxy`) is the last one in the cluster package (plan below).
+There is no MySQL Router kind: its keys are registered by no build (#2444).
 
 ## The seam: the implementation imports the cluster, the cluster never imports it
 
@@ -47,9 +56,12 @@ interface moves to `plugins/proxies` when its methods stop naming the cluster's 
 same `Log(level, format, args...)`), and the implementations then stop importing `cluster`.
 
 What a moved proxy reached unexported before is exported once, next to the registry, as the
-existing helper and never a copy: the server states `StateMaster`, `StateSlave`, `StateFailed`;
-`(*Cluster).ProxyHostSuffix` (`proxyHostSuffix` with `proxyGetsHost`); `DockerImageRepository`;
-`DockerMinusRm`; and `(*Cluster).SetMasterForTesting` for the packages' tests. `clusterError` was
+existing helper and never a copy (cluster/prx_registry.go): the server states (`StateMaster`,
+`StateSlave`...), `ProxyHostSuffix`, `ProxyRunsOnMonitor`, `ServiceOrchestratorTraits`,
+`OnPremiseConnectProxyToProvision`, `NewServerMonitor`, `GetElectedMaster`, `GetOldMaster`,
+`IsPostgresCluster`, `ProxySQLClearUsers`, `IngestNetFromBackends`, `CredentialUserLabel`,
+`ShellExport`, `DockerImageRepository`, `DockerMinusRm`, and, for the packages' tests,
+`SetMasterForTesting`, `SetVirtualMasterForTesting`, `SetSlavesForTesting`. `clusterError` was
 already `config.ClusterError`.
 
 MaxScale-specific calls of the common code became capabilities (prx_capability.go):
@@ -71,33 +83,41 @@ Kubernetes provisioning and the server's binlog detection read `maxscale-mode` t
   external test (`package cluster_test`, with `cluster/export_test.go`) to build the moved kinds.
 - `TestServiceTemplateGolden` in each moved package: the collector-API service template over
   container types, file system types and modes, recorded from develop before the move.
-- `TestProxyCapabilitiesMatchTheKindsTheyReplace` gives MaxScale exactly the two new capabilities;
-  `TestNoConcreteProxyTypeOutsideItsImplementation` lost the two MaxScale sites and also catches
-  a qualified `*maxscale.MaxscaleProxy` in `server` or `mcp`.
+- `TestProxyKindsGolden` (cluster/testdata/proxy_kinds.golden.json, 324 cases): every kind's
+  constructor result, configuration environment (GetEnv, the input of its rendered
+  configuration) and collector-API template, over three orchestrators, prov-net-cni on and off and
+  a parent cluster, recorded from develop before the move and read through the interfaces only.
+- `TestProxyCapabilitiesMatchTheKindsTheyReplace` gives each kind exactly its capabilities (MaxScale
+  the two new ones, ProxySQL and HAProxy `HostInstalledProxy`);
+  `TestNoConcreteProxyTypeOutsideItsImplementation` lost the moved sites and also catches a
+  qualified `*maxscale.MaxscaleProxy` in `server` or `mcp`.
+- The moved tests run in their packages; the internal tests of the cluster package that need a
+  moved kind build it through the registry (`newTestKindProxy`, prx_kind_testing_test.go).
 
-## The plan for the other proxies
+## On-premise installation: the proxy's own code
 
-One pull request each, in this order, each with the same proof (golden sections, its template
-recorded from develop, the assertion lock lowered):
+`HostInstalledProxy` (prx_capability.go) is a proxy the on-premise path installs over SSH as a
+packaged service: ProxySQL and HAProxy. The four operations the on-premise path asked
+`*ProxySQLProxy` and `*HaproxyProxy` for (`OnPremiseProvision<Kind>Service`, unprovision, start,
+stop, in prov_onpremise_proxysql.go and prov_onpremise_haproxy.go) moved unchanged into the
+proxies (`plugins/proxies/{proxysql,haproxy}/onpremise.go`, `OnPremiseProvisionService`...), and
+prov_onpremise_prx.go asks the capability once. The two implementations stay separate: their log
+lines and cookies differ, and unifying them would change behaviour. Whether the proxy gets a VM of
+its own is the other capability, `OwnHostProxy` (#2659).
 
-1. **Consul, external, ProxyJanitor, MyProxy**: no assertion outside their files; a move like
-   Sphinx's. MyProxy keeps `MonitorReleaser`. `prx_gobetween.go` holds two empty functions
-   nobody calls: deleted, not moved.
-2. **The sharding proxy** (`MariadbShardProxy`): `QueryRuleRouter.AddShardHostGroup` names
-   `*MariadbShardProxy` (a capability taking the sharding proxy's view instead), its three
-   self-assertions (a kind finding its siblings: a capability), `cluster_add.go`, the
-   `server/api_cluster.go` handler, and the 11 assertions of `prov_onpremise_prx.go` shared with
-   ProxySQL and HAProxy, which the on-premise backend move rewrites.
-3. **ProxySQL**: after the on-premise backend moves to plugins/orchestrators/onpremise (it rewrites
-   `prov_onpremise_prx.go` and `prov_onpremise_proxysql.go`) and after the on-premise HAProxy work
-   (`prov_host_guest.go` `proxyGetsHost`, a capability then). Its `prov.go`, `prx_get.go`,
-   `prx_set.go` and `app_get.go` sites, and the two regression tests that assert it (regtest can
-   import the package).
-4. **HAProxy**: after the on-premise HAProxy pull request is merged; same files as ProxySQL, plus
-   `orchestrator_registry.go`.
-5. **PostgreSQL**: `prx_postgres.go` is no proxy kind but the cluster's checks of the proxies of a
-   PostgreSQL cluster; it stays common code (its SQL to `dbhelper`, T1).
+## The plan for the last proxy
 
-When the last kind has moved, `DatabaseProxy` and the capability interfaces move to
-`plugins/proxies` with the narrow `Host` view, and a commercial implementation can live in the
+**The sharding proxy** (`MariadbShardProxy`): the cluster package holds its whole sharding logic
+as cluster methods taking `*MariadbShardProxy` (`ShardProxyBootstrap`, the universal tables, the
+table move: prx_mariadbshardproxy.go), `QueryRuleRouter.AddShardHostGroup` and ProxyJanitor's
+`AddShardProxy` name it, the three server API handlers assert it, and the on-premise path
+provisions its database server through `onPremiseProvisionDatabase`, which the orchestrators'
+on-premise move rewrites. It moves after that one, with the sharding operations as a capability
+(`TableSharder` extended) and `AddShardHostGroup` taking the sharding proxy's view.
+
+`prx_postgres.go` is no proxy kind but the cluster's checks of the proxies of a PostgreSQL
+cluster; it stays common code (its SQL to `dbhelper`, T1).
+
+When the sharding proxy has moved, `DatabaseProxy` and the capability interfaces move to
+`plugins/proxies` with a narrow `Host` view, and a commercial implementation can live in the
 signer repository as `source/proxies/<name>` like any other family.

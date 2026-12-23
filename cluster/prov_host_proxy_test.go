@@ -10,8 +10,18 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
-func testHostProxy(cl *Cluster) *ProxySQLProxy {
-	return &ProxySQLProxy{Proxy: Proxy{Name: "prx1", Host: "10.0.0.8", Port: "6032", Type: config.ConstProxySqlproxy, ClusterGroup: cl}}
+// hostInstalledTestProxy is a proxy the on-premise path installs on a host of its own
+// (HostInstalledProxy), as ProxySQL (plugins/proxies/proxysql), which this package cannot build.
+type hostInstalledTestProxy struct{ Proxy }
+
+func (p *hostInstalledTestProxy) OnPremiseProvisionService() error { return nil }
+func (p *hostInstalledTestProxy) OnPremiseUnprovisionService()     {}
+func (p *hostInstalledTestProxy) OnPremiseStartService() error     { return nil }
+func (p *hostInstalledTestProxy) OnPremiseStopService() error      { return nil }
+func (p *hostInstalledTestProxy) OwnHost() bool                    { return true }
+
+func testHostProxy(cl *Cluster) *hostInstalledTestProxy {
+	return &hostInstalledTestProxy{Proxy: Proxy{Name: "prx1", Host: "10.0.0.8", Port: "6032", Type: config.ConstProxySqlproxy, ClusterGroup: cl}}
 }
 
 // A proxy's VM goes through the same contract as a database server's: kind proxy, the proxy

@@ -1,4 +1,4 @@
-package cluster
+package haproxy
 
 import (
 	"bytes"
@@ -9,7 +9,8 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
-// OnPremiseProvisionHaProxyService installs, on the proxy's host, the configuration
+// OnPremiseProvisionService (HostInstalledProxy, OnPremiseProvisionHaProxyService before its move
+// from the cluster package) installs, on the proxy's host, the configuration
 // replication-manager generates for an HAProxy: its on-premise bootstrap
 // (repository/<distribution>/haproxy) writes it where the distribution's service reads it
 // (/etc/haproxy/haproxy.cfg: the runtime API configuration, or the external-check one and its
@@ -19,8 +20,9 @@ import (
 // replaces a sequence that removed /etc/haproxy/haproxy.cfg and copied /bootstrap/etc/haproxy.cfg,
 // a file no bootstrap wrote (there was no HAProxy bootstrap): every on-premise HAProxy provisioning
 // failed. Returns its result to its one caller (design 2.2).
-func (cluster *Cluster) OnPremiseProvisionHaProxyService(prx *HaproxyProxy) error {
-	client, err := cluster.onPremiseConnectProxyToProvision(prx)
+func (prx *HaproxyProxy) OnPremiseProvisionService() error {
+	cluster := prx.ClusterGroup
+	client, err := cluster.OnPremiseConnectProxyToProvision(prx)
 	if err != nil {
 		return err
 	}
@@ -28,12 +30,14 @@ func (cluster *Cluster) OnPremiseProvisionHaProxyService(prx *HaproxyProxy) erro
 	return cluster.OnPremiseProvisionBootsrapProxy(prx, client)
 }
 
-// OnPremiseUnprovisionHaProxyService: returns its result to its one caller (design 2.2).
-func (cluster *Cluster) OnPremiseUnprovisionHaProxyService(prx *HaproxyProxy) {
+// OnPremiseUnprovisionService (HostInstalledProxy): returns its result to its one caller (design 2.2).
+func (prx *HaproxyProxy) OnPremiseUnprovisionService() {
 	// nothing to remove on the host
 }
 
-func (cluster *Cluster) OnPremiseStopHaproxyService(server DatabaseProxy) error {
+// OnPremiseStopService stops HAProxy on its host (HostInstalledProxy).
+func (server *HaproxyProxy) OnPremiseStopService() error {
+	cluster := server.ClusterGroup
 	var strOut string
 	var err error
 	server.SetWaitStartCookie()
@@ -71,7 +75,9 @@ func (cluster *Cluster) OnPremiseStopHaproxyService(server DatabaseProxy) error 
 	return nil
 }
 
-func (cluster *Cluster) OnPremiseStartHaProxyService(server DatabaseProxy) error {
+// OnPremiseStartService starts HAProxy on its host (HostInstalledProxy).
+func (server *HaproxyProxy) OnPremiseStartService() error {
+	cluster := server.ClusterGroup
 	var strOut string
 	var err error
 	server.SetWaitStartCookie()

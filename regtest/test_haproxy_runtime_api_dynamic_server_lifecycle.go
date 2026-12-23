@@ -13,6 +13,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	haproxyprx "github.com/signal18/replication-manager/plugins/proxies/haproxy"
 	"github.com/signal18/replication-manager/router/haproxy"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -124,12 +125,12 @@ func (regtest *RegTest) TestHaproxyRuntimeAPIDynamicServerLifecycle(cl *cluster.
 	}
 
 	var proxyHost, proxyPort string
-	var hprx *cluster.HaproxyProxy
+	var hprx *haproxyprx.HaproxyProxy
 	for _, pri := range cl.Proxies {
 		if pri.GetType() == config.ConstProxyHaproxy {
 			proxyHost = pri.GetHost()
 			proxyPort = pri.GetPort()
-			hprx, _ = pri.(*cluster.HaproxyProxy)
+			hprx, _ = pri.(*haproxyprx.HaproxyProxy)
 			break
 		}
 	}

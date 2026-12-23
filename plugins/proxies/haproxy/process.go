@@ -4,7 +4,7 @@
 //          Stephane Varoqui  <svaroqui@gmail.com>
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+package haproxy
 
 import (
 	"bytes"
@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -147,7 +148,7 @@ exit 1
 // route is the unauthenticated "/clusters/{name}/servers/{host}/{port}/{status}"
 // compatibility path (server/http.go, "API 2.0 compatibility for external
 // checks"), not the /api/-prefixed one.
-func (cluster *Cluster) localhostCheckScriptContent(statusPath string) string {
+func localhostCheckScriptContent(cluster *rmcluster.Cluster, statusPath string) string {
 	apiAddr := cluster.Conf.MonitorAddress + ":" + cluster.Conf.HttpPort
 	// url.PathEscape, not cluster.Name verbatim: cluster.Name lands inside a
 	// double-quoted shell string in localhostCheckScriptTemplate (the wget
@@ -178,10 +179,10 @@ func (proxy *HaproxyProxy) writeLocalhostHaproxyCheckScripts() (checkmasterPath,
 	checkmasterPath = filepath.Join(initDir, "checkmaster")
 	checkslavePath = filepath.Join(initDir, "checkslave")
 
-	if err := os.WriteFile(checkmasterPath, []byte(cluster.localhostCheckScriptContent("master-status")), 0755); err != nil {
+	if err := os.WriteFile(checkmasterPath, []byte(localhostCheckScriptContent(cluster, "master-status")), 0755); err != nil {
 		return "", "", err
 	}
-	if err := os.WriteFile(checkslavePath, []byte(cluster.localhostCheckScriptContent("reader-status")), 0755); err != nil {
+	if err := os.WriteFile(checkslavePath, []byte(localhostCheckScriptContent(cluster, "reader-status")), 0755); err != nil {
 		return "", "", err
 	}
 

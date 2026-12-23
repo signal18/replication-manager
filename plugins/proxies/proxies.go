@@ -19,6 +19,12 @@ package proxies
 
 import (
 	// the built-in proxy implementations, registered at init
+	_ "github.com/signal18/replication-manager/plugins/proxies/consul"
+	_ "github.com/signal18/replication-manager/plugins/proxies/external"
+	_ "github.com/signal18/replication-manager/plugins/proxies/haproxy"
+	_ "github.com/signal18/replication-manager/plugins/proxies/janitor"
 	_ "github.com/signal18/replication-manager/plugins/proxies/maxscale"
+	_ "github.com/signal18/replication-manager/plugins/proxies/myproxy"
+	_ "github.com/signal18/replication-manager/plugins/proxies/proxysql"
 	_ "github.com/signal18/replication-manager/plugins/proxies/sphinx"
 )

@@ -95,7 +95,7 @@ func TestNewProxyListLeavesConfigFetchEnabledByDefault(t *testing.T) {
 		t.Fatalf("newProxyList() seeded a no-config-fetch cookie despite prov-proxy-start-fetch-config=true")
 	}
 
-	if _, err := os.Stat(cluster.Proxies[0].(*HaproxyProxy).Datadir); err != nil {
+	if _, err := os.Stat(testBaseOf(cluster.Proxies[0]).Datadir); err != nil {
 		t.Fatalf("expected proxy datadir to exist: %v", err)
 	}
 }

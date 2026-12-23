@@ -15,7 +15,7 @@ import (
 // capability by implementing it: a new proxy gets the behaviour with no change in the common code.
 
 // QueryRuleRouter routes queries by rules: the cluster's rule inventory reads its rules, the
-// sharding adds its routes to it. ProxySQLProxy.
+// sharding adds its routes to it. ProxySQL.
 type QueryRuleRouter interface {
 	// TrackedQueryRules are the query rules the proxy runs (MonitorQueryRules).
 	TrackedQueryRules() []proxysql.QueryRule
@@ -33,13 +33,13 @@ type TableSharder interface {
 }
 
 // MonitorAccountHolder monitors the databases with an account of its own, whose password follows
-// the cluster's monitoring password. ProxySQLProxy.
+// the cluster's monitoring password. ProxySQL.
 type MonitorAccountHolder interface {
 	RotateMonitoringPasswords(password string)
 }
 
 // AdminAccountHolder has its own admin account, set from the cluster's proxy credential.
-// ProxySQLProxy.
+// ProxySQL.
 type AdminAccountHolder interface {
 	// RotateAdminAndMonitorPasswords is the cluster's password rotation: the monitoring
 	// password, the admin one, then the proxy's credential.
@@ -57,26 +57,26 @@ type DatabaseUsersHolder interface {
 }
 
 // ProvisionedSettingsHolder keeps the settings its provisioned service was rendered with:
-// recorded at the provisioning, forgotten at the unprovisioning. HaproxyProxy.
+// recorded at the provisioning, forgotten at the unprovisioning. HAProxy.
 type ProvisionedSettingsHolder interface {
 	SnapshotProvisionedSettings()
 	DropProvisionedSettings()
 }
 
 // ActiveBootstrapper writes nothing on a standby monitor: its bootstrap runs again when the
-// monitor becomes Active (#2544). ProxySQLProxy.
+// monitor becomes Active (#2544). ProxySQL.
 type ActiveBootstrapper interface {
 	InitOnActivation()
 }
 
 // MonitorReleaser runs something in the background beside its monitor, stopped when the monitor
-// is released. MyProxyProxy.
+// is released. MyProxy.
 type MonitorReleaser interface {
 	ReleaseMonitor()
 }
 
 // ContainerProxy runs as a container and describes it (ProxyContainer); the orchestrator renders
-// it the same way for every proxy (#2691). HaproxyProxy, ProxySQLProxy, MariadbShardProxy, and
+// it the same way for every proxy (#2691). HAProxy, ProxySQL, MariadbShardProxy, and
 // MaxScale and Sphinx (plugins/proxies).
 type ContainerProxy interface {
 	ProxyContainer() ProxyContainer
@@ -125,7 +125,7 @@ type ProxyTemplateProvisioning struct {
 
 // TemplatedProxy renders a whole service template of its own, for an orchestrator that takes one
 // (the OpenSVC collector API, opensvc-use-collector-api; OpenSVC v2): the template is the proxy's
-// code, unchanged (#2691). HaproxyProxy, ProxySQLProxy, MariadbShardProxy, and MaxScale and
+// code, unchanged (#2691). HAProxy, ProxySQL, MariadbShardProxy, and MaxScale and
 // Sphinx (plugins/proxies).
 type TemplatedProxy interface {
 	TemplateProvisioning() ProxyTemplateProvisioning
@@ -139,8 +139,8 @@ type SelfServingProxy interface {
 }
 
 // HostProcessProxy runs as a process on the monitor's own host (the localhost orchestrator): it
-// provisions, unprovisions, starts and stops that process itself (#2691). HaproxyProxy,
-// ProxySQLProxy, MariadbShardProxy.
+// provisions, unprovisions, starts and stops that process itself (#2691). HAProxy,
+// ProxySQL, MariadbShardProxy.
 type HostProcessProxy interface {
 	ProvisionProcess() error
 	UnprovisionProcess() error
@@ -148,12 +148,17 @@ type HostProcessProxy interface {
 	StopProcess() error
 }
 
-// OwnHostProxy is installed on a host of its own (its own VM) on a backend that creates hosts:
-// the proxies the on-premise path installs over SSH, whose bootstrap under
-// static/configurator/onpremise writes the generated configuration. OwnHost says whether this
-// proxy, as configured, gets that VM. ProxySQLProxy, HaproxyProxy.
-type OwnHostProxy interface {
-	OwnHost() bool
+// HostInstalledProxy is installed over SSH by the on-premise path as a packaged service: its
+// bootstrap, then the service the on-premise path provisions, starts and stops
+// (prov_onpremise_prx.go). Whether it gets a VM of its own is OwnHostProxy. ProxySQL.
+type HostInstalledProxy interface {
+	DatabaseProxy
+	// OnPremiseProvisionService installs it: its bootstrap, then what makes the service run on the
+	// configuration the bootstrap wrote.
+	OnPremiseProvisionService() error
+	OnPremiseUnprovisionService()
+	OnPremiseStartService() error
+	OnPremiseStopService() error
 }
 
 // ReadOnMasterPusher applies proxy-servers-read-on-master live, when the setting changes
@@ -170,38 +175,22 @@ type FailoverFalsePositiveChecker interface {
 	CheckFailoverFalsePositive(master func() *ServerMonitor) bool
 }
 
+// OwnHostProxy is installed on a host of its own (its own VM) on a backend that creates hosts:
+// the proxies the on-premise path installs over SSH, whose bootstrap under
+// static/configurator/onpremise writes the generated configuration. OwnHost says whether this
+// proxy, as configured, gets that VM. ProxySQL, HAProxy.
+type OwnHostProxy interface {
+	OwnHost() bool
+}
+
 // compile-time: each proxy declares the capabilities it has (the proxies moved under
 // plugins/proxies declare theirs in their own package)
 var (
-	_ QueryRuleRouter           = (*ProxySQLProxy)(nil)
-	_ MonitorAccountHolder      = (*ProxySQLProxy)(nil)
-	_ AdminAccountHolder        = (*ProxySQLProxy)(nil)
-	_ ActiveBootstrapper        = (*ProxySQLProxy)(nil)
 	_ TableSharder              = (*MariadbShardProxy)(nil)
 	_ DatabaseUsersHolder       = (*MariadbShardProxy)(nil)
-	_ ProvisionedSettingsHolder = (*HaproxyProxy)(nil)
-	_ MonitorReleaser           = (*MyProxyProxy)(nil)
-	_ ContainerProxy            = (*HaproxyProxy)(nil)
-	_ ContainerProxy            = (*ProxySQLProxy)(nil)
 	_ ContainerProxy            = (*MariadbShardProxy)(nil)
 	_ EnginesBundleProxy        = (*MariadbShardProxy)(nil)
-	_ TemplatedProxy            = (*HaproxyProxy)(nil)
-	_ TemplatedProxy            = (*ProxySQLProxy)(nil)
 	_ TemplatedProxy            = (*MariadbShardProxy)(nil)
 	_ SelfServingProxy          = (*MariadbShardProxy)(nil)
-	_ HostProcessProxy          = (*HaproxyProxy)(nil)
-	_ HostProcessProxy          = (*ProxySQLProxy)(nil)
 	_ HostProcessProxy          = (*MariadbShardProxy)(nil)
-	_ OwnHostProxy              = (*ProxySQLProxy)(nil)
-	_ OwnHostProxy              = (*HaproxyProxy)(nil)
 )
-
-// OwnHost: a ProxySQL always gets its VM.
-func (proxy *ProxySQLProxy) OwnHost() bool { return true }
-
-// OwnHost: an HAProxy gets its VM, except in haproxy-mode = standby, where it runs on the
-// monitor's own host (proxyRunsOnMonitor). The constructor asks before the proxy joins its
-// cluster: it has already left haproxy-mode = standby out.
-func (proxy *HaproxyProxy) OwnHost() bool {
-	return proxy.ClusterGroup == nil || !proxy.ClusterGroup.proxyRunsOnMonitor(proxy)
-}

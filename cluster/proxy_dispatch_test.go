@@ -17,7 +17,7 @@ import (
 // fails the test; one removed fails it too, so the count is lowered in the same pull request.
 var proxyTypeAssertAllowed = map[string]int{
 	// the backends' proxy provisioning: generic in the next step (proxies describe themselves)
-	"cluster/prov_onpremise_prx.go": 11,
+	"cluster/prov_onpremise_prx.go": 3,
 	// inside the proxy implementations: a kind finding its own siblings
 	"cluster/prx_mariadbshardproxy.go": 3,
 	// the sharding proxy's API handlers (a qualified *cluster.MariadbShardProxy, counted since the

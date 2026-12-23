@@ -66,21 +66,3 @@ func TestPostgresProxySQLUsers(t *testing.T) {
 		})
 	}
 }
-
-// A dead former primary left ONLINE in the reader hostgroup is not an
-// available reader.
-func TestProxySQLAvailableReadersSkipFailed(t *testing.T) {
-	prx := &ProxySQLProxy{}
-	prx.BackendsRead = []Backend{
-		{Host: "pg1", Status: stateMaster, PrxStatus: "ONLINE"},
-		{Host: "pg2", Status: stateFailed, PrxStatus: "ONLINE"},
-		{Host: "pg3", Status: stateSlave, PrxStatus: "SHUNNED"},
-	}
-	if n := prx.CountAvailableReaders(); n != 1 {
-		t.Errorf("CountAvailableReaders = %d, want 1 (the failed one is not available)", n)
-	}
-	prx.BackendsRead = prx.BackendsRead[1:]
-	if prx.HasAvailableReader() {
-		t.Error("HasAvailableReader with only a failed ONLINE and a SHUNNED reader")
-	}
-}

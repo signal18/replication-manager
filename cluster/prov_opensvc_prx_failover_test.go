@@ -33,7 +33,7 @@ func TestProxyFailoverPlacement(t *testing.T) {
 	defer cleanupTestCluster(t, cluster)
 	cluster.Conf = &config.Config{ProvType: "docker", ProvProxDiskType: "volume", ProvProxySingleFailover: true,
 		ProvProxAgents: "node1,node2", ProvAgents: "node1,node2,node3"}
-	prx := &HaproxyProxy{Proxy: Proxy{Id: "prx1", Name: "prx1", Agent: "node2", ClusterGroup: cluster}}
+	prx := newTestKindProxy(cluster, config.ConstProxyHaproxy, func(b *Proxy) { *b = Proxy{Id: "prx1", Name: "prx1", Agent: "node2", ClusterGroup: cluster} })
 	cluster.Proxies = []DatabaseProxy{prx}
 
 	if !cluster.proxyFailoverPlacement() {
@@ -81,7 +81,7 @@ func TestProxyFailoverPlacement(t *testing.T) {
 	}
 
 	// two proxies are each other's HA; the switch off and the legacy zpool placement win too
-	cluster.Proxies = []DatabaseProxy{prx, &HaproxyProxy{Proxy: Proxy{Id: "prx2", Name: "prx2", ClusterGroup: cluster}}}
+	cluster.Proxies = []DatabaseProxy{prx, newTestKindProxy(cluster, config.ConstProxyHaproxy, func(b *Proxy) { *b = Proxy{Id: "prx2", Name: "prx2", ClusterGroup: cluster} })}
 	if cluster.proxyFailoverPlacement() {
 		t.Fatal("two proxies stay pinned")
 	}

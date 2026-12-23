@@ -266,21 +266,21 @@ func renderGoldenProxyFixtures() map[string]func() (*Cluster, DatabaseProxy) {
 		for _, mode := range []string{"runtimeapi", "externalcheck"} {
 			mode := mode
 			add("haproxy-"+mode+"-"+disk, func(c *config.Config) { c.ProvProxDiskType = disk; c.HaproxyMode = mode }, func(c *Cluster) DatabaseProxy {
-				return &HaproxyProxy{Proxy: proxy(c, config.ConstProxyHaproxy, "haproxy1", "3306")}
+				return newTestKindProxy(c, config.ConstProxyHaproxy, func(b *Proxy) { *b = proxy(c, config.ConstProxyHaproxy, "haproxy1", "3306") })
 			})
 		}
 		add("proxysql-"+disk, func(c *config.Config) { c.ProvProxDiskType = disk }, func(c *Cluster) DatabaseProxy {
-			return &ProxySQLProxy{Proxy: proxy(c, config.ConstProxySqlproxy, "proxysql1", "6033")}
+			return newTestKindProxy(c, config.ConstProxySqlproxy, func(b *Proxy) { *b = proxy(c, config.ConstProxySqlproxy, "proxysql1", "6033") })
 		})
 		add("shardproxy-"+disk, func(c *config.Config) { c.ProvProxDiskType = disk }, func(c *Cluster) DatabaseProxy {
 			return &MariadbShardProxy{Proxy: proxy(c, config.ConstProxySpider, "shardproxy1", "3308")}
 		})
 	}
 	add("proxysql-sensor", func(c *config.Config) { c.MonitoringSystemResources = true }, func(c *Cluster) DatabaseProxy {
-		return &ProxySQLProxy{Proxy: proxy(c, config.ConstProxySqlproxy, "proxysql1", "6033")}
+		return newTestKindProxy(c, config.ConstProxySqlproxy, func(b *Proxy) { *b = proxy(c, config.ConstProxySqlproxy, "proxysql1", "6033") })
 	})
 	add("proxysql-docker-private", func(c *config.Config) { c.ProvDockerDaemonPrivate = true }, func(c *Cluster) DatabaseProxy {
-		return &ProxySQLProxy{Proxy: proxy(c, config.ConstProxySqlproxy, "proxysql1", "6033")}
+		return newTestKindProxy(c, config.ConstProxySqlproxy, func(b *Proxy) { *b = proxy(c, config.ConstProxySqlproxy, "proxysql1", "6033") })
 	})
 	return f
 }
@@ -488,9 +488,11 @@ func renderGoldenLayoutCases() []RenderGoldenCase {
 			s.Datadir = "/var/lib/replication-manager/c1/db2.c1.svc.cluster_3306"
 			s.SlapOSDatadir = "/srv/slapgrid/slappart7/srv/runner/instance/slappart2"
 			s.SensitiveVariables = config.NewStringsMap()
-			p := &ProxySQLProxy{Proxy: Proxy{ClusterGroup: cl, Type: config.ConstProxySqlproxy, Name: "proxysql1", Host: "proxysql1.c1.svc.cluster",
-				Port: "6033", Id: "pxproxysql1", Datadir: "/var/lib/replication-manager/c1/proxysql1_6033",
-				SlapOSDatadir: "/srv/slapgrid/slappart7/srv/runner/instance/slappart3"}}
+			p := newTestKindProxy(cl, config.ConstProxySqlproxy, func(b *Proxy) {
+				*b = Proxy{ClusterGroup: cl, Type: config.ConstProxySqlproxy, Name: "proxysql1", Host: "proxysql1.c1.svc.cluster",
+					Port: "6033", Id: "pxproxysql1", Datadir: "/var/lib/replication-manager/c1/proxysql1_6033",
+					SlapOSDatadir: "/srv/slapgrid/slappart7/srv/runner/instance/slappart3"}
+			})
 			cl.Proxies = []DatabaseProxy{p}
 			a := &App{Id: "ap100", Name: "web", Type: "nginx", Host: "web.c1.svc.cluster", Port: "80", ClusterGroup: cl,
 				SlapOSDatadir: "/srv/slapgrid/slappart7/srv/runner/instance/slappart4",

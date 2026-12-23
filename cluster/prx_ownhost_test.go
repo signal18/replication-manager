@@ -14,7 +14,13 @@ import (
 
 	. "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies/consul"
+	"github.com/signal18/replication-manager/plugins/proxies/external"
+	"github.com/signal18/replication-manager/plugins/proxies/haproxy"
+	"github.com/signal18/replication-manager/plugins/proxies/janitor"
 	"github.com/signal18/replication-manager/plugins/proxies/maxscale"
+	"github.com/signal18/replication-manager/plugins/proxies/myproxy"
+	"github.com/signal18/replication-manager/plugins/proxies/proxysql"
 	"github.com/signal18/replication-manager/plugins/proxies/sphinx"
 )
 
@@ -26,9 +32,9 @@ const onPremiseBootstrapDir = "../share/dashboard/static/configurator/onpremise"
 
 var onPremiseBootstrapVariants = []string{"repository/debian", "repository/redhat", "package/linux"}
 
-func ownHostTestHaproxy(mode string) *HaproxyProxy {
+func ownHostTestHaproxy(mode string) *haproxy.HaproxyProxy {
 	cl := &Cluster{Name: "c1", Conf: &config.Config{HaproxyMode: mode}}
-	return &HaproxyProxy{Proxy: Proxy{Type: config.ConstProxyHaproxy, Name: "prx1", Host: "prx1.c1.lab.test", Port: "1999",
+	return &haproxy.HaproxyProxy{Proxy: Proxy{Type: config.ConstProxyHaproxy, Name: "prx1", Host: "prx1.c1.lab.test", Port: "1999",
 		WritePort: 3306, ReadPort: 3307, ReadWritePort: 3306, ClusterGroup: cl}}
 }
 
@@ -41,18 +47,18 @@ func TestProxyGetsHost(t *testing.T) {
 		prx  DatabaseProxy
 		want bool
 	}{
-		{"proxysql", &ProxySQLProxy{Proxy: Proxy{Type: config.ConstProxySqlproxy, ClusterGroup: cl}}, true},
+		{"proxysql", &proxysql.ProxySQLProxy{Proxy: Proxy{Type: config.ConstProxySqlproxy, ClusterGroup: cl}}, true},
 		{"haproxy runtimeapi", ownHostTestHaproxy("runtimeapi"), true},
 		{"haproxy externalcheck", ownHostTestHaproxy("externalcheck"), true},
 		{"haproxy dataplaneapi", ownHostTestHaproxy("dataplaneapi"), true},
 		{"haproxy standby, on the monitor's host", ownHostTestHaproxy("standby"), false},
-		{"haproxy in its constructor, before it joins the cluster", &HaproxyProxy{Proxy: Proxy{Type: config.ConstProxyHaproxy}}, true},
+		{"haproxy in its constructor, before it joins the cluster", &haproxy.HaproxyProxy{Proxy: Proxy{Type: config.ConstProxyHaproxy}}, true},
 		{"maxscale", &maxscale.MaxscaleProxy{}, false},
 		{"shard proxy", &MariadbShardProxy{}, false},
-		{"external", &ExternalProxy{}, false},
-		{"myproxy", &MyProxyProxy{}, false},
-		{"janitor", &ProxyJanitor{}, false},
-		{"consul", &ConsulProxy{}, false},
+		{"external", &external.ExternalProxy{}, false},
+		{"myproxy", &myproxy.MyProxyProxy{}, false},
+		{"janitor", &janitor.ProxyJanitor{}, false},
+		{"consul", &consul.ConsulProxy{}, false},
 		{"sphinx", &sphinx.SphinxProxy{}, false},
 	} {
 		if got := ProxyGetsHost(tc.prx); got != tc.want {
@@ -71,7 +77,7 @@ func TestProxyHostBootstraps(t *testing.T) {
 	}
 	var types []string
 	for _, prx := range []DatabaseProxy{
-		&ProxySQLProxy{Proxy: Proxy{Type: config.ConstProxySqlproxy}}, ownHostTestHaproxy("runtimeapi"),
+		&proxysql.ProxySQLProxy{Proxy: Proxy{Type: config.ConstProxySqlproxy}}, ownHostTestHaproxy("runtimeapi"),
 		&maxscale.MaxscaleProxy{Proxy: Proxy{Type: config.ConstProxyMaxscale}}, &MariadbShardProxy{Proxy: Proxy{Type: config.ConstProxySpider}},
 	} {
 		if ProxyGetsHost(prx) {

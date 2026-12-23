@@ -47,9 +47,7 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_k8s_manifest.go":       2,
 	"cluster/prov_k8s_prx.go":            18,
 	"cluster/prov_localhost_db.go":       4,
-	"cluster/prov_onpremise_haproxy.go":  3,
-	"cluster/prov_onpremise_prx.go":      8, // #2628: the shard proxy paths call the database functions that send nothing; section 17: through onPremiseServices
-	"cluster/prov_onpremise_proxysql.go": 3,
+	"cluster/prov_onpremise_prx.go":      4, // #2628: the shard proxy paths call the database functions that send nothing; section 17: through onPremiseServices
 	"cluster/host_session.go":            2, // section 17: the SSH session of every backend (OnPremiseGetSSHKey, OnPremiseConnect), cluster/hostsession
 	"cluster/prov_host_guest.go":         4, // #2624: a created VM's guest is reached with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun); #2641: proxyHostSuffix, the one formula of the proxies' names (moved here from three proxy constructors)
 	"cluster/prov_opensvc.go":            9,

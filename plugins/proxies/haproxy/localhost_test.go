@@ -4,12 +4,13 @@
 //          Stephane Varoqui  <svaroqui@gmail.com>
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+package haproxy
 
 import (
 	"strings"
 	"testing"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -22,7 +23,7 @@ import (
 // then executes. url.PathEscape must neutralize that while still producing
 // a working URL path.
 func TestLocalhostCheckScriptContentEscapesClusterName(t *testing.T) {
-	cluster := &Cluster{
+	cluster := &rmcluster.Cluster{
 		Name: `injected"; touch /tmp/pwned; echo "`,
 		Conf: &config.Config{
 			MonitorAddress: "127.0.0.1",
@@ -30,7 +31,7 @@ func TestLocalhostCheckScriptContentEscapesClusterName(t *testing.T) {
 		},
 	}
 
-	content := cluster.localhostCheckScriptContent("master-status")
+	content := localhostCheckScriptContent(cluster, "master-status")
 
 	// The script's own fixed shell syntax legitimately contains '"' and '$'
 	// (e.g. HOST="$1", printf "GET %s ..."), so check that the cluster name
@@ -54,7 +55,7 @@ func TestLocalhostCheckScriptContentEscapesClusterName(t *testing.T) {
 // hyphens, underscores) into something that no longer matches the
 // "/clusters/{name}/..." route it's meant to address.
 func TestLocalhostCheckScriptContentPreservesNormalClusterName(t *testing.T) {
-	cluster := &Cluster{
+	cluster := &rmcluster.Cluster{
 		Name: "prod-cluster_01",
 		Conf: &config.Config{
 			MonitorAddress: "127.0.0.1",
@@ -62,7 +63,7 @@ func TestLocalhostCheckScriptContentPreservesNormalClusterName(t *testing.T) {
 		},
 	}
 
-	content := cluster.localhostCheckScriptContent("slave-status")
+	content := localhostCheckScriptContent(cluster, "slave-status")
 
 	if !strings.Contains(content, "/clusters/prod-cluster_01/servers/$3/$4/slave-status") {
 		t.Fatalf("rendered script does not contain the expected unescaped route for a normal cluster name:\n%s", content)

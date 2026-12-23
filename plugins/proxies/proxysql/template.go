@@ -4,16 +4,17 @@
 //          Stephane Varoqui  <svaroqui@gmail.com>
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+package proxysql
 
 import (
 	"fmt"
 	"log"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/opensvc"
 )
 
-func (cluster *Cluster) GetProxysqlTemplate(collector opensvc.Collector, servers string, agent opensvc.Host, prx *ProxySQLProxy) (string, error) {
+func getProxysqlTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, servers string, agent opensvc.Host, prx *ProxySQLProxy) (string, error) {
 
 	conf := `
 [DEFAULT]
@@ -32,14 +33,14 @@ orchestrate = start
 	//conf = conf + `post_provision = {svcmgr} -s {svcpath} push status;{svcmgr} -s {svcpath} compliance fix --attach --moduleset mariadb.svc.mrm.proxy
 	//`
 	conf = conf + cluster.GetPodNetTemplate(collector, pod, i)
-	conf = conf + cluster.GetPodDockerProxysqlTemplate(collector, pod)
+	conf = conf + getPodDockerProxysqlTemplate(cluster, collector, pod)
 	conf = conf + cluster.GetPodPackageTemplate(collector, pod)
 	conf = conf + cluster.GetProxiesEnv(collector, servers, agent, prx)
 	log.Println(conf)
 	return conf, nil
 }
 
-func (cluster *Cluster) GetPodDockerProxysqlTemplate(collector opensvc.Collector, pod string) string {
+func getPodDockerProxysqlTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, pod string) string {
 	var vm string
 	if collector.ProvProxMicroSrv == "docker" {
 		vm = vm + `
@@ -62,7 +63,7 @@ run_args = --ulimit nofile=262144:262144
 		-v {env.base_dir}/pod` + pod + `/data:/var/lib/proxysql:rw
 run_command = proxysql --initial -f -c /etc/proxysql.cnf
 `
-		if dockerMinusRm {
+		if rmcluster.DockerMinusRm() {
 			vm = vm + ` --rm
 `
 		}
@@ -71,11 +72,11 @@ run_command = proxysql --initial -f -c /etc/proxysql.cnf
 }
 
 // TemplateProvisioning: how the collector API provisions it (TemplatedProxy).
-func (proxy *ProxySQLProxy) TemplateProvisioning() ProxyTemplateProvisioning {
-	return ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: ",", Placement: PlaceOnDatabaseAgents}
+func (proxy *ProxySQLProxy) TemplateProvisioning() rmcluster.ProxyTemplateProvisioning {
+	return rmcluster.ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: ",", Placement: rmcluster.PlaceOnDatabaseAgents}
 }
 
-// ServiceTemplate is its collector-API service template (GetProxysqlTemplate).
+// ServiceTemplate is its collector-API service template (getProxysqlTemplate).
 func (proxy *ProxySQLProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
-	return proxy.ClusterGroup.GetProxysqlTemplate(collector, servers, agent, proxy)
+	return getProxysqlTemplate(proxy.ClusterGroup, collector, servers, agent, proxy)
 }

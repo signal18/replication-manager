@@ -26,10 +26,13 @@ const onPremiseBootstrapDir = "../share/dashboard/static/configurator/onpremise"
 // onPremiseBootstrapVariants are the paths a cluster's tags select (onPremiseBootstrapPath).
 var onPremiseBootstrapVariants = []string{"repository/debian", "repository/redhat", "package/linux"}
 
-func testHaproxy(mode string) *HaproxyProxy {
+// testHaproxy is an HAProxy (plugins/proxies/haproxy) of a cluster in haproxy-mode mode.
+func testHaproxy(mode string) DatabaseProxy {
 	cl := &Cluster{Name: "c1", Conf: &config.Config{HaproxyMode: mode}}
-	return &HaproxyProxy{Proxy: Proxy{Type: config.ConstProxyHaproxy, Name: "prx1", Host: "prx1.c1.lab.test", Port: "1999",
-		WritePort: 3306, ReadPort: 3307, ReadWritePort: 3306, ClusterGroup: cl}}
+	return newTestKindProxy(cl, config.ConstProxyHaproxy, func(b *Proxy) {
+		*b = Proxy{Type: config.ConstProxyHaproxy, Name: "prx1", Host: "prx1.c1.lab.test", Port: "1999",
+			WritePort: 3306, ReadPort: 3307, ReadWritePort: 3306, ClusterGroup: cl}
+	})
 }
 
 // The HAProxy bootstrap installs the configuration where the packaged service reads it (the
@@ -119,16 +122,17 @@ func TestProxySshEnv(t *testing.T) {
 		t.Skip("no bash")
 	}
 	prx := testHaproxy("externalcheck")
-	prx.ClusterGroup.Conf.MonitorAddress, prx.ClusterGroup.Conf.APIPort = "10.0.0.1", "10005"
-	prx.User, prx.Pass = "admin", `p"a$b\c'd`
+	b := testBaseOf(prx)
+	b.ClusterGroup.Conf.MonitorAddress, b.ClusterGroup.Conf.APIPort = "10.0.0.1", "10005"
+	b.User, b.Pass = "admin", `p"a$b\c'd`
 	script := prx.GetSshEnv() + `printf '%s|%s|%s|%s:%s|%s' "$REPLICATION_MANAGER_HOST_PASSWORD" "$REPLICATION_MANAGER_HAPROXY_MODE" "$REPLICATION_MANAGER_URL" "$REPLICATION_MANAGER_HOST_NAME" "$REPLICATION_MANAGER_HOST_PORT" "$REPLICATION_MANAGER_CLUSTER_NAME"`
 	out, err := exec.Command(bash, "-c", script).CombinedOutput()
 	if want := `p"a$b\c'd|externalcheck|https://10.0.0.1:10005|prx1.c1.lab.test:1999|c1`; err != nil || string(out) != want {
 		t.Fatalf("got %q (%v), want %q", out, err, want)
 	}
-	psql := &ProxySQLProxy{Proxy: Proxy{Type: config.ConstProxySqlproxy, Host: "prx2", Port: "6032", ClusterGroup: prx.ClusterGroup}}
+	psql := &hostInstalledTestProxy{Proxy: Proxy{Type: config.ConstProxySqlproxy, Host: "prx2", Port: "6032", ClusterGroup: b.ClusterGroup}}
 	if strings.Contains(psql.GetSshEnv(), "HAPROXY_MODE") {
-		t.Fatal("a ProxySQL proxy has no HAProxy mode")
+		t.Fatal("a ProxySQL proxy has no HAProxy mode") // (the base GetSshEnv, as ProxySQL's: plugins/proxies/proxysql)
 	}
 }
 
@@ -141,7 +145,7 @@ func TestHostServicePorts(t *testing.T) {
 	if got := hostServicePorts(ProxyHost(testHaproxy("runtimeapi"))); !slices.Equal(got, []string{"1999", "3306", "3307"}) {
 		t.Fatalf("haproxy: %v", got)
 	}
-	psql := &ProxySQLProxy{Proxy: Proxy{Port: "6032", WritePort: 6033, ReadPort: 6033, ReadWritePort: 6033}}
+	psql := &hostInstalledTestProxy{Proxy: Proxy{Port: "6032", WritePort: 6033, ReadPort: 6033, ReadWritePort: 6033}}
 	if got := hostServicePorts(ProxyHost(psql)); !slices.Equal(got, []string{"6032", "6033"}) {
 		t.Fatalf("proxysql: %v", got)
 	}
@@ -198,7 +202,9 @@ func TestOnPremiseProxyBootstrapOnInput(t *testing.T) {
 	cl := onPremiseTestCluster(t, port, true)
 	cl.Name = "c1"
 	cl.Conf.HaproxyMode = "runtimeapi"
-	prx := &HaproxyProxy{Proxy: Proxy{Type: config.ConstProxyHaproxy, Name: "prx1", Host: "127.0.0.1", Port: "1999", Pass: "s3cret-prx-pass", ClusterGroup: cl}}
+	prx := newTestKindProxy(cl, config.ConstProxyHaproxy, func(b *Proxy) {
+		*b = Proxy{Type: config.ConstProxyHaproxy, Name: "prx1", Host: "127.0.0.1", Port: "1999", Pass: "s3cret-prx-pass", ClusterGroup: cl}
+	})
 	provision := func() error {
 		client, err := cl.onPremiseConnectProxyToProvision(prx)
 		if err != nil {

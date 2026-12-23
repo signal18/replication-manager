@@ -225,11 +225,6 @@ func (proxy *Proxy) GetName() string {
 	return proxy.Name
 }
 
-func (proxy *ProxySQLProxy) GetEnv() map[string]string {
-	env := proxy.GetBaseEnv()
-	return env
-}
-
 func (proxy *Proxy) GetEnv() map[string]string {
 	return proxy.GetBaseEnv()
 }
@@ -614,14 +609,6 @@ func (p *Proxy) GetSshEnv() string {
 		shellExport("REPLICATION_MANAGER_HOST_TYPE", p.Type),
 		shellExport("REPLICATION_MANAGER_CLUSTER_NAME", p.ClusterGroup.Name),
 	}, ";") + "\n"
-}
-
-// GetSshEnv is the proxy's environment for its on-premise scripts (the bootstrap, the start and
-// stop scripts) with haproxy-mode, which selects the configuration the HAProxy bootstrap installs
-// (REPLICATION_MANAGER_HAPROXY_MODE: externalcheck, the external-check configuration and its
-// checks; otherwise the runtime API one).
-func (p *HaproxyProxy) GetSshEnv() string {
-	return p.Proxy.GetSshEnv() + shellExport("REPLICATION_MANAGER_HAPROXY_MODE", p.ClusterGroup.Conf.HaproxyMode) + "\n"
 }
 
 func (p *Proxy) GetReadBackendDetail(srv *ServerMonitor) *Backend {

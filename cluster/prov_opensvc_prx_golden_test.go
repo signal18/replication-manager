@@ -10,7 +10,9 @@ import (
 
 	. "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies/haproxy"
 	"github.com/signal18/replication-manager/plugins/proxies/maxscale"
+	"github.com/signal18/replication-manager/plugins/proxies/proxysql"
 	"github.com/signal18/replication-manager/plugins/proxies/sphinx"
 )
 
@@ -35,12 +37,12 @@ func openSVCProxySectionCases() map[string]func() (*Cluster, DatabaseProxy) {
 				cases[fmt.Sprintf("haproxy/%s/%s/%s", provType, disk, mode)] = func() (*Cluster, DatabaseProxy) {
 					c := base()
 					c.Conf.HaproxyMode = mode
-					return c, &HaproxyProxy{Proxy: Proxy{ClusterGroup: c, Type: config.ConstProxyHaproxy}}
+					return c, &haproxy.HaproxyProxy{Proxy: Proxy{ClusterGroup: c, Type: config.ConstProxyHaproxy}}
 				}
 			}
 			cases[fmt.Sprintf("proxysql/%s/%s", provType, disk)] = func() (*Cluster, DatabaseProxy) {
 				c := base()
-				return c, &ProxySQLProxy{Proxy: Proxy{ClusterGroup: c, Type: config.ConstProxySqlproxy}}
+				return c, &proxysql.ProxySQLProxy{Proxy: Proxy{ClusterGroup: c, Type: config.ConstProxySqlproxy}}
 			}
 			for _, mode := range []string{"pinloki", "legacy"} {
 				cases[fmt.Sprintf("maxscale/%s/%s/%s", provType, disk, mode)] = func() (*Cluster, DatabaseProxy) {

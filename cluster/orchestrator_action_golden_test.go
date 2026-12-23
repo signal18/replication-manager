@@ -215,8 +215,10 @@ func renderGoldenActionCases() []RenderGoldenCase {
 		cl.openSVCApplyPGKeywords(cl.Servers[1], cl.openSVCDesiredPGCap(cl.Servers[1]))
 	})
 	proxy := func(cl *Cluster) DatabaseProxy {
-		p := &ProxySQLProxy{Proxy: Proxy{ClusterGroup: cl, Type: config.ConstProxySqlproxy, Name: "proxysql1", Host: "proxysql1.c1.svc.cluster",
-			Port: "6033", Id: "pxproxysql1", ServiceName: "c1/svc/proxysql1", Agent: "node1"}}
+		p := newTestKindProxy(cl, config.ConstProxySqlproxy, func(b *Proxy) {
+			*b = Proxy{ClusterGroup: cl, Type: config.ConstProxySqlproxy, Name: "proxysql1", Host: "proxysql1.c1.svc.cluster",
+				Port: "6033", Id: "pxproxysql1", ServiceName: "c1/svc/proxysql1", Agent: "node1"}
+		})
 		cl.Proxies = []DatabaseProxy{p}
 		return p
 	}

@@ -12,7 +12,7 @@ import (
 func TestPlanFloorUnits(t *testing.T) {
 	cl := &Cluster{Name: "offer", Conf: &config.Config{ProvDbDbu: 4, ProvProxyApu: 2}}
 	cl.Servers = serverList{&ServerMonitor{Id: "1"}, &ServerMonitor{Id: "2"}}
-	cl.Proxies = []DatabaseProxy{&HaproxyProxy{Proxy: Proxy{Id: "prx1", Name: "prx1", ClusterGroup: cl}}}
+	cl.Proxies = []DatabaseProxy{newTestKindProxy(cl, config.ConstProxyHaproxy, func(b *Proxy) { *b = Proxy{Id: "prx1", Name: "prx1", ClusterGroup: cl} })}
 	pma := &App{Name: "phpmyadmin", AppConfig: &config.AppConfig{ProvAppHATopology: "failover", ProvAppAgents: "a1,a2"}}
 	cl.Apps = []*App{pma}
 	// a typical offer: 2 nodes, a proxy and phpMyAdmin keep 2 DBU and 2 APU

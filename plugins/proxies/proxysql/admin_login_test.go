@@ -2,11 +2,12 @@
 // Copyright 2017-2026 SIGNAL18 CLOUD SAS
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+package proxysql
 
 import (
 	"testing"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -26,7 +27,7 @@ func TestGetProxysqlUserDefault(t *testing.T) {
 		{config.ConstOrchestratorOpenSVC, "", "ops", "ops"},
 	}
 	for _, c := range cases {
-		cl := &Cluster{Conf: &config.Config{ProvOrchestrator: c.orchestrator, ProxysqlUser: c.configured}}
+		cl := &rmcluster.Cluster{Conf: &config.Config{ProvOrchestrator: c.orchestrator, ProxysqlUser: c.configured}}
 		cl.Conf.Secrets = config.NewSecrets(nil)
 		if c.runtime != "" {
 			cl.Conf.Secrets.Set("proxysql-user", config.Secret{Value: c.runtime})

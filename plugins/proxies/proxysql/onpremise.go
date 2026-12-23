@@ -1,4 +1,4 @@
-package cluster
+package proxysql
 
 import (
 	"bytes"
@@ -22,9 +22,22 @@ const onPremiseProxySQLApplyConfig = `set -e; test -f /etc/proxysql/proxysql.cnf
 	`cp -f /etc/proxysql/proxysql.cnf /etc/proxysql.cnf; chown proxysql:proxysql /etc/proxysql.cnf 2>/dev/null || true; ` +
 	`rm -f /var/lib/proxysql/proxysql.db; systemctl start proxysql; systemctl is-active proxysql`
 
-// OnPremiseProvisionProxySQLService: returns its result to its one caller (design 2.2).
-func (cluster *Cluster) OnPremiseProvisionProxySQLService(prx *ProxySQLProxy) error {
-	client, err := cluster.onPremiseConnectProxyToProvision(prx)
+// OnPremiseProvisionService installs ProxySQL on its host over SSH (HostInstalledProxy): its
+// bootstrap, then onPremiseProxySQLApplyConfig. Moved unchanged from the cluster package
+// (OnPremiseProvisionProxySQLService and its caller's error line); returns its result to its one
+// caller (design 2.2).
+func (prx *ProxySQLProxy) OnPremiseProvisionService() error {
+	err := prx.onPremiseProvisionService()
+	if err != nil {
+		cluster := prx.ClusterGroup
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap Proxysql Failed")
+	}
+	return err
+}
+
+func (prx *ProxySQLProxy) onPremiseProvisionService() error {
+	cluster := prx.ClusterGroup
+	client, err := cluster.OnPremiseConnectProxyToProvision(prx)
 	if err != nil {
 		return err
 	}
@@ -41,12 +54,14 @@ func (cluster *Cluster) OnPremiseProvisionProxySQLService(prx *ProxySQLProxy) er
 	return nil
 }
 
-// OnPremiseUnprovisionProxySQLService: returns its result to its one caller (design 2.2).
-func (cluster *Cluster) OnPremiseUnprovisionProxySQLService(prx *ProxySQLProxy) {
+// OnPremiseUnprovisionService (HostInstalledProxy): returns its result to its one caller (design 2.2).
+func (prx *ProxySQLProxy) OnPremiseUnprovisionService() {
 	// nothing to remove on the host
 }
 
-func (cluster *Cluster) OnPremiseStopProxySQLService(server DatabaseProxy) error {
+// OnPremiseStopService stops ProxySQL on its host (HostInstalledProxy).
+func (server *ProxySQLProxy) OnPremiseStopService() error {
+	cluster := server.ClusterGroup
 	var strOut string
 	var err error
 	server.SetWaitStopCookie()
@@ -86,7 +101,9 @@ func (cluster *Cluster) OnPremiseStopProxySQLService(server DatabaseProxy) error
 	return nil
 }
 
-func (cluster *Cluster) OnPremiseStartProxySQLService(server DatabaseProxy) error {
+// OnPremiseStartService starts ProxySQL on its host (HostInstalledProxy).
+func (server *ProxySQLProxy) OnPremiseStartService() error {
+	cluster := server.ClusterGroup
 	var strOut string
 	var err error
 	server.SetWaitStartCookie()

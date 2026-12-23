@@ -6,7 +6,14 @@ import (
 	"testing"
 
 	. "github.com/signal18/replication-manager/cluster"
+	_ "github.com/signal18/replication-manager/plugins/proxies" // every built-in kind, registered
+	"github.com/signal18/replication-manager/plugins/proxies/consul"
+	"github.com/signal18/replication-manager/plugins/proxies/external"
+	"github.com/signal18/replication-manager/plugins/proxies/haproxy"
+	"github.com/signal18/replication-manager/plugins/proxies/janitor"
 	"github.com/signal18/replication-manager/plugins/proxies/maxscale"
+	"github.com/signal18/replication-manager/plugins/proxies/myproxy"
+	"github.com/signal18/replication-manager/plugins/proxies/proxysql"
 	"github.com/signal18/replication-manager/plugins/proxies/sphinx"
 )
 
@@ -16,16 +23,19 @@ import (
 // now asks the capability; no other proxy may answer it, or it would run code it never ran.
 func TestProxyCapabilitiesMatchTheKindsTheyReplace(t *testing.T) {
 	proxies := map[string]DatabaseProxy{
-		"proxysql": &ProxySQLProxy{}, "haproxy": &HaproxyProxy{}, "maxscale": &maxscale.MaxscaleProxy{},
-		"shardproxy": &MariadbShardProxy{}, "sphinx": &sphinx.SphinxProxy{}, "myproxy": &MyProxyProxy{},
-		"consul": &ConsulProxy{}, "external": &ExternalProxy{},
+		"proxysql": &proxysql.ProxySQLProxy{}, "haproxy": &haproxy.HaproxyProxy{}, "maxscale": &maxscale.MaxscaleProxy{},
+		"shardproxy": &MariadbShardProxy{}, "sphinx": &sphinx.SphinxProxy{}, "myproxy": &myproxy.MyProxyProxy{},
+		"consul": &consul.ConsulProxy{}, "external": &external.ExternalProxy{}, "janitor": &janitor.ProxyJanitor{},
 	}
 	want := map[string]string{
-		"proxysql":   "ActiveBootstrapper,AdminAccountHolder,MonitorAccountHolder,QueryRuleRouter",
+		"proxysql":   "ActiveBootstrapper,AdminAccountHolder,HostInstalledProxy,MonitorAccountHolder,QueryRuleRouter",
 		"shardproxy": "DatabaseUsersHolder,TableSharder",
-		"haproxy":    "ProvisionedSettingsHolder",
+		"haproxy":    "HostInstalledProxy,ProvisionedSettingsHolder",
 		"myproxy":    "MonitorReleaser",
-		"maxscale":   "FailoverFalsePositiveChecker,ReadOnMasterPusher",
+		// ProxyJanitor has had RotateMonitoringPasswords since before #2688: it answers the
+		// capability as it answered the method, unchanged by its move
+		"janitor":  "MonitorAccountHolder",
+		"maxscale": "FailoverFalsePositiveChecker,ReadOnMasterPusher",
 	}
 	for kind, p := range proxies {
 		var got []string
@@ -53,6 +63,9 @@ func TestProxyCapabilitiesMatchTheKindsTheyReplace(t *testing.T) {
 		if _, ok := p.(MonitorReleaser); ok {
 			got = append(got, "MonitorReleaser")
 		}
+		if _, ok := p.(HostInstalledProxy); ok {
+			got = append(got, "HostInstalledProxy")
+		}
 		if _, ok := p.(ReadOnMasterPusher); ok {
 			got = append(got, "ReadOnMasterPusher")
 		}
@@ -76,9 +89,9 @@ func TestTemplateProvisioningMatchesThePerKindBlocks(t *testing.T) {
 		p    TemplatedProxy
 		want ProxyTemplateProvisioning
 	}{
-		{&HaproxyProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/h"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/h", Placement: PlaceOnProxyAgents, ServerSeparator: " "}},
+		{&haproxy.HaproxyProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/h"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/h", Placement: PlaceOnProxyAgents, ServerSeparator: " "}},
 		{&maxscale.MaxscaleProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/m"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/m", Placement: PlaceOnProxyAgents, ServerSeparator: " "}},
-		{&ProxySQLProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/p"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/p", Placement: PlaceOnDatabaseAgents, ServerSeparator: ","}},
+		{&proxysql.ProxySQLProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/p"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/p", Placement: PlaceOnDatabaseAgents, ServerSeparator: ","}},
 		{&MariadbShardProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/s"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/s", Placement: PlaceOnProxyAgents, ServerSeparator: " ", PlacementGatesDefinition: true}},
 		{&sphinx.SphinxProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/x"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/x", Placement: PlaceOnSphinxAgents, ServerSeparator: " ", DefinitionWithTemplate: true}},
 	}
@@ -87,19 +100,22 @@ func TestTemplateProvisioningMatchesThePerKindBlocks(t *testing.T) {
 			t.Errorf("%T: %+v, want %+v", tc.p, got, tc.want)
 		}
 	}
-	for _, p := range []DatabaseProxy{&MyProxyProxy{}, &ConsulProxy{}, &ExternalProxy{}} {
+	for _, p := range []DatabaseProxy{&myproxy.MyProxyProxy{}, &consul.ConsulProxy{}, &external.ExternalProxy{}} {
 		if _, ok := p.(TemplatedProxy); ok {
 			t.Errorf("%T has no template of its own: the old blocks never provisioned it", p)
 		}
 	}
 }
 
-// The proxies moved under plugins/proxies have no on-premise installation: their provisioning
-// creates no VM (TestProxyHostScope covers the kinds of this package).
+// Of the proxies moved under plugins/proxies, only ProxySQL has an on-premise installation: its
+// provisioning creates a VM, the others' none (TestProxyHostScope covers the kinds of this package).
 func TestMovedProxiesGetNoHost(t *testing.T) {
 	for _, p := range []DatabaseProxy{&maxscale.MaxscaleProxy{}, &sphinx.SphinxProxy{}} {
 		if ProxyGetsHost(p) {
 			t.Errorf("%T gets a VM", p)
 		}
+	}
+	if !ProxyGetsHost(&proxysql.ProxySQLProxy{}) {
+		t.Error("ProxySQL, installed over SSH on a host of its own, gets no VM")
 	}
 }

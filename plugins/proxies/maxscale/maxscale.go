@@ -65,7 +65,7 @@ func NewMaxscaleProxy(placement int, cluster *rmcluster.Cluster, proxyHost strin
 	prx.Host = proxyHost
 	// the formula every proxy shares (proxyHostSuffix): the Kubernetes domain falls back
 	// "local" -> "cluster.local"; a backend that creates hosts publishes the VM's name
-	prx.Host = prx.Host + cluster.ProxyHostSuffix(prx)
+	prx.Host = prx.Host + cluster.ProxyHostSuffix("", prx)
 
 	return prx
 }

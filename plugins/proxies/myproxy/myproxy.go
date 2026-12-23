@@ -1,21 +1,38 @@
-package cluster
+package myproxy
 
 import (
 	"database/sql"
 	"strconv"
 
 	_ "github.com/go-sql-driver/mysql"
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/router/myproxy"
 	"github.com/spf13/pflag"
 )
 
+func init() {
+	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+		Type: config.ConstProxyMyProxy,
+		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
+			return NewMyProxyProxy(placement, cluster, host)
+		},
+		AddFlags: new(MyProxyProxy).AddFlags,
+	})
+}
+
+// compile-time: the capabilities it declares (cluster/prx_capability.go)
+var (
+	_ rmcluster.DatabaseProxy   = (*MyProxyProxy)(nil)
+	_ rmcluster.MonitorReleaser = (*MyProxyProxy)(nil)
+)
+
 type MyProxyProxy struct {
-	Proxy
+	rmcluster.Proxy
 }
 
 // NewMyProxyProxy follows the same signature as the other Proxies for future compatibility, simply pass 0 and "" for the values not needed
-func NewMyProxyProxy(placement int, cluster *Cluster, proxyHost string) *MyProxyProxy {
+func NewMyProxyProxy(placement int, cluster *rmcluster.Cluster, proxyHost string) *MyProxyProxy {
 	prx := new(MyProxyProxy)
 	prx.Type = config.ConstProxyMyProxy
 	prx.Port = strconv.Itoa(cluster.Conf.MyproxyPort)
@@ -35,14 +52,10 @@ func NewMyProxyProxy(placement int, cluster *Cluster, proxyHost string) *MyProxy
 	return prx
 }
 
-func (cluster *Cluster) initMyProxy(proxy *MyProxyProxy) {
-	proxy.Init()
-}
-
 func (proxy *MyProxyProxy) BackendsStateChange() {
 }
 
-func (proxy *MyProxyProxy) SetMaintenance(s *ServerMonitor) {
+func (proxy *MyProxyProxy) SetMaintenance(s *rmcluster.ServerMonitor) {
 }
 
 func (proxy *MyProxyProxy) Refresh() error {
@@ -63,7 +76,7 @@ func (proxy *MyProxyProxy) Init() {
 		proxy.InternalProxy.Close()
 	}
 	cluster := proxy.ClusterGroup
-	db, err := sql.Open("mysql", cluster.master.DSN)
+	db, err := sql.Open("mysql", cluster.GetElectedMaster().DSN)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Could not connect to Master for MyProxy %s", err)
 		return

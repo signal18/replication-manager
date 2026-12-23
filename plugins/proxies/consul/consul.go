@@ -7,20 +7,36 @@
 // an additional term, ALL code must carry the original Author(s) credit in comment form.
 // See LICENSE in this directory for the integral text.
 
-package cluster
+package consul
 
 import (
 	"strconv"
 	"strings"
 
 	"github.com/micro/go-micro/registry"
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/spf13/pflag"
 )
 
+func init() {
+	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+		Type: config.ConstProxyConsul,
+		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
+			return NewConsulProxy(placement, cluster, host)
+		},
+		AddFlags: new(ConsulProxy).AddFlags,
+	})
+}
+
+// compile-time: the capabilities it declares (cluster/prx_capability.go)
+var (
+	_ rmcluster.DatabaseProxy = (*ConsulProxy)(nil)
+)
+
 type ConsulProxy struct {
-	Proxy
+	rmcluster.Proxy
 }
 
 func (proxy *ConsulProxy) AddFlags(flags *pflag.FlagSet, conf *config.Config) {
@@ -33,7 +49,7 @@ func (proxy *ConsulProxy) AddFlags(flags *pflag.FlagSet, conf *config.Config) {
 	flags.StringVar(&conf.RegistryConsulJanitorWeights, "registry-consul-weights", "100", "Weight of each proxysql host inside janitor proxy")
 }
 
-func NewConsulProxy(placement int, cluster *Cluster, proxyHost string) *ConsulProxy {
+func NewConsulProxy(placement int, cluster *rmcluster.Cluster, proxyHost string) *ConsulProxy {
 	conf := cluster.Conf
 	prx := new(ConsulProxy)
 	prx.Name = proxyHost
@@ -130,7 +146,7 @@ func (proxy *ConsulProxy) Init() {
 		if err := reg.Deregister(&readsrv); err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Unexpected consul deregister error for server %s: %v", srv.URL, err)
 		}
-		if srv.State != stateFailed && srv.State != stateMaintenance && srv.State != stateUnconn {
+		if srv.State != rmcluster.StateFailed && srv.State != rmcluster.StateMaintenance && srv.State != rmcluster.StateUnconn {
 			if (srv.IsSlave && !srv.HasReplicationIssue()) || (srv.IsMaster() && cluster.Conf.PRXServersReadOnMaster) {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "Register consul read service  %s %s", srv.Id, srv.URL)
 				if err := reg.Register(&readsrv); err != nil {
@@ -154,6 +170,6 @@ func (proxy *ConsulProxy) BackendsStateChange() {
 	proxy.Init()
 }
 
-func (proxy *ConsulProxy) SetMaintenance(s *ServerMonitor) {
+func (proxy *ConsulProxy) SetMaintenance(s *rmcluster.ServerMonitor) {
 	proxy.Init()
 }
