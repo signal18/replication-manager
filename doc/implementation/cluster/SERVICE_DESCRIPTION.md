@@ -119,8 +119,9 @@ behaviour, made explicit) or uses it (a change). Each needs the maintainer's wor
 translator keeps today's output, and the golden proves it:
 
 1. Kubernetes writes no Galera bootstrap option (`--wsrep_new_cluster`) and no name wait.
-2. Kubernetes gives the database a subset of the environment (no `MARIADB_AUTO_UPGRADE`, no
-   columnstore primary, no HTTP proxy).
+2. Kubernetes gives the database a subset of the environment: the allocator and
+   `MARIADB_AUTO_UPGRADE` as OpenSVC, but no `MYSQL_INITDB_SKIP_TZINFO`, no `COLUMNSTORE_PRIMARY`
+   and no HTTP proxy variables.
 3. Kubernetes proxies get no resources and no placement; Kubernetes sets no start/stop timeouts
    (pinned on purpose by prov_k8s_opensvc_timeout_parity_test.go).
 4. Kubernetes has no app backend and no ShardProxy/Sphinx proxy: the description exists, the
