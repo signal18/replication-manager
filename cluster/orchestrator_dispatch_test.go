@@ -32,8 +32,8 @@ import (
 var orchestratorDispatchAllowed = map[string]int{
 	// the interface, its registry and its adapters: the one place that may name a type
 	"cluster/orchestrator_k8s.go":       18,
-	"cluster/orchestrator_localhost.go": 11,
-	"cluster/orchestrator_onpremise.go": 12,
+	"cluster/orchestrator_localhost.go": 10, // the database stop no longer calls the on-premise one (plugins/orchestrators/onpremise)
+	"cluster/orchestrator_onpremise.go": 5,  // the database services moved to plugins/orchestrators/onpremise (section 17); the proxy services and onPremiseServices remain
 	"cluster/orchestrator_opensvc.go":   43, // +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped; +1: AppConfigCurrent; +1: RemoveDatabaseBootstrapOption (#2636); +1: ServiceInstances (Vigie's state of a cluster)
 	"cluster/orchestrator_proxmox.go":   2,  // step 3b: its Type(); the delivered orchestrator-proxmox of the VM creation
 	"cluster/orchestrator_registry.go":  12, // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
@@ -47,10 +47,10 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_k8s_manifest.go":       2,
 	"cluster/prov_k8s_prx.go":            18,
 	"cluster/prov_localhost_db.go":       4,
-	"cluster/prov_onpremise_db.go":       5, // #2624: the bootstrap no longer calls OnPremiseSetEnv
 	"cluster/prov_onpremise_haproxy.go":  3,
-	"cluster/prov_onpremise_prx.go":      9, // #2628: the shard proxy paths call the database functions that send nothing
+	"cluster/prov_onpremise_prx.go":      8, // #2628: the shard proxy paths call the database functions that send nothing; section 17: through onPremiseServices
 	"cluster/prov_onpremise_proxysql.go": 3,
+	"cluster/host_session.go":            2, // section 17: the SSH session of every backend (OnPremiseGetSSHKey, OnPremiseConnect), cluster/hostsession
 	"cluster/prov_host_guest.go":         4, // #2624: a created VM's guest is reached with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun); #2641: proxyHostSuffix, the one formula of the proxies' names (moved here from three proxy constructors)
 	"cluster/prov_opensvc.go":            9,
 	"cluster/prov_opensvc_app.go":        48, // +2: the app maps marker (openSVCMarkAppMaps, OpenSVCAppConfigCurrent); +1: openSVCResizeAppDisk, moved from app_resize_disk.go (the app's live disk move is OpenSVC backend code)

@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	replwire "github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"hash"
 	"hash/crc64"
 	"io"
@@ -29,6 +28,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	replwire "github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 
 	"github.com/bluele/logrus_slack"
 
@@ -815,19 +817,7 @@ type SlavesOldestMasterFile struct {
 
 // The Agent describes the server where the cluster runs on.
 // swagger:response agent
-type Agent struct {
-	Id           string `json:"id"`
-	HostName     string `json:"hostName"`
-	CpuCores     int64  `json:"cpuCores"`
-	CpuThreads   int64  `json:"cpuThreads"` // logical CPUs; above CpuCores the node runs SMT (smt.go)
-	CpuFreq      int64  `json:"cpuFreq"`
-	MemBytes     int64  `json:"memBytes"`
-	MemFreeBytes int64  `json:"memFreeBytes"`
-	OsKernel     string `json:"osKernel"`
-	OsName       string `json:"osName"`
-	Status       string `json:"status"`
-	Version      string `json:"version"`
-}
+type Agent = orchestrators.Agent // plugins/orchestrators: the node an orchestrator runs services on
 
 type Alerts struct {
 	Errors   []state.StateHttp `json:"errors"`

@@ -21,6 +21,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/logplugin"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/backupmgr"
+	"github.com/signal18/replication-manager/utils/misc"
 )
 
 // External archive plugins (#2091): a program archiveplugin-<binary> that keeps archives with
@@ -303,13 +304,8 @@ func (cluster *Cluster) runArchivePlugin(a config.ArchiveConfig, req wire.Reques
 	return resp, nil
 }
 
-func lastLines(s string, n int) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
-	}
-	return strings.Join(lines, " | ")
-}
+// lastLines is misc.LastLines: the last n lines of a script's output, on one log line.
+func lastLines(s string, n int) string { return misc.LastLines(s, n) }
 
 // archivePluginProbe opens a's archive, or creates it when missing.
 func (cluster *Cluster) archivePluginProbe(a *config.ArchiveConfig, isNew bool) (string, error) {

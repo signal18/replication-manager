@@ -2191,7 +2191,7 @@ one layout (the maintainer's, 2026-12-22), a top-level `plugins/` tree:
 
 ```
 plugins/
-  orchestrators/   the interface; onpremise/ opensvc/ proxmox/ script/ k8s/ slapos/ localhost/
+  orchestrators/   the interface; onpremise/ opensvc/ script/ k8s/ slapos/ localhost/ (Proxmox: the enterprise plugin, 17.6)
   proxies/         the interface and its capability interfaces; proxysql/ haproxy/ maxscale/ shardproxy/ ...
   monitors/        the interface; rdbms/ valkey/ manticore/ elasticsearch/ ...
   replication/     the contract (wire); binlog/ postgresql/ cdc/ ...   (today cluster/replplugin)
@@ -2216,9 +2216,10 @@ plugins/
   checked at each move).
 - One family per pull request, in this order: orchestrators, proxies, monitors; the existing plugin
   families (replication, archives, logs, assistant) later, one pull request each.
-- Orchestrators, by real use: on-premise (the narrow interfaces proven there), OpenSVC (its proxy
-  provisioning after the proxies), Proxmox and script, Kubernetes, then SlapOS and localhost moved
-  mechanically. The plan, the method sets and the import graph are in the pull request of #2686.
+- Orchestrators, by real use: on-premise (the narrow interfaces proven there, section 17), OpenSVC
+  (its proxy provisioning after the proxies), script, Kubernetes, then SlapOS and localhost moved
+  mechanically. Proxmox leaves the public tree for the enterprise plugin (the maintainer, 2026-12-23;
+  17.6). The plan, the method sets and the import graph are in the pull request of #2686.
 
 ## 16. Proxies: what every proxy does, and its capabilities (#2688)
 
@@ -2267,3 +2268,146 @@ every kind, container type, storage layout, HAProxy, MaxScale and Sphinx mode) w
 develop before the change and proves the rendered definitions unchanged. The on-premise backend
 comes after the pending on-premise HAProxy work, which rewrites the same files; the OpenSVC v2
 collector-API path (no future) keeps its templates, moved unchanged into the proxies' own files.
+
+## 17. Phase 2, first backend: on-premise in `plugins/orchestrators/onpremise` (#2696)
+
+The first step of 15.4: the boundary between the common code and one backend is the compiler's.
+No behaviour changes: the same commands reach the same hosts in the same order, with the same
+log lines and errors; no setting, default, HA path, plugin binary, manifest or wire version is
+touched.
+
+### 17.1 The packages and the import graph
+
+```
+plugins/orchestrators              the family: the contract's value types (OrchestratorTraits,
+                                   ServiceLayout, ServiceInstance, Storage, Agent and its SMT
+                                   methods, TerminalTarget/Request/Command, HostStatus,
+                                   ErrOrchestratorNotSupported) and the narrow interfaces a
+                                   backend sees: Host (the cluster: its log), Database (a server:
+                                   name, host, URL, its script environment, the wait-start cookie,
+                                   the SQL shutdown, the upgrade preamble).
+                                   Imports nothing of the cluster.
+plugins/orchestrators/onpremise    the backend: Backend (database services, nodes, terminal login,
+                                   traits) and onpremise.Host (what it needs of the cluster beyond
+                                   the family's Host). Imports the family, config, cluster/hostsession.
+cluster/hostsession                the SSH session to a service's host (Config, Dial, Run,
+                                   RunScript): the one client configuration every SSH connection
+                                   uses, whatever the backend (the jobs, the volume snapshots, the
+                                   monitor's SSH check, the terminal, the guests of a host backend).
+                                   Imports nothing of the cluster.
+cluster                            keeps the Orchestrator interface; aliases the moved types under
+                                   their names (same types, same JSON); its adapter
+                                   orchestrator_onpremise.go is the only file that imports the backend.
+```
+
+The backend cannot import `cluster`: `cluster` imports it, and Go refuses the cycle. So the backend
+can only use what `onpremise.Host` and `orchestrators.Database` declare.
+
+### 17.2 Why an adapter stays in the cluster
+
+The `Orchestrator` interface takes the cluster's own types (`*ServerMonitor`, `DatabaseProxy`,
+`*App`, `HostTarget`, `ResourceResizer`, `orchestratorStore`). Moving it to the family now would
+change the signatures of every backend at once (OpenSVC, Kubernetes, localhost, SlapOS, script,
+Proxmox) and of the action-script wrapper (prov_action_scripts.go): the opposite of one backend per
+step. So the interface stays where it is until its parameters are the family's narrow interfaces,
+and each moved backend is wired by an adapter, `cluster/orchestrator_<name>.go`, which:
+
+- converts the cluster's types into the backend's (`onPremiseDatabase`: a nil `*ServerMonitor`
+  stays a nil `Database`, never an interface holding a nil pointer);
+- implements the backend's `Host` (`onPremiseHost`: the orchestrator log module, the SSH settings,
+  the servers in the cluster's order, the database tags, the start and upgrade scripts, the
+  bootstrap command, the redaction of a guest's output);
+- keeps the cluster's own part of a call: the VM of a backend that drives the hosts around a
+  database's provisioning (`provisionHostFirst`, `unprovisionHostAfter`: common orchestration, the
+  host facet of another backend), the change-script resizer, the layouts.
+
+The adapter keeps its methods, so the backends built over it (script, OpenStack and Proxmox embed
+`*onPremiseOrchestrator`) and the action-script wrapper (#2694) are unchanged, and the matrix test
+still reads the methods each adapter declares.
+
+### 17.3 What moved, what stayed
+
+| Moved to `plugins/orchestrators/onpremise` | from |
+|---|---|
+| provision (the bootstrap over SSH), start (the start script), stop (SQL shutdown), upgrade (the upgrade script), the node list with its capacity commands (`NodeCommands`), the terminal login, the traits | `cluster/prov_onpremise_db.go` (removed), `cluster/orchestrator_onpremise.go` |
+
+| Moved to `cluster/hostsession` | from |
+|---|---|
+| the SSH client configuration, the dial, the bounded runner of the monitor (#2532), the output cap, the script runner | `cluster/prov_onpremise_db.go` |
+
+| Stayed in `cluster`, and why | file |
+|---|---|
+| `OnPremiseGetSSHKey`, `OnPremiseConnect`, `OnPremiseSSHRun`, `runGuestScript`, `dbConnectTimeout`: wrappers over hostsession for the jobs, the snapshots, the SSH check, the terminal, the host step of the rolling upgrade (every backend) | `cluster/host_session.go` |
+| the innodb_fast_shutdown / SHUTDOWN WAIT FOR ALL SLAVES preamble of a script upgrade: SQL of the server (T1), now `ServerMonitor.PrepareScriptUpgrade` | `cluster/srv.go` |
+| the redaction of a guest's output (it holds the cluster's secrets: the backend asks, F10) | `cluster/orchestrator_onpremise.go` |
+| the on-premise proxy services: they branch on the proxy kinds (sharding proxy, ProxySQL, HAProxy) and the open on-premise HAProxy pull request rewrites them; they move with the proxies' on-premise capability (16.1). The sharding proxy's database server is provisioned and started through `onPremiseServices()`, the adapter without the client's action scripts, as before | `cluster/prov_onpremise_prx.go`, `_haproxy.go`, `_proxysql.go` |
+| the settings of the on-premise SSH (`SetOnPremiseSSH*`): settings of the cluster, not orchestration | `cluster/cluster_set_onpremise.go` |
+
+Two small consolidations made the move possible without a copy (T2): `lastLines` (the archive
+plugins and the bootstrap) is `misc.LastLines`, and the localhost backend's database stop, which
+called the on-premise one, is the same two lines of its own (a SQL shutdown).
+
+### 17.4 The lock
+
+- The compiler: the backend package cannot reach the cluster's internals.
+- `TestOrchestratorBackendImportedByItsAdapterOnly` (cluster/orchestrator_plugins_test.go): no
+  non-test file of cluster, server or mcp imports a backend package except its adapter, and every
+  moved backend is imported by its adapter (`orchestratorBackendAdapters`, one line per moved
+  backend).
+- `TestNoOrchestratorDispatchOutsideRegistry`: its counts go down (the adapter 12 to 5, the proxy
+  file 9 to 8, localhost 11 to 10, prov_onpremise_db.go gone) and `cluster/host_session.go` is
+  listed with its two calls of the common SSH session.
+- The backend's own tests run without a cluster (plugins/orchestrators/onpremise/onpremise_test.go,
+  a fake Host); the SSH tests of the cluster (`TestOnPremiseGetNodes*`, `TestOnPremiseSSHRun*`)
+  run unchanged through the adapter and the wrappers.
+
+### 17.5 OpenSVC next
+
+OpenSVC is 11 656 lines using 268 exported and 123 unexported members of the cluster package
+(measure of #2686). It moves file by file, each a step with its golden files unchanged:
+
+1. the family grows the narrow interfaces OpenSVC needs, read from its code: the secret store
+   writer (`orchestratorStore`, `initCredential`), the app (`AppTarget`), the cluster's settings it
+   renders, its states;
+2. the definition renderers (`prov_opensvc_db*.go`, the v3 sections) and their golden tests, the
+   first to move: pure functions of a server and the settings;
+3. the secrets and the store (`prov_opensvc_secret.go`, `prov_opensvc_store.go`), then resize,
+   cgroup, certificates, volume push, the compute sensor;
+4. the apps (`prov_opensvc_app*.go`);
+5. its proxy provisioning last, after the proxies' capability interfaces cover it (16.1).
+
+### 17.6 Proxmox leaves the public repository (the maintainer, 2026-12-23)
+
+Everything Proxmox goes to the enterprise plugin (`source/orchestrators/proxmox` in the signer
+repository), never to `plugins/orchestrators/`. It is the step after this one, its own pull
+request. What it needs:
+
+- **The seam is the script contract**, which exists: Proxmox's VM creation and destruction already
+  run the delivered orchestrator-proxmox (`provision-host`, `unprovision-host`). The power and
+  status actions that still call the Proxmox API from the cluster (`orchestrator_proxmox.go`:
+  `StopHost`, `StartHost`, `RebootHost`, `HostStatus`, `Check`) map to the contract's existing host
+  actions (`host-stop`, `host-start`, `host-reboot`, `host-status`), implemented by the plugin.
+- **What leaves**: `cluster/orchestrator_proxmox.go` (and its test), `utils/proxmox`, and the
+  Proxmox knowledge the common code still holds: the `*proxmox.APIError` check of the rolling host
+  step (`cluster_roll_host.go waitHostBack`), which becomes an answer of the contract (a
+  host-status that refuses for good: an exit code of its own); the node/vmid check of
+  `prov-db-host-template` and `prov-proxy-host-template` (`parseHostTemplate`, called by
+  cluster_set.go), which becomes the plugin's (the contract's `provision-host` refuses a template it
+  cannot read); the Proxmox wording of prov_host_guest.go (the default "Proxmox: " prefix of
+  `logHostVM`, the comments of `hostVMRef` and `hostVMTag`). `prov_host_guest.go` is otherwise
+  generic: it already serves OpenStack and the client's script.
+- **What stays public, for OpenStack and the client's own script**: `HostTarget`, the guest spec
+  (`hostGuestSpecFor`), the guest readiness waits (SSH, DNS, cloud-init), the packages and the
+  data-volume grow scripts, `provisionHostThroughContract` / `unprovisionHostThroughContract`,
+  `recordHostVM` / `prov-db-host-vmids`, `HostOrchestrator` in the interface and the host step of the
+  rolling upgrade.
+- **An existing `orchestrator = proxmox` keeps working**: the type `proxmox`, its settings
+  (`proxmox-api-url`, `proxmox-api-token`, `proxmox-api-insecure`, the host templates) and
+  `prov-db-host-vmids` stay; the registry builds the script-contract backend for it, as it does for
+  `openstack` (`newScriptOrchestrator(cluster, name, ConstOrchestratorProxmox)`), and the Proxmox
+  settings reach the plugin in its environment (`ownKeysEnv`, already). Without the delivered
+  plugin every action answers exit 3, so the cluster keeps the on-premise path, as an OpenStack
+  cluster without its plugin does: the host power actions then answer "not supported" where the
+  built-in code answered today. That difference is the maintainer's to accept.
+- This pull request gives Proxmox no new dependency: it still embeds `*onPremiseOrchestrator`,
+  whose methods and fields are unchanged.

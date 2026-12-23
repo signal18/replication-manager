@@ -51,7 +51,7 @@ func (cluster *Cluster) OnPremiseProvisionBootsrapProxy(server DatabaseProxy, cl
 // through. Without OnPremiseConnectProxy's failover check: the cluster's provisioning holds the
 // failover state for its whole run (ProvisionServices), proxies included, so that check refused
 // every on-premise proxy of a cluster provisioning ("cancel during connect", seen on the lab); the
-// database path dropped the same check before (OnPremiseConnect).
+// database path dropped the same check before (OnPremiseConnect, host_session.go).
 func (cluster *Cluster) onPremiseConnectProxyToProvision(prx DatabaseProxy) (*sshclient.Client, error) {
 	return cluster.onPremiseDial(prx.GetHost())
 }
@@ -88,7 +88,7 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 		}
 		srv.ClusterGroup = cluster
 		// sends nothing: this proxy's result is its one send below (#2628); the Refresh is the check
-		perr := cluster.onPremiseProvisionDatabase(srv)
+		perr := cluster.onPremiseServices().ProvisionDatabaseService(srv)
 		if perr != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster provisioning: %s", perr)
 		}
@@ -125,7 +125,7 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 // server: only a VM carrying the cluster's tag).
 func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) error {
 	// a shard proxy's database server: an on-premise host keeps its database, nothing to remove
-	// (OnPremiseUnprovisionDatabaseService only reports, and the result is the one send below)
+	// (the on-premise UnprovisionDatabaseService only reports, and the result is the one send below)
 
 	if prx, ok := pri.(*HaproxyProxy); ok {
 		cluster.OnPremiseUnprovisionHaProxyService(prx)
@@ -144,7 +144,7 @@ func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) erro
 func (cluster *Cluster) OnPremiseStartProxyService(pri DatabaseProxy) error {
 	var err error
 	if prx, ok := pri.(*MariadbShardProxy); ok {
-		err = cluster.OnPremiseStartDatabaseService(prx.ShardProxy)
+		err = cluster.onPremiseServices().StartDatabaseService(prx.ShardProxy)
 	}
 
 	if prx, ok := pri.(*HaproxyProxy); ok {

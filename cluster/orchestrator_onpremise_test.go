@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/cluster/hostsession"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators/onpremise"
 	"github.com/signal18/replication-manager/utils/state"
 	"golang.org/x/crypto/ssh"
 )
@@ -116,7 +118,7 @@ func TestOnPremiseGetNodesReturnsWithoutErrorChan(t *testing.T) {
 	c := onPremiseTestCluster(t, 22, false, "db1", "db2")
 	var agents []Agent
 	var err error
-	within(t, 5*time.Second, "OnPremiseGetNodes with onpremise-ssh off", func() { agents, err = c.OnPremiseGetNodes() })
+	within(t, 5*time.Second, "OnPremiseGetNodes with onpremise-ssh off", func() { agents, err = newOnPremiseOrchestrator(c, config.ConstOrchestratorOnPremise).Nodes() })
 	if err == nil || !strings.Contains(err.Error(), "db1:3306") || !strings.Contains(err.Error(), "db2:3306") || !strings.Contains(err.Error(), "onpremise-ssh") {
 		t.Fatalf("both hosts must be named with the reason, got %v", err)
 	}
@@ -139,7 +141,7 @@ func TestOnPremiseSSHRunBoundsTheHandshake(t *testing.T) {
 		t.Fatalf("the handshake must end within the connect timeout (1 s), took %s", d)
 	}
 	var agents []Agent
-	within(t, 5*time.Second, "OnPremiseGetNodes to a silent host", func() { agents, err = c.OnPremiseGetNodes() })
+	within(t, 5*time.Second, "OnPremiseGetNodes to a silent host", func() { agents, err = newOnPremiseOrchestrator(c, config.ConstOrchestratorOnPremise).Nodes() })
 	if err == nil || len(agents) != 0 {
 		t.Fatalf("a silent host is not listed and is named in the error, got %v %v", agents, err)
 	}
@@ -226,16 +228,16 @@ func testSSHServer(t *testing.T, out map[string]string, stall map[string]bool) i
 // on arm64) reads 0 and never panics the monitor.
 func TestOnPremiseGetNodesReadsCapacity(t *testing.T) {
 	out := map[string]string{
-		onPremiseNodeCommands[0]: "8\n",
-		onPremiseNodeCommands[1]: "6.1.0-28-amd64\n",
-		onPremiseNodeCommands[2]: "16384000\n",
-		onPremiseNodeCommands[3]: "", // no cpu MHz line
+		onpremise.NodeCommands[0]: "8\n",
+		onpremise.NodeCommands[1]: "6.1.0-28-amd64\n",
+		onpremise.NodeCommands[2]: "16384000\n",
+		onpremise.NodeCommands[3]: "", // no cpu MHz line
 	}
 	c := onPremiseTestCluster(t, testSSHServer(t, out, nil), true, "127.0.0.1")
 	c.Configurator.SetTags(configurator.TypeDB, []string{"linux"})
 	var agents []Agent
 	var err error
-	within(t, 10*time.Second, "OnPremiseGetNodes", func() { agents, err = c.OnPremiseGetNodes() })
+	within(t, 10*time.Second, "OnPremiseGetNodes", func() { agents, err = newOnPremiseOrchestrator(c, config.ConstOrchestratorOnPremise).Nodes() })
 	if err != nil {
 		t.Fatalf("a host that answers is read, got %v", err)
 	}
@@ -273,7 +275,7 @@ func TestOnPremiseGetNodesReadsHostsTogether(t *testing.T) {
 	start := time.Now()
 	var agents []Agent
 	var err error
-	within(t, 10*time.Second, "OnPremiseGetNodes of six silent hosts", func() { agents, err = c.OnPremiseGetNodes() })
+	within(t, 10*time.Second, "OnPremiseGetNodes of six silent hosts", func() { agents, err = newOnPremiseOrchestrator(c, config.ConstOrchestratorOnPremise).Nodes() })
 	if d := time.Since(start); d > 4*time.Second {
 		t.Fatalf("six silent hosts must cost one connect timeout (1 s), took %s", d)
 	}
@@ -282,10 +284,10 @@ func TestOnPremiseGetNodesReadsHostsTogether(t *testing.T) {
 	}
 }
 
-// A command whose output exceeds onPremiseSSHOutputMax fails the read: the monitor never buffers
+// A command whose output exceeds hostsession.OutputMax fails the read: the monitor never buffers
 // what a host sends without limit (F4).
 func TestOnPremiseSSHRunCapsTheOutput(t *testing.T) {
-	big := strings.Repeat("9", onPremiseSSHOutputMax+10)
+	big := strings.Repeat("9", hostsession.OutputMax+10)
 	c := onPremiseTestCluster(t, testSSHServer(t, map[string]string{"big": big, "small": "42\n"}, nil), true, "127.0.0.1")
 	outs, err := c.OnPremiseSSHRun("127.0.0.1", "small")
 	if err != nil || len(outs) != 1 || outs[0] != "42\n" {
