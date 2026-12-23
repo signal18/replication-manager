@@ -304,8 +304,26 @@ Done on develop, each step with the goldens byte-identical (cluster/testdata/ren
 - SlapOS in plugins/orchestrators/slapos: its lifecycle takes the description and a handle of the
   service (orchestrators.ServiceHandle: the cookies, the SQL shutdown), delivery software release.
 
-Left, in this order: the OpenSVC lifecycle actions (provision, start, stop, restart, freeze, abort,
-refresh, resize) and its connection moved into the backend; Kubernetes (its manifests from the
-description, divergences of section 6 kept explicit, then its actions); localhost; then the
-per-kind method families collapsed into the two-level interface of section 8 and the adapters of
+- the OpenSVC backend's connection (ConnSettings and ConnHooks, the certificate state; the client
+  library takes a log predicate, no configuration) and its actions on the description: start,
+  stop, restart, freeze, unfreeze, abort, clear, the pull policy refresh, the unprovision, one
+  method each for every kind (service.go; the values asked to the agent only when needed, the
+  running node and the collector API's agent, come through a handle so the calls keep their
+  order); the secret store (store.go, the shared sink rules in plugins/orchestrators/store.go);
+  the keyword writes, pg update and volume resize (resize.go); the growth of a pushed
+  definition's volume objects (volume_push.go); one CreateAndProvision and one PushDefinition
+  (provision.go); the namespace level, its env secret and config, the nodes, the terminal
+  (namespace.go);
+- localhost in plugins/orchestrators/localhost (its database processes; a proxy runs its own);
+- a run on dev3 (OpenSVC, 2026-12-23, develop 97bf3586b): stop, start, restart, definition push
+  and provision of an existing replica, the ProxySQL and an app; the live resize not exercised
+  there (its containers are capped by docker run args, its disk is plan-owned), proven by the
+  goldens.
+
+Left, in this order: the rest of OpenSVC in the cluster package (the app's variable maps and
+routes, the sensor prerequisites, the collector-API templates, the compute sensor scrape, the
+failover placement reads, the definition renders' callers), the cluster files then reduced to the
+adapter; Kubernetes (its own settings and clientset seam, its manifests from the description,
+divergences of section 6 kept explicit, then its actions); then the per-kind method families
+collapsed into the two-level interface of section 8 and the adapters of
 cluster/orchestrator_<name>.go reduced to the description and the handle.
