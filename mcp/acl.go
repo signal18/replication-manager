@@ -151,6 +151,9 @@ var toolACLPaths = map[string]string{
 	"cluster-rebalance-columnstore":         "/actions/columnstore-rebalance",
 	"cluster-rebalance-columnstore-table":   "/schema/{schema}/{table}/actions/columnstore-rebalance",
 	"cluster-rolling-restart":               "/actions/rolling/restart",
+	"cluster-start":                         "/services/actions/start",
+	"cluster-stop":                          "/services/actions/stop",
+	"get-cluster-services":                  "/services/actions/start",
 	"cluster-rolling-reprov":                "/actions/rolling/reprov",
 	"cluster-rolling-upgrade":               "/actions/rolling/upgrade",
 	"cluster-rolling-jobs-upgrade":          "/actions/rolling/jobs-upgrade",
@@ -235,6 +238,75 @@ var toolACLPaths = map[string]string{
 // grant the caller must hold somewhere ("" = any authenticated principal).
 const globalPrefix = "global:"
 
+// ClusterActionTools are the tools that change something on a cluster (not a get-, list- or
+// check- tool, not a repman-global one), each with the REST path it mirrors, relative to
+// /api/clusters/{cluster} (placeholders left as they are): the assistant offers those a user may
+// run on a cluster (the REST rule of that path, as AuthorizeMCP checks it) as the page or window to
+// open for them, and the model may only name one of them (doc/implementation/cluster/ASSISTANT_PLUGIN.md).
+func ClusterActionTools() map[string]string {
+	out := map[string]string{}
+	for name, path := range toolACLPaths {
+		if strings.HasPrefix(path, globalPrefix) || readTool(name) {
+			continue
+		}
+		out[name] = path
+	}
+	return out
+}
+
+// readTool: the tool reads, never acts (get-, list-, check-).
+func readTool(name string) bool {
+	return strings.HasPrefix(name, "get-") || strings.HasPrefix(name, "list-") || strings.HasPrefix(name, "check-")
+}
+
+// toolNotDestructive are the acting tools that neither stop, remove, overwrite, rewire nor charge
+// anything: a start, a backup, a setting the settings page changes, a creation. MCP's
+// destructiveHint is false for them, readOnlyHint is true for a read tool (readTool); every
+// other tool keeps the protocol's default, destructive: a client confirms it, Vigie asks for
+// the target's name (ASSISTANT_PLUGIN.md § Actions through MCP).
+var toolNotDestructive = map[string]bool{
+	"cluster-start":                     true,
+	"cluster-create-staging":            true,
+	"cluster-create-child":              true,
+	"cluster-set-analytic-index":        true,
+	"cluster-reset-failover-control":    true,
+	"cluster-reset-sla":                 true,
+	"cluster-start-traffic":             true,
+	"cluster-physical-backup":           true,
+	"cluster-checksum-tables":           true,
+	"cluster-sysbench-stop":             true,
+	"cluster-set-setting":               true,
+	"cluster-switch-setting":            true,
+	"cluster-archive-init":              true,
+	"cluster-archive-fetch":             true,
+	"cluster-archive-task-queue-pause":  true,
+	"cluster-archive-task-queue-resume": true,
+	"database-start":                    true,
+	"database-backup-physical":          true,
+	"database-backup-logical":           true,
+	"database-logical-backup-splitdump": true,
+	"database-set-prefered-master":      true,
+	"database-set-ignored-master":       true,
+	"database-set-unrated-master":       true,
+	"app-add":                           true,
+	"app-provision":                     true,
+	"app-start":                         true,
+	"proxy-start":                       true,
+	"proxy-provision":                   true,
+	"cloud18-register":                  true,
+	"cloud18-register-confirm":          true,
+}
+
+// annotate sets the tool's MCP hints from what it does (readTool, toolNotDestructive).
+func annotate(tool *mcp.Tool) {
+	switch {
+	case readTool(tool.Name):
+		tool.Annotations.ReadOnlyHint, tool.Annotations.DestructiveHint = mcp.ToBoolPtr(true), mcp.ToBoolPtr(false)
+	case toolNotDestructive[tool.Name]:
+		tool.Annotations.DestructiveHint = mcp.ToBoolPtr(false)
+	}
+}
+
 // aclURL builds the REST URL a tool call mirrors, from its arguments.
 // templateArgs maps a template placeholder to the tool argument that fills it.
 var templateArgs = map[string]string{
@@ -277,9 +349,9 @@ func aclURL(clusterName string, template string, req mcp.CallToolRequest) string
 }
 
 // authorize runs the cluster ACL for a principal on a REST URL. With
-// authentication off it always passes.
+// authentication off it always passes, except for a call in process (CallToolAs: forcedACL).
 func (s *MCPServer) authorize(ctx context.Context, clusterName string, url string) (bool, string) {
-	if !s.conf.MCPAuthEnabled {
+	if !s.conf.MCPAuthEnabled && !forcedACL(ctx) {
 		return true, ""
 	}
 	p := principalFrom(ctx)
@@ -292,38 +364,52 @@ func (s *MCPServer) authorize(ctx context.Context, clusterName string, url strin
 	return false, fmt.Sprintf("forbidden: %s may not %s", p.String(), url)
 }
 
-// addTool registers a tool behind the ACL of the REST path it mirrors.
+// addTool registers a tool behind the ACL of the REST path it mirrors, its MCP hints set
+// (annotate); an acting tool's call is logged in its cluster's log (logCall, F11).
 func (s *MCPServer) addTool(tool mcp.Tool, handler mcpserver.ToolHandlerFunc) {
-	template, mapped := toolACLPaths[tool.Name]
+	annotate(&tool)
+	s.tools[tool.Name] = registeredTool{tool: tool, handler: handler}
 	s.mcp.AddTool(tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if !s.conf.MCPAuthEnabled {
-			return handler(ctx, req)
+		if refused := s.checkTool(ctx, tool.Name, req); refused != nil {
+			return refused, nil
 		}
-		if !mapped {
-			return mcp.NewToolResultErrorf("forbidden: tool %s has no ACL mapping", tool.Name), nil
-		}
-		if strings.HasPrefix(template, globalPrefix) {
-			p := principalFrom(ctx)
-			if p == nil {
-				return mcp.NewToolResultError("unauthenticated: no principal on this request"), nil
-			}
-			if grant := strings.TrimPrefix(template, globalPrefix); !s.repman.AuthorizeMCPGlobal(p, grant) {
-				return mcp.NewToolResultErrorf("forbidden: %s needs the %s grant (a token also needs the every-cluster scope)", p.String(), grant), nil
-			}
-			return handler(ctx, req)
-		}
-		// Every other tool is cluster-scoped by declaration: cluster-less tools
-		// carry the global: form above, so an empty cluster_name is a refusal,
-		// never a bypass.
-		clusterName := req.GetString("cluster_name", "")
-		if clusterName == "" {
-			return mcp.NewToolResultErrorf("forbidden: tool %s needs cluster_name", tool.Name), nil
-		}
-		if ok, reason := s.authorize(ctx, clusterName, aclURL(clusterName, template, req)); !ok {
-			return mcp.NewToolResultError(reason), nil
-		}
+		s.logCall(ctx, tool.Name, req)
 		return handler(ctx, req)
 	})
+}
+
+// checkTool is the refusal of a tool's call by its ACL (the REST rule of the path it mirrors, or
+// its global grant), nil when the principal of ctx may make it. With authentication off it
+// passes, except for a call in process (forcedACL).
+func (s *MCPServer) checkTool(ctx context.Context, name string, req mcp.CallToolRequest) *mcp.CallToolResult {
+	if !s.conf.MCPAuthEnabled && !forcedACL(ctx) {
+		return nil
+	}
+	template, mapped := toolACLPaths[name]
+	if !mapped {
+		return mcp.NewToolResultErrorf("forbidden: tool %s has no ACL mapping", name)
+	}
+	if strings.HasPrefix(template, globalPrefix) {
+		p := principalFrom(ctx)
+		if p == nil {
+			return mcp.NewToolResultError("unauthenticated: no principal on this request")
+		}
+		if grant := strings.TrimPrefix(template, globalPrefix); !s.repman.AuthorizeMCPGlobal(p, grant) {
+			return mcp.NewToolResultErrorf("forbidden: %s needs the %s grant (a token also needs the every-cluster scope)", p.String(), grant)
+		}
+		return nil
+	}
+	// Every other tool is cluster-scoped by declaration: cluster-less tools
+	// carry the global: form above, so an empty cluster_name is a refusal,
+	// never a bypass.
+	clusterName := req.GetString("cluster_name", "")
+	if clusterName == "" {
+		return mcp.NewToolResultErrorf("forbidden: tool %s needs cluster_name", name)
+	}
+	if ok, reason := s.authorize(ctx, clusterName, aclURL(clusterName, template, req)); !ok {
+		return mcp.NewToolResultError(reason)
+	}
+	return nil
 }
 
 // clusterVisible reports whether the caller may see a cluster at all (the

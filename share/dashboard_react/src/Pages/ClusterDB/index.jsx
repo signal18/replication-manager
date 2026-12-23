@@ -9,6 +9,7 @@ import CustomIcon from '../../components/Icons/CustomIcon'
 import { HiArrowNarrowLeft } from 'react-icons/hi'
 import { useDispatch, useSelector } from 'react-redux'
 import { getClusterData, getClusterServers, getDatabaseService, setRefreshInterval } from '../../redux/clusterSlice'
+import { isOrchestrator, orchestratorType } from '../../utility/orchestrator'
 
 function ClusterDB(props) {
   const params = useParams()
@@ -89,7 +90,7 @@ function ClusterDB(props) {
         // Only orchestrators with an actual manifest/config view to show --
         // service/{orchestrator} (buildDatabaseServiceConfigResponse,
         // server/api_database.go) returns an empty body for everything else.
-        if (['opensvc', 'kube'].includes(clusterData?.config?.provOrchestrator)) {
+        if (isOrchestrator(clusterData, 'opensvc', 'kube')) {
           authorizedTabs.push('Service Config')
         }
         if (apiUser.grants['db-show-logs']) {
@@ -153,8 +154,8 @@ function ClusterDB(props) {
     if (tabs.current[selectedTabRef.current] === 'Variables') {
       dispatch(getDatabaseService({ clusterName, serviceName: 'variables', dbId, queryParams: { diff: variableModeRef.current === 'diff' } }))
     }
-    if (tabs.current[selectedTabRef.current] === 'Service Config' && clusterData?.config?.provOrchestrator) {
-      dispatch(getDatabaseService({ clusterName, serviceName: `service/${clusterData.config.provOrchestrator}`, dbId }))
+    if (tabs.current[selectedTabRef.current] === 'Service Config' && orchestratorType(clusterData)) {
+      dispatch(getDatabaseService({ clusterName, serviceName: `service/${orchestratorType(clusterData)}`, dbId }))
     }
     if (tabs.current[selectedTabRef.current] === 'Metadata Locks') {
       // if (selectedTabRef.current === 9) {
@@ -309,7 +310,7 @@ function ClusterDB(props) {
                 ]
               : []),
 
-            ...(['opensvc', 'kube'].includes(clusterData?.config?.provOrchestrator)
+            ...(isOrchestrator(clusterData, 'opensvc', 'kube')
               ? [
                   <ClusterDBTabContent
                     tab='serviceconfig'
@@ -317,7 +318,7 @@ function ClusterDB(props) {
                     clusterName={clusterName}
                     user={user}
                     selectedDBServer={selectedDBServer}
-                    orchestrator={clusterData?.config?.provOrchestrator}
+                    orchestrator={orchestratorType(clusterData)}
                   />
                 ]
               : []),

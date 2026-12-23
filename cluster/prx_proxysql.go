@@ -922,3 +922,64 @@ func (proxy *ProxySQLProxy) Shutdown() {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not shutdown (%s)", err)
 	}
 }
+
+// AddShardHostGroup adds the sharding proxy's servers to this ProxySQL (AddShardProxy).
+func (proxy *ProxySQLProxy) AddShardHostGroup(shard *MariadbShardProxy) {
+	proxy.ClusterGroup.AddShardProxy(proxy, shard)
+}
+
+// AddShardingQueryRules sends the queries of schema.table to the sharding host group (999).
+func (proxy *ProxySQLProxy) AddShardingQueryRules(schema string, table string) {
+	var qr proxysql.QueryRule
+	var qrs []proxysql.QueryRule
+	qr.Id = misc.Hash("dml." + schema + "." + table)
+	qr.Active = 1
+	qr.Match_Pattern.String = "SELECT|DELETE|UPDATE|INSERT|REPLACE .* " + table + " .*"
+	qr.Apply = 1
+	qr.DestinationHostgroup.Int64 = 999
+	qrs = append(qrs, qr)
+	proxy.AddQueryRulesProxysql(qrs)
+}
+
+// TrackedQueryRules are the query rules read from this ProxySQL.
+func (proxy *ProxySQLProxy) TrackedQueryRules() []proxysql.QueryRule {
+	return proxy.QueryRules
+}
+
+// RotateAdminAndMonitorPasswords: the monitoring password, the admin one, then the credential.
+func (proxy *ProxySQLProxy) RotateAdminAndMonitorPasswords(monitorPassword string, adminPassword string) {
+	proxy.RotateMonitoringPasswords(monitorPassword)
+	proxy.RotateProxyPasswords(adminPassword)
+	proxy.SetCredential(proxy.User + ":" + adminPassword)
+}
+
+// SetAdminCredential sets the admin account and the credential, then restarts the proxy.
+func (proxy *ProxySQLProxy) SetAdminCredential(credential string) {
+	user, pass := misc.SplitPair(credential)
+	proxy.SetAdminCredentials(user, pass)
+	proxy.SetCredential(credential)
+	proxy.SetCredential(credential)
+	proxy.SetRestartCookie()
+}
+
+// InitOnActivation: the ProxySQL bootstrap writes nothing on a standby, so it runs again when
+// the monitor becomes Active (#2544).
+func (proxy *ProxySQLProxy) InitOnActivation() {
+	proxy.Init()
+}
+
+// ProxyContainer: the ProxySQL image with its configuration file, its directory and its data.
+func (proxy *ProxySQLProxy) ProxyContainer() ProxyContainer {
+	binds := []ProxyBind{
+		{BindHost, "/etc/localtime", "/etc/localtime", "ro"},
+		{BindService, "etc/proxysql/proxysql.cnf", "/etc/proxysql.cnf", "rw"},
+		{BindService, "etc/proxysql", "/etc/proxysql", "rw"},
+		{BindService, "data", "/var/lib/proxysql", "rw"},
+	}
+	return ProxyContainer{
+		Image:       "proxysql_img",
+		PodBinds:    binds,
+		VolumeBinds: binds,
+		RunCommand:  "proxysql --initial -f -c /etc/proxysql.cnf",
+	}
+}

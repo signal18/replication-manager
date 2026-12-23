@@ -7,6 +7,7 @@ import './App.css'
 import ToastManager from './components/ToastManager'
 import SSOUpgradePoller from './components/SSOUpgradePoller'
 import AdminModeModal from './components/Modals/AdminModeModal'
+import VigiePopup from './components/Vigie/VigiePopup'
 import Login from './Pages/Login'
 import Signup from './Pages/Signup'
 import Reveal from './Pages/Reveal'
@@ -66,9 +67,18 @@ function App() {
       <ToastManager />
       <SSOUpgradePoller />
       <AdminModeModal />
+      <VigiePopup />
       <Routes>
         <Route
           path={'/'}
+          element={
+            <PrivateRoute>
+              <Home />
+            </PrivateRoute>
+          }
+        />
+        <Route
+          path={'/setup/:section'}
           element={
             <PrivateRoute>
               <Home />

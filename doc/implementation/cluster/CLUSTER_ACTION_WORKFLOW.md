@@ -179,8 +179,9 @@ but not back".
 
 `prov-db-action-script`, `prov-proxy-action-script`, `prov-app-action-script` (TOML, like the
 other `prov-*-script` keys): when set, the script **replaces the Act step** of that member kind.
-Stop and start stay repman's (with the existing `prov-db-start-script` / `prov-db-stop-script`
-and proxy ones, which run after them as before).
+Stop and start stay repman's, with their pre and post scripts (`prov-db-stop-pre-script`,
+`prov-db-start-post-script`... the former `prov-db-start-script` / `prov-db-stop-script` are the
+post scripts: `PROV_ACTION_SCRIPTS.md`).
 
 - Arguments: `action member host port cluster` (no secret).
 - Environment: `GetExecEnv()` (the API credentials, never on the command line), plus
@@ -188,9 +189,10 @@ and proxy ones, which run after them as before).
 - Exit 0: done. Anything else fails the step (the member is restored, ERR00143).
 - Its command line and output go to the maintenance log.
 
-Note for later: the older `prov-db-start-script`, `prov-db-stop-script`, `prov-db-bootstrap-script`
-and `prov-db-cleanup-script` still pass the database user and password on the command line
-(masked in the log, visible in the process list). Existing behaviour, left as it is here.
+The older `prov-db-start-script`, `prov-db-stop-script`, `prov-db-bootstrap-script` and
+`prov-db-cleanup-script` are now aliases of the post scripts of `PROV_ACTION_SCRIPTS.md` (#2693): the
+new keys take the credentials from the environment only; a script still set under a former name
+keeps the password on its command line, masked in the log, for compatibility.
 
 ## 6. Logs and states (F11, T3, T5)
 

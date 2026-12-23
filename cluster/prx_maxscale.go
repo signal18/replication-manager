@@ -133,14 +133,9 @@ func (proxy *MaxscaleProxy) MaxscaleUsesMaxinfo() bool {
 }
 
 // newMaxscaleClient builds the client for proxy, honoring maxscale-rest-api's
-// choice of port/protocol on the non-tunnel path. TunnelPort is only ever
-// forwarded to the MaxAdmin port, so the tunnel path always speaks MaxAdmin
-// regardless of maxscale-rest-api.
+// choice of port/protocol.
 func (proxy *MaxscaleProxy) newMaxscaleClient() maxscale.MaxScale {
 	cluster := proxy.ClusterGroup
-	if proxy.Tunnel {
-		return maxscale.MaxScale{Host: "localhost", Port: strconv.Itoa(proxy.TunnelPort), User: proxy.User, Pass: proxy.Pass, UseRest: false}
-	}
 	port := proxy.Port
 	if cluster.Conf.MxsRestApi {
 		port = strconv.Itoa(cluster.Conf.MxsRestPort)
@@ -192,18 +187,9 @@ func (proxy *MaxscaleProxy) Refresh() error {
 			if err != nil {
 				server.ClusterGroup.StateMachine.AddState("ERR00019", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00019"], server.URL), ErrFrom: "MON", ServerUrl: proxy.Name})
 			} else {
-
-				if proxy.Tunnel {
-
-					bke.PrxName, bke.PrxStatus, bke.PrxConnections = m.GetServer(server.Host, server.Port, server.ClusterGroup.Conf.MxsServerMatchPort)
-					server.MxsServerStatus = bke.PrxStatus
-					server.MxsServerName = bke.PrxName
-
-				} else {
-					bke.PrxName, bke.PrxStatus, bke.PrxConnections = m.GetServer(server.Host, server.Port, server.ClusterGroup.Conf.MxsServerMatchPort)
-					server.MxsServerStatus = bke.PrxStatus
-					server.MxsServerName = bke.PrxName
-				}
+				bke.PrxName, bke.PrxStatus, bke.PrxConnections = m.GetServer(server.Host, server.Port, server.ClusterGroup.Conf.MxsServerMatchPort)
+				server.MxsServerStatus = bke.PrxStatus
+				server.MxsServerName = bke.PrxName
 				//server.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModMaxscale,"INFO", "Affect for server %s, %s %s  ", server.IP, server.MxsServerName, server.MxsServerStatus)
 			}
 		}
@@ -443,4 +429,22 @@ func (prx *MaxscaleProxy) Failover() {
 
 func (proxy *MaxscaleProxy) CertificatesReload() error {
 	return nil
+}
+
+// ProxyContainer: the MaxScale image with the configuration file its mode selects
+// (MaxscaleUsesPinloki: maxscale-pinloki.cnf or maxscale.cnf) at /etc/maxscale.cnf, or, in the pod
+// layout, its configuration directory at /etc/maxscale.d.
+func (proxy *MaxscaleProxy) ProxyContainer() ProxyContainer {
+	sourceFile := "maxscale.cnf"
+	if proxy.ClusterGroup.MaxscaleUsesPinloki() {
+		sourceFile = "maxscale-pinloki.cnf"
+	}
+	return ProxyContainer{
+		Image:    "maxscale_img",
+		PodBinds: []ProxyBind{{BindService, "etc/maxscale", "/etc/maxscale.d", "rw"}},
+		VolumeBinds: []ProxyBind{
+			{BindHost, "/etc/localtime", "/etc/localtime", "ro"},
+			{BindService, "etc/maxscale/" + sourceFile, "/etc/maxscale.cnf", "rw"},
+		},
+	}
 }

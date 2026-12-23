@@ -560,6 +560,14 @@ function Maintenance({ selectedCluster, user, section, onOpenSchedulerSettings, 
   // the Backup and Archive settings: hidden panels their tab's gear opens (#2268), no longer in Setup
   const [showBackupSettings, setShowBackupSettings] = useState(false)
   const [showArchiveSettings, setShowArchiveSettings] = useState(false)
+  // a setting to show (Vigie's "Open"): the panel that holds it, its tab selected by the tab bar
+  const settingFocus = useSelector((state) => state.common.settingFocus)
+  useEffect(() => {
+    if (settingFocus?.page !== 'maintenance' || settingFocus.cluster !== selectedCluster?.name) return
+    if (settingFocus.section === 'showBackupSettings') setShowBackupSettings(true)
+    if (settingFocus.section === 'showArchiveSettings') setShowArchiveSettings(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingFocus?.id])
   const [maintenanceTab, setMaintenanceTabState] = useState(() => parseInt(localStorage.getItem('maintenanceTab'), 10) || 0)
   const setMaintenanceTab = (index) => {
     setMaintenanceTabState(index)

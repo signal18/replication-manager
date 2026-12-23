@@ -55,7 +55,7 @@ func TestDeliveredOrchestratorWire(t *testing.T) {
 	if err := os.WriteFile(exe, old, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	o := cl.Orchestrator().(*proxmoxOrchestrator)
+	o := cl.rawOrchestrator().(*proxmoxOrchestrator)
 	failure := func(action string) string {
 		v, ok := cl.orchestratorFailures.Load(orchestratorRefusalKey + o.contract.name + ":" + server.URL + "@" + action)
 		if !ok {
@@ -112,7 +112,7 @@ func TestOrchestratorRefusalStates(t *testing.T) {
 	refusal := fmt.Errorf("orchestrator-openstack: %w: built for orchestrator wire 1", pluginsig.ErrWrongWire)
 	deliveredOrchestratorExecutableHook = func(*Cluster, string) (string, error) { return "", refusal }
 	defer func() { deliveredOrchestratorExecutableHook = nil }()
-	o := cl.Orchestrator().(*scriptOrchestrator)
+	o := cl.rawOrchestrator().(*scriptOrchestrator)
 	open := func() []string {
 		var keys []string
 		cl.orchestratorFailures.Range(func(k, _ interface{}) bool {

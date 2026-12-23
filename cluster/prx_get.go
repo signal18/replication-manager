@@ -13,11 +13,12 @@ package cluster
 import (
 	"errors"
 	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
 
 	mysqldrv "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
@@ -88,9 +89,6 @@ func (prx *Proxy) GetClusterConnection() (*sqlx.DB, error) {
 	cluster := prx.ClusterGroup
 	if cluster.isPostgresMaster() {
 		host, port := prx.Host, prx.WritePort
-		if prx.Tunnel {
-			host, port = "localhost", prx.TunnelWritePort
-		}
 		return cluster.postgresProxyConnection(host, port)
 	}
 
@@ -105,11 +103,7 @@ func (prx *Proxy) GetClusterConnection() (*sqlx.DB, error) {
 		}
 		dsn := creds + "@"
 		if prx.Host != "" {
-			if prx.Tunnel {
-				dsn += "tcp(localhost:" + strconv.Itoa(prx.TunnelWritePort) + ")/" + params
-			} else {
-				dsn += "tcp(" + prx.Host + ":" + strconv.Itoa(prx.WritePort) + ")/" + params
-			}
+			dsn += "tcp(" + prx.Host + ":" + strconv.Itoa(prx.WritePort) + ")/" + params
 		}
 		return dsn
 	}
@@ -173,7 +167,7 @@ optional=true
 }
 
 func (proxy *Proxy) GetBindAddress() string {
-	if proxy.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorSlapOS {
+	if proxy.ClusterGroup.Orchestrator().Traits().RunsInPartition {
 		return proxy.Host
 	}
 	if proxy.Type == config.ConstProxyHaproxy && proxy.ClusterGroup.Conf.HaproxyHostsIPV6 != "" {
@@ -210,18 +204,14 @@ func (proxy *Proxy) GetCausalRead() string {
 }
 
 func (proxy *Proxy) GetConfigDatadir() string {
-	if proxy.GetOrchestrator() == config.ConstOrchestratorSlapOS {
+	if proxy.GetCluster().Orchestrator().Traits().RunsInPartition {
 		return proxy.SlapOSDatadir
 	}
-	if proxy.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
-		return "/var/lib/" + proxy.Type
-	}
-
 	return "/var/lib/" + proxy.Type
 }
 
 func (proxy *Proxy) GetConfigConfigdir() string {
-	if proxy.GetOrchestrator() == config.ConstOrchestratorSlapOS {
+	if proxy.GetCluster().Orchestrator().Traits().RunsInPartition {
 		return proxy.SlapOSDatadir + "/etc/" + proxy.GetType()
 	}
 	return "/etc"
@@ -579,10 +569,6 @@ func (p *Proxy) GetFailCount() int {
 
 func (p *Proxy) GetPrevState() string {
 	return p.PrevState
-}
-
-func (p *Proxy) GetOrchestrator() string {
-	return p.GetCluster().Conf.ProvOrchestrator
 }
 
 func (p *Proxy) GetServiceName() string {

@@ -194,6 +194,20 @@ var tests = []string{
 	// runner restores the configuration (RestoreConf). Run by name:
 	// /api/clusters/<cluster>/tests/actions/run/testRejoinOldMasterWithDataRefusedAutoseedOn
 	// /api/clusters/<cluster>/tests/actions/run/testRejoinOldMasterWithDataRefusedAutoseedOff
+	// testReseedCoverageAfterFailover is not in this list either (#2398): it fails the primary over, purges binary
+	// logs and, on a build without the coverage check, restores an old backup on a replica. It runs only on a cluster the
+	// operator declared disposable (REPMAN_REGTEST_DISPOSABLE_CLUSTERS), on MariaDB, master-slave, through OpenSVC or
+	// Kubernetes; any other cluster is SKIP, before anything is changed. It sets its own settings in memory (the runner
+	// restores the configuration). Run by name:
+	// /api/clusters/<cluster>/tests/actions/run/testReseedCoverageAfterFailover
+	// testReseedCoverageRefusal (#2398) is the same, for the refusal alone: on its own fresh fixture, with no
+	// failover and no restore, the primary purges past its only backup and the default reseed must be refused.
+	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedCoverageRefusal
+	// testReseedWarnLifetimeAfterFailover (#2398) is testReseedCoverageAfterFailover with one more question: after the
+	// refusal on the replica's own transactions, does the WARN0392 of that replica stay open while the monitor
+	// evaluates the cluster-level WARN0111 verdict, and is it closed once the passing request has restored? It has
+	// the same applicability, fixture and settings as testReseedCoverageAfterFailover, and is not in this list either.
+	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedWarnLifetimeAfterFailover
 	"testRunSysbenchTPCPerMinuteIncreaseThreads",
 	"testConfigPersistBackupOption",
 	"testCredentialPersistTagReload",

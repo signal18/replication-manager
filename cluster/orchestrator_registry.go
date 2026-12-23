@@ -8,6 +8,7 @@ package cluster
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
@@ -83,10 +84,17 @@ func serviceOrchestratorType(provOrchestrator string) string {
 	return provOrchestrator
 }
 
-// Orchestrator is the cluster's orchestrator: the registered one named by prov-orchestrator,
-// built on the spot when the setting changed since newOrchestratorList ran, a
-// nullOrchestrator (every method ErrOrchestratorNotSupported) for an unknown type: never nil.
+// Orchestrator is the cluster's orchestrator, the client's pre and post scripts around each of
+// its actions on a service (scriptedOrchestrator): never nil.
 func (cluster *Cluster) Orchestrator() Orchestrator {
+	return cluster.withActionScripts(cluster.rawOrchestrator())
+}
+
+// rawOrchestrator is the backend itself: the registered one named by prov-orchestrator, built on
+// the spot when the setting changed since newOrchestratorList ran, a nullOrchestrator (every
+// method ErrOrchestratorNotSupported) for an unknown type: never nil. For a check on the
+// backend's type; the actions go through Orchestrator().
+func (cluster *Cluster) rawOrchestrator() Orchestrator {
 	name := ""
 	if cluster.Conf != nil {
 		name = cluster.Conf.ConfiguredOrchestrator()
@@ -122,9 +130,13 @@ func (cluster *Cluster) SetOrchestratorBlocks(blocks map[string]*config.Orchestr
 // (config.ResolveOrchestrator), refreshes its secret cache from its credential chain (a
 // block's secrets win there) and rebuilds its orchestrator registry.
 func (cluster *Cluster) applyOrchestrator(value string) error {
+	prevName, prevKeys := cluster.Conf.ProvOrchestratorName, cluster.Conf.OrchestratorBlockKeys()
 	if err := cluster.Conf.ResolveOrchestrator(value); err != nil {
 		return err
 	}
+	// the instance's values of the type-scoped keys follow the new type (#2681)
+	cluster.Conf.ScopeInstanceOrchestratorKeys()
+	cluster.logOrchestratorKeysTaken(prevName, prevKeys)
 	if cluster.Conf.Secrets != nil {
 		cluster.CredentialChain().Refresh()
 	}
@@ -135,6 +147,63 @@ func (cluster *Cluster) applyOrchestrator(value string) error {
 // per-server override exists (design section 3.3).
 func (cluster *Cluster) orchestrator(server *ServerMonitor) Orchestrator {
 	return cluster.Orchestrator()
+}
+
+// serviceBackend is a backend that reuses another backend's own service operations (proxmox,
+// script and openstack reuse the on-premise ones): serviceBase is that backend.
+type serviceBackend interface {
+	serviceBase() Orchestrator
+}
+
+// serviceOrchestrator is the backend whose own operations the cluster's type reuses: the
+// cluster's orchestrator, or for a type built over another backend (serviceBackend) that
+// backend, as serviceOrchestratorType resolves the type. The common code that dispatched on
+// GetOrchestrator() calls it, so each of those paths keeps the backend it ran: a script
+// cluster takes the on-premise path there, not the script's own actions (which of those paths
+// should reach the script contract is the maintainer's choice, ORCHESTRATOR_INTERFACE.md 15).
+// Never nil.
+func (cluster *Cluster) serviceOrchestrator() Orchestrator {
+	orch := cluster.rawOrchestrator()
+	if b, ok := orch.(serviceBackend); ok {
+		return cluster.withActionScripts(b.serviceBase())
+	}
+	return cluster.withActionScripts(orch)
+}
+
+// GetOrchestrator is the orchestrator type the services of the cluster are dispatched on: the
+// configured prov-orchestrator, except a backend that reuses another's service operations
+// (proxmox: the on-premise ones, serviceOrchestratorType). The configured value is
+// Conf.ProvOrchestrator; the backend itself is cluster.Orchestrator(). The common code of the
+// cluster package never calls it (it calls the interface); it stays for the API and the GUI.
+func (cluster *Cluster) GetOrchestrator() string {
+	return serviceOrchestratorType(cluster.Conf.ProvOrchestrator)
+}
+
+// proxyRunsOnMonitor: an HAProxy in haproxy-mode=standby always runs on the monitor's own
+// host, started and reloaded through its own local PID (HaproxyProxy.Init(),
+// cluster/prx_haproxy.go), whatever orchestrator runs the cluster's databases: there is no
+// remote equivalent.
+func (cluster *Cluster) proxyRunsOnMonitor(prx DatabaseProxy) bool {
+	return prx.GetType() == config.ConstProxyHaproxy && cluster.Conf.HaproxyMode == "standby"
+}
+
+// proxyOrchestrator is the orchestrator a proxy's service is driven by (design 9.4): the
+// localhost backend for a proxy that runs on the monitor (proxyRunsOnMonitor), the
+// cluster's otherwise.
+func (cluster *Cluster) proxyOrchestrator(prx DatabaseProxy) Orchestrator {
+	if cluster.proxyRunsOnMonitor(prx) {
+		return cluster.withActionScripts(newLocalhostOrchestrator(cluster, config.ConstOrchestratorLocalhost))
+	}
+	return cluster.Orchestrator()
+}
+
+// proxyServiceOrchestrator is the backend whose own operations a proxy's service uses: the
+// localhost backend for a proxy that runs on the monitor, serviceOrchestrator otherwise.
+func (cluster *Cluster) proxyServiceOrchestrator(prx DatabaseProxy) Orchestrator {
+	if cluster.proxyRunsOnMonitor(prx) {
+		return cluster.withActionScripts(newLocalhostOrchestrator(cluster, config.ConstOrchestratorLocalhost))
+	}
+	return cluster.serviceOrchestrator()
 }
 
 // databaseLayout is the layout today's per-server getters compute; the adapters delegate to
@@ -311,11 +380,14 @@ func (u *unsupportedOrchestrator) AppInstanceNodes(*App) ([]string, error) {
 func (u *unsupportedOrchestrator) AppServiceStopped(*App, string) (bool, string, error) {
 	return false, "", notSupported("AppServiceStopped", u.orch)
 }
+func (u *unsupportedOrchestrator) ServiceInstances(string) ([]ServiceInstance, error) {
+	return nil, notSupported("ServiceInstances", u.orch)
+}
 
 func (u *unsupportedOrchestrator) SecretStore() orchestratorStore {
 	return &notSupportedStore{orch: u.orch}
 }
-func (u *unsupportedOrchestrator) ServerSecretStore(string) (credstore.StoreWriter, error) {
+func (u *unsupportedOrchestrator) ServerSecretStore(string, string) (credstore.StoreWriter, error) {
 	return nil, notSupported("ServerSecretStore", u.orch)
 }
 func (u *unsupportedOrchestrator) InitCredentials() []initCredential { return nil }
@@ -345,6 +417,64 @@ func (u *unsupportedOrchestrator) HostStatus(*ServerMonitor) (HostStatus, error)
 }
 func (u *unsupportedOrchestrator) ProvisionHost(HostTarget) error {
 	return notSupported("ProvisionHost", u.orch)
+}
+func (u *unsupportedOrchestrator) ArmDatabaseResourceCap(*ServerMonitor) error {
+	return notSupported("ArmDatabaseResourceCap", u.orch)
+}
+func (u *unsupportedOrchestrator) ApplyDatabaseResourceCap(*ServerMonitor) error {
+	return notSupported("ApplyDatabaseResourceCap", u.orch)
+}
+func (u *unsupportedOrchestrator) PrepareTestDatabase(*ServerMonitor) error {
+	return notSupported("PrepareTestDatabase", u.orch)
+}
+func (u *unsupportedOrchestrator) DatabaseResizer() (ResourceResizer, error) {
+	return nil, notSupported("DatabaseResizer", u.orch)
+}
+func (u *unsupportedOrchestrator) ResizeDatabaseCPU(*ServerMonitor, bool) error {
+	return notSupported("ResizeDatabaseCPU", u.orch)
+}
+func (u *unsupportedOrchestrator) PushDatabaseServiceDefinition(*ServerMonitor) error {
+	return notSupported("PushDatabaseServiceDefinition", u.orch)
+}
+func (u *unsupportedOrchestrator) RunsJobsContainer() bool { return false }
+func (u *unsupportedOrchestrator) ApplyDatabaseTagDefaults() error {
+	return notSupported("ApplyDatabaseTagDefaults", u.orch)
+}
+func (u *unsupportedOrchestrator) FreeServicePort() (string, error) {
+	return "", notSupported("FreeServicePort", u.orch)
+}
+func (u *unsupportedOrchestrator) ServiceDomain(string) (string, error) {
+	return "", notSupported("ServiceDomain", u.orch)
+}
+func (u *unsupportedOrchestrator) RefreshProxyWorkingAgent(*Proxy) error {
+	return notSupported("RefreshProxyWorkingAgent", u.orch)
+}
+func (u *unsupportedOrchestrator) AppResourceCap(*App) (int, int, error) {
+	return 0, 0, notSupported("AppResourceCap", u.orch)
+}
+func (u *unsupportedOrchestrator) ApplyAppResourceCap(*App) error {
+	return notSupported("ApplyAppResourceCap", u.orch)
+}
+func (u *unsupportedOrchestrator) AppConfigKey(*App, string) ([]byte, error) {
+	return nil, notSupported("AppConfigKey", u.orch)
+}
+func (u *unsupportedOrchestrator) SetAppConfigKey(*App, string, string) error {
+	return notSupported("SetAppConfigKey", u.orch)
+}
+func (u *unsupportedOrchestrator) WithdrawDroppedApp(*App, *config.AppConfig) error {
+	return notSupported("WithdrawDroppedApp", u.orch)
+}
+func (u *unsupportedOrchestrator) FollowAdminPassword(string) error {
+	return notSupported("FollowAdminPassword", u.orch)
+}
+func (u *unsupportedOrchestrator) WriteClusterConfigKey(string, string) error {
+	return notSupported("WriteClusterConfigKey", u.orch)
+}
+func (u *unsupportedOrchestrator) CheckDatabaseSecret() error {
+	return notSupported("CheckDatabaseSecret", u.orch)
+}
+func (u *unsupportedOrchestrator) ScrapeResourceSensors() error {
+	return notSupported("ScrapeResourceSensors", u.orch)
 }
 func (u *unsupportedOrchestrator) UnprovisionHost(HostTarget) error {
 	return notSupported("UnprovisionHost", u.orch)
@@ -392,4 +522,63 @@ func (n *nullOrchestrator) Layout(server *ServerMonitor) ServiceLayout {
 }
 func (n *nullOrchestrator) ProxyLayout(prx DatabaseProxy) ServiceLayout {
 	return n.cluster.proxyLayout(prx)
+}
+
+// logOrchestratorKeysTaken says, when the block the cluster stays on changes, which settings the
+// block now sets (the cluster's own value no longer applies) and which it no longer sets (the
+// cluster's own value applies again) (#2657): an infrastructure key the block leaves unset is
+// the cluster's, so a block edit can move it. The key only, never a value (F10).
+func (cluster *Cluster) logOrchestratorKeysTaken(prevName string, prevKeys []string) {
+	name := cluster.Conf.ProvOrchestratorName
+	if name == "" || name != prevName {
+		return // a load, or another orchestrator: not a block edit
+	}
+	before := map[string]bool{}
+	for _, k := range prevKeys {
+		before[k] = true
+	}
+	for _, k := range cluster.Conf.OrchestratorBlockKeys() {
+		if !before[k] {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+				"%s is now set by orchestrator %s: the cluster's own value no longer applies", k, name)
+		}
+		delete(before, k)
+	}
+	for k := range before {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+			"%s is no longer set by orchestrator %s: the cluster's own value applies again", k, name)
+	}
+}
+
+// MigrateToOrchestrator attaches the cluster to the block name at the upgrade to the orchestrator
+// entries (#2657) and saves it. The block was built from the cluster's own values (its type's
+// entry when they are the instance's, else its own extra instance), so nothing it runs with
+// changes: the guard against a change under provisioned services does not apply.
+func (cluster *Cluster) MigrateToOrchestrator(name string) error {
+	if err := cluster.applyOrchestrator(name); err != nil {
+		return err
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+		"Orchestrator migration: the cluster runs on orchestrator %s (%s)", name, cluster.Conf.ProvOrchestrator)
+	cluster.Save()
+	return nil
+}
+
+func (p *App) GetOrchestrator() string {
+	return p.GetCluster().Conf.ProvOrchestrator
+}
+
+func (p *Proxy) GetOrchestrator() string {
+	return p.GetCluster().Conf.ProvOrchestrator
+}
+
+// containerSettingRefusal refuses a setting only the container backends render (the
+// xtrabackup image, the run-as identity): elsewhere it would have no effect and would only
+// raise a reprovision cookie for nothing.
+func (cluster *Cluster) containerSettingRefusal(setting string) error {
+	if cluster.serviceOrchestrator().Traits().IsContainer {
+		return nil
+	}
+	return fmt.Errorf("%s is only supported with the %s and %s orchestrators, this cluster uses %q",
+		setting, config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes, cluster.GetOrchestrator())
 }

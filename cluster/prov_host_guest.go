@@ -50,15 +50,8 @@ func ProxyHost(prx DatabaseProxy) HostTarget { return HostTarget{Proxy: prx} }
 // sharding proxy, Spider, the embedded proxy) have no on-premise installation: a VM would stay
 // empty. A bootstrap must exist for every type this answers true (TestProxyHostBootstraps).
 func proxyGetsHost(prx DatabaseProxy) bool {
-	switch p := prx.(type) {
-	case *ProxySQLProxy:
-		return true
-	case *HaproxyProxy:
-		// the constructor asks before the proxy joins its cluster: it has already left
-		// haproxy-mode = standby out
-		return p.ClusterGroup == nil || !p.ClusterGroup.proxyRunsOnMonitor(p)
-	}
-	return false
+	h, ok := prx.(OwnHostProxy)
+	return ok && h.OwnHost()
 }
 
 // The kinds of the script contract a host belongs to.

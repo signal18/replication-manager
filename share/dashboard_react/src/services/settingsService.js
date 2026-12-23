@@ -15,6 +15,7 @@ function normalizeTemplateName(template) {
 
 export const settingsService = {
   switchSettings,
+  switchSettingState,
   changeTopology,
   setSetting,
   setSettingInBody,
@@ -39,6 +40,12 @@ export const settingsService = {
 
 function switchSettings(clusterName, setting, baseURL) {
   return getApi(baseURL).get(`clusters/${clusterName}/settings/actions/switch/${setting}`)
+}
+
+// switchSettingState sets a switch to on or off (the switch route with its state): Vigie's setting
+// card, which must set the value it showed, never toggle one that changed meanwhile
+function switchSettingState(clusterName, setting, state, baseURL) {
+  return getApi(baseURL).get(`clusters/${clusterName}/settings/actions/switch/${setting}/${state}`)
 }
 
 function changeTopology(clusterName, topology, baseURL) {

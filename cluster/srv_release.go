@@ -52,7 +52,7 @@ func (server *ServerMonitor) StopLogTailers() {
 }
 
 // Release stops every goroutine the monitor started for its own life (the log tailers
-// and their watchers, the SSH tunnel) and releases the binlog event stream it leases on
+// and their watchers) and releases the binlog event stream it leases on
 // the primary. It is called when the monitor leaves its cluster: the cluster is deleted
 // or stopped, the topology is rebuilt (new monitors replace the old ones), the server is
 // removed. The database connection is left alone: other code may still hold this
@@ -64,18 +64,6 @@ func (server *ServerMonitor) Release() {
 	}
 	server.StopLogTailers()
 	server.CloseBinlogEventSyncer()
-	server.closeTunnel()
-}
-
-// closeTunnel closes the local listener of the SSH tunnel, which ends Tunnel's accept loop.
-func (server *ServerMonitor) closeTunnel() {
-	server.logTailersMu.Lock()
-	l := server.tunnelListener
-	server.tunnelListener = nil
-	server.logTailersMu.Unlock()
-	if l != nil {
-		l.Close()
-	}
 }
 
 // releaseServerMonitors releases the monitors dropped from the cluster's server list.
@@ -92,9 +80,8 @@ func (cluster *Cluster) releaseServerMonitors(servers []*ServerMonitor) {
 // releaseProxyMonitor stops what a proxy monitor runs in the background: the
 // internal MyProxy listener and its accept loop.
 func releaseProxyMonitor(pr DatabaseProxy) {
-	if mp, ok := pr.(*MyProxyProxy); ok && mp.InternalProxy != nil {
-		mp.InternalProxy.Close()
-		mp.InternalProxy = nil
+	if r, ok := pr.(MonitorReleaser); ok {
+		r.ReleaseMonitor()
 	}
 }
 

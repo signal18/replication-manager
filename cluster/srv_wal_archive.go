@@ -7,6 +7,7 @@
 package cluster
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -94,15 +95,18 @@ func (server *ServerMonitor) PostgresPurgeWalArchive() {
 func (server *ServerMonitor) postgresRefreshWalArchiveKey() {
 	cluster := server.ClusterGroup
 	app := cluster.engineAppOfServer(server)
-	if app == nil || postgresWalArchiveMount(app) == "" || cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC {
+	if app == nil || postgresWalArchiveMount(app) == "" {
 		return
 	}
 	v := "off"
 	if cluster.Conf.BackupBinlogs {
 		v = "on"
 	}
-	svc := cluster.OpenSVCConnect()
-	if err := svc.CreateConfigKeyValue(cluster.Name, app.Name, "PG_WAL_ARCHIVE", v); err != nil { // create updates an existing key
+	err := cluster.serviceOrchestrator().SetAppConfigKey(app, "PG_WAL_ARCHIVE", v) // create updates an existing key
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return // a backend without config keys (OpenSVC only)
+	}
+	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not set PG_WAL_ARCHIVE=%s on %s: %s", v, server.URL, err)
 		return
 	}

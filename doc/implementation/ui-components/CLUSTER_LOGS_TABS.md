@@ -98,6 +98,20 @@ stays on Clusters Local, and `Pages/ClusterList` shows "No local cluster on this
 instance". When the user has the Peer or For Sale tab (cloud18 on, the tab not
 disabled), a link under the message opens the first of them (`emptyLink`, built by
 Home); no link otherwise. A search that matches nothing still says "No cluster found!".
+An admin also gets "Create a cluster" under the message (`onCreateCluster`, the same
+dialog as the + tab).
+
+Loading and empty are two states, never the same one. The list body used to test
+`!loading && list.length === 0`, where `loading` is the in-flight flag of `getClusters`:
+every poll set it, so for a user with no cluster the message and an empty table swapped
+at each refresh (a flicker). The slice now keeps `clustersLoaded`, `clusterPeersLoaded`
+and `clusterForSaleLoaded`, set by the first answer (success or failure) and never reset
+by a poll, and the three lists (Clusters Local, Peer, For Sale) render their body through
+one component, `components/ListLoadBody`, driven by `utility/listLoadState.js`: a spinner
+until the first answer, then the empty state or the rows, at every refresh after.
+`src/utility/__tests__/listLoadState.test.js` (`npm run test:list-load-state`) feeds an
+empty list through two poll cycles and checks the old body flickered and the new one
+never returns to loading.
 
 ## Instance logs
 

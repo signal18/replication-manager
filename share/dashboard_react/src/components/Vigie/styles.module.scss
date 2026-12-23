@@ -1,0 +1,32 @@
+// The Vigie popup in the theme's tokens (styles/_lighttheme.scss, _darktheme.scss), readable in both
+// modes: its header is the GUI's dark-blue header (the selected tab's --primary-color), its text and
+// icons in the colour that contrasts with it (--white-color), over the global text colour that
+// forces every paragraph to --text-color (styles/_global.scss).
+.popup {
+  background-color: var(--body-bg-color);
+  border: 1px solid var(--primary-color);
+}
+
+.header {
+  background-color: var(--primary-color);
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+
+  &,
+  p,
+  svg,
+  button {
+    color: var(--white-color) !important;
+  }
+
+  button:hover {
+    background-color: var(--secondary-color) !important;
+  }
+}
+
+// what the answer's external writer is told, in the warning tokens of the theme
+.notice {
+  background-color: var(--warning-tertiary-color);
+  border-radius: 4px;
+}

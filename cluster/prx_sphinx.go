@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/router/sphinx"
@@ -165,4 +166,84 @@ func (proxy *SphinxProxy) GetProxyConfig() error {
 		return err
 	}
 	return cluster.Configurator.TarGz(proxy.Datadir+"/config.tar.gz", proxy.Datadir+"/init")
+}
+
+// sphinxLayout is where a Sphinx image keeps its configuration, data and logs, and how it starts:
+// the 2016 leodido/sphinxsearch image (indexall.sh, its configuration from the proxy moduleset), or
+// the official Manticore image (its configuration manticore.conf written by replication-manager,
+// writeManticoreConf; the indexer builds the index, then searchd runs in the foreground).
+type sphinxLayout struct {
+	manticore                   bool
+	confDir, dataDirs, logDir   []string
+	entrypoint, command         string
+	confSub, dataSub, logSubDir string
+}
+
+func sphinxLayoutOf(image string) sphinxLayout {
+	if isManticoreImage(image) {
+		return sphinxLayout{manticore: true, confDir: []string{"/etc/manticoresearch"}, dataDirs: []string{"/var/lib/manticore"}, logDir: []string{"/var/log/manticore"},
+			entrypoint: "/bin/sh", command: `-c "indexer --all --config /etc/manticoresearch/manticore.conf; exec searchd --nodetach --config /etc/manticoresearch/manticore.conf"`,
+			confSub: "etc/manticoresearch", dataSub: "data", logSubDir: "log"}
+	}
+	return sphinxLayout{confDir: []string{"/usr/local/etc"}, dataDirs: []string{"/var/lib/sphinx", "/var/idx/sphinx"}, logDir: []string{"/var/log/sphinx"},
+		command: "indexall.sh", confSub: "etc/sphinx", dataSub: "data", logSubDir: "log"}
+}
+
+// isManticoreImage: the official Manticore image (manticoresearch/manticore, any registry).
+func isManticoreImage(image string) bool {
+	return strings.Contains(dockerImageRepository(image), "manticoresearch/manticore")
+}
+
+func (l sphinxLayout) binds(base string) []string {
+	out := []string{"/etc/localtime:/etc/localtime:ro", base + "/" + l.confSub + ":" + l.confDir[0] + ":rw"}
+	for _, d := range l.dataDirs {
+		out = append(out, base+"/"+l.dataSub+":"+d+":rw")
+	}
+	return append(out, base+"/"+l.logSubDir+":"+l.logDir[0]+":rw")
+}
+
+func (l sphinxLayout) mounts(base string) string { return strings.Join(l.binds(base), " ") }
+
+func (l sphinxLayout) runArgs(base string) string {
+	var out []string
+	for _, b := range l.binds(base) {
+		out = append(out, "-v "+b)
+	}
+	return strings.Join(out, " ")
+}
+
+// manticoreConf is the configuration of the official Manticore image: searchd on the SphinxQL port
+// (mysql41, the proxy's port) and the API port 9312 (SphinxSE), and, when prov-sphinx-index-query
+// is set, one plain index of that query on the cluster's master, built by the indexer at start.
+func manticoreConf(indexName, query, host, port, user, pass, sqlPort, apiPort string) string {
+	var b strings.Builder
+	if strings.TrimSpace(query) != "" {
+		fmt.Fprintf(&b, "source %s_src\n{\n\ttype = mysql\n\tsql_host = %s\n\tsql_port = %s\n\tsql_user = %s\n\tsql_pass = %s\n\tsql_query = %s\n}\n\n", indexName, host, port, user, pass, strings.ReplaceAll(strings.TrimSpace(query), "\n", " "))
+		fmt.Fprintf(&b, "index %s\n{\n\tsource = %s_src\n\tpath = /var/lib/manticore/%s\n}\n\n", indexName, indexName, indexName)
+	}
+	fmt.Fprintf(&b, "searchd\n{\n\tlisten = %s:mysql41\n\tlisten = %s\n\tlog = /var/log/manticore/searchd.log\n\tquery_log = /var/log/manticore/query.log\n\tpid_file = /var/run/manticore/searchd.pid\n\tbinlog_path = /var/lib/manticore\n}\n", sqlPort, apiPort)
+	return b.String()
+}
+
+// ProxyContainer: the Sphinx or Manticore image (sphinxLayoutOf), kept when it stops (its
+// indexes), its configuration, data and logs from the service's pod directory in both layouts.
+func (proxy *SphinxProxy) ProxyContainer() ProxyContainer {
+	l := sphinxLayoutOf(proxy.ClusterGroup.Conf.ProvSphinxImg)
+	binds := []ProxyBind{{BindHost, "/etc/localtime", "/etc/localtime", "ro"}, {BindPod, l.confSub, l.confDir[0], "rw"}}
+	for _, d := range l.dataDirs {
+		binds = append(binds, ProxyBind{BindPod, l.dataSub, d, "rw"})
+	}
+	binds = append(binds, ProxyBind{BindPod, l.logSubDir, l.logDir[0], "rw"})
+	c := ProxyContainer{Image: "sphinx_img", KeepStopped: true, PodBinds: binds, VolumeBinds: binds}
+	if l.entrypoint != "" {
+		c.Entrypoint, c.Command = l.entrypoint, l.command
+	} else {
+		c.RunCommand = l.command
+	}
+	return c
+}
+
+// ScheduledTask: the reindex, on prov-sphinx-cron, as root.
+func (proxy *SphinxProxy) ScheduledTask() ProxyTask {
+	return ProxyTask{Schedule: proxy.ClusterGroup.Conf.ProvSphinxCron, Path: "init/reindex.sh", User: "root"}
 }

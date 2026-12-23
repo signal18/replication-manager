@@ -35,6 +35,19 @@ function GlobalSettings({ config, cards }) {
   const [isEndInterventionModalOpen, setIsEndInterventionModalOpen] = useState(false)
   const [action, setAction] = useState({ title: '', body: <></> })
   const [isCommonModalOpen, setIsCommonModalOpen] = useState(false)
+  // Vigie's status (GET /api/assistant/status), for its card only
+  const [vigieStatus, setVigieStatus] = useState(null)
+  useEffect(() => {
+    if (!showsCard('Vigie') || baseURL) return
+    let cancelled = false
+    getApi()
+      .get('assistant/status')
+      .then(({ data, status }) => !cancelled && status === 200 && setVigieStatus(data))
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [config?.assistantEnabled, config?.assistantLlmProvider, baseURL])
 
   const openInfoModal = (title, content) => {
     setAction({ title, body: <Box className={modalStyles.infoTooltip}><Markdown remarkPlugins={[remarkGfm]}>{content}</Markdown></Box> })
@@ -198,11 +211,6 @@ function GlobalSettings({ config, cards }) {
       key: 'Server Credential Stores',
       help: h(`**Server Credential Stores**\n\nThe stores that keep every version of this instance's server secrets (the API users' list api-credentials, the SMTP and GitLab passwords...). A store is a vault (path-prefix/system/repman/<instance name>), the OpenSVC secret system/sec/repman or a Kubernetes Secret repman-system (keys <instance name>_<key>), the last two through the connection of a cluster on that orchestrator. They are never copied to a cluster's stores, which a cluster's sponsor may switch on. Only the sysops and extsysops of this instance see and change them (the server credentials grant on every cluster). Nothing is written until the instance is named: its name is Cloud18 Domain / Cloud18 Sub Domain / Cloud18 Sub Domain Zone, registered or not, set by a sysops or extsysops; changing it moves every server secret to the new name. A store behind shows a state here and on every cluster.`, 'Server Credential Stores'),
       value: <SecretKvEntries level='server' />
-    },
-    {
-      key: 'Orchestrators',
-      help: h(`**Orchestrators**\n\nNamed orchestrators, shared by clusters: each is a type (opensvc, kube, onpremise, local, slapos, proxmox, script, openstack) and the settings that type uses, under the names of the cluster settings. A cluster's orchestrator setting (prov-orchestrator) names one of them, or a type alone to keep its own settings. A setting the orchestrator sets is changed here, not on the cluster. An orchestrator set in a configuration file is read-only here; one a cluster uses cannot be removed. Saved in the instance's configuration, its secrets encrypted with the local key, never shown again. Only the local admin account changes them.\n\nConfig: \`[orchestrator.<name>]\``, 'Orchestrators'),
-      value: <OrchestratorBlocks />
     },
     {
       globalSetting: 'api-token-timeout',
@@ -678,6 +686,126 @@ function GlobalSettings({ config, cards }) {
     },
   ]
 
+  // Vigie, the assistant (server/api_assistant.go): the switch, the writer and the key (write-only,
+  // never shown), and what the instance found: the plugin, its build, the model the memory allows,
+  // or why it cannot answer (the state GWARN034's words)
+  const mbOf = (b) => `${Math.round((b || 0) / 1048576)} MB`
+  const vigieStatusText = (st) => {
+    if (!st) return 'unknown'
+    if (!st.installed) return 'Not installed: Vigie is a commercial plugin, delivered with a Cloud18 plan that includes it'
+    if (!st.enabled) return 'Installed, turned off'
+    if (!st.available) return st.reason || 'Cannot answer'
+    const local = st.variant ? `local model ${st.variant}${st.needBytes ? ` (${mbOf(st.needBytes)})` : ''}` : 'no local model'
+    return `Ready: build ${st.binary || st.baseline}, ${local}, ${mbOf(st.memory?.availableBytes)} available, ${mbOf(st.reserveBytes)} kept for monitoring`
+  }
+  const hVigieEnabled = `**Vigie**
+
+The assistant of the GUI: it answers a question about a cluster from the documentation of the running release and from the cluster's own state. On (the default), it runs as soon as its commercial plugin is delivered and verified, the licence of the instance covers it, its data (the model and the index, linked by the -pull repository) is there, and its model fits the memory (a reserve is always kept for monitoring). Off: nothing starts and the cluster pages do not show it.
+
+Config: \`assistant-enabled\``
+  const hVigieProvider = `**Writer**
+
+\`local\`: the model delivered with the plugin writes the answers, on this host, nothing leaves it.
+
+\`anthropic\`, \`mistral\`, \`openai-compatible\`: an external provider writes them with the key below; the question and the redacted state of the cluster are then sent to it (never a password or a key). When it fails, the local model answers instead.
+
+Config: \`assistant-llm-provider\``
+  const hVigieEndpoint = `**Endpoint**
+
+The external provider's API: required for \`openai-compatible\`; empty, the public API of Anthropic or Mistral.
+
+Config: \`assistant-llm-endpoint\``
+  const hVigieModel = `**Model**
+
+The external provider's model, chosen by the administrator (no default).
+
+Config: \`assistant-llm-model\``
+  const hVigieKey = `**API Key**
+
+The external provider's key: encrypted in the configuration, never shown, never logged, given to the plugin on its standard input only. Empty clears it.
+
+Config: \`assistant-llm-api-key\``
+  const hVigieStatus = `**Status**
+
+What this instance found: the plugin and its build for this processor, the variant of the model the memory allows (the fastest that fits the memory available less a reserve kept for monitoring), or why Vigie cannot answer, as the state GWARN034 says it.`
+  const vigieData = [
+    {
+      globalSetting: 'assistant-enabled',
+      key: 'Vigie',
+      help: h(hVigieEnabled, 'Vigie'),
+      value: (
+        <RMSwitch
+          confirmTitle={'Confirm switch Vigie, the assistant?'}
+          onChange={(_v, setRefresh) => dispatch(switchGlobalSetting({ setting: 'assistant-enabled', setRefresh }))}
+          isChecked={config?.assistantEnabled}
+        />
+      )
+    },
+    {
+      key: 'Status',
+      help: h(hVigieStatus, 'Status'),
+      value: <Box as='span' fontSize='sm'>{vigieStatusText(vigieStatus)}</Box>
+    },
+    {
+      globalSetting: 'assistant-llm-provider',
+      key: 'Writer',
+      help: h(hVigieProvider, 'Writer'),
+      value: (
+        <Dropdown
+          options={[
+            { value: 'local', label: 'local (the model of the plugin)' },
+            { value: 'anthropic', label: 'anthropic' },
+            { value: 'mistral', label: 'mistral' },
+            { value: 'openai-compatible', label: 'openai-compatible' }
+          ]}
+          selectedValue={config?.assistantLlmProvider || 'local'}
+          confirmTitle='Confirm the writer of Vigie: '
+          onChange={(v) => dispatch(setGlobalSetting({ setting: 'assistant-llm-provider', value: v?.value ?? v }))}
+        />
+      )
+    },
+    ...(config?.assistantLlmProvider && config?.assistantLlmProvider !== 'local'
+      ? [
+          {
+            globalSetting: 'assistant-llm-endpoint',
+            key: 'Endpoint',
+            help: h(hVigieEndpoint, 'Endpoint'),
+            value: (
+              <TextForm
+                value={config?.assistantLlmEndpoint}
+                confirmTitle={`Confirm the endpoint of Vigie's provider: `}
+                onSave={(value) => dispatch(setGlobalSetting({ setting: 'assistant-llm-endpoint', value: value || '{undefined}' }))}
+              />
+            )
+          },
+          {
+            globalSetting: 'assistant-llm-model',
+            key: 'Model',
+            help: h(hVigieModel, 'Model'),
+            value: (
+              <TextForm
+                value={config?.assistantLlmModel}
+                confirmTitle={`Confirm the model of Vigie's provider: `}
+                onSave={(value) => dispatch(setGlobalSetting({ setting: 'assistant-llm-model', value: value || '{undefined}' }))}
+              />
+            )
+          },
+          {
+            globalSetting: 'assistant-llm-api-key',
+            key: 'API Key',
+            help: h(hVigieKey, 'API Key'),
+            value: (
+              <TextForm
+                value={vigieStatus?.keySet ? '********' : ''}
+                confirmTitle={`Confirm the API key of Vigie's provider`}
+                onSave={(value) => dispatch(setGlobalSetting({ setting: 'assistant-llm-api-key', value: value ? btoa(value) : '{undefined}' }))}
+              />
+            )
+          }
+        ]
+      : [])
+  ]
+
   // the MCP's address through the API: the public address when set, else the page's own
   const mcpBase = (config?.apiPublicUrl || window.location.origin).replace(/\/+$/, '')
   const mcpConnectUrl = `${mcpBase}/api/mcp/sse`
@@ -793,6 +921,15 @@ function GlobalSettings({ config, cards }) {
     ...logsData.filter((row) => API_LOG_ROWS.includes(row.key))
   ]
 
+  // Setup → Orchestrators, a tab of its own (#2657): the blocks, the default of new clusters
+  const orchestratorsData = [
+    {
+      key: 'Orchestrators',
+      help: h(`**Orchestrators**\n\nSetup → Orchestrators. One entry per orchestrator type (onpremise, opensvc, proxmox, openstack, kube, local, slapos, script), named after the type, plus the extra instances of a type (<type>-<suffix>, usually a remote site). Each holds the infrastructure: the API access, the SSH port and scripts of the hosts, the VM templates and image, the network and DNS zone, the host upgrade. A cluster attaches to one (prov-orchestrator, chosen at its creation) and inherits its values; a value left empty keeps the cluster's own. The cluster keeps its SSH identity, sizes and VMs, and stores a copy of its orchestrator's values, written at each change. A value set in the configuration file wins and is shown locked. The orchestrator marked default is the one of the clusters created without a choice. Only the local admin account changes them.\n\nConfig: \`[orchestrator.<name>]\``, 'Orchestrators'),
+      value: <OrchestratorBlocks />
+    }
+  ]
+
   const settingsCard = (heading, data) => (
     <SectionFrame title={heading}>
       <Flex justify='space-between' gap='0'>
@@ -805,8 +942,10 @@ function GlobalSettings({ config, cards }) {
     <>
       {showsCard('Monitoring Units') && settingsCard('Monitoring Units', monitoringUnitsData)}
       {showsCard('HTTP & API') && settingsCard('HTTP & API', httpApiData)}
+      {showsCard('Orchestrators') && settingsCard('Orchestrators', orchestratorsData)}
       {showsCard('Alerts') && settingsCard('Alerts', alertsData)}
       {showsCard('Logs') && settingsCard('Logs', logsData.filter((row) => !API_LOG_ROWS.includes(row.key)))}
+      {showsCard('Vigie') && settingsCard('Vigie', vigieData)}
       {showsCard('AI Assistant (MCP)') && settingsCard('AI Assistant (MCP)', mcpData)}
       <CommonModal isOpen={isCommonModalOpen} closeModal={() => setIsCommonModalOpen(false)} title={action.title} body={action.body} size='xl' />
       {isInterventionModalOpen && (

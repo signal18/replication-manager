@@ -19,6 +19,9 @@ const RECHARTS_UNSAFE_CHUNK_DEPS = new Set([
 export default defineConfig({
   server: {
     https: true,
+    // share/assistant/forms.json: the fields of the creation windows, read by the windows and by
+    // Vigie's chat (one list, T2), outside this project's root
+    fs: { allow: ['.', '../assistant'] },
     proxy: {
       '/api': {
         target: 'https://172.18.0.10:10005/',

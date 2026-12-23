@@ -112,6 +112,8 @@ type ReplicationManager struct {
 	newsDelivered                newsFileRef                        `json:"-"` // the last valid news.json the back office delivered (loadNewsFromPull)
 	newsRefused                  newsRefusalRef                     `json:"-"` // the delivered news.json refused, and why (GINF006)
 	newsViewsState               newsViewsState                     `json:"-"` // the News view counts (news-views.json)
+	assistantState               assistantState                     `json:"-"` // Vigie, the assistant (assistant.go)
+	pullData                     pullDataState                      `json:"-"` // the plugin data the -pull repository links (server_pull_data.go)
 	Partner                      config.Partner                     `json:"partner"`
 	Agents                       []opensvc.Host                     `json:"agents"`
 	UUID                         string                             `json:"uuid"`
@@ -162,12 +164,20 @@ type ReplicationManager struct {
 	// pullPluginRefusedReason is why each of them was refused, shown as WARN0206 on every
 	// cluster (cluster.SetPluginRefusals) while the pull holds the refused binary.
 	pullPluginRefusedReason map[string]string `json:"-"`
+	// pullPluginUnknownFamilyLogged names the pulled plugins of a family this binary does not
+	// know whose skip was already logged once (pulledPluginFamilyUnknown). Only
+	// syncPluginsFromPull uses it, one pull at a time.
+	pullPluginUnknownFamilyLogged map[string]bool `json:"-"`
 	// pullPluginKept names the refused pulled plugin files whose installed copy verifies: the
 	// plugin runs from it, so the refusal is one instance-level GWARN033, not a WARN0206 on every
 	// cluster. Written by syncPluginsFromPull, read by the tick (ProducePluginKeyStates) under
 	// pullPluginStateMu.
 	pullPluginStateMu sync.Mutex                    `json:"-"`
 	pullPluginKept    map[string]pullPluginKeptFile `json:"-"`
+	// pullPluginUnknownFamily names the pulled plugins of a family this binary does not know: they
+	// start after an update of replication-manager (one instance-level GINF009). Written by
+	// syncPluginsFromPull, read by the tick under pullPluginStateMu.
+	pullPluginUnknownFamily []string `json:"-"`
 	// pluginKeyCheck is the last check of the plugin signing public key (GWARN032), the tick's
 	pluginKeyCheck pluginKeyCheck `json:"-"`
 	// installedCopyChecks caches the signature check of installed plugin copies (GWARN033),
@@ -263,7 +273,6 @@ type ReplicationManager struct {
 	v3Config               Repmanv3Config                 `json:"-"`
 	cloud18CheckSum        hash.Hash                      `json:"-"`
 	RegStatus              RegistrationStatus             `json:"-"`
-	regPassword            string                         // GitLab password of the registration in progress (MCP confirm reuses it)
 	clog                   *clog.Logger                   `json:"-"`
 	cApiLog                *clog.Logger                   `json:"-"`
 	Logrus                 *log.Logger                    `json:"-"`
@@ -323,6 +332,10 @@ type ReplicationManager struct {
 	repmanv3.UnimplementedClusterPublicServiceServer `json:"-"`
 	repmanv3.UnimplementedClusterServiceServer       `json:"-"`
 	sync.Mutex
+
+	// DefaultOrchestrator is the orchestrator a cluster created without a choice deploys on
+	// (defaultOrchestrator, #2657): the new cluster dialog preselects it
+	DefaultOrchestrator string `json:"defaultOrchestrator"`
 }
 
 const (
@@ -525,10 +538,6 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.Int64Var(&conf.MonitoringTicker, "monitoring-ticker", 2, "Monitoring interval in seconds")
 	flags.BoolVar(&conf.MonitoringResolveServerIP, "monitoring-resolve-server-ip", true, "Re-resolve a database server's hostname to an IP on every reconnect after an outage, keeping ServerMonitor.IP current for haproxy-mode=externalcheck/runtimeapi and other IP-based lookups (e.g. every pod restart on Kubernetes, where addresses are not stable like they typically are on OpenSVC/Docker). Only triggers on a down-to-up transition, not every tick. Disable to skip this DNS lookup entirely")
 
-	//not working so far
-	//flags.StringVar(&conf.TunnelHost, "monitoring-tunnel-host", "", "Bastion host to access to monitor topology via SSH tunnel host:22")
-	//flags.StringVar(&conf.TunnelCredential, "monitoring-tunnel-credential", "root:", "Credential Access to bastion host topology via SSH tunnel")
-	//flags.StringVar(&conf.TunnelKeyPath, "monitoring-tunnel-key-path", "/Users/apple/.ssh/id_rsa", "Tunnel private key path")
 	flags.BoolVar(&conf.MonitorWriteHeartbeat, "monitoring-write-heartbeat", false, "Inject heartbeat into proxy or via external vip")
 	flags.StringVar(&conf.MonitorWriteHeartbeatCredential, "monitoring-write-heartbeat-credential", "", "Database user:password to inject traffic into proxy or via external vip")
 	flags.BoolVar(&conf.MonitorVariableDiff, "monitoring-variable-diff", true, "Monitor variable difference beetween nodes")
@@ -991,6 +1000,11 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.MCPAdvertiseAddr, "mcp-advertise-address", "", "MCP public base URL (e.g. http://repman.example.com:10007); overrides mcp-bind-address for SSE endpoint advertisements (useful behind Docker port mappings or reverse proxies)")
 	flags.IntVar(&conf.MCPKeepAliveInterval, "mcp-keep-alive-interval", 10, "Seconds between two pings on an MCP SSE stream, so that a reverse proxy does not close it while a slow tool runs (0 = no ping)")
 	flags.BoolVar(&conf.MCPAuthEnabled, "mcp-auth-enabled", true, "Require a bearer on MCP /sse and /message: an interactive login JWT or a user-issued API token (token create); every tool then runs under that user's cluster ACL. false = unrestricted (needed for stdio transport")
+	flags.BoolVar(&conf.AssistantEnabled, "assistant-enabled", true, "Vigie, the assistant of the GUI: it answers once its commercial plugin is delivered and verified, the licence of the instance covers it and a variant of its model fits the memory; false: nothing starts and the GUI does not show it")
+	flags.StringVar(&conf.AssistantLLMProvider, "assistant-llm-provider", "local", "Who writes Vigie's answers: local (the model delivered with the plugin), anthropic, mistral or openai-compatible (an external provider: the question and the redacted state of the cluster are sent to it; the local model answers when it fails)")
+	flags.StringVar(&conf.AssistantLLMEndpoint, "assistant-llm-endpoint", "", "The external provider's endpoint: required for openai-compatible; empty, the provider's public API for anthropic and mistral")
+	flags.StringVar(&conf.AssistantLLMModel, "assistant-llm-model", "", "The external provider's model, chosen by the administrator (no default); empty for local")
+	flags.StringVar(&conf.AssistantLLMAPIKey, "assistant-llm-api-key", "", "The external provider's API key: a secret, encrypted in the configuration, never logged nor returned by the API, given to the plugin on its stdin only")
 
 	flags.StringVar(&conf.BindAddr, "http-bind-address", "localhost", "Bind HTTP monitor to this IP address")
 	flags.StringVar(&conf.HttpPort, "http-port", "10001", "HTTP monitor to listen on this port")
@@ -1415,14 +1429,56 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.SlapOSMaxscalePartitions, "slapos-maxscale-partitions", "", "List maxscale slapos partitions path")
 	flags.StringVar(&conf.SlapOSShardProxyPartitions, "slapos-shardproxy-partitions", "", "List spider slapos partitions path")
 	flags.StringVar(&conf.SlapOSSphinxPartitions, "slapos-sphinx-partitions", "", "List sphinx slapos partitions path")
-	flags.StringVar(&conf.ProvDbBootstrapScript, "prov-db-bootstrap-script", "", "Database bootstrap script")
-	flags.StringVar(&conf.ProvProxyBootstrapScript, "prov-proxy-bootstrap-script", "", "Proxy bootstrap script")
-	flags.StringVar(&conf.ProvDbCleanupScript, "prov-db-cleanup-script", "", "Database cleanup script")
-	flags.StringVar(&conf.ProvProxyCleanupScript, "prov-proxy-cleanup-script", "", "Proxy cleanup script")
-	flags.StringVar(&conf.ProvDbStartScript, "prov-db-start-script", "", "Database start script")
-	flags.StringVar(&conf.ProvProxyStartScript, "prov-proxy-start-script", "", "Proxy start script")
-	flags.StringVar(&conf.ProvDbStopScript, "prov-db-stop-script", "", "Database stop script")
-	flags.StringVar(&conf.ProvProxyStopScript, "prov-proxy-stop-script", "", "Proxy stop script")
+	flags.StringVar(&conf.ProvDbProvisionPreScript, "prov-db-provision-pre-script", "", "Script run on the replication-manager host before the provision of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbProvisionPostScript, "prov-db-provision-post-script", "", "Script run on the replication-manager host after the provision of a database (formerly prov-db-bootstrap-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbUnprovisionPreScript, "prov-db-unprovision-pre-script", "", "Script run on the replication-manager host before the unprovision of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbUnprovisionPostScript, "prov-db-unprovision-post-script", "", "Script run on the replication-manager host after the unprovision of a database (formerly prov-db-cleanup-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbStartPreScript, "prov-db-start-pre-script", "", "Script run on the replication-manager host before the start of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbStartPostScript, "prov-db-start-post-script", "", "Script run on the replication-manager host after the start of a database (formerly prov-db-start-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbStopPreScript, "prov-db-stop-pre-script", "", "Script run on the replication-manager host before the stop of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbStopPostScript, "prov-db-stop-post-script", "", "Script run on the replication-manager host after the stop of a database (formerly prov-db-stop-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbRestartPreScript, "prov-db-restart-pre-script", "", "Script run on the replication-manager host before the restart of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbRestartPostScript, "prov-db-restart-post-script", "", "Script run on the replication-manager host after the restart of a database: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbFreezePreScript, "prov-db-freeze-pre-script", "", "Script run on the replication-manager host before the freeze of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbFreezePostScript, "prov-db-freeze-post-script", "", "Script run on the replication-manager host after the freeze of a database: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbUnfreezePreScript, "prov-db-unfreeze-pre-script", "", "Script run on the replication-manager host before the unfreeze of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbUnfreezePostScript, "prov-db-unfreeze-post-script", "", "Script run on the replication-manager host after the unfreeze of a database: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbUpdateConfigPreScript, "prov-db-update-config-pre-script", "", "Script run on the replication-manager host before the update-config of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbUpdateConfigPostScript, "prov-db-update-config-post-script", "", "Script run on the replication-manager host after the update-config of a database: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbUpgradePreScript, "prov-db-upgrade-pre-script", "", "Script run on the replication-manager host before the upgrade of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbUpgradePostScript, "prov-db-upgrade-post-script", "", "Script run on the replication-manager host after the upgrade of a database: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvProxyProvisionPreScript, "prov-proxy-provision-pre-script", "", "Script run on the replication-manager host before the provision of a proxy: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvProxyProvisionPostScript, "prov-proxy-provision-post-script", "", "Script run on the replication-manager host after the provision of a proxy (formerly prov-proxy-bootstrap-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvProxyUnprovisionPreScript, "prov-proxy-unprovision-pre-script", "", "Script run on the replication-manager host before the unprovision of a proxy: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvProxyUnprovisionPostScript, "prov-proxy-unprovision-post-script", "", "Script run on the replication-manager host after the unprovision of a proxy (formerly prov-proxy-cleanup-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvProxyStartPreScript, "prov-proxy-start-pre-script", "", "Script run on the replication-manager host before the start of a proxy: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvProxyStartPostScript, "prov-proxy-start-post-script", "", "Script run on the replication-manager host after the start of a proxy (formerly prov-proxy-start-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvProxyStopPreScript, "prov-proxy-stop-pre-script", "", "Script run on the replication-manager host before the stop of a proxy: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvProxyStopPostScript, "prov-proxy-stop-post-script", "", "Script run on the replication-manager host after the stop of a proxy (formerly prov-proxy-stop-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppProvisionPreScript, "prov-app-provision-pre-script", "", "Script run on the replication-manager host before the provision of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppProvisionPostScript, "prov-app-provision-post-script", "", "Script run on the replication-manager host after the provision of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppUnprovisionPreScript, "prov-app-unprovision-pre-script", "", "Script run on the replication-manager host before the unprovision of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppUnprovisionPostScript, "prov-app-unprovision-post-script", "", "Script run on the replication-manager host after the unprovision of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppStartPreScript, "prov-app-start-pre-script", "", "Script run on the replication-manager host before the start of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppStartPostScript, "prov-app-start-post-script", "", "Script run on the replication-manager host after the start of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppStopPreScript, "prov-app-stop-pre-script", "", "Script run on the replication-manager host before the stop of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppStopPostScript, "prov-app-stop-post-script", "", "Script run on the replication-manager host after the stop of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppRestartPreScript, "prov-app-restart-pre-script", "", "Script run on the replication-manager host before the restart of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppRestartPostScript, "prov-app-restart-post-script", "", "Script run on the replication-manager host after the restart of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppUpdateConfigPreScript, "prov-app-update-config-pre-script", "", "Script run on the replication-manager host before the update-config of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppUpdateConfigPostScript, "prov-app-update-config-post-script", "", "Script run on the replication-manager host after the update-config of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppReloadPreScript, "prov-app-reload-pre-script", "", "Script run on the replication-manager host before the reload of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppReloadPostScript, "prov-app-reload-post-script", "", "Script run on the replication-manager host after the reload of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvHostProvisionPreScript, "prov-host-provision-pre-script", "", "Script run on the replication-manager host before the provision of a host (VM): args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvHostProvisionPostScript, "prov-host-provision-post-script", "", "Script run on the replication-manager host after the provision of a host (VM): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvHostUnprovisionPreScript, "prov-host-unprovision-pre-script", "", "Script run on the replication-manager host before the unprovision of a host (VM): args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvHostUnprovisionPostScript, "prov-host-unprovision-post-script", "", "Script run on the replication-manager host after the unprovision of a host (VM): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvHostStartPreScript, "prov-host-start-pre-script", "", "Script run on the replication-manager host before the start of a host (VM): args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvHostStartPostScript, "prov-host-start-post-script", "", "Script run on the replication-manager host after the start of a host (VM): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvHostStopPreScript, "prov-host-stop-pre-script", "", "Script run on the replication-manager host before the stop of a host (VM): args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvHostStopPostScript, "prov-host-stop-post-script", "", "Script run on the replication-manager host after the stop of a host (VM): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvHostRebootPreScript, "prov-host-reboot-pre-script", "", "Script run on the replication-manager host before the reboot of a host (VM): args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvHostRebootPostScript, "prov-host-reboot-post-script", "", "Script run on the replication-manager host after the reboot of a host (VM): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
 	flags.StringVar(&conf.ProvDbActionScript, "prov-db-action-script", "", "Client script that replaces the action step (restart, upgrade, reprovision, apply-config) of a database in the cluster action workflow; args: action member host port cluster, credentials in the environment")
 	flags.StringVar(&conf.ProvProxyActionScript, "prov-proxy-action-script", "", "Client script that replaces the action step of a proxy in the cluster action workflow; args: action member host port cluster, credentials in the environment")
 	flags.StringVar(&conf.ProvAppActionScript, "prov-app-action-script", "", "Client script that replaces the action step of an app in the cluster action workflow; args: action member host port cluster, credentials in the environment")
@@ -2113,7 +2169,11 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 			v := secRead.Get(f)
 			if v != nil {
 				// under its current name: a legacy name of a secret is not in the secret
-				// registry, the saves would write it in clear (F9)
+				// registry, the saves would write it in clear (F9). A section setting both names
+				// keeps the current one's value (initAlias)
+				if config.IsAliasKey(f) && secRead.InConfig(config.CanonicalKey(f)) {
+					continue
+				}
 				ImmuableMap[config.CanonicalKey(f)] = v
 			}
 		}
@@ -2501,8 +2561,9 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 	clustImmuableMap := make(map[string]interface{})
 	clustDynamicMap := make(map[string]interface{})
 
-	//to copy default immuable flag in the immuable flag cluster map
-	for k, v := range config.CopyImmuableFlags(ImmuableMap) {
+	//to copy default immuable flag in the immuable flag cluster map; an instance-default key
+	// ([Default] prov-orchestrator) is not a pin of the cluster's own saved value (#2657)
+	for k, v := range config.ClusterImmutableFromDefault(config.CopyImmuableFlags(ImmuableMap)) {
 		clustImmuableMap[k] = v
 	}
 
@@ -2566,6 +2627,10 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 			repman.Logrus.WithError(err).Warn("Failed to apply command-line overrides")
 		}
 		repman.applyViperOverridesToMap(clustImmuableMap, viper.GetViper(), repman.CommandLineFlag)
+
+		// the instance's values of the type-scoped keys (prov-orchestrator-cluster,
+		// prov-net-cni-cluster) reach the clusters of the instance's type only (#2681)
+		repman.scopeInstanceOrchestratorKeys(&clusterconf, conf, firstRead, cf2, cluster, ImmuableMap, clustImmuableMap, clustDynamicMap)
 
 		//clusterconf.PrintConf()
 
@@ -2645,6 +2710,28 @@ func (repman *ReplicationManager) GetClusterConfig(firstRead *viper.Viper, Immua
 	return clusterconf
 }
 
+// scopeInstanceOrchestratorKeys applies the type scope of the instance's orchestrator values
+// (config.ScopeInstanceOrchestratorKeysAtLoad, #2681) to the config of cluster being built,
+// before its saved section is read: clusterconf and the cluster's maps (imm, dyn) as built so
+// far, instance the instance's config and instanceImm its immutable map. The cluster's type is
+// the prov-orchestrator it will resolve: its own section's (immutable), else its saved one's,
+// else the instance's.
+func (repman *ReplicationManager) scopeInstanceOrchestratorKeys(clusterconf *config.Config, instance config.Config, firstRead *viper.Viper, own *viper.Viper, cluster string, instanceImm, imm, dyn map[string]interface{}) {
+	orch := clusterconf.ProvOrchestrator
+	if v, ok := imm["prov-orchestrator"]; ok && v != nil {
+		orch = fmt.Sprintf("%v", v)
+	} else if clusterconf.ConfRewrite {
+		if saved := firstRead.Sub("saved-" + cluster); saved != nil && saved.IsSet("prov-orchestrator") {
+			orch = saved.GetString("prov-orchestrator")
+		}
+	}
+	env := envViperForScope(cluster)
+	ownKey := func(k string) bool {
+		return (own != nil && own.IsSet(k)) || env.IsSet(k)
+	}
+	clusterconf.ScopeInstanceOrchestratorKeysAtLoad(instance.InstanceOrchestratorTypeOf(instanceImm), instance.OrchestratorTypeOf(orch), imm, dyn, ownKey)
+}
+
 func (repman *ReplicationManager) PushConfigToBackupDir() {
 	var err error
 	repman.IsExportPush = true
@@ -2701,10 +2788,19 @@ func CleanupDynamicConfig(clustImmuableMap map[string]interface{}, cf viper.Vipe
 
 }*/
 
+// initAlias reads each legacy name (GetKeyAliasMap) as its current key. A section that sets both
+// keeps the current key's value: viper's alias moves the legacy value over it, so the current
+// value is put back above it (the new key wins).
 func (repman *ReplicationManager) initAlias(v *viper.Viper) {
 	aliasMap := config.GetKeyAliasMap()
 
 	for oldName, newName := range aliasMap {
+		if v.InConfig(oldName) && v.InConfig(newName) {
+			keep := v.Get(newName)
+			v.RegisterAlias(oldName, newName)
+			v.Set(newName, keep)
+			continue
+		}
 		v.RegisterAlias(oldName, newName)
 	}
 }
@@ -2909,7 +3005,7 @@ func (repman *ReplicationManager) ReloadOpenSVCStats() {
 	repman.inFetchOpenSVCStats = true
 	defer func() { repman.inFetchOpenSVCStats = false }()
 
-	if repman.Conf.ProvOrchestrator == "opensvc" {
+	if repman.Conf.OrchestratorTypeOf(repman.Conf.ProvOrchestrator) == "opensvc" {
 		globalstat := make([]opensvc.DaemonNodeStats, 0)
 		fetched := false
 
@@ -3199,6 +3295,7 @@ func (repman *ReplicationManager) Run() error {
 	repman.TermsDT = time.Now()
 	repman.InitServicePlans()
 	repman.ServiceOrchestrators = repman.Conf.GetOrchestratorsProv()
+	repman.DefaultOrchestrator = repman.defaultOrchestrator()
 	repman.InitGrants()
 	repman.InitRoles()
 	repman.ReloadTerms()
@@ -3224,7 +3321,7 @@ func (repman *ReplicationManager) Run() error {
 	repman.BinlogParseList = config.GetBinlogParseMode()
 	repman.GraphiteTemplateList = repman.Conf.GetGraphiteTemplateList()
 
-	if repman.Conf.ProvOrchestrator == "opensvc" {
+	if repman.Conf.OrchestratorTypeOf(repman.Conf.ProvOrchestrator) == "opensvc" {
 		repman.Agents = []opensvc.Host{}
 		repman.OpenSVC.Host, repman.OpenSVC.Port = misc.SplitHostPort(repman.Conf.ProvHost)
 		repman.OpenSVC.User, repman.OpenSVC.Pass = misc.SplitPair(repman.Conf.ProvAdminUser)
@@ -3366,6 +3463,10 @@ func (repman *ReplicationManager) Run() error {
 		cluster.SetDeprecatedKeys(repman.DeprecatedKeys)
 		cluster.SetCarbonLogger(repman.clog)
 	}
+
+	// Phase 2b: the upgrade to the orchestrator entries (#2657), before any cluster runs:
+	// idempotent, a no-op once applied
+	repman.runOrchestratorMigration()
 
 	// Phase 3: gateway conflict detection.
 	// Both intra- and cross-cluster conflicts are cached in GatewayConflicts so
@@ -3603,14 +3704,16 @@ func (repman *ReplicationManager) Run() error {
 		repman.ProducePluginKeyStates()
 		repman.ProduceNewsState()
 		repman.ProduceLicenceState()
+		repman.ProduceAssistantStates()
 		repman.ProduceEncryptionStates()
+		repman.ProduceRetiredSettingStates()
 		if counter%60 == 0 {
 			repman.ProduceCloud18ConnectivityStates()
 		} else {
 			// The connectivity probes only run every %60 ticks while the
 			// lifecycle clears every tick: carry their states across the
 			// skipped ticks so they do not flap open/resolved.
-			repman.PreserveState(gitlabConnectWarnErrKey, crmConnectWarnErrKey, meetConnectWarnErrKey)
+			repman.PreserveState(gitlabConnectWarnErrKey, meetConnectWarnErrKey)
 		}
 		// Busy-overrun states are asserted only at their tick boundaries:
 		// keep them open while the corresponding task is still running.
@@ -5108,6 +5211,8 @@ func (repman *ReplicationManager) GetEncryptedValueFromMemory(key string) (strin
 		return repman.Conf.GetStableEncryptedValue(key, repman.Conf.GetDecryptedValue(key))
 	case "mail-smtp-password":
 		return repman.Conf.GetStableEncryptedValue("mail-smtp-password", repman.Conf.GetDecryptedValue("mail-smtp-password"))
+	case "assistant-llm-api-key":
+		return repman.Conf.GetStableEncryptedValue(key, repman.Conf.GetDecryptedValue(key))
 	case "api-oauth-client-secret":
 		return repman.Conf.GetStableEncryptedValue("api-oauth-client-secret", repman.Conf.GetDecryptedValue("api-oauth-client-secret"))
 	case "cloud18-gitlab-password":
@@ -5261,7 +5366,9 @@ func (repman *ReplicationManager) SaveDynamic() (bool, error) {
 		} else {
 			v, ok := repman.DefaultFlagMap[key]
 			if ok {
-				if fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) {
+				if fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) && !(key == "prov-orchestrator" && dynamic) {
+					// at its default: not written. The default orchestrator the admin marked is
+					// kept even at the setting's default: marked, a single block is not the default (#2657)
 					s.Delete(key)
 				} else {
 					if _, ok = repman.Conf.Secrets.Lookup(key); ok {

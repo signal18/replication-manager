@@ -17,6 +17,7 @@ import ShowMoreText from '../../components/ShowMoreText'
 import OpenSVCWorkload from '../Dashboard/components/OpenSVCWorkload/OpenSVCWorkload'
 import RMIconButton from '../../components/RMIconButton'
 import { HiCog } from 'react-icons/hi'
+import { isOrchestrator } from '../../utility/orchestrator'
 
 function Top({ selectedCluster, onOpenMonitoringSettings, onOpenTopologySettings }) {
   const dispatch = useDispatch()
@@ -152,7 +153,7 @@ function Top({ selectedCluster, onOpenMonitoringSettings, onOpenTopologySettings
         headerActions={onOpenTopologySettings ? <RMIconButton icon={HiCog} tooltip='Topology Settings (Test Mode)' onClick={onOpenTopologySettings} size='xs' variant='ghost' /> : null}
         body={<RunTests selectedCluster={selectedCluster} />}
       />
-      {selectedCluster?.config?.provOrchestrator == "opensvc" && opensvcStats && (
+      {isOrchestrator(selectedCluster, 'opensvc') && opensvcStats && (
         <AccordionComponent
           className={styles.accordion}
           heading={'OpenSVC Workload'}

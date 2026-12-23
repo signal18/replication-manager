@@ -29,7 +29,7 @@ exit 0`)
 	cl.Conf.ProvProxyHostTemplate = "pve1/9100"
 	cl.Conf.ProvProxCores, cl.Conf.ProvProxMem, cl.Conf.ProvProxDisk = "1", "512", "6G"
 	cl.Conf.ProvDbHostImageURL, cl.Conf.ProvDbHostImageChecksum = "https://example.test/img.qcow2", strings.Repeat("AB", 64)
-	o := cl.Orchestrator().(*scriptOrchestrator)
+	o := cl.rawOrchestrator().(*scriptOrchestrator)
 	prx := testHostProxy(cl)
 	err := o.ProvisionHost(ProxyHost(prx))
 	if err == nil || !strings.Contains(err.Error(), "stop here") {
@@ -66,7 +66,7 @@ func TestProxyHostOffWithoutTemplate(t *testing.T) {
 	cl, _ := hostContractCluster(t, config.ConstOrchestratorScript)
 	dir := t.TempDir()
 	cl.Conf.ProvOrchestratorScript = fakeOrchestratorScript(t, dir, `exit 1`)
-	o := cl.Orchestrator().(*scriptOrchestrator)
+	o := cl.rawOrchestrator().(*scriptOrchestrator)
 	if err := o.ProvisionHost(ProxyHost(testHostProxy(cl))); err != nil {
 		t.Fatalf("script: %v", err)
 	}

@@ -18,6 +18,7 @@ export const globalClustersService = {
   getGlobalAccessLogs,
   getGlobalJobs,
   switchGlobalSetting,
+  switchGlobalSettingState,
   setGlobalSetting,
   clearGlobalSetting,
   addCluster,
@@ -41,7 +42,6 @@ export const globalClustersService = {
   refreshAppTemplateRepo,
   getAppTemplateStructureGuide,
   register,
-  confirmRegister,
   getRegisterStatus,
   unregister,
   getSubscription,
@@ -125,6 +125,11 @@ function getClusterPeerNodes() {
 
 function switchGlobalSetting(setting) {
   return getApi().get(`clusters/settings/actions/switch/${setting}`)
+}
+
+// switchGlobalSettingState sets a global switch to on or off (Vigie's setting card)
+function switchGlobalSettingState(setting, state) {
+  return getApi().get(`clusters/settings/actions/switch/${setting}/${state}`)
 }
 
 function setGlobalSetting(setting, value) {
@@ -233,10 +238,6 @@ function getAppTemplateStructureGuide(clusterName, baseURL) {
 // or the details of a new Cloud18 account (signUp)
 function register(body) {
   return getApi().post('register', body)
-}
-
-function confirmRegister(email, password, uri) {
-  return getApi().post('register/confirm', { email, password, uri })
 }
 
 function getRegisterStatus() {

@@ -250,176 +250,72 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 	for i, s := range cluster.Servers {
 		srvlist[i] = s.Host
 	}
-	if prx, ok := pri.(*MaxscaleProxy); ok {
-		if !cluster.Conf.ProvOpensvcUseCollectorAPI {
-			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
-			if err != nil {
-				return err
-			}
-			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
-			if err != nil {
-				return err
-			}
-		} else {
-			if strings.Contains(svc.ProvProxAgents, agent.Node_name) {
-				res, err := cluster.GetMaxscaleTemplate(svc, strings.Join(srvlist, " "), agent, prx)
-				if err != nil {
-					return err
-				}
-				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
-				if err != nil {
-					return err
-				}
+	return cluster.openSVCProvisionTemplatedProxy(pri, svc, agent, srvlist)
+}
 
-				idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, prx.GetServiceName())
-				cluster.OpenSVCWaitDequeue(svc, idaction)
-				task := svc.GetAction(strconv.Itoa(idaction))
-				if task != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
-				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
-				}
-			}
+// openSVCProvisionTemplatedProxy pushes a proxy's definition on a v2 agent, or its own service
+// template through the collector API (opensvc-use-collector-api), the same way for every proxy:
+// what differs, its placement, its server list, its template, the proxy describes
+// (TemplatedProxy). A proxy with no template of its own is not provisioned there.
+func (cluster *Cluster) openSVCProvisionTemplatedProxy(pri DatabaseProxy, svc opensvc.Collector, agent opensvc.Host, srvlist []string) error {
+	t, ok := pri.(TemplatedProxy)
+	if !ok {
+		return nil
+	}
+	p := t.TemplateProvisioning()
+	agents := svc.ProvProxAgents
+	switch p.Placement {
+	case PlaceOnDatabaseAgents:
+		agents = svc.ProvAgents
+	case PlaceOnSphinxAgents:
+		agents = cluster.Conf.ProvSphinxAgents
+	}
+	placed := strings.Contains(agents, agent.Node_name)
+	if p.PlacementGatesDefinition {
+		if !placed {
+			return nil
+		}
+		if s, ok := pri.(SelfServingProxy); ok && s.AlreadyServing() {
+			return nil
 		}
 	}
-	if prx, ok := pri.(*MariadbShardProxy); ok {
-		if strings.Contains(svc.ProvProxAgents, agent.Node_name) {
-			// Source name will equal to cluster name
-			srv, _ := cluster.newServerMonitor(prx.GetHost()+":"+prx.GetPort(), prx.User, prx.Pass, true, cluster.GetDomain(), cluster.Name)
-			err := srv.Refresh()
-			if err == nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")
-				//that's ok a sharding proxy can be decalre in multiple cluster , should not block provisionning
-				return nil
-			}
-			srv.ClusterGroup = cluster
-			if !cluster.Conf.ProvOpensvcUseCollectorAPI {
-				res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
-				if err != nil {
-					return err
-				}
-				err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
-				if err != nil {
-					return err
-				}
-			} else {
-				res, err := cluster.GetShardproxyTemplate(svc, strings.Join(srvlist, " "), agent, prx)
-				if err != nil {
-					return err
-				}
-				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
-				if err != nil {
-					return err
-				}
-
-				idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, prx.GetServiceName())
-				cluster.OpenSVCWaitDequeue(svc, idaction)
-				task := svc.GetAction(strconv.Itoa(idaction))
-				if task != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
-				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
-				}
-			}
+	pushDefinition := func() error {
+		res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), pri)
+		if err != nil {
+			// reported like every other path: the provisioning waits for one result (#2628)
+			return err
+		}
+		return svc.CreateTemplateV2(cluster.Name, p.ServiceName, pri.GetAgent(), res)
+	}
+	if !cluster.Conf.ProvOpensvcUseCollectorAPI {
+		if !p.DefinitionWithTemplate {
+			return pushDefinition()
+		}
+		return nil
+	}
+	if p.DefinitionWithTemplate {
+		if err := pushDefinition(); err != nil {
+			return err
 		}
 	}
-	if prx, ok := pri.(*HaproxyProxy); ok {
-		if !cluster.Conf.ProvOpensvcUseCollectorAPI {
-			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
-			if err != nil {
-				return err
-			}
-			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
-			if err != nil {
-				return err
-			}
-		} else {
-			if strings.Contains(svc.ProvProxAgents, agent.Node_name) {
-				res, err := cluster.GetHaproxyTemplate(svc, strings.Join(srvlist, " "), agent, prx)
-				if err != nil {
-					return err
-				}
-				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
-				if err != nil {
-					return err
-				}
-
-				idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, prx.GetServiceName())
-				cluster.OpenSVCWaitDequeue(svc, idaction)
-				task := svc.GetAction(strconv.Itoa(idaction))
-				if task != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
-				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
-				}
-			}
-		}
+	if !placed {
+		return nil
 	}
-	if prx, ok := pri.(*SphinxProxy); ok {
-		if !cluster.Conf.ProvOpensvcUseCollectorAPI {
-		} else {
-			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
-			if err != nil {
-				return err
-			}
-			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
-			if err != nil {
-				return err
-			}
-			if strings.Contains(cluster.Conf.ProvSphinxAgents, agent.Node_name) {
-				res, err := cluster.GetSphinxTemplate(svc, strings.Join(srvlist, " "), agent, prx)
-				if err != nil {
-					return err
-				}
-				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
-				if err != nil {
-					return err
-				}
-
-				idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, prx.GetServiceName())
-				cluster.OpenSVCWaitDequeue(svc, idaction)
-				task := svc.GetAction(strconv.Itoa(idaction))
-				if task != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
-				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
-				}
-			}
-		}
+	res, err := t.ServiceTemplate(svc, strings.Join(srvlist, p.ServerSeparator), agent)
+	if err != nil {
+		return err
 	}
-	if prx, ok := pri.(*ProxySQLProxy); ok {
-		if !cluster.Conf.ProvOpensvcUseCollectorAPI {
-			res, err := cluster.OpenSVCGetProxyTemplateV2(strings.Join(srvlist, " "), prx)
-			if err != nil {
-				// reported like every other path: the provisioning waits for one result (#2628)
-				return err
-			}
-			err = svc.CreateTemplateV2(cluster.Name, prx.ServiceName, prx.Agent, res)
-			if err != nil {
-				return err
-			}
-		} else {
-
-			if strings.Contains(svc.ProvAgents, agent.Node_name) {
-				res, err := cluster.GetProxysqlTemplate(svc, strings.Join(srvlist, ","), agent, prx)
-				if err != nil {
-					return err
-				}
-				idtemplate, err := svc.CreateTemplate(prx.GetServiceName(), res)
-				if err != nil {
-					return err
-				}
-
-				idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, prx.GetServiceName())
-				cluster.OpenSVCWaitDequeue(svc, idaction)
-				task := svc.GetAction(strconv.Itoa(idaction))
-				if task != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
-				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
-				}
-			}
-		}
+	idtemplate, err := svc.CreateTemplate(pri.GetServiceName(), res)
+	if err != nil {
+		return err
+	}
+	idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, pri.GetServiceName())
+	cluster.OpenSVCWaitDequeue(svc, idaction)
+	task := svc.GetAction(strconv.Itoa(idaction))
+	if task != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
+	} else {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
 	}
 	return nil
 }
@@ -451,37 +347,9 @@ func (cluster *Cluster) OpenSVCGetProxyTemplateSectionMap(servers string, pri Da
 		svcsection["container#sensor"] = cluster.OpenSVCGetSensorContainerSection(string(KindProxy), pri.GetName())
 	}
 
-	if prx, ok := pri.(*MariadbShardProxy); ok {
-		// Spider from MariaDB's own package on an official image (ENGINES_BUNDLE.md)
-		engines := cluster.shardProxyEnginesBundle()
-		if section := cluster.openSVCGetEnginesBundleContainerSection(engines, "{env.shardproxy_img}"); len(section) > 0 {
-			svcsection["container#04"] = section
-			if vol := svcsection["volume#01"]; vol != nil {
-				vol["directories"] = strings.TrimSpace(vol["directories"] + " " + enginesBundleVolumeDir)
-			}
-		}
-		svcsection["container#prx"] = cluster.OpenSVCGetShardproxyContainerSection(prx)
-		openSVCAddEnginesBundleToDBContainer(svcsection["container#prx"], engines)
-	}
-
 	svcsection["volume#02"] = cluster.OpenSVCGetShardProxyVolumeSecret()
 
-	if prx, ok := pri.(*SphinxProxy); ok {
-		svcsection["container#prx"] = cluster.OpenSVCGetSphinxContainerSection(prx)
-		svcsection["task#01"] = cluster.OpenSVCGetSphinxTaskSection(prx)
-	}
-
-	if prx, ok := pri.(*HaproxyProxy); ok {
-		svcsection["container#prx"] = cluster.OpenSVCGetHaproxyContainerSection(prx)
-	}
-
-	if prx, ok := pri.(*ProxySQLProxy); ok {
-		svcsection["container#prx"] = cluster.OpenSVCGetProxysqlContainerSection(prx)
-	}
-
-	if prx, ok := pri.(*MaxscaleProxy); ok {
-		svcsection["container#prx"] = cluster.OpenSVCGetMaxscaleContainerSection(prx)
-	}
+	cluster.openSVCAddProxyKindSections(svcsection, pri)
 
 	// Every proxy family's container#prx: the start timeout, the orchestrator default
 	// being 5s (#1924). Here, on the section map, so the v2 and v3 templates both carry it.
@@ -742,4 +610,112 @@ func (cluster *Cluster) provProxyDiskSizeForOpenSVC() string {
 		gb = 1
 	}
 	return strconv.Itoa(gb) + "g"
+}
+
+// openSVCAddProxyKindSections adds to a proxy's section map what the proxy describes of itself
+// (#2691): its container (ContainerProxy), the engines bundle it needs (EnginesBundleProxy), its
+// scheduled task (ScheduledTaskProxy). The rendering is the same for every proxy.
+func (cluster *Cluster) openSVCAddProxyKindSections(svcsection map[string]map[string]string, pri DatabaseProxy) {
+	if c, ok := pri.(ContainerProxy); ok {
+		svcsection["container#prx"] = cluster.openSVCProxyContainerSection(c.ProxyContainer())
+	}
+	if b, ok := pri.(EnginesBundleProxy); ok {
+		engines := b.EnginesBundle()
+		if section := cluster.openSVCGetEnginesBundleContainerSection(engines, "{env."+b.EnginesBundleImage()+"}"); len(section) > 0 {
+			svcsection["container#04"] = section
+			if vol := svcsection["volume#01"]; vol != nil {
+				vol["directories"] = strings.TrimSpace(vol["directories"] + " " + enginesBundleVolumeDir)
+			}
+		}
+		openSVCAddEnginesBundleToDBContainer(svcsection["container#prx"], engines)
+	}
+	if t, ok := pri.(ScheduledTaskProxy); ok {
+		svcsection["task#01"] = openSVCProxyTaskSection(t.ScheduledTask())
+	}
+}
+
+// openSVCProxyContainerSection renders a proxy's container (ProxyContainer) as its container#prx:
+// nothing when the proxies are not containers (prov-proxy-type other than docker, podman, oci).
+func (cluster *Cluster) openSVCProxyContainerSection(c ProxyContainer) map[string]string {
+	svccontainer := make(map[string]string)
+	conf := cluster.Conf
+	if conf.ProvProxType != "docker" && conf.ProvProxType != "podman" && conf.ProvProxType != "oci" {
+		return svccontainer
+	}
+	svccontainer["tags"] = ""
+	svccontainer["netns"] = "container#01"
+	image := "{env." + c.Image + "}"
+	if c.ImageLeadingSpace {
+		image = " " + image
+	}
+	svccontainer["image"] = image
+	if !c.KeepStopped {
+		svccontainer["rm"] = "true"
+	}
+	svccontainer["type"] = conf.ProvType
+	if conf.ProvProxDiskType != "volume" {
+		var args []string
+		for _, b := range c.PodBinds {
+			args = append(args, "-v "+openSVCProxyBind(b, false))
+		}
+		runArgs := c.PodRunArgsPrefix + strings.Join(args, " ")
+		if c.PodRunArgsOwn {
+			runArgs += "\n"
+		} else {
+			runArgs += " " + conf.ProvProxDockerRunArgs
+		}
+		svccontainer["run_args"] = runArgs
+	} else {
+		var mounts []string
+		for _, b := range c.VolumeBinds {
+			mounts = append(mounts, openSVCProxyBind(b, true))
+		}
+		svccontainer["volume_mounts"] = strings.Join(mounts, " ")
+		svccontainer["run_args"] = c.VolumeRunArgs + conf.ProvProxDockerRunArgs
+		if c.VolumeSecretsEnvironment != "" {
+			svccontainer["secrets_environment"] = c.VolumeSecretsEnvironment
+		}
+		if c.VolumeEnvironment != "" {
+			svccontainer["environment"] = c.VolumeEnvironment
+		}
+	}
+	if c.Entrypoint != "" {
+		svccontainer["entrypoint"] = c.Entrypoint
+		svccontainer["command"] = c.Command
+	}
+	if c.RunCommand != "" {
+		svccontainer["run_command"] = c.RunCommand
+	}
+	return svccontainer
+}
+
+// openSVCProxyBind renders one mount: the service's files are {name}/ on its data volume,
+// {env.base_dir}/pod01/ in its pod directory.
+func openSVCProxyBind(b ProxyBind, volume bool) string {
+	var src string
+	switch b.Root {
+	case BindHost:
+		src = b.Path
+	case BindService:
+		if volume {
+			src = "{name}/" + b.Path
+		} else {
+			src = "{env.base_dir}/pod01/" + b.Path
+		}
+	case BindPod:
+		src = "{env.base_dir}/pod01/" + b.Path
+	case BindName:
+		src = "{name}/" + b.Path
+	}
+	return src + ":" + b.Target + ":" + b.Mode
+}
+
+// openSVCProxyTaskSection renders a proxy's scheduled task as its task#01, once its filesystem runs.
+func openSVCProxyTaskSection(t ProxyTask) map[string]string {
+	return map[string]string{
+		"schedule":     t.Schedule,
+		"command":      "{env.base_dir}/{namespace}-{svcname}/pod01/" + t.Path,
+		"user":         t.User,
+		"run_requires": "fs#01(up,stdby up)",
+	}
 }

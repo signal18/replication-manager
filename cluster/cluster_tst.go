@@ -843,49 +843,6 @@ func (cluster *Cluster) StartDatabaseWaitRejoin(server *ServerMonitor) error {
 	return err
 }
 
-// RollingRestart no longer calls K8SRestartDatabaseServiceWaitRejoin: on Kubernetes it runs the
-// stop, wait Failed, refresh, StartDatabaseWaitRejoin sequence it runs on OpenSVC (cluster_roll.go).
-//
-// K8SRestartDatabaseServiceWaitRejoin mirrors StartDatabaseWaitRejoin's
-// synchronization contract (spawn WaitRejoin, prime the need-config-fetch
-// cookie, wait for rejoin completion) but drives the restart via
-// K8SRestartDatabaseService -- lighter than the generic
-// StopDatabaseService -> WaitDatabaseFailed -> StartDatabaseService dance
-// (no explicit scale-to-0 step), though not zero-downtime: the database
-// Deployment uses the Recreate strategy, under which the controller waits until
-// the old pod has terminated (its container stopped) before it creates the new
-// one; the old pod's API object may still exist for a moment (issue #2389).
-// ReadWriteOnce is NOT what keeps the two apart: it limits attachment per node,
-// not per pod, and the pod is pinned to one node. The strategy covers template
-// rollouts; the repman-controlled scale-up waits for every pod that references
-// the data PVC to be gone (k8sWaitPVCConsumersGone).
-// WaitRejoin's completion signal (rejoinCond) fires from repman's monitoring
-// loop observing PrevState==stateFailed (srv.go, srv_rejoin.go) --
-// orchestrator-agnostic, so it fires correctly here too. WaitDatabaseStart
-// alone (raw connectivity) isn't equivalent -- it doesn't confirm the server
-// actually rejoined the replication topology.
-func (cluster *Cluster) K8SRestartDatabaseServiceWaitRejoin(server *ServerMonitor) error {
-	wg2 := new(sync.WaitGroup)
-	wg2.Add(1)
-	go cluster.WaitRejoin(wg2)
-
-	if cluster.Conf.ProvDbStartFetchConfig && server.HasNoConfigFetchCookie() {
-		server.DelNoConfigFetchCookie()
-	} else if !cluster.Conf.ProvDbStartFetchConfig && !server.HasNoConfigFetchCookie() {
-		server.SetNoConfigFetchCookie()
-	}
-
-	err := cluster.K8SRestartDatabaseService(server)
-	if err == nil {
-		// Positive confirmation the pod was genuinely replaced -- see
-		// k8sWaitRolloutCompleteWithClient (prov_k8s_db.go) for why this is
-		// needed in addition to (not instead of) the WaitRejoin wait below.
-		err = cluster.K8SWaitRolloutComplete(server)
-	}
-	wg2.Wait()
-	return err
-}
-
 func (cluster *Cluster) DelayAllSlaves() error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "BENCH", "Stopping slaves, injecting data & long transaction")
 	for _, s := range cluster.slaves {

@@ -350,7 +350,7 @@ func (proxy *HaproxyProxy) Init() {
 	// GetProxyConfig() above already covers that one-time fetch) and then
 	// keep current via runtimeapi's own Runtime API calls or externalcheck's
 	// own remote check scripts -- never via a full local re-render.
-	if cluster.GetOrchestrator() != config.ConstOrchestratorLocalhost && cluster.Conf.HaproxyMode != "standby" {
+	if !cluster.serviceOrchestrator().Traits().HostIsLocal && cluster.Conf.HaproxyMode != "standby" {
 		return
 	}
 	//haproxysockFile := "haproxy.stats.sock"
@@ -2246,4 +2246,39 @@ func (proxy *HaproxyProxy) hasStandbyReloadPending() bool {
 
 func (proxy *HaproxyProxy) CertificatesReload() error {
 	return nil
+}
+
+// SnapshotProvisionedSettings records the live bootstrap-servers setting onto the proxy at
+// its provisioning (BootstrapServersEnabled); DropProvisionedSettings forgets it.
+func (proxy *HaproxyProxy) SnapshotProvisionedSettings() {
+	proxy.setProvisionedBootstrapServers(proxy.ClusterGroup.Conf.HaproxyAPIBootstrapServers)
+}
+
+func (proxy *HaproxyProxy) DropProvisionedSettings() {
+	proxy.delProvisionedBootstrapServers()
+}
+
+// ProxyContainer: the HAProxy image with its check scripts and its configuration directory.
+// The image's default entrypoint always launches haproxy.cfg (the runtime API configuration), so
+// haproxy-mode = externalcheck runs haproxy_check.cfg, the one with checkmaster/checkslave wired
+// in by "option external-check", with "-db": its "daemon" directive would background the process
+// and let PID 1 exit (as the Kubernetes standby deployment, prov_k8s_prx.go). haproxy-mode =
+// standby has no external check: it runs the image's default configuration.
+func (proxy *HaproxyProxy) ProxyContainer() ProxyContainer {
+	c := ProxyContainer{
+		Image: "haproxy_img",
+		PodBinds: []ProxyBind{
+			{BindService, "init/checkslave", "/usr/bin/checkslave", "rw"},
+			{BindService, "init/checkmaster", "/usr/bin/checkmaster", "rw"},
+			{BindHost, "/etc/localtime", "/etc/localtime", "ro"},
+			{BindService, "etc/haproxy", "/usr/local/etc/haproxy", "rw"},
+		},
+		VolumeRunArgs: "--sysctl net.ipv4.ip_unprivileged_port_start=0 ",
+	}
+	c.VolumeBinds = c.PodBinds
+	if proxy.ClusterGroup.Conf.HaproxyMode == "externalcheck" {
+		c.Entrypoint = "/bin/sh"
+		c.Command = `-c "exec haproxy -W -db -f /usr/local/etc/haproxy/haproxy_check.cfg"`
+	}
+	return c
 }

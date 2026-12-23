@@ -22,12 +22,16 @@ import SearchBox from '../../components/SearchBox'
 import AccordionComponent from '../../components/AccordionComponent'
 import { isCloud18PlanEligible } from '../../utils/cloud18'
 import NewsPanel from './NewsPanel'
+import ListLoadBody from '../../components/ListLoadBody'
+import { orchestratorLabel } from '../../utility/orchestrator'
 
 const columnHelper = createColumnHelper()
 
 // emptyLink: { text, onClick } shown under the empty message when the instance has no
 // local cluster for this user (Home passes the Peer or For Sale tab when the user has one)
-function ClusterList({ onClick, emptyLink }) {
+// onCreateCluster: shown as "Create a cluster" in the same message, when the user may create
+// one (Home passes its new-cluster dialog, the same as the + tab)
+function ClusterList({ onClick, emptyLink, onCreateCluster }) {
   const dispatch = useDispatch()
   const [isAddUserModalOpen, setIsAddUserModalOpen] = useState(false)
   const [isGitImportModalOpen, setIsGitImportModalOpen] = useState(false)
@@ -38,7 +42,7 @@ function ClusterList({ onClick, emptyLink }) {
   const [viewType, setViewType] = useState('table')
 
   const clusters = useSelector((state) => state.globalClusters.clusters)
-  const loading = useSelector((state) => state.globalClusters.loading)
+  const clustersLoaded = useSelector((state) => state.globalClusters.clustersLoaded)
   const monitor = useSelector((state) => state.globalClusters.monitor)
   const isDownList = useSelector((state) => state.globalClusters.isDownList)
   const isFailableList = useSelector((state) => state.globalClusters.isFailableList)
@@ -148,7 +152,7 @@ function ClusterList({ onClick, emptyLink }) {
         header: 'Topology',
         id: 'topology'
       }),
-      columnHelper.accessor((row) => row.config?.provOrchestrator, {
+      columnHelper.accessor((row) => orchestratorLabel(row), {
         cell: (info) => info.getValue(),
         header: 'Orchestrator',
         id: 'orchestrator'
@@ -226,23 +230,33 @@ function ClusterList({ onClick, emptyLink }) {
             )}
           </HStack>
         }
-        body={!loading && clusterList?.length === 0 ? (
-          (clusters || []).length === 0 ? (
-            <NotFound
-              text={
-                <VStack spacing={1}>
-                  <Box>No local cluster on this instance</Box>
-                  {emptyLink && (
-                    <Button variant='link' size='sm' colorScheme='blue' onClick={emptyLink.onClick}>
-                      {emptyLink.text}
-                    </Button>
-                  )}
-                </VStack>
-              }
-            />
-          ) : (
-            <NotFound text={'No cluster found!'} />
-          )
+        body={
+          // a spinner before the first answer only; a list loaded empty keeps its message
+          // across every poll (no spinner, no empty table in between)
+          <ListLoadBody
+            loaded={clustersLoaded}
+            items={clusters}
+            empty={
+              <NotFound
+                text={
+                  <VStack spacing={1}>
+                    <Box>No local cluster on this instance</Box>
+                    {onCreateCluster && (
+                      <Button variant='link' size='sm' colorScheme='blue' onClick={onCreateCluster}>
+                        Create a cluster
+                      </Button>
+                    )}
+                    {emptyLink && (
+                      <Button variant='link' size='sm' colorScheme='blue' onClick={emptyLink.onClick}>
+                        {emptyLink.text}
+                      </Button>
+                    )}
+                  </VStack>
+                }
+              />
+            }>
+        {clusterList?.length === 0 ? (
+          <NotFound text={'No cluster found!'} />
         ) : viewType === 'table' ? (
           <DataTable data={clusterList} columns={columns} />
         ) : (
@@ -279,7 +293,7 @@ function ClusterList({ onClick, emptyLink }) {
                   ]
                 : []),
               { key: 'Topology', value: clusterItem.topology },
-              { key: 'Orchestrator', value: clusterItem.config?.provOrchestrator },
+              { key: 'Orchestrator', value: orchestratorLabel(clusterItem) },
               { key: 'Databases', value: clusterItem.dbServers?.length },
               { key: 'Proxies', value: clusterItem.proxyServers?.length },
               {
@@ -346,6 +360,8 @@ function ClusterList({ onClick, emptyLink }) {
           })}
         </Flex>
         )}
+          </ListLoadBody>
+        }
       />
       {isAddUserModalOpen && (
         <AddUserModal clusterName={clusterName} apiUsers={addUserApiUsers} isOpen={isAddUserModalOpen} closeModal={closeAddUserModal} />

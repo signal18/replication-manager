@@ -386,11 +386,6 @@ func (repman *ReplicationManager) apiserver() {
 		negroni.Wrap(http.HandlerFunc(repman.handlerRegister)),
 	))
 
-	router.Handle("/api/register/confirm", negroni.New(
-		negroni.HandlerFunc(repman.validateTokenMiddleware),
-		negroni.Wrap(http.HandlerFunc(repman.handlerRegisterConfirm)),
-	))
-
 	router.Handle("/api/register/status", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerRegisterStatus)),
@@ -539,6 +534,9 @@ func (repman *ReplicationManager) apiserver() {
 	repman.apiClusterUnprotectedHandler(router)
 	repman.apiClusterProtectedHandler(router)
 	repman.apiMonitorRowHandlers(router)
+	// Vigie, the assistant: on both API listeners
+	repman.apiAssistantHandler(router)
+	repman.apiAssistantStatusHandler(router)
 	// the volume snapshot routes (#2443) on the HTTPS API too, as in http.go
 	repman.apiVolumeSnapshotProtectedHandler(router)
 	repman.apiReplicationPluginSettingsHandler(router)
@@ -1134,7 +1132,6 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 
 	// SSO fallback succeeded: build SSO JWT and return without upgrade_id.
 	resetAuthTry()
-	repman.ensureCRMSessionBootstrappedAsync(tok)
 	// Fetch full profile (name + email) from GitLab
 	var email, displayName string
 	if profile, profileErr := githelper.GetGitLabUserProfile(tok); profileErr == nil {
@@ -1174,7 +1171,8 @@ func (repman *ReplicationManager) loginHandler(w http.ResponseWriter, r *http.Re
 			Profile     string `json:"profile"`
 			MeetUserID  string `json:"meet_user_id"`
 			Cloud18     string `json:"cloud18,omitempty"`
-		}{user.Username, displayName, "Member", repman.Conf.GetEncryptedString(user.Password), email, repman.Conf.OAuthProvider, meetUserID, sso.cloud18Claim(repman.Conf)}
+			cloud18Account
+		}{user.Username, displayName, "Member", repman.Conf.GetEncryptedString(user.Password), email, repman.Conf.OAuthProvider, meetUserID, sso.cloud18Claim(repman.Conf), sso.cloud18Account(repman.Conf)}
 	} else {
 		ssoUserInfo = struct {
 			Name        string
@@ -2153,7 +2151,9 @@ func (repman *ReplicationManager) createCluster(name string, cForm cluster.Clust
 	cl.LoadAPIUsers()
 	cl.SaveAcls()
 
-	// Adjust cluster based on selected orchestrator
+	// Adjust cluster based on selected orchestrator; without a choice (the API, the marketplace,
+	// a child cluster), the instance's default (#2657)
+	cForm.Orchestrator = repman.newClusterOrchestrator(cForm.Orchestrator)
 	if cForm.Orchestrator != "" && cForm.Orchestrator != cl.Conf.ConfiguredOrchestrator() {
 		if err := cl.SetProvOrchestrator(cForm.Orchestrator); err != nil {
 			cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s: the cluster keeps %s", err, cl.Conf.ConfiguredOrchestrator())

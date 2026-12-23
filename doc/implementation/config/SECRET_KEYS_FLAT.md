@@ -13,7 +13,7 @@ Four of the eight stay secrets:
 
 | Key | What it holds |
 |---|---|
-| `monitoring-tunnel-credential` | SSH tunnel `user:password` |
+| `monitoring-tunnel-credential` | retired SSH tunnel `user:password`: ignored, still masked while an old config holds it |
 | `registry-consul-credential` | Consul `user:password` |
 | `registry-consul-token` | Consul token (no reader yet) |
 | `mysqlrouter-pass` | MySQL Router password (no reader yet) |

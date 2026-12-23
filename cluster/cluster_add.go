@@ -21,7 +21,6 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
-	"github.com/signal18/replication-manager/router/proxysql"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/s18log"
 )
@@ -706,8 +705,8 @@ func (cluster *Cluster) AddShardingHostGroup(proxy *MariadbShardProxy) error {
 		return nil
 	}
 	for _, pri := range cluster.Proxies {
-		if pr, ok := pri.(*ProxySQLProxy); ok {
-			cluster.AddShardProxy(pr, proxy)
+		if r, ok := pri.(QueryRuleRouter); ok {
+			r.AddShardHostGroup(proxy)
 		}
 	}
 	return nil
@@ -718,16 +717,8 @@ func (cluster *Cluster) AddShardingQueryRules(schema string, table string) error
 		return nil
 	}
 	for _, pri := range cluster.Proxies {
-		if pr, ok := pri.(*ProxySQLProxy); ok {
-			var qr proxysql.QueryRule
-			var qrs []proxysql.QueryRule
-			qr.Id = misc.Hash("dml." + schema + "." + table)
-			qr.Active = 1
-			qr.Match_Pattern.String = "SELECT|DELETE|UPDATE|INSERT|REPLACE .* " + table + " .*"
-			qr.Apply = 1
-			qr.DestinationHostgroup.Int64 = 999
-			qrs = append(qrs, qr)
-			pr.AddQueryRulesProxysql(qrs)
+		if r, ok := pri.(QueryRuleRouter); ok {
+			r.AddShardingQueryRules(schema, table)
 		}
 	}
 	return nil

@@ -80,15 +80,12 @@ export const fetchPersonalBalance = createAsyncThunk('billing/fetchPersonalBalan
       return response
     }
 
+    // the credit comes from the session's Cloud18 claims, never from the CRM: no CRM outage here
     return thunkAPI.rejectWithValue({
-      message: normalizeBillingErrorMessage(
-        response,
-        'Failed to fetch personal balance',
-        'The CRM billing service is temporarily unavailable. Personal balance cannot be loaded right now.'
-      )
+      message: normalizeBillingErrorMessage(response, 'Failed to read the Cloud18 credit', 'Failed to read the Cloud18 credit')
     })
   } catch (error) {
-    return thunkAPI.rejectWithValue({ message: extractApiErrorMessage(error, 'Failed to fetch personal balance') })
+    return thunkAPI.rejectWithValue({ message: extractApiErrorMessage(error, 'Failed to read the Cloud18 credit') })
   }
 })
 
@@ -244,7 +241,7 @@ const billingSlice = createSlice({
       })
       .addCase(fetchPersonalBalance.rejected, (state, action) => {
         state.loadingBalance = false
-        state.errorBalance = action.payload?.message || action.error?.message || 'Failed to fetch personal balance'
+        state.errorBalance = action.payload?.message || action.error?.message || 'Failed to read the Cloud18 credit'
       })
       .addCase(fetchBillingSubscription.pending, (state) => {
         state.loadingSubscription = true

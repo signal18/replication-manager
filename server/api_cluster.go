@@ -742,6 +742,18 @@ func (repman *ReplicationManager) apiClusterProtectedHandler(router *mux.Router)
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxServicesUnprovision)),
 	))
+	router.Handle("/api/clusters/{clusterName}/services/actions/start", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxServicesStart)),
+	)).Methods(http.MethodPost)
+	router.Handle("/api/clusters/{clusterName}/services/actions/start", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxServicesStartStatus)),
+	)).Methods(http.MethodGet)
+	router.Handle("/api/clusters/{clusterName}/services/actions/stop", negroni.New(
+		negroni.HandlerFunc(repman.validateTokenMiddleware),
+		negroni.Wrap(http.HandlerFunc(repman.handlerMuxServicesStop)),
+	)).Methods(http.MethodPost)
 	router.Handle("/api/clusters/{clusterName}/actions/cancel-rolling-restart", negroni.New(
 		negroni.HandlerFunc(repman.validateTokenMiddleware),
 		negroni.Wrap(http.HandlerFunc(repman.handlerMuxServicesCancelRollingRestart)),
@@ -3649,14 +3661,18 @@ func (repman *ReplicationManager) handlerMuxSwitchSettings(w http.ResponseWriter
 						http.Error(w, "Setting Not Found", http.StatusNotImplemented)
 						return
 					}
-					http.Error(w, fmt.Sprintf("Failed to switch value for %s: %s", setting, err.Error()), http.StatusBadRequest)
+					code := http.StatusBadRequest
+					if errors.Is(err, errImmutableGlobalSetting) || errors.Is(err, errOrchestratorBlockSetting) {
+						code = http.StatusConflict
+					}
+					http.Error(w, fmt.Sprintf("Failed to switch value for %s: %s", setting, err.Error()), code)
 					return
 				}
 			} else {
 				err := repman.setClusterSetting(mycluster, setting, value)
 				if err != nil {
 					code := http.StatusBadRequest
-					if errors.Is(err, cluster.ErrCredentialChangeRefused) || errors.Is(err, errImmutableGlobalSetting) {
+					if errors.Is(err, cluster.ErrCredentialChangeRefused) || errors.Is(err, errImmutableGlobalSetting) || errors.Is(err, errOrchestratorBlockSetting) || errors.Is(err, cluster.ErrOrchestratorChangeWithServices) {
 						code = http.StatusConflict
 					}
 					http.Error(w, fmt.Sprintf("Failed to set value for %s: %s", setting, err.Error()), code)
@@ -4417,6 +4433,13 @@ func applyIsActive(oldValue bool, isactive *bool) bool {
 	return *isactive
 }
 
+// isNewClusterDefaultSetting: a cluster setting the global settings API sets as the default the
+// new clusters inherit, never fanned out to the existing clusters: the app template repository,
+// and the default orchestrator (prov-orchestrator, #2657).
+func isNewClusterDefaultSetting(name string) bool {
+	return isProvAppTemplateRepoSetting(name) || name == "prov-orchestrator"
+}
+
 func isProvAppTemplateRepoSetting(name string) bool {
 	switch name {
 	case "prov-app-template-repo",
@@ -4582,7 +4605,7 @@ func GetApiChangeLogFormat(name, value string) (string, []interface{}) {
 		return "API receive set setting %s to ****", []interface{}{name}
 	default:
 		logValue := value
-		if _, ok := base64LogValueSettings[name]; ok {
+		if _, ok := base64LogValueSettings[name]; ok || config.IsProvActionScriptKey(name) {
 			if decoded, ok := decodeBase64LogValue(value); ok {
 				logValue = decoded
 			}
@@ -4697,23 +4720,27 @@ var onPremiseSSHSettings = map[string]bool{
 // immutableClusterSetting refuses a change of an on-premise SSH setting the immutable
 // configuration sets (T16): the operator's, on the host, changed there.
 func immutableClusterSetting(mycluster *cluster.Cluster, name string) error {
-	if onPremiseSSHSettings[name] && mycluster.Conf.IsVariableImmutable(name) {
+	if (onPremiseSSHSettings[name] || config.IsProvActionScriptKey(name)) && mycluster.Conf.IsVariableImmutable(name) {
 		return fmt.Errorf("%s: %w", name, errImmutableGlobalSetting)
 	}
 	// a key the cluster's orchestrator block sets is the block's: changed in the block
 	// (ORCHESTRATOR_INTERFACE.md 3.1), never per cluster
 	if mycluster.Conf.OrchestratorBlockOwns(name) {
-		return fmt.Errorf("%s is set by orchestrator %s, change it there: %w", name, mycluster.Conf.ProvOrchestratorName, errImmutableGlobalSetting)
+		return fmt.Errorf("%s is set by orchestrator %s: %w", name, mycluster.Conf.ProvOrchestratorName, errOrchestratorBlockSetting)
 	}
 	return nil
 }
+
+// errOrchestratorBlockSetting refuses (409) a cluster setting its orchestrator block sets: the
+// infrastructure is the block's, the cluster only attaches it (#2657).
+var errOrchestratorBlockSetting = errors.New("the orchestrator block sets it: change it in Setup → Orchestrators (the instance administrator)")
 
 // setSettingErrorCode is the HTTP status of a refused cluster setting.
 func setSettingErrorCode(err error) int {
 	switch {
 	case errors.Is(err, ErrInvalidCredentialFormat):
 		return http.StatusBadRequest
-	case errors.Is(err, cluster.ErrCredentialChangeRefused), errors.Is(err, errImmutableGlobalSetting):
+	case errors.Is(err, cluster.ErrCredentialChangeRefused), errors.Is(err, errImmutableGlobalSetting), errors.Is(err, errOrchestratorBlockSetting), errors.Is(err, cluster.ErrOrchestratorChangeWithServices):
 		return http.StatusConflict
 	case err.Error() == "Setting not found":
 		return http.StatusNotImplemented
@@ -4743,6 +4770,22 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 	}
 	if isProvAppTemplateRepoSetting(name) && !mycluster.Conf.ProvAppTemplateRepoAllowOverride {
 		return errors.New("cluster override is disabled for prov-app-template-repo* settings")
+	}
+	if config.IsProvActionScriptKey(name) {
+		// a pre or post script of an orchestrator action (prov-<type>-<action>-pre-script): a
+		// program of the replication-manager host, base64 like every value that holds a path, an
+		// executable or empty (no script). The instance admin's (ACL: global-settings)
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		_, storeValue, err := resolveExecutablePath(string(val), name)
+		if err != nil {
+			return err
+		}
+		*mycluster.Conf.ProvActionScriptField(name) = storeValue
+		mycluster.ConfigManager.SaveConfig(mycluster, false)
+		return nil
 	}
 
 	switch name {
@@ -5311,6 +5354,8 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.SetProvDbDiskFS(value)
 	case "prov-db-disk-pool":
 		mycluster.SetProvDbDiskPool(value)
+	case "prov-db-volume-data":
+		mycluster.SetProvDbVolumeData(value)
 	case "proxmox-api-url", "prov-db-host-vmids", "prov-db-host-template", "prov-proxy-host-template", "prov-db-host-image-url", "prov-db-host-image-checksum", "prov-db-host-upgrade-script":
 		// base64 like every value that may hold a slash (a URL, node/vmid, a path)
 		val, err := base64.StdEncoding.DecodeString(value)
@@ -8624,6 +8669,19 @@ func buildClusterAPIPayload(mycluster *cluster.Cluster) ([]byte, error) {
 	cl, err = sjson.SetBytes(cl, "immutableSettings", mycluster.Conf.ImmuableFlagValues())
 	if err != nil {
 		return nil, fmt.Errorf("immutable settings: %w", err)
+	}
+
+	// the cluster's orchestrator for the GUI: the traits that gate its actions on the server (the
+	// host actions, HasHost) and the cluster settings its [orchestrator.<name>] block sets, which
+	// the cluster settings API refuses (shown locked, changed in the block). The resolved type and
+	// the block's name are config.provOrchestrator and config.provOrchestratorName.
+	cl, err = sjson.SetBytes(cl, "orchestratorTraits", mycluster.Orchestrator().Traits())
+	if err != nil {
+		return nil, fmt.Errorf("orchestrator traits: %w", err)
+	}
+	cl, err = sjson.SetBytes(cl, "orchestratorBlockSettings", mycluster.Conf.OrchestratorBlockKeys())
+	if err != nil {
+		return nil, fmt.Errorf("orchestrator block settings: %w", err)
 	}
 
 	// Reduce the content of the cluster object: "apps", "servers" and "proxies" are the

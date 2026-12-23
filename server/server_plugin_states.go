@@ -77,7 +77,12 @@ func (repman *ReplicationManager) ProducePluginKeyStates() {
 	// a copy under the lock, the states set after it: the tick never calls out holding it
 	repman.pullPluginStateMu.Lock()
 	kept := maps.Clone(repman.pullPluginKept)
+	unknownFamily := repman.pullPluginUnknownFamily // replaced whole by the pull, never mutated
 	repman.pullPluginStateMu.Unlock()
+	if len(unknownFamily) > 0 {
+		repman.SetState("GINF009", state.State{ErrType: "INFO", ErrKey: "GINF009",
+			ErrDesc: fmt.Sprintf(config.GlobalError["GINF009"], strings.Join(unknownFamily, ", ")), ErrFrom: "PLUGIN"})
+	}
 	for _, name := range slices.Sorted(maps.Keys(kept)) {
 		k := kept[name]
 		repman.SetState("GWARN033@"+name, state.State{ErrType: "WARNING", ErrKey: "GWARN033",

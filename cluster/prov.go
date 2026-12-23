@@ -15,13 +15,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/state"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/client-go/kubernetes"
 )
 
 // Constants for restart RID validation
@@ -122,10 +120,8 @@ func (cluster *Cluster) Bootstrap() error {
 		if err != nil {
 			return errors.New("Abording test, can't create bench table")
 		}
-		if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
-			for _, server := range cluster.ownServers() {
-				server.JobsCreateTable()
-			}
+		for _, server := range cluster.ownServers() {
+			cluster.serviceOrchestrator().PrepareTestDatabase(server)
 		}
 	}
 	return nil
@@ -170,7 +166,6 @@ func (cluster *Cluster) ProvisionServices() error {
 		server.DelConfigPathCookie() // remove the config path cookie since we are going to provision it
 		server.WipeDeltaConfig()
 		startServiceOp(dbResults, func() error { return cluster.orchestrator(server).ProvisionDatabaseService(server) })
-		cluster.ProvisionDatabaseScript(server)
 		// Galera is always serialized: the bootstrap node first, then each joiner takes
 		// its SST alone; started together, two joiners raced for the one donor and Galera
 		// aborted the second ("Will never receive state", dev3 galera-sst 2026-10-10)
@@ -191,7 +186,7 @@ func (cluster *Cluster) ProvisionServices() error {
 		} else {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Provisionning done for database %s", server.ServiceName)
 			server.SetProvisionCookie()
-			server.ArmOpenSVCPGCap()
+			cluster.serviceOrchestrator().ArmDatabaseResourceCap(server)
 			server.DelReprovisionCookie()
 			server.DelRestartCookie()
 		}
@@ -210,7 +205,6 @@ func (cluster *Cluster) ProvisionServices() error {
 	prxResults := make(chan error, len(proxies))
 	for _, prx := range proxies {
 		startServiceOp(prxResults, func() error { return cluster.proxyOrchestrator(prx).ProvisionProxyService(prx) })
-		cluster.ProvisionProxyScript(prx)
 	}
 	// every proxy's result is read, while the mutex is held: the loop read only the values of
 	// type *Proxy, which no proxy is (each is a *HaproxyProxy, *ProxySQLProxy...), so no
@@ -250,7 +244,6 @@ func (cluster *Cluster) InitDatabaseService(server *ServerMonitor) error {
 	cluster.dbServicesRemoved.Store(false)
 	result := make(chan error, 1)
 	startServiceOp(result, func() error { return cluster.orchestrator(server).ProvisionDatabaseService(server) })
-	cluster.ProvisionDatabaseScript(server)
 	err := <-result
 	release()
 	if errors.Is(err, ErrOrchestratorNotSupported) {
@@ -269,35 +262,6 @@ func (cluster *Cluster) InitDatabaseService(server *ServerMonitor) error {
 	return nil
 }
 
-// proxyRunsOnMonitor: an HAProxy in haproxy-mode=standby always runs on the monitor's own
-// host, started and reloaded through its own local PID (HaproxyProxy.Init(),
-// cluster/prx_haproxy.go), whatever orchestrator runs the cluster's databases: there is no
-// remote equivalent.
-func (cluster *Cluster) proxyRunsOnMonitor(prx DatabaseProxy) bool {
-	return prx.GetType() == config.ConstProxyHaproxy && cluster.Conf.HaproxyMode == "standby"
-}
-
-// proxyServiceOrchestrator is the orchestrator type a proxy's service runs on:
-// config.ConstOrchestratorLocalhost for a proxy that runs on the monitor
-// (proxyRunsOnMonitor), cluster.GetOrchestrator() otherwise. Read by
-// startReappliesProxyConfig; the operations go through proxyOrchestrator.
-func (cluster *Cluster) proxyServiceOrchestrator(prx DatabaseProxy) string {
-	if cluster.proxyRunsOnMonitor(prx) {
-		return config.ConstOrchestratorLocalhost
-	}
-	return cluster.GetOrchestrator()
-}
-
-// proxyOrchestrator is the orchestrator a proxy's service is driven by (design 9.4): the
-// localhost backend for a proxy that runs on the monitor (proxyRunsOnMonitor), the
-// cluster's otherwise.
-func (cluster *Cluster) proxyOrchestrator(prx DatabaseProxy) Orchestrator {
-	if cluster.proxyRunsOnMonitor(prx) {
-		return newLocalhostOrchestrator(cluster, config.ConstOrchestratorLocalhost)
-	}
-	return cluster.Orchestrator()
-}
-
 // startServiceOp runs one orchestrator operation in its own goroutine and reports its error on
 // results, which the caller reads once per operation started, while it holds
 // provisioningMutex: the backends return their error (design 2.2), this is the only goroutine
@@ -314,7 +278,6 @@ func (cluster *Cluster) InitProxyService(prx DatabaseProxy) error {
 	defer cluster.provisioningMutex.Unlock()
 	result := make(chan error, 1)
 	startServiceOp(result, func() error { return cluster.proxyOrchestrator(prx).ProvisionProxyService(prx) })
-	cluster.ProvisionProxyScript(prx)
 	err := <-result
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		// no proxy service on this orchestrator (SlapOS, an unknown type): nothing was
@@ -327,8 +290,8 @@ func (cluster *Cluster) InitProxyService(prx DatabaseProxy) error {
 		prx.SetProvisionCookie()
 		// Snapshot the live bootstrap-servers setting onto this proxy --
 		// see HaproxyProxy.BootstrapServersEnabled.
-		if hprx, ok := prx.(*HaproxyProxy); ok {
-			hprx.setProvisionedBootstrapServers(cluster.Conf.HaproxyAPIBootstrapServers)
+		if h, ok := prx.(ProvisionedSettingsHolder); ok {
+			h.SnapshotProvisionedSettings()
 		}
 	} else {
 		return err
@@ -353,7 +316,6 @@ func (cluster *Cluster) InitAppService(app *App) error {
 	// One provision/unprovision operation of the cluster at a time (#1769).
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
-	// cluster.ProvisionAppScript(app)
 	err := cluster.Orchestrator().ProvisionAppService(app)
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return nil // an orchestrator without app services: nothing to provision, as before
@@ -383,7 +345,6 @@ func (cluster *Cluster) Unprovision() error {
 	prxResults := make(chan error, len(proxies))
 	for _, prx := range proxies {
 		startServiceOp(prxResults, func() error { return cluster.proxyOrchestrator(prx).UnprovisionProxyService(prx) })
-		cluster.UnprovisionProxyScript(prx)
 	}
 	for _, prx := range proxies {
 		err := <-prxResults
@@ -397,8 +358,8 @@ func (cluster *Cluster) Unprovision() error {
 		} else {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Unprovision done for proxy %s", cluster.Name+"/svc/"+prx.GetName())
 			cluster.ForgetProxyInstance(prx) // clean slate: datadir (cookies included)
-			if hprx, ok := prx.(*HaproxyProxy); ok {
-				hprx.delProvisionedBootstrapServers()
+			if h, ok := prx.(ProvisionedSettingsHolder); ok {
+				h.DropProvisionedSettings()
 			}
 		}
 	}
@@ -408,7 +369,6 @@ func (cluster *Cluster) Unprovision() error {
 	dbResults := make(chan error, len(ownDB))
 	for _, server := range ownDB {
 		startServiceOp(dbResults, func() error { return cluster.orchestrator(server).UnprovisionDatabaseService(server) })
-		cluster.UnprovisionDatabaseScript(server)
 	}
 	allGone := true
 	for _, server := range ownDB {
@@ -457,7 +417,6 @@ func (cluster *Cluster) UnprovisionProxyService(prx DatabaseProxy) error {
 	defer cluster.provisioningMutex.Unlock()
 	result := make(chan error, 1)
 	startServiceOp(result, func() error { return cluster.proxyOrchestrator(prx).UnprovisionProxyService(prx) })
-	cluster.UnprovisionProxyScript(prx)
 	err := <-result
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		// no proxy service on this orchestrator: nothing to remove (design 9.4); SlapOS waited
@@ -467,8 +426,8 @@ func (cluster *Cluster) UnprovisionProxyService(prx DatabaseProxy) error {
 	}
 	if err == nil {
 		cluster.ForgetProxyInstance(prx) // clean slate: datadir (cookies included)
-		if hprx, ok := prx.(*HaproxyProxy); ok {
-			hprx.delProvisionedBootstrapServers()
+		if h, ok := prx.(ProvisionedSettingsHolder); ok {
+			h.DropProvisionedSettings()
 		}
 	}
 	return err
@@ -483,7 +442,6 @@ func (cluster *Cluster) UnprovisionDatabaseService(server *ServerMonitor) error 
 	cluster.ResetCrashes()
 	result := make(chan error, 1)
 	startServiceOp(result, func() error { return cluster.orchestrator(server).UnprovisionDatabaseService(server) })
-	cluster.UnprovisionDatabaseScript(server)
 	err := <-result
 	if err == nil {
 		cluster.ForgetInstance(server) // clean slate: datadir, crash events, tracked state (cookies included)
@@ -493,27 +451,35 @@ func (cluster *Cluster) UnprovisionDatabaseService(server *ServerMonitor) error 
 	return nil
 }
 
+// UpdateDatabaseServiceConfig pushes the server's configuration to the orchestrator, between the
+// client's prov-db-update-config-pre-script and -post-script (a backend without the push does
+// nothing, the scripts still run: they may be the client's own push).
 func (cluster *Cluster) UpdateDatabaseServiceConfig(server *ServerMonitor, forcePull bool) error {
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		return cluster.OpenSVCUpdateDatabaseServiceConfig(server, forcePull)
-	case config.ConstOrchestratorKubernetes:
-		return cluster.K8SUpdateDatabaseServiceConfig(server, forcePull)
-	default:
-		return nil
-	}
+	return cluster.runProvAction(dbProvAction("update-config", server), func() error {
+		err := cluster.serviceOrchestrator().UpdateDatabaseServiceConfig(server, forcePull)
+		if errors.Is(err, ErrOrchestratorNotSupported) {
+			return nil
+		}
+		return err
+	})
 }
 
+// UpgradeDatabaseService upgrades one server, between the client's prov-db-upgrade-pre-script and
+// -post-script: the backend's upgrade, or the two-phase pull whose stop and start run their own
+// scripts inside.
 func (cluster *Cluster) UpgradeDatabaseService(server *ServerMonitor) error {
+	return cluster.runProvAction(dbProvAction("upgrade", server), func() error { return cluster.upgradeDatabaseService(server) })
+}
+
+func (cluster *Cluster) upgradeDatabaseService(server *ServerMonitor) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Upgrading database service %s", server.ServiceName)
 	var err error
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOnPremise:
+	if cluster.serviceOrchestrator().Traits().UpgradesByScript {
 		// the backend's upgrade: the on-premise upgrade script, or the script contract's upgrade
 		// action (the client's host step, ORCHESTRATOR_INTERFACE.md 10.3) with the on-premise one
 		// on an exit 3
 		err = cluster.orchestrator(server).UpgradeDatabaseService(server)
-	default:
+	} else {
 		// Same two-phase pull/clean cycle RollingUpgrade (cluster_roll.go) runs
 		// per node, applied here to a single server via the shared
 		// rollingUpgradeStopUpdateStart helper: phase 1 pushes the currently
@@ -553,72 +519,14 @@ func (cluster *Cluster) UpgradeDatabaseDeploymentOnStart(server *ServerMonitor, 
 	if !cluster.Conf.ProvOrchestratorDeploymentUpgradeOnStart {
 		return nil
 	}
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		// Full re-render + push exists only on the v3 API; the v2 legacy path keeps a
-		// restart deployment-neutral rather than failing it.
-		svc := cluster.OpenSVCConnect()
-		if !svc.IsV3() {
-			return nil
-		}
-		if keepImage {
-			if img := cluster.openSVCCurrentDatabaseImage(server); img != "" && img != cluster.Conf.ProvDbImg {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-					"Restart keeps the image %s runs (%s), prov-db-image %s is for the rolling upgrade", server.URL, img, cluster.Conf.ProvDbImg)
-				server.DeployImageOverride = img
-				defer func() { server.DeployImageOverride = "" }()
-			}
-		}
-		return cluster.OpenSVCUpdateDatabaseTemplate(server)
-	case config.ConstOrchestratorKubernetes:
-		// K8s re-applies the Deployment pod template (image, pull policy) via the update
-		// path already on develop (feat(k8s) rolling-upgrade image support). It requires the
-		// Deployment scaled to 0 -- the rolling paths call the deployment upgrade from the
-		// stopped phase, which satisfies that. The K8s container RESOURCE baseline and the
-		// live in-place pod resize are owned by the k8sResizer (cluster_resize_k8s.go): that
-		// stays a separate mechanism and is NOT re-implemented here.
-		return cluster.k8sUpdateDatabaseServiceConfigKeepImage(server, keepImage)
-	default:
+	// the backend's full re-render and push (RefreshDatabaseServiceDefinition): OpenSVC on the
+	// v3 API only (the v2 legacy path keeps a restart deployment-neutral rather than failing it),
+	// Kubernetes the Deployment pod template; none elsewhere
+	err := cluster.serviceOrchestrator().RefreshDatabaseServiceDefinition(server, keepImage)
+	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return nil
 	}
-}
-
-// openSVCCurrentDatabaseImage reads env.docker_image from the service's current
-// configuration on the orchestrator: the image the service runs today.
-func (cluster *Cluster) openSVCCurrentDatabaseImage(server *ServerMonitor) string {
-	svc := cluster.OpenSVCConnect()
-	parts := strings.SplitN(server.ServiceName, "/", 3)
-	if len(parts) != 3 {
-		return ""
-	}
-	raw, err := svc.GetObjectConfigFileV3(parts[0], parts[1], parts[2])
-	if err != nil {
-		return ""
-	}
-	return openSVCConfigValue(string(raw), "env", "docker_image")
-}
-
-// openSVCConfigValue reads key under [section] of an om3 config file (INI, "key = value").
-// The keys above the first section header are DEFAULT's: om3 writes its DEFAULT section
-// without a header once it rewrote the file (a pg keyword set, a config update), so
-// "DEFAULT" matches both that leading block and an explicit [DEFAULT].
-func openSVCConfigValue(raw, section, key string) string {
-	in := section == "DEFAULT"
-	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			in = line == "["+section+"]"
-			continue
-		}
-		if !in || strings.HasPrefix(line, "#") {
-			continue
-		}
-		kv := strings.SplitN(line, "=", 2)
-		if len(kv) == 2 && strings.TrimSpace(kv[0]) == key {
-			return strings.TrimSpace(kv[1])
-		}
-	}
-	return ""
+	return err
 }
 
 // StopDatabaseServiceClean stops the database with innodb_fast_shutdown=0 for
@@ -665,7 +573,6 @@ func (cluster *Cluster) StopDatabaseService(server *ServerMonitor) error {
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
-	cluster.StopDatabaseScript(server)
 	if err == nil {
 		server.DelRestartCookie()
 	}
@@ -678,7 +585,6 @@ func (cluster *Cluster) StopProxyService(server DatabaseProxy) error {
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
-	cluster.StopProxyScript(server)
 	if err == nil {
 		server.DelRestartCookie()
 	}
@@ -691,10 +597,9 @@ func (cluster *Cluster) StartProxyService(server DatabaseProxy) error {
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
-	cluster.StartProxyScript(server)
 	if err == nil {
 		server.DelRestartCookie()
-		if startReappliesProxyConfig(server, cluster.proxyServiceOrchestrator(server)) {
+		if startReappliesProxyConfig(server, cluster.proxyServiceOrchestrator(server).Traits()) {
 			server.DelReprovisionCookie()
 		}
 	}
@@ -713,11 +618,11 @@ func (cluster *Cluster) StartProxyService(server DatabaseProxy) error {
 //   - OnPremise (plain "systemctl start ...") and SlapOS (a no-op beyond
 //     SetWaitStartCookie) never reapply config on start, regardless of
 //     prov-proxy-start-fetch-config.
-func startReappliesProxyConfig(server DatabaseProxy, orchestrator string) bool {
-	switch orchestrator {
-	case config.ConstOrchestratorLocalhost:
+func startReappliesProxyConfig(server DatabaseProxy, traits OrchestratorTraits) bool {
+	switch {
+	case traits.StartAppliesConfig:
 		return true
-	case config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes:
+	case traits.StartFetchesConfig:
 		return !server.HasNoConfigFetchCookie()
 	default:
 		return false
@@ -736,41 +641,40 @@ func (cluster *Cluster) StartDatabaseService(server *ServerMonitor) error {
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		return fmt.Errorf("No valid orchestrator: %w", err)
 	}
-	cluster.StartDatabaseScript(server)
 	if err == nil {
 		server.DelRestartCookie()
 		// om3 applies the PG slice keywords only on an instance pg update: a started
 		// server is re-capped once it is up, like a provisioned one (PR #1899 review)
-		server.ArmOpenSVCPGCap()
+		cluster.serviceOrchestrator().ArmDatabaseResourceCap(server)
 	}
 	server.SetConfigRefreshCookie()
 	return err
 }
 
+// RestartDatabaseService restarts one server, between the client's prov-db-restart-pre-script and
+// -post-script: the backend's own restart, or the generic stop, wait, start, whose stop and start
+// run their own scripts inside.
 func (cluster *Cluster) RestartDatabaseService(server *ServerMonitor, node string, rid string) error {
+	return cluster.runProvAction(dbProvAction("restart", server), func() error { return cluster.restartDatabaseService(server, node, rid) })
+}
+
+func (cluster *Cluster) restartDatabaseService(server *ServerMonitor, node string, rid string) error {
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Restarting Database service %s", server.ServiceName)
 	var err error
 
-	// OpenSVC supports atomic restart with optional RID targeting
-	if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC && rid != "" {
-		err = cluster.OpenSVCRestartDatabaseService(server, node, rid)
+	// The backend's own restart: OpenSVC's atomic restart of one resource (a rid given), the
+	// Kubernetes rolling pod replacement (the same mechanism that makes
+	// prov-kube-image-force-pull's ImagePullPolicy: Always actually take effect on demand),
+	// lighter than a full stop/start cycle for a plain restart.
+	orch := cluster.serviceOrchestrator()
+	err = orch.RestartDatabaseService(server, node, rid)
+	if !errors.Is(err, ErrOrchestratorNotSupported) {
 		if err == nil {
 			server.DelRestartContainerCookie()
 			server.SetRestartParams("", "")
-			server.ArmOpenSVCPGCap() // the restarted container is re-capped once up
-		}
-		return err
-	}
-
-	// A rolling pod replacement (the same mechanism that makes
-	// prov-kube-image-force-pull's ImagePullPolicy: Always actually take
-	// effect on demand) is lighter than a full stop/start cycle for a
-	// plain restart.
-	if cluster.GetOrchestrator() == config.ConstOrchestratorKubernetes {
-		err = cluster.K8SForceRepullDatabaseService(server)
-		if err == nil {
-			server.DelRestartContainerCookie()
-			server.SetRestartParams("", "")
+			// the restarted container is re-capped once up: OpenSVC only today (the pg update of the
+			// PG slice); any backend that answers both a restart and a cap gets the same
+			orch.ArmDatabaseResourceCap(server)
 		}
 		return err
 	}
@@ -1267,88 +1171,39 @@ func (cluster *Cluster) GetAgentInOrchetrator(name string) (Agent, error) {
 }
 
 func (cluster *Cluster) ProvisionRotatePasswords(password string) error {
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		// on failure WARN0275 stays open and the tick writes the key again (#2255)
-		return cluster.writeOpenSVCRootPassword(cluster.OpenSVCConnect(), password)
-	case config.ConstOrchestratorKubernetes:
-		client, err := cluster.K8SConnectAPI()
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "ProvisionRotatePasswords error: Cannot init Kubernetes client API %s ", err)
-			return err
-		}
-		return cluster.k8sRotatePasswordsWithClient(client, password)
+	// OpenSVC: on failure WARN0275 stays open and the tick writes the key again (#2255)
+	err := cluster.serviceOrchestrator().RotateDatabasePassword(password)
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return nil
 	}
-	return nil
-}
-
-// k8sRotatePasswordsWithClient patches the cluster's shared Secret
-// (k8sEnsureDatabaseSecret) with the freshly rotated password -- one Secret
-// for the whole cluster, matching OpenSVC's own single secret store, so a
-// single patch here covers every server's Deployment. Without it, the
-// dbjobs sidecar (which reads MYSQL_ROOT_PASSWORD as a live credential)
-// would keep authenticating with the pre-rotation password indefinitely,
-// and a future from-scratch reprovision would seed a fresh datadir with the
-// wrong initial root password.
-func (cluster *Cluster) k8sRotatePasswordsWithClient(client kubernetes.Interface, password string) error {
-	if err := cluster.k8sEnsureDatabaseSecret(client, password); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "ProvisionRotatePasswords error: Cannot update Kubernetes secret: %s ", err)
-		return err
-	}
-	return nil
-}
-
-func (cluster *Cluster) ReloadOpenSVCDaemonNodeStats() error {
-	if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
-		svc := cluster.OpenSVCConnect()
-		stats, err := svc.GetDaemonNodeStats()
-		if err != nil {
-			return err
-		}
-
-		cluster.OpenSVCStats.Swap(stats)
-	}
-	return nil
+	return err
 }
 
 // FreezeDatabaseService holds the orchestrator off a database instance for the duration of
-// a rolling stop/start. On om3 rc40 a status refresh racing an instance stop clears the
-// stopped flag and the HA orchestration restarts the instance ~8 s later (opensvc/om3#1142,
-// curepipe 2026-10-01); a frozen instance stays down whatever the refresh sees (proven on
-// dev3). No-op on the other orchestrators and on OpenSVC v2.
+// a rolling stop/start (the backend's FreezeDatabaseService: the OpenSVC v3 instance freeze).
+// No-op on the other orchestrators.
+// The client's prov-db-freeze-pre-script and -post-script run around it, on every backend (a
+// backend without a freeze does nothing: the scripts may be the client's own freeze).
 func (cluster *Cluster) FreezeDatabaseService(server *ServerMonitor) error {
-	if cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC || cluster.Conf.ProvOpensvcUseCollectorAPI {
-		return nil
-	}
-	svc := cluster.OpenSVCConnect()
-	if !svc.IsV3() {
-		return nil
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"OpenSVC V3 instance freeze for %s on node %s (rolling operation)", server.URL, server.placementNode())
-	if err := svc.FreezeInstanceV3(server.placementNode(), server.ServiceName); err != nil {
+	return cluster.runProvAction(dbProvAction("freeze", server), func() error {
+		err := cluster.serviceOrchestrator().FreezeDatabaseService(server)
+		if errors.Is(err, ErrOrchestratorNotSupported) {
+			return nil
+		}
 		return err
-	}
-	// The freeze is an asynchronous daemon action: a stop posted right behind it races it
-	// (om3 logs "progress instance monitor for wrong session_id", the stop lands while the
-	// instance is still "freezing", the daemon then sees the instance up and idle and
-	// restarts the resources, opensvc/om3#1142). Let the freeze settle before the stop.
-	time.Sleep(5 * time.Second)
-	return nil
+	})
 }
 
 // UnfreezeDatabaseService gives the instance back to the orchestration after the start.
+// The client's prov-db-unfreeze-pre-script and -post-script run around it, as the freeze's.
 func (cluster *Cluster) UnfreezeDatabaseService(server *ServerMonitor) error {
-	if cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC || cluster.Conf.ProvOpensvcUseCollectorAPI {
-		return nil
-	}
-	svc := cluster.OpenSVCConnect()
-	if !svc.IsV3() {
-		return nil
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"OpenSVC V3 instance unfreeze for %s on node %s", server.URL, server.placementNode())
-	return svc.UnfreezeInstanceV3(server.placementNode(), server.ServiceName)
+	return cluster.runProvAction(dbProvAction("unfreeze", server), func() error {
+		err := cluster.serviceOrchestrator().UnfreezeDatabaseService(server)
+		if errors.Is(err, ErrOrchestratorNotSupported) {
+			return nil
+		}
+		return err
+	})
 }
 
 // dockerImageRe is the character set of a docker image reference (registry, path,
@@ -1527,7 +1382,7 @@ func (cluster *Cluster) dbRunAsVolumeMismatchFor(ownerFollowsContract bool) stri
 	}
 	ownerUID, ownerGID, managed := cluster.dbVolumeOwner()
 	switch {
-	case !managed && !ownerFollowsContract && cluster.GetOrchestrator() == config.ConstOrchestratorKubernetes:
+	case !managed && !ownerFollowsContract && cluster.serviceOrchestrator().Traits().VolumeOwnedByStorage:
 		return fmt.Sprintf("prov-db-run-as-uid runs the database as UID %d but prov-db-volume-uid is not set: the data volume keeps the owner the storage gives it and mysqld may not be able to write its datadir; set prov-db-volume-uid to %d", runUID, runUID)
 	case ownerUID != runUID:
 		return fmt.Sprintf("prov-db-run-as-uid runs the database as UID %d but the data volume is owned by %d:%d: mysqld may not be able to write its datadir; set prov-db-volume-uid to %d", runUID, ownerUID, ownerGID, runUID)

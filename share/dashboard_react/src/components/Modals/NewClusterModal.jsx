@@ -17,14 +17,17 @@ import {
 import React, { useEffect, useMemo, useState } from 'react'
 import { useDispatch } from 'react-redux'
 import { addCluster } from '../../redux/globalClustersSlice'
+import formsSpec from '../../../../assistant/forms.json'
+import { checkField, formField, prefillValues } from '../../utility/formSpec'
 import Dropdown from '../Dropdown'
 import RMButton from '../RMButton'
 import { useTheme } from '../../ThemeProvider'
 import parentStyles from './styles.module.scss'
 import TableType2 from '../TableType2'
+import { orchestratorChoices } from '../../utility/orchestrator'
 import { addClusterShard } from '../../redux/clusterSlice'
 
-function NewClusterModal({ plans, orchestrators, defaultOrchestrator, isOpen, closeModal, clusterHead = '' }) {
+function NewClusterModal({ plans, orchestrators, defaultOrchestrator, isOpen, closeModal, clusterHead = '', initialValues = null }) {
   const dispatch = useDispatch()
   const { theme } = useTheme()
   const [orchestratorOptions, setOrchestratorOptions] = useState([])
@@ -37,17 +40,33 @@ function NewClusterModal({ plans, orchestrators, defaultOrchestrator, isOpen, cl
   const [orchestratorError, setOrchestratorError] = useState('')
   const [planError, setPlanError] = useState('')
 
+  // the values Vigie's chat asked (the window's own fields): the user reviews them here
+  useEffect(() => {
+    if (!isOpen) return
+    const pre = prefillValues(formsSpec, 'new-cluster', initialValues)
+    if (pre.clusterName) setClusterName(pre.clusterName)
+    if (pre.orchestrator) setOrchestrator(pre.orchestrator)
+    if (pre.plan) {
+      setPlan(pre.plan)
+      setPlanDetails((plans || []).find((obj) => obj.plan === pre.plan) || null)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialValues])
+
+  // the fields and their checks: share/assistant/forms.json, the questions Vigie's chat asks too
   const handleCreateNewCluster = () => {
     setClusterNameError('')
     setOrchestratorError('')
 
-    if (!clusterName) {
-      setClusterNameError('ClusterName is required')
+    const nameError = checkField(formField(formsSpec, 'new-cluster', 'clusterName'), clusterName)
+    if (nameError) {
+      setClusterNameError(nameError)
       return
     }
 
-    if (!orchestrator || orchestrator === 0) {
-      setOrchestratorError('Orchestrator is required')
+    const orchestratorCheck = checkField(formField(formsSpec, 'new-cluster', 'orchestrator'), orchestrator === 0 ? '' : orchestrator)
+    if (orchestratorCheck) {
+      setOrchestratorError(orchestratorCheck)
       return
     }
 
@@ -59,7 +78,8 @@ function NewClusterModal({ plans, orchestrators, defaultOrchestrator, isOpen, cl
     closeModal()
   }
 
-  const getOrchestratorOptions = (orcs = []) => [{ name: "No Orchestrator", value: '' } ,...orcs?.filter((obj) => obj.available).map((obj) => ({ name: obj.name, value: obj.name }))]
+  // the blocks as "name (type)", then the enabled types; the default preselected (#2657)
+  const getOrchestratorOptions = (orcs = []) => [{ name: "No Orchestrator", value: '' }, ...orchestratorChoices(orcs)]
   const getPlanOptions = (plist = []) => [{ name: "No Plan", value: '' } ,...plist?.map((obj) => ({ name: obj.plan, value: obj.plan }))]
 
   const onPlanChange = (option) => {

@@ -38,7 +38,7 @@ func TestOpenSVCGetHaproxyContainerSectionExternalCheckRunsCheckConfig(t *testin
 	}
 	proxy := &HaproxyProxy{Proxy: Proxy{ClusterGroup: cluster}}
 
-	section := cluster.OpenSVCGetHaproxyContainerSection(proxy)
+	section := cluster.openSVCProxyContainerSection(proxy.ProxyContainer())
 
 	if got, want := section["entrypoint"], "/bin/sh"; got != want {
 		t.Fatalf("entrypoint = %q, want %q", got, want)
@@ -66,7 +66,7 @@ func TestOpenSVCGetHaproxyContainerSectionRuntimeAPIUsesImageDefault(t *testing.
 	}
 	proxy := &HaproxyProxy{Proxy: Proxy{ClusterGroup: cluster}}
 
-	section := cluster.OpenSVCGetHaproxyContainerSection(proxy)
+	section := cluster.openSVCProxyContainerSection(proxy.ProxyContainer())
 
 	if _, ok := section["entrypoint"]; ok {
 		t.Fatalf("entrypoint should not be set for haproxy-mode=runtimeapi, got %q", section["entrypoint"])
@@ -94,7 +94,7 @@ func TestOpenSVCGetHaproxyContainerSectionStandbyUsesImageDefault(t *testing.T) 
 	}
 	proxy := &HaproxyProxy{Proxy: Proxy{ClusterGroup: cluster}}
 
-	section := cluster.OpenSVCGetHaproxyContainerSection(proxy)
+	section := cluster.openSVCProxyContainerSection(proxy.ProxyContainer())
 
 	if _, ok := section["entrypoint"]; ok {
 		t.Fatalf("entrypoint should not be set for haproxy-mode=standby, got %q", section["entrypoint"])

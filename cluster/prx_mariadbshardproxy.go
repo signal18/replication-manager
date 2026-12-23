@@ -1071,3 +1071,101 @@ func (cluster *Cluster) ShardProxyCreateSystemTable(proxy *MariadbShardProxy) er
 func (cluster *Cluster) MdbsproxyCopyTable(oldmaster *ServerMonitor, newmaster *ServerMonitor, proxy *MariadbShardProxy) {
 
 }
+
+// AddShardTable creates the vtable of a table found on several servers, the system and the
+// transient copies (_copy, _back, _old, _reshard) left out.
+func (proxy *MariadbShardProxy) AddShardTable(schema string, table string, duplicates []*ServerMonitor) {
+	cluster := proxy.ClusterGroup
+	if schema != "replication_manager_schema" &&
+		!strings.Contains(table, "_copy") &&
+		!strings.Contains(table, "_back") &&
+		!strings.Contains(table, "_old") &&
+		!strings.Contains(table, "_reshard") {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Shard proxy vtable %s.%s found on %d servers", schema, table, len(duplicates))
+		cluster.ShardProxyCreateVTable(proxy, schema, table, duplicates, false)
+	}
+}
+
+// RotateDatabaseCredential sets the sharding database's credential: the proxy's password, its
+// credential, its own connection, and the password of its users named as the proxy's.
+func (proxy *MariadbShardProxy) RotateDatabaseCredential(credential string) {
+	_, pass := misc.SplitPair(credential)
+	proxy.RotateProxyPasswords(pass)
+	proxy.SetCredential(credential)
+	proxy.ShardProxy.SetCredential(proxy.ShardProxy.URL, proxy.User, pass)
+	for _, u := range proxy.ShardProxy.Users.ToNewMap() {
+		if u.User == proxy.User {
+			dbhelper.SetUserPassword(proxy.ShardProxy.Conn, proxy.ShardProxy.DBVersion, u.Host, u.User, pass)
+		}
+	}
+}
+
+// ProxyContainer: the sharding proxy is a MariaDB server: its data, its configuration, its init
+// scripts, its root password from the cluster's secret.
+func (proxy *MariadbShardProxy) ProxyContainer() ProxyContainer {
+	return ProxyContainer{
+		Image:             "shardproxy_img",
+		ImageLeadingSpace: true,
+		PodRunArgsPrefix:  "-e MYSQL_ROOT_PASSWORD={env.mysql_root_password} -e MYSQL_INITDB_SKIP_TZINFO=yes ",
+		PodRunArgsOwn:     true,
+		PodBinds: []ProxyBind{
+			{BindHost, "/etc/localtime", "/etc/localtime", "ro"},
+			{BindPod, "data", "/var/lib/mysql", "rw"},
+			{BindName, "pod01/etc/mysql", "/etc/mysql", "rw"},
+			{BindName, "init", "/docker-entrypoint-initdb.d", "rw"},
+		},
+		VolumeBinds: []ProxyBind{
+			{BindHost, "/etc/localtime", "/etc/localtime", "ro"},
+			{BindService, "data", "/var/lib/mysql", "rw"},
+			{BindService, "etc/mysql", "/etc/mysql", "rw"},
+			{BindService, "init", "/docker-entrypoint-initdb.d", "rw"},
+		},
+		VolumeSecretsEnvironment: "MYSQL_ROOT_PASSWORD=env/SHARDPROXY_ROOT_PASSWORD",
+		VolumeEnvironment:        "MYSQL_INITDB_SKIP_TZINFO=yes",
+	}
+}
+
+// EnginesBundle: Spider from MariaDB's own package on an official image (ENGINES_BUNDLE.md).
+func (proxy *MariadbShardProxy) EnginesBundle() []string {
+	return proxy.ClusterGroup.shardProxyEnginesBundle()
+}
+
+func (proxy *MariadbShardProxy) EnginesBundleImage() string { return "shardproxy_img" }
+
+// ProvisionProcess provisions the sharding proxy's database as a process on the monitor's host
+// (HostProcessProxy): nothing when it already answers (declared in several clusters).
+func (prx *MariadbShardProxy) ProvisionProcess() error {
+	cluster := prx.ClusterGroup
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Bootstrap MariaDB Sharding Cluster")
+	// Source name will equal to cluster name
+	srv, _ := cluster.newServerMonitor(prx.Host+":"+prx.GetPort(), prx.User, prx.Pass, true, "", cluster.Name)
+	err := srv.Refresh()
+	if err == nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")
+		//that's ok a sharding proxy can be decalre in multiple cluster , should not block provisionning
+		return nil
+	}
+	srv.ClusterGroup = cluster
+	err = cluster.localhostProvisionDatabase(srv) // sends nothing: this proxy's result is the one send below
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster Failed")
+		return err
+	}
+	srv.Close()
+	cluster.ShardProxyBootstrap(prx)
+	return nil
+}
+
+// UnprovisionProcess removes the sharding proxy's database process.
+func (prx *MariadbShardProxy) UnprovisionProcess() error {
+	return prx.ClusterGroup.localhostUnprovisionDatabase(prx.ShardProxy)
+}
+
+// StartProcess: the sharding proxy's database is shut down, as the localhost start always did.
+func (prx *MariadbShardProxy) StartProcess() error {
+	prx.ShardProxy.Shutdown()
+	return nil
+}
+
+// StopProcess: nothing, as the localhost stop always did.
+func (prx *MariadbShardProxy) StopProcess() error { return nil }

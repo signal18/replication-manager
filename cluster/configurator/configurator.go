@@ -34,14 +34,14 @@ type Configurator struct {
 	Logger                *logrus.Logger `json:"-"`
 	// Modules: the configurator part of each app type the cluster has (module.go): db and proxy
 	// from the start, the others created by the first app of their type
-	Modules           map[string]*Module `json:"modules"`
-	WorkingDir        string             `json:"-"` // working dir is the place to generate the all cluster config
-	DocHelp           *DocHelp           `json:"-"` // variable documentation lookup (singleton, lazy-loaded)
-	DBDistributions   *DBDistributions   `json:"-"` // install/upgrade distribution info per tag
-	PluginDataDir     string             `json:"-"` // path to plugins/data/ for reloads
-	ariaFloorLogged   atomic.Int64       // the last Aria page cache floor logged (ariaPagecacheMB), 0 none
-	engineFloorLogged sync.Map           // engine -> the last index engine floor logged (indexEngineFloor), int64
-	complianceMu      sync.Mutex         // protects the modulesets and their CRCs during compliance check/accept
+	Modules           map[string]*Module   `json:"modules"`
+	WorkingDir        string               `json:"-"` // working dir is the place to generate the all cluster config
+	DocHelp           *DocHelp             `json:"-"` // variable documentation lookup (singleton, lazy-loaded)
+	DBDistribution    *config.Distribution `json:"-"` // MariaDB's install/upgrade distribution (repos.json), selected by tag
+	PluginDataDir     string               `json:"-"` // path to plugins/data/ for reloads
+	ariaFloorLogged   atomic.Int64         // the last Aria page cache floor logged (ariaPagecacheMB), 0 none
+	engineFloorLogged sync.Map             // engine -> the last index engine floor logged (indexEngineFloor), int64
+	complianceMu      sync.Mutex           // protects the modulesets and their CRCs during compliance check/accept
 }
 
 func (configurator *Configurator) Init(conf config.Config, logger *logrus.Logger) error {
@@ -53,12 +53,10 @@ func (configurator *Configurator) Init(conf config.Config, logger *logrus.Logger
 		}
 	}
 	configurator.DocHelp = NewDocHelp(conf.ShareDir + "/plugins/data")
-	if dist, err := LoadDBDistributions(conf.ShareDir + "/plugins/data"); err != nil {
-		configurator.Logger.Warnf("Failed to load db_distributions.json: %s (upgrade scripts will use auto-detection)", err)
-	} else {
-		configurator.DBDistributions = dist
-	}
 	configurator.PluginDataDir = conf.ShareDir + "/plugins/data"
+	if err := configurator.loadDBDistribution(); err != nil {
+		configurator.Logger.Warnf("Failed to load the MariaDB distribution of the image catalogue: %s (upgrade scripts will use auto-detection)", err)
+	}
 	if conf.ProvAutoUpdateCompliance {
 		// Trust mode (default): always use the current module (embedded or BO-pushed).
 		// Save it to disk so it becomes the baseline for future comparisons.
@@ -189,17 +187,37 @@ func (configurator *Configurator) AcceptComplianceUpdate(pluginDataDir string, t
 	return nil
 }
 
-// ReloadDBDistributions reloads db_distributions.json from PluginDataDir.
+// dbDistributionProduct is the catalogue entry whose distribution the on-premise database scripts
+// receive (GetSshEnv): MariaDB, whatever the flavor, as db_distributions.json did.
+const dbDistributionProduct = "mariadb"
+
+// ReloadDBDistribution reloads the MariaDB distribution from PluginDataDir (repos.json, else a
+// pushed db_distributions.json, else the embedded catalogue: config.LoadDistribution).
 // Called after syncPluginDataFromPull copies new files from the pull repo.
-func (configurator *Configurator) ReloadDBDistributions() {
+func (configurator *Configurator) ReloadDBDistribution() {
 	if configurator.PluginDataDir == "" {
 		return
 	}
-	dist, err := LoadDBDistributions(configurator.PluginDataDir)
-	if err != nil {
-		return
+	configurator.loadDBDistribution()
+}
+
+// loadDBDistribution sets DBDistribution from PluginDataDir and keeps the one it had when no
+// source has it. A pushed file that does not parse is passed over and logged.
+func (configurator *Configurator) loadDBDistribution() error {
+	dist, source, skipped, err := config.LoadDistribution(configurator.PluginDataDir, dbDistributionProduct)
+	if configurator.Logger != nil {
+		for _, e := range skipped {
+			configurator.Logger.Warnf("MariaDB distribution: pushed file passed over, it does not parse: %s", e)
+		}
 	}
-	configurator.DBDistributions = dist
+	if err != nil {
+		return err
+	}
+	if configurator.Logger != nil && source != "repos.json" {
+		configurator.Logger.Debugf("MariaDB distribution read from %s", source)
+	}
+	configurator.DBDistribution = dist
+	return nil
 }
 
 // acceptedFile is the accepted copy of type t's moduleset in the working directory (the names of

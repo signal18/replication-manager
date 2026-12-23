@@ -57,9 +57,12 @@ pipeline {
             steps {
                 script {
                     withCredentials([usernamePassword(credentialsId: 'plugin-signer', usernameVariable: 'PLUGIN_USER', passwordVariable: 'PLUGIN_TOKEN')]) {
-                        docker.withRegistry('https://index.docker.io/v1/', 'docker-hub') {
-                            def Image = docker.build('signal18/replication-manager:nightly', "--build-arg PLUGIN_SIGNER_USER=${PLUGIN_USER} --build-arg PLUGIN_SIGNER_TOKEN=${PLUGIN_TOKEN} -f docker/Dockerfile.pro .")
-                            Image.push('nightly')
+                        // build secrets (BuildKit), never --build-arg: an argument stays in the image history
+                        withEnv(['DOCKER_BUILDKIT=1']) {
+                            docker.withRegistry('https://index.docker.io/v1/', 'docker-hub') {
+                                def Image = docker.build('signal18/replication-manager:nightly', "--secret id=plugin_signer_user,env=PLUGIN_USER --secret id=plugin_signer_token,env=PLUGIN_TOKEN -f docker/Dockerfile.pro .")
+                                Image.push('nightly')
+                            }
                         }
                     }
                 }
@@ -69,9 +72,12 @@ pipeline {
             steps {
                 script {
                     withCredentials([usernamePassword(credentialsId: 'plugin-signer', usernameVariable: 'PLUGIN_USER', passwordVariable: 'PLUGIN_TOKEN')]) {
-                        docker.withRegistry('https://index.docker.io/v1/', 'docker-hub') {
-                            def Image = docker.build('signal18/replication-manager:nightly-rootless', "--build-arg PLUGIN_SIGNER_USER=${PLUGIN_USER} --build-arg PLUGIN_SIGNER_TOKEN=${PLUGIN_TOKEN} -f docker/Dockerfile.pro_rootless .")
-                            Image.push('nightly-rootless')
+                        // build secrets (BuildKit), never --build-arg: an argument stays in the image history
+                        withEnv(['DOCKER_BUILDKIT=1']) {
+                            docker.withRegistry('https://index.docker.io/v1/', 'docker-hub') {
+                                def Image = docker.build('signal18/replication-manager:nightly-rootless', "--secret id=plugin_signer_user,env=PLUGIN_USER --secret id=plugin_signer_token,env=PLUGIN_TOKEN -f docker/Dockerfile.pro_rootless .")
+                                Image.push('nightly-rootless')
+                            }
                         }
                     }
                 }

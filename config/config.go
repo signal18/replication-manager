@@ -86,9 +86,9 @@ type Config struct {
 	MonitorWaitRetry                         int64                        `mapstructure:"monitoring-wait-retry" toml:"monitoring-wait-retry" json:"monitoringWaitRetry"`
 	MonitoringSystemResources                bool                         `mapstructure:"monitoring-system-resources" toml:"monitoring-system-resources" json:"monitoringSystemResources"`
 	Socket                                   string                       `mapstructure:"monitoring-socket" toml:"monitoring-socket" json:"monitoringSocket"`
-	TunnelHost                               string                       `mapstructure:"monitoring-tunnel-host" toml:"monitoring-tunnel-host" json:"monitoringTunnelHost"`
-	TunnelCredential                         string                       `secret:"true" mapstructure:"monitoring-tunnel-credential" toml:"monitoring-tunnel-credential" json:"monitoringTunnelCredential"`
-	TunnelKeyPath                            string                       `mapstructure:"monitoring-tunnel-key-path" toml:"monitoring-tunnel-key-path" json:"monitoringTunnelKeyPath"`
+	TunnelHost                               string                       `swaggerignore:"true" mapstructure:"monitoring-tunnel-host" toml:"monitoring-tunnel-host" json:"monitoringTunnelHost"`
+	TunnelCredential                         string                       `swaggerignore:"true" secret:"true" mapstructure:"monitoring-tunnel-credential" toml:"monitoring-tunnel-credential" json:"monitoringTunnelCredential"`
+	TunnelKeyPath                            string                       `swaggerignore:"true" mapstructure:"monitoring-tunnel-key-path" toml:"monitoring-tunnel-key-path" json:"monitoringTunnelKeyPath"`
 	MonitorAddress                           string                       `scope:"server" mapstructure:"monitoring-address" toml:"monitoring-address" json:"monitoringAddress"`
 	MonitorWriteHeartbeat                    bool                         `mapstructure:"monitoring-write-heartbeat" toml:"monitoring-write-heartbeat" json:"monitoringWriteHeartbeat"`
 	MonitorPause                             bool                         `mapstructure:"monitoring-pause" toml:"monitoring-pause" json:"monitoringPause"`
@@ -398,6 +398,11 @@ type Config struct {
 	MCPAdvertiseAddr                         string                       `scope:"server" mapstructure:"mcp-advertise-address" toml:"mcp-advertise-address" json:"mcpAdvertiseAddress"`
 	MCPAuthEnabled                           bool                         `scope:"server" mapstructure:"mcp-auth-enabled" toml:"mcp-auth-enabled" json:"mcpAuthEnabled"`
 	MCPKeepAliveInterval                     int                          `scope:"server" mapstructure:"mcp-keep-alive-interval" toml:"mcp-keep-alive-interval" json:"mcpKeepAliveInterval"`
+	AssistantEnabled                         bool                         `scope:"server" mapstructure:"assistant-enabled" toml:"assistant-enabled" json:"assistantEnabled"`
+	AssistantLLMProvider                     string                       `scope:"server" mapstructure:"assistant-llm-provider" toml:"assistant-llm-provider" json:"assistantLlmProvider"`
+	AssistantLLMEndpoint                     string                       `scope:"server" mapstructure:"assistant-llm-endpoint" toml:"assistant-llm-endpoint" json:"assistantLlmEndpoint"`
+	AssistantLLMModel                        string                       `scope:"server" mapstructure:"assistant-llm-model" toml:"assistant-llm-model" json:"assistantLlmModel"`
+	AssistantLLMAPIKey                       string                       `secret:"true" scope:"server" mapstructure:"assistant-llm-api-key" toml:"assistant-llm-api-key" json:"-"` // Vigie's external provider key: never in the API's JSON, encrypted when saved (F9), on the plugin's stdin only (F10)
 	HttpRoot                                 string                       `scope:"server" mapstructure:"http-root" toml:"http-root" json:"httpRoot"`
 	HttpAuth                                 bool                         `scope:"server" mapstructure:"http-auth" toml:"http-auth" json:"httpAuth"`
 	HttpUseReact                             bool                         `scope:"server" mapstructure:"http-use-react" toml:"http-use-react" json:"http-use-react"`
@@ -722,6 +727,16 @@ type Config struct {
 	// orchestratorKeys and orchestratorSecrets are the keys, and the secrets, the block in use sets
 	orchestratorKeys    []string
 	orchestratorSecrets map[string]string
+	// orchestratorDefaultKeys and orchestratorDefaultSecrets are the cluster's own keys (the SSH
+	// identity) a block written before still holds: its value stands in for a cluster without one
+	orchestratorDefaultKeys    []string
+	orchestratorDefaultSecrets map[string]string
+	// instanceOrchestratorType and instanceOrchestratorValues: the type the instance's own
+	// settings describe, and the instance's values of its type-scoped keys this cluster does not
+	// set itself (IsOrchestratorInstanceKey, #2681). A cluster of that type inherits them, one of
+	// another type does not (ScopeInstanceOrchestratorKeys).
+	instanceOrchestratorType   string
+	instanceOrchestratorValues map[string]InstanceOrchestratorValue
 	// the script contract (ORCHESTRATOR_INTERFACE.md section 4.1)
 	ProvOrchestratorScript        string `mapstructure:"prov-orchestrator-script" toml:"prov-orchestrator-script" json:"provOrchestratorScript"`
 	ProvOrchestratorScriptTimeout int    `mapstructure:"prov-orchestrator-script-timeout" toml:"prov-orchestrator-script-timeout" json:"provOrchestratorScriptTimeout"`
@@ -904,17 +919,62 @@ type Config struct {
 	ResourceManagerDiscoveredMemoryMB         float64           `scope:"server" mapstructure:"resource-manager-discovered-memory-mb" toml:"resource-manager-discovered-memory-mb" json:"resourceManagerDiscoveredMemoryMb"`
 	ResourceManagerDiscoveredInterval         int               `scope:"server" mapstructure:"resource-manager-discovered-interval" toml:"resource-manager-discovered-interval" json:"resourceManagerDiscoveredInterval"`
 	ResourceManagerSmtGain                    float64           `scope:"server" mapstructure:"resource-manager-smt-gain" toml:"resource-manager-smt-gain" json:"resourceManagerSmtGain"`
-	ProvDbBootstrapScript                     string            `mapstructure:"prov-db-bootstrap-script" toml:"prov-db-bootstrap-script" json:"provDbBootstrapScript"`
-	ProvProxyBootstrapScript                  string            `mapstructure:"prov-proxy-bootstrap-script" toml:"prov-proxy-bootstrap-script" json:"provProxyBootstrapScript"`
-	ProvDbCleanupScript                       string            `mapstructure:"prov-db-cleanup-script" toml:"prov-db-cleanup-script" json:"provDbCleanupScript"`
-	ProvProxyCleanupScript                    string            `mapstructure:"prov-proxy-cleanup-script" toml:"prov-proxy-cleanup-script" json:"provProxyCleanupScript"`
-	ProvDbStartScript                         string            `mapstructure:"prov-db-start-script" toml:"prov-db-start-script" json:"provDbStartScript"`
+	// the client's pre and post scripts around each orchestrator action (prov-<type>-<action>-pre-script,
+	// -post-script): ProvActionScriptKeys, cluster/prov_action_scripts.go. The legacy prov-db-bootstrap-script,
+	// -cleanup-script, -start-script, -stop-script (and prov-proxy-*) are aliases of the post scripts.
+	ProvDbProvisionPreScript                  string            `mapstructure:"prov-db-provision-pre-script" toml:"prov-db-provision-pre-script" json:"provDbProvisionPreScript"`
+	ProvDbProvisionPostScript                 string            `mapstructure:"prov-db-provision-post-script" toml:"prov-db-provision-post-script" json:"provDbProvisionPostScript"`
+	ProvDbUnprovisionPreScript                string            `mapstructure:"prov-db-unprovision-pre-script" toml:"prov-db-unprovision-pre-script" json:"provDbUnprovisionPreScript"`
+	ProvDbUnprovisionPostScript               string            `mapstructure:"prov-db-unprovision-post-script" toml:"prov-db-unprovision-post-script" json:"provDbUnprovisionPostScript"`
+	ProvDbStartPreScript                      string            `mapstructure:"prov-db-start-pre-script" toml:"prov-db-start-pre-script" json:"provDbStartPreScript"`
+	ProvDbStartPostScript                     string            `mapstructure:"prov-db-start-post-script" toml:"prov-db-start-post-script" json:"provDbStartPostScript"`
+	ProvDbStopPreScript                       string            `mapstructure:"prov-db-stop-pre-script" toml:"prov-db-stop-pre-script" json:"provDbStopPreScript"`
+	ProvDbStopPostScript                      string            `mapstructure:"prov-db-stop-post-script" toml:"prov-db-stop-post-script" json:"provDbStopPostScript"`
+	ProvDbRestartPreScript                    string            `mapstructure:"prov-db-restart-pre-script" toml:"prov-db-restart-pre-script" json:"provDbRestartPreScript"`
+	ProvDbRestartPostScript                   string            `mapstructure:"prov-db-restart-post-script" toml:"prov-db-restart-post-script" json:"provDbRestartPostScript"`
+	ProvDbFreezePreScript                     string            `mapstructure:"prov-db-freeze-pre-script" toml:"prov-db-freeze-pre-script" json:"provDbFreezePreScript"`
+	ProvDbFreezePostScript                    string            `mapstructure:"prov-db-freeze-post-script" toml:"prov-db-freeze-post-script" json:"provDbFreezePostScript"`
+	ProvDbUnfreezePreScript                   string            `mapstructure:"prov-db-unfreeze-pre-script" toml:"prov-db-unfreeze-pre-script" json:"provDbUnfreezePreScript"`
+	ProvDbUnfreezePostScript                  string            `mapstructure:"prov-db-unfreeze-post-script" toml:"prov-db-unfreeze-post-script" json:"provDbUnfreezePostScript"`
+	ProvDbUpdateConfigPreScript               string            `mapstructure:"prov-db-update-config-pre-script" toml:"prov-db-update-config-pre-script" json:"provDbUpdateConfigPreScript"`
+	ProvDbUpdateConfigPostScript              string            `mapstructure:"prov-db-update-config-post-script" toml:"prov-db-update-config-post-script" json:"provDbUpdateConfigPostScript"`
+	ProvDbUpgradePreScript                    string            `mapstructure:"prov-db-upgrade-pre-script" toml:"prov-db-upgrade-pre-script" json:"provDbUpgradePreScript"`
+	ProvDbUpgradePostScript                   string            `mapstructure:"prov-db-upgrade-post-script" toml:"prov-db-upgrade-post-script" json:"provDbUpgradePostScript"`
+	ProvProxyProvisionPreScript               string            `mapstructure:"prov-proxy-provision-pre-script" toml:"prov-proxy-provision-pre-script" json:"provProxyProvisionPreScript"`
+	ProvProxyProvisionPostScript              string            `mapstructure:"prov-proxy-provision-post-script" toml:"prov-proxy-provision-post-script" json:"provProxyProvisionPostScript"`
+	ProvProxyUnprovisionPreScript             string            `mapstructure:"prov-proxy-unprovision-pre-script" toml:"prov-proxy-unprovision-pre-script" json:"provProxyUnprovisionPreScript"`
+	ProvProxyUnprovisionPostScript            string            `mapstructure:"prov-proxy-unprovision-post-script" toml:"prov-proxy-unprovision-post-script" json:"provProxyUnprovisionPostScript"`
+	ProvProxyStartPreScript                   string            `mapstructure:"prov-proxy-start-pre-script" toml:"prov-proxy-start-pre-script" json:"provProxyStartPreScript"`
+	ProvProxyStartPostScript                  string            `mapstructure:"prov-proxy-start-post-script" toml:"prov-proxy-start-post-script" json:"provProxyStartPostScript"`
+	ProvProxyStopPreScript                    string            `mapstructure:"prov-proxy-stop-pre-script" toml:"prov-proxy-stop-pre-script" json:"provProxyStopPreScript"`
+	ProvProxyStopPostScript                   string            `mapstructure:"prov-proxy-stop-post-script" toml:"prov-proxy-stop-post-script" json:"provProxyStopPostScript"`
+	ProvAppProvisionPreScript                 string            `mapstructure:"prov-app-provision-pre-script" toml:"prov-app-provision-pre-script" json:"provAppProvisionPreScript"`
+	ProvAppProvisionPostScript                string            `mapstructure:"prov-app-provision-post-script" toml:"prov-app-provision-post-script" json:"provAppProvisionPostScript"`
+	ProvAppUnprovisionPreScript               string            `mapstructure:"prov-app-unprovision-pre-script" toml:"prov-app-unprovision-pre-script" json:"provAppUnprovisionPreScript"`
+	ProvAppUnprovisionPostScript              string            `mapstructure:"prov-app-unprovision-post-script" toml:"prov-app-unprovision-post-script" json:"provAppUnprovisionPostScript"`
+	ProvAppStartPreScript                     string            `mapstructure:"prov-app-start-pre-script" toml:"prov-app-start-pre-script" json:"provAppStartPreScript"`
+	ProvAppStartPostScript                    string            `mapstructure:"prov-app-start-post-script" toml:"prov-app-start-post-script" json:"provAppStartPostScript"`
+	ProvAppStopPreScript                      string            `mapstructure:"prov-app-stop-pre-script" toml:"prov-app-stop-pre-script" json:"provAppStopPreScript"`
+	ProvAppStopPostScript                     string            `mapstructure:"prov-app-stop-post-script" toml:"prov-app-stop-post-script" json:"provAppStopPostScript"`
+	ProvAppRestartPreScript                   string            `mapstructure:"prov-app-restart-pre-script" toml:"prov-app-restart-pre-script" json:"provAppRestartPreScript"`
+	ProvAppRestartPostScript                  string            `mapstructure:"prov-app-restart-post-script" toml:"prov-app-restart-post-script" json:"provAppRestartPostScript"`
+	ProvAppUpdateConfigPreScript              string            `mapstructure:"prov-app-update-config-pre-script" toml:"prov-app-update-config-pre-script" json:"provAppUpdateConfigPreScript"`
+	ProvAppUpdateConfigPostScript             string            `mapstructure:"prov-app-update-config-post-script" toml:"prov-app-update-config-post-script" json:"provAppUpdateConfigPostScript"`
+	ProvAppReloadPreScript                    string            `mapstructure:"prov-app-reload-pre-script" toml:"prov-app-reload-pre-script" json:"provAppReloadPreScript"`
+	ProvAppReloadPostScript                   string            `mapstructure:"prov-app-reload-post-script" toml:"prov-app-reload-post-script" json:"provAppReloadPostScript"`
+	ProvHostProvisionPreScript                string            `mapstructure:"prov-host-provision-pre-script" toml:"prov-host-provision-pre-script" json:"provHostProvisionPreScript"`
+	ProvHostProvisionPostScript               string            `mapstructure:"prov-host-provision-post-script" toml:"prov-host-provision-post-script" json:"provHostProvisionPostScript"`
+	ProvHostUnprovisionPreScript              string            `mapstructure:"prov-host-unprovision-pre-script" toml:"prov-host-unprovision-pre-script" json:"provHostUnprovisionPreScript"`
+	ProvHostUnprovisionPostScript             string            `mapstructure:"prov-host-unprovision-post-script" toml:"prov-host-unprovision-post-script" json:"provHostUnprovisionPostScript"`
+	ProvHostStartPreScript                    string            `mapstructure:"prov-host-start-pre-script" toml:"prov-host-start-pre-script" json:"provHostStartPreScript"`
+	ProvHostStartPostScript                   string            `mapstructure:"prov-host-start-post-script" toml:"prov-host-start-post-script" json:"provHostStartPostScript"`
+	ProvHostStopPreScript                     string            `mapstructure:"prov-host-stop-pre-script" toml:"prov-host-stop-pre-script" json:"provHostStopPreScript"`
+	ProvHostStopPostScript                    string            `mapstructure:"prov-host-stop-post-script" toml:"prov-host-stop-post-script" json:"provHostStopPostScript"`
+	ProvHostRebootPreScript                   string            `mapstructure:"prov-host-reboot-pre-script" toml:"prov-host-reboot-pre-script" json:"provHostRebootPreScript"`
+	ProvHostRebootPostScript                  string            `mapstructure:"prov-host-reboot-post-script" toml:"prov-host-reboot-post-script" json:"provHostRebootPostScript"`
 	ProvDbStartFetchConfig                    bool              `mapstructure:"prov-db-start-fetch-config" toml:"prov-db-start-fetch-config" json:"provDbStartFetchConfig"`
-	ProvProxyStartScript                      string            `mapstructure:"prov-proxy-start-script" toml:"prov-proxy-start-script" json:"provProxyStartScript"`
 	ProvProxyStartFetchConfig                 bool              `mapstructure:"prov-proxy-start-fetch-config" toml:"prov-proxy-start-fetch-config" json:"provProxyStartFetchConfig"`
 	ProvProxySingleFailover                   bool              `mapstructure:"prov-proxy-single-failover" toml:"prov-proxy-single-failover" json:"provProxySingleFailover"`
-	ProvDbStopScript                          string            `mapstructure:"prov-db-stop-script" toml:"prov-db-stop-script" json:"provDbStopScript"`
-	ProvProxyStopScript                       string            `mapstructure:"prov-proxy-stop-script" toml:"prov-proxy-stop-script" json:"provProxyStopScript"`
 	ProvDbActionScript                        string            `mapstructure:"prov-db-action-script" toml:"prov-db-action-script" json:"provDbActionScript"`
 	ProvProxyActionScript                     string            `mapstructure:"prov-proxy-action-script" toml:"prov-proxy-action-script" json:"provProxyActionScript"`
 	ProvAppActionScript                       string            `mapstructure:"prov-app-action-script" toml:"prov-app-action-script" json:"provAppActionScript"`
@@ -1746,6 +1806,9 @@ type DockerRepo struct {
 	Name  string    `json:"name"`
 	Image string    `json:"image"`
 	Tags  DockerTag `json:"tags"`
+	// Distribution is how to install the product outside a container (package repositories per
+	// OS family, deploy methods), optional: catalog_distribution.go
+	Distribution *Distribution `json:"distribution,omitempty"`
 }
 
 type DockerRepos struct {
@@ -2416,6 +2479,22 @@ func (conf *Config) ImmuableFlagValues() map[string]string {
 // (over-masking is cheap).
 var urlWithPassword = regexp.MustCompile(`://[^/@\s]+@`)
 
+// IsSecretSetting says whether a setting must never leave the instance in any form, its value
+// removed rather than masked (a masked value still tells its length): a key of the secret registry
+// (Secrets, SecretKeys), a key whose name says it holds one, or a value carrying credentials in a
+// URL. The context Vigie sends to its plugin, and to an external provider, is redacted with it.
+func (conf *Config) IsSecretSetting(key, value string) bool {
+	if _, secret := conf.Secrets.Lookup(CanonicalKey(key)); secret {
+		return true
+	}
+	for _, k := range SecretKeys {
+		if k == key {
+			return true
+		}
+	}
+	return looksLikeSecretKey(key) || urlWithPassword.MatchString(value)
+}
+
 // looksLikeSecretKey: a key whose name says it holds a secret (password, pass, pwd, credential,
 // secret, token, auth...), masked even when the secret registry does not know it (defence in depth
 // for the lock tooltips: over-masking is cheap).
@@ -2499,6 +2578,13 @@ func (conf *Config) RebuildSecrets(source func(key string) (interface{}, bool)) 
 	// the secrets of the orchestrator block the config uses win over its own (orchestrator_block.go)
 	for k, raw := range conf.orchestratorSecrets {
 		if _, ok := secrets[k]; ok {
+			secrets[k] = orchestratorSecret(conf, k, raw)
+		}
+	}
+	// a cluster's own secret a block written before still holds (the SSH credential, #2657): only
+	// when the cluster's chain has none, never over the cluster's own
+	for k, raw := range conf.orchestratorDefaultSecrets {
+		if cur, ok := secrets[k]; ok && cur.Value == "" {
 			secrets[k] = orchestratorSecret(conf, k, raw)
 		}
 	}
@@ -3139,9 +3225,12 @@ func (conf *Config) CloneConfigFromGit(url string, user string, tok string, dir 
 
 		ctx, cancel := context.WithTimeout(context.Background(), gitNetworkTimeout)
 		defer cancel()
+		// No submodule inline: a -pull repository links its plugin data as submodules (Vigie's
+		// model and index, hundreds of MB); replication-manager fetches them apart, bounded, after
+		// the pull (server/server_pull_data.go), so they never hold the pull nor its timeout.
 		_, err = git.PlainCloneContext(ctx, path, false, &git.CloneOptions{
 			URL:               url,
-			RecurseSubmodules: git.DefaultSubmoduleRecursionDepth,
+			RecurseSubmodules: git.NoRecurseSubmodules,
 			Auth:              auth,
 			Depth:             1,
 		})
@@ -3500,6 +3589,9 @@ func (conf *Config) GetOrchestratorsProv() []ConfigVariableType {
 	}
 	sort.Strings(names)
 	for i, name := range names {
+		if IsOrchestratorType(name) {
+			continue // a type's own entry (#2657): the type's row above is the choice
+		}
 		list = append(list, ConfigVariableType{Id: 100 + i, Name: name, Available: true, Label: blocks[name].Type})
 	}
 	return list
@@ -4131,6 +4223,32 @@ func (t *Task) Set(nt Task) {
 	t.Payload = nt.Payload
 	t.Start = nt.Start
 	t.End = nt.End
+}
+
+// settingJSONKeys maps each setting (its TOML key) to the key of its value in the configuration's
+// JSON (the field's json tag), built once from the Config struct's tags.
+var settingJSONKeys = sync.OnceValue(func() map[string]string {
+	m := map[string]string{}
+	t := reflect.TypeOf(Config{})
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		key, _, _ := strings.Cut(f.Tag.Get("mapstructure"), ",")
+		js, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if key == "" || key == "-" || js == "" || js == "-" {
+			continue
+		}
+		if _, dup := m[key]; !dup {
+			m[key] = js
+		}
+	}
+	return m
+})
+
+// SettingJSONKey is the key of a setting's value in the configuration's JSON (the API's), false
+// for a setting unknown or not in the JSON (a secret the JSON never carries).
+func SettingJSONKey(key string) (string, bool) {
+	js, ok := settingJSONKeys()[key]
+	return js, ok
 }
 
 func GetLabels(v any) []string {
@@ -5333,6 +5451,14 @@ func (conf *Config) SyncAppTemplateRepoCache(forceRefresh bool) (string, error) 
 	return repoDir, nil
 }
 
+// AppTemplateRepoNeedsClone: an app template repository is configured and has never been read
+// into its cache (no valid clone yet): reading it would clone it now, over the network. A reader
+// that must not wait on that (a question to the assistant) skips it.
+func (conf *Config) AppTemplateRepoNeedsClone() bool {
+	dir, err := conf.ResolveAppTemplateRepoCacheDir()
+	return err == nil && !isValidGitClone(dir)
+}
+
 // isValidGitClone reports whether dir holds a usable git clone (as opposed to
 // an empty/partial directory left behind by an interrupted or failed clone).
 func isValidGitClone(dir string) bool {
@@ -5442,5 +5568,17 @@ func GetKeyAliasMap() map[string]string {
 		"registry-consul-log-level": "log-level-registry-consul",
 		"log-vault-level":           "log-level-vault",
 		"backup-tty-share-path":     "tty-share-binary-path",
+
+		// the scripts that ran after a database or proxy action: the post scripts of that action
+		// (config/prov_action_scripts.go); a script set under one of these names keeps the
+		// arguments it had, the credentials on the command line (ProvActionScriptLegacyKeysOf)
+		"prov-db-bootstrap-script":    "prov-db-provision-post-script",
+		"prov-db-cleanup-script":      "prov-db-unprovision-post-script",
+		"prov-db-start-script":        "prov-db-start-post-script",
+		"prov-db-stop-script":         "prov-db-stop-post-script",
+		"prov-proxy-bootstrap-script": "prov-proxy-provision-post-script",
+		"prov-proxy-cleanup-script":   "prov-proxy-unprovision-post-script",
+		"prov-proxy-start-script":     "prov-proxy-start-post-script",
+		"prov-proxy-stop-script":      "prov-proxy-stop-post-script",
 	}
 }

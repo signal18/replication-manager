@@ -57,6 +57,7 @@ import Billing from '../Billing'
 import NewClusterModal from '../../components/Modals/NewClusterModal'
 import { FaPlus } from 'react-icons/fa'
 import { setBaseURL } from '../../redux/authSlice'
+import { clearClusterRequest, requestNewCluster } from '../../redux/commonSlice'
 
 
 function Home() {
@@ -87,6 +88,13 @@ function Home() {
   const terminalURL = useHref('/terminal/')
 
   const loggedUser = useSelector((state) => state.auth.user)
+  // a setting to show (Vigie's "Open"): its cluster opened here, its Setup section as the settings
+  // links open one; the tab bars then select its tabs (TabItems), the popup highlights its row
+  const settingFocus = useSelector((state) => state.common.settingFocus)
+  // Vigie's "Create a cluster": the New cluster window, at the instance's level (the API decides
+  // what the user may create, as for the window's own button)
+  const newClusterRequest = useSelector((state) => state.common.newClusterRequest)
+  const clusterRequest = useSelector((state) => state.common.clusterRequest)
   const refreshInterval = useSelector((state) => state.cluster.refreshInterval)
   const clusterData = useSelector((state) => state.cluster.clusterData)
   const monitor = useSelector((state) => state.globalClusters.monitor)
@@ -98,6 +106,7 @@ function Home() {
       setDashboardTab({ name: params.cluster })
     }
   }, [])
+
 
   // The instance tabs, computed in the render (not in an effect writing a ref, which shows only
   // at the next re-render). While the monitor's config is not in, only Clusters Local, so the
@@ -140,6 +149,16 @@ function Home() {
   }, [hasMonitorConfig, monitorWaitOver, monitor?.config?.cloud18, monitor?.config?.cloud18DisablePeers, monitor?.config?.cloud18DisableForSale, monitor?.config?.cloud18SubscriptionPlan, loggedUser?.User, isSSOUser])
   // the refresh ticker and the tab handlers read the list through the ref
   globalTabsRef.current = globalTabs
+
+  // /setup/<section> (#2657): the Setup tab, once it is in the list (the monitor's config read);
+  // ClustersGlobalSettings opens the section's own tab
+  const setupOpenedRef = useRef(false)
+  useEffect(() => {
+    if (params?.section && !setupOpenedRef.current && globalTabs.includes('Setup')) {
+      setupOpenedRef.current = true
+      openGlobalTab('Setup')
+    }
+  }, [params?.section, globalTabs])
 
   // A user with no local cluster stays on Clusters Local: the list says so and, when the
   // user has the Peer or For Sale tab, links to it; no automatic jump to another tab.
@@ -373,6 +392,39 @@ function Home() {
     }
   }
 
+  useEffect(() => {
+    if (!settingFocus) return
+    if (settingFocus.page === 'global-setup') {
+      if (isClusterOpenRef.current) handleTabChange(0) // the instance's Setup holds the global settings
+      return
+    }
+    if (!settingFocus.cluster) return
+    if (!isClusterOpenRef.current || selectedClusterNameRef.current !== settingFocus.cluster) {
+      setDashboardTab({ name: settingFocus.cluster })
+    }
+    if (settingFocus.page === 'setup' && settingFocus.section) {
+      openSettingsSection([settingFocus.section])
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingFocus?.id])
+
+  useEffect(() => {
+    if (!newClusterRequest) return
+    if (isClusterOpenRef.current) handleTabChange(0)
+    setIsNewClusterModalOpen(true)
+    dispatch(pauseAutoReload({ isPaused: true }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newClusterRequest])
+
+  // Vigie's "Open <cluster>", "Create an app in <cluster>", "Add a server to <cluster>": the
+  // cluster's dashboard (its New server window is opened there, ClusterDetail)
+  useEffect(() => {
+    if (!clusterRequest?.cluster) return
+    setDashboardTab({ name: clusterRequest.cluster })
+    if (!clusterRequest.dialog) dispatch(clearClusterRequest(clusterRequest.id))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clusterRequest?.id])
+
   const openSchedulerSettings = openMaintenanceScheduler
   const openTopologySettings = () => openSettingsSection(['isGeneralOpen'])
   const openProxiesSettings = () => openSettingsSection(['isProxiesOpen'])
@@ -404,6 +456,7 @@ function Home() {
 
   const closeNewClusterModal = () => {
     setIsNewClusterModalOpen(false)
+    if (newClusterRequest) dispatch(requestNewCluster(null)) // a prefill is for the one opening it asked
     dispatch(pauseAutoReload({ isPaused: false }))
   }
 
@@ -417,6 +470,7 @@ function Home() {
         <TabItems
           tabIndex={selectedTab}
           onChange={handleTabChange}
+          focusScope={isClusterOpenRef.current ? `cluster:${selectedClusterNameRef.current}` : 'instance'}
           // On a Standby ("S") node, blink the Settings tab red — changes there won't persist.
           blinkLabels={monitor?.status === 'S' ? ['Setup'] : []}
           options={
@@ -442,6 +496,7 @@ function Home() {
               <ClusterList
                 onClick={setDashboardTab}
                 emptyLink={sharedClustersTab ? { text: `Open ${sharedClustersTab}`, onClick: openSharedClusters } : null}
+                onCreateCluster={localStorage.getItem('username') == 'admin' ? openNewClusterModal : null}
               />
               {!isClusterOpenRef.current && <GlobalLogsTabs />}
             </Flex>,
@@ -497,7 +552,7 @@ function Home() {
                   />,
                   <ResourceManager />,
                   ...(globalTabsRef.current.includes('Setup')
-                    ? [<ClustersGlobalSettings user={loggedUser} />]
+                    ? [<ClustersGlobalSettings user={loggedUser} section={params?.section} />]
                     : [])
                 ])
           ]}
@@ -507,7 +562,7 @@ function Home() {
             <>
               {/* the instance's name, asked to a sysops or extsysops while it is not complete */}
               {isNewClusterModalOpen && (
-                <NewClusterModal plans={monitor?.servicePlans} orchestrators={monitor?.serviceOrchestrators} defaultOrchestrator={monitor?.config.provOrchestrator} isOpen={isNewClusterModalOpen} closeModal={closeNewClusterModal} />
+                <NewClusterModal plans={monitor?.servicePlans} orchestrators={monitor?.serviceOrchestrators} defaultOrchestrator={monitor?.defaultOrchestrator || monitor?.config?.provOrchestrator} isOpen={isNewClusterModalOpen} closeModal={closeNewClusterModal} initialValues={newClusterRequest?.prefill || null} />
               )}
             </>
           )

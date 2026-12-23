@@ -66,6 +66,27 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"ClearDatabaseInstanceState":       backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
 	// the Galera bootstrap option lives in an OpenSVC service definition only (#2636)
 	"RemoveDatabaseBootstrapOption": openSVCOnly(),
+	// the common code's own dispatch moved behind the interface (ORCHESTRATOR_INTERFACE.md 15)
+	"ArmDatabaseResourceCap":        openSVCOnly(),
+	"ApplyDatabaseResourceCap":      openSVCOnly(),
+	"PrepareTestDatabase":           openSVCOnly(),
+	"DatabaseResizer":               allBackends(implemented),
+	"ResizeDatabaseCPU":             backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"PushDatabaseServiceDefinition": openSVCOnly(),
+	"RunsJobsContainer":             backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"ApplyDatabaseTagDefaults":      backends(notSupportedS, notSupportedS, notSupportedS, implemented, notSupportedS),
+	"FreeServicePort":               backends(notSupportedS, notSupportedS, notSupportedS, implemented, notSupportedS),
+	"ServiceDomain":                 backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"RefreshProxyWorkingAgent":      openSVCOnly(),
+	"AppResourceCap":                openSVCOnly(),
+	"ApplyAppResourceCap":           openSVCOnly(),
+	"AppConfigKey":                  openSVCOnly(),
+	"SetAppConfigKey":               openSVCOnly(),
+	"WithdrawDroppedApp":            openSVCOnly(),
+	"FollowAdminPassword":           backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"WriteClusterConfigKey":         openSVCOnly(),
+	"CheckDatabaseSecret":           openSVCOnly(),
+	"ScrapeResourceSensors":         openSVCOnly(),
 	// ProxyOrchestrator
 	"ProvisionProxyService":         backends(implemented, implemented, implemented, implemented, notSupportedS),
 	"UnprovisionProxyService":       backends(implemented, implemented, implemented, implemented, notSupportedS),
@@ -91,6 +112,9 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"AppInstanceNodes":            openSVCOnly(),
 	"AppServiceStopped":           openSVCOnly(),
 	"ReloadAppService":            openSVCOnly(),
+
+	// ServiceObserver: the v3 daemon's observed state (Vigie's state of a cluster)
+	"ServiceInstances": openSVCOnly(),
 	// SecretOrchestrator
 	"SecretStore":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"ServerSecretStore":      backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
@@ -166,7 +190,7 @@ func openSVCOnly() map[string]matrixStatus {
 // notSupported cell of theirs is the zero value, checked as such.
 var methodsNotReturningError = map[string]bool{
 	"Name": true, "Type": true, "Traits": true, "Layout": true, "ProxyLayout": true,
-	"SecretStore": true, "InitCredentials": true, "DefaultContainer": true,
+	"SecretStore": true, "InitCredentials": true, "DefaultContainer": true, "RunsJobsContainer": true,
 }
 
 // declaredMethods are the methods an adapter file declares on its receiver type.

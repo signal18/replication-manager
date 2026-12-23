@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -220,10 +221,42 @@ func TestFamilies(t *testing.T) {
 		"plugin-licence":          FamilyLog,
 		"orchestrator-proxmox":    FamilyOrchestrator,
 		"orchestrator-openstack":  FamilyOrchestrator,
+		"assistantplugin-rag":     FamilyAssistant,
+		"assistantplugin-rag-avx": FamilyAssistant,
 	} {
 		if f, _, err := FamilyOf(name); err != nil || f != want {
 			t.Errorf("%s: %s %v", name, f, err)
 		}
+	}
+}
+
+// TestAssistantWireRefused: an assistant plugin signed for another wire is refused, and the
+// refusal names both versions (the state the operator reads, WARN0206).
+func TestAssistantWireRefused(t *testing.T) {
+	pub, priv := testKey(t)
+	bin := []byte("assistant plugin")
+	metaJSON, _ := json.Marshal(Meta{Name: "assistantplugin-rag", Family: FamilyAssistant, Wire: AssistantWireVersion + 1})
+	d := sha512.Sum512(bin)
+	sig := ed25519.Sign(priv, message(metaJSON, d[:]))
+	signed := append(append(append([]byte{}, bin...), metaJSON...), sig...)
+	signed = binary.BigEndian.AppendUint32(signed, uint32(len(metaJSON)))
+	signed = binary.BigEndian.AppendUint32(signed, Format)
+	signed = append(signed, Magic...)
+	_, err := Verify(pub, signed, "assistantplugin-rag")
+	if !errors.Is(err, ErrWrongWire) {
+		t.Fatalf("want ErrWrongWire, got %v", err)
+	}
+	want := fmt.Sprintf("plugin built for assistant wire %d, this replication-manager speaks assistant wire %d", AssistantWireVersion+1, AssistantWireVersion)
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("the refusal must name both versions: %v", err)
+	}
+	// the same binary signed for this wire passes
+	ok, err := Sign(priv, bin, "assistantplugin-rag", "v4.0.4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(pub, ok, "assistantplugin-rag"); err != nil {
+		t.Fatalf("this wire: %v", err)
 	}
 }
 

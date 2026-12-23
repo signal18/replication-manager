@@ -37,6 +37,9 @@ func newProxmoxOrchestrator(cluster *Cluster, name string) *proxmoxOrchestrator 
 	return o
 }
 
+// serviceBase: the services are the on-premise backend's (serviceOrchestrator).
+func (o *proxmoxOrchestrator) serviceBase() Orchestrator { return o.onPremiseOrchestrator }
+
 func (o *proxmoxOrchestrator) Name() string { return o.name }
 func (o *proxmoxOrchestrator) Type() string { return config.ConstOrchestratorProxmox }
 

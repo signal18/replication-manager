@@ -34,7 +34,12 @@ func (o *onPremiseOrchestrator) Name() string { return o.name }
 func (o *onPremiseOrchestrator) Type() string { return config.ConstOrchestratorOnPremise }
 
 func (o *onPremiseOrchestrator) Traits() OrchestratorTraits {
-	return OrchestratorTraits{HostBySSH: true, UpgradesByScript: true}
+	return OrchestratorTraits{HostBySSH: true, UpgradesByScript: true, AlwaysProvisioned: true}
+}
+
+// DatabaseResizer: the client change-script, a restart when none is set.
+func (o *onPremiseOrchestrator) DatabaseResizer() (ResourceResizer, error) {
+	return scriptResizer{o.cluster}, nil
 }
 
 func (o *onPremiseOrchestrator) Layout(server *ServerMonitor) ServiceLayout {

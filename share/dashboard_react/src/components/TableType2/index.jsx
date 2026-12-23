@@ -3,6 +3,12 @@ import React from 'react'
 import styles from './styles.module.scss'
 import { SettingLabel, SettingValue } from '../SettingLock'
 
+// a row's anchors: its setting and its label, which Vigie's "Open" scrolls to and highlights
+const anchor = (item) => ({
+  ...(item.clusterSetting || item.globalSetting ? { 'data-setting': item.clusterSetting || item.globalSetting } : {}),
+  ...(typeof item.key === 'string' ? { 'data-setting-label': item.key } : {})
+})
+
 function TableType2({
   dataArray,
   className,
@@ -30,7 +36,7 @@ function TableType2({
     <Grid templateColumns={cols} className={`${styles.container} ${className}`}>
       {dataArray.map((item, index) => (
         <React.Fragment key={index}>
-          <GridItem className={`${styles.row} ${rowClassName}`}>
+          <GridItem className={`${styles.row} ${rowClassName}`} {...anchor(item)}>
             <Box className={`${styles.label} ${labelClassName}`}><SettingLabel setting={item.globalSetting} clusterSetting={item.clusterSetting}>{item.key}</SettingLabel></Box>
           </GridItem>
           {renderHelpCell(item.help)}
@@ -40,7 +46,7 @@ function TableType2({
             </GridItem>
           ) : (
             <GridItem className={`${styles.row} ${rowClassName}`}>
-              <Box className={`${styles.value} ${valueClassName}`}><SettingValue setting={item.globalSetting}>{item.value}</SettingValue></Box>
+              <Box className={`${styles.value} ${valueClassName}`}><SettingValue setting={item.globalSetting} clusterSetting={item.clusterSetting}>{item.value}</SettingValue></Box>
             </GridItem>
           )}
           {Array.isArray(item.value) &&
@@ -51,26 +57,26 @@ function TableType2({
                   {isFullWidth ? (
                     <>
                       {subItem.key && (
-                        <GridItem colSpan={span} className={`${styles.row} ${rowClassName}`}>
+                        <GridItem colSpan={span} className={`${styles.row} ${rowClassName}`} {...anchor(subItem)}>
                           <Box className={`${styles.label} ${styles.subLabel}`} pl={3}>
                             <SettingLabel setting={subItem.globalSetting} clusterSetting={subItem.clusterSetting}>{subItem.key}</SettingLabel>
                           </Box>
                         </GridItem>
                       )}
                       <GridItem colSpan={span} className={`${styles.row} ${rowClassName}`}>
-                        <Box className={`${styles.value} ${valueClassName}`}><SettingValue setting={subItem.globalSetting}>{subItem.value}</SettingValue></Box>
+                        <Box className={`${styles.value} ${valueClassName}`}><SettingValue setting={subItem.globalSetting} clusterSetting={subItem.clusterSetting}>{subItem.value}</SettingValue></Box>
                       </GridItem>
                     </>
                   ) : (
                     <>
-                      <GridItem className={`${styles.row} ${rowClassName}`}>
+                      <GridItem className={`${styles.row} ${rowClassName}`} {...anchor(subItem)}>
                         <Box className={`${styles.label} ${styles.subLabel}`} pl={3}>
                           <SettingLabel setting={subItem.globalSetting} clusterSetting={subItem.clusterSetting}>{subItem.key}</SettingLabel>
                         </Box>
                       </GridItem>
                       {renderHelpCell(subItem.help, true)}
                       <GridItem className={`${styles.row} ${rowClassName}`}>
-                        <Box className={`${styles.value} ${valueClassName}`}><SettingValue setting={subItem.globalSetting}>{subItem.value}</SettingValue></Box>
+                        <Box className={`${styles.value} ${valueClassName}`}><SettingValue setting={subItem.globalSetting} clusterSetting={subItem.clusterSetting}>{subItem.value}</SettingValue></Box>
                       </GridItem>
                     </>
                   )}

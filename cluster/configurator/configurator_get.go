@@ -677,28 +677,34 @@ func (configurator *Configurator) GetSshStartDBScript() string {
 }
 
 // GetActiveDBOsFamily returns the OS family (apt/yum) matching the cluster's active DB tags.
-func (configurator *Configurator) GetActiveDBOsFamily() *DBOsFamily {
-	if configurator.DBDistributions == nil {
+func (configurator *Configurator) GetActiveDBOsFamily() *config.DistributionOsFamily {
+	if configurator.DBDistribution == nil {
 		return nil
 	}
-	return configurator.DBDistributions.GetOsFamily(func(tag string) bool { return configurator.HaveTag(TypeDB, tag) })
+	return configurator.DBDistribution.GetOsFamily(func(tag string) bool { return configurator.HaveTag(TypeDB, tag) })
 }
 
 // GetActiveDBDeployMethod returns the deploy method (docker/tarball/repository) matching the cluster's active DB tags.
 // For container orchestrators (OpenSVC, K8S), defaults to docker even without an explicit docker tag.
-func (configurator *Configurator) GetActiveDBDeployMethod() *DBDeployMethod {
-	if configurator.DBDistributions == nil {
+func (configurator *Configurator) GetActiveDBDeployMethod() *config.DistributionDeployMethod {
+	if configurator.DBDistribution == nil {
 		return nil
 	}
-	dm := configurator.DBDistributions.GetDeployMethod(func(tag string) bool { return configurator.HaveTag(TypeDB, tag) })
+	dm := configurator.DBDistribution.GetDeployMethod(func(tag string) bool { return configurator.HaveTag(TypeDB, tag) })
 	// If no explicit deploy tag matched and the orchestrator is container-based,
 	// the default should be docker, not repository.
 	if dm != nil && dm.Filter == "" && isContainerOrchestrator(configurator.ClusterConfig.ProvOrchestrator) {
-		if dockerDM := configurator.DBDistributions.GetDeployMethodByType("docker"); dockerDM != nil {
+		if dockerDM := configurator.DBDistribution.GetDeployMethodByType("docker"); dockerDM != nil {
 			return dockerDM
 		}
 	}
 	return dm
+}
+
+// isContainerOrchestrator returns true for orchestrators that deploy via containers.
+func isContainerOrchestrator(orchestrator string) bool {
+	return orchestrator == config.ConstOrchestratorOpenSVC ||
+		orchestrator == config.ConstOrchestratorKubernetes
 }
 
 func (configurator *Configurator) GetSshUpgradeDBScript() string {

@@ -7,6 +7,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -23,6 +24,7 @@ import (
 	git_https "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/cluster/pluginsig"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
@@ -772,6 +774,8 @@ func (repman *ReplicationManager) PullCloud18Configs() {
 		}
 
 		repman.applyPullDir(pullDir, false)
+		// the plugin data its submodules link, apart: never in this pull's time (server_pull_data.go)
+		repman.startPullDataSync(pullDir)
 	}
 
 	// A standby also imports the clusters created on the active since it
@@ -854,6 +858,30 @@ func pulledPluginIsBuiltin(file string) bool {
 	return logplugin.GlobalRegistry.Has(strings.TrimPrefix(file, "plugin-"))
 }
 
+// pulledPluginFamilyUnknown says whether a pulled binary belongs to a plugin family this
+// replication-manager does not know (pluginsig.FamilyOf): a family added after this build, that
+// the back office delivers to every instance of a plan. This binary has no loader for it, so the
+// file is skipped quietly: one INFO line the first time per plugin name in this process, never a
+// WARN at each pull, never a WARN0206 on every cluster (it is no HA problem, the plugin is only
+// newer than this binary): one instance-level INFO state, GINF009, names them all.
+func (repman *ReplicationManager) pulledPluginFamilyUnknown(file string) bool {
+	if filepath.Ext(file) != "" {
+		return false
+	}
+	if _, _, err := pluginsig.FamilyOf(file); !errors.Is(err, pluginsig.ErrUnknownFamily) {
+		return false
+	}
+	if !repman.pullPluginUnknownFamilyLogged[file] {
+		if repman.pullPluginUnknownFamilyLogged == nil {
+			repman.pullPluginUnknownFamilyLogged = make(map[string]bool)
+		}
+		repman.pullPluginUnknownFamilyLogged[file] = true
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModPlugin, config.LvlInfo,
+			"[logplugin] pull plugin %s skipped: its plugin family is newer than this replication-manager", file)
+	}
+	return true
+}
+
 // applyPullDir runs what follows a pull of the -pull repo into pullDir: cloud18.toml, the
 // peer, partner and marketplace files, the plugins and their data. The git pull and
 // license-pull (#2309) share it. withCloud18Config applies cloud18.toml even when cloud18 is
@@ -915,6 +943,8 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 	refused := map[string]string{}
 	// kept: the refused pulled files whose installed copy verifies (the plugin is loaded from it)
 	kept := map[string]pullPluginKeptFile{}
+	// unknownFamily: the pulled plugins of a family this binary does not know (GINF009)
+	var unknownFamily []string
 	defer func() {
 		repman.pullPluginRefusedReason = refused
 		missing := make(map[string]string, len(refused))
@@ -925,7 +955,8 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 		}
 		// kept first: a tick between the two never shows a refused plugin as neither state
 		repman.pullPluginStateMu.Lock()
-		repman.pullPluginKept = kept // replaced whole, never mutated after: the tick reads a copy
+		repman.pullPluginKept = kept                   // replaced whole, never mutated after: the tick reads a copy
+		repman.pullPluginUnknownFamily = unknownFamily // replaced whole, like kept
 		repman.pullPluginStateMu.Unlock()
 		cluster.SetPluginRefusals(cluster.PluginRefusalPull, missing)
 	}()
@@ -942,6 +973,13 @@ func (repman *ReplicationManager) syncPluginsFromPull(pullDir string) {
 				if pulledPluginIsBuiltin(e.Name()) {
 					// never loaded (LoadPluginsFromDir skips it): not verified, copied or refused
 					delete(repman.pullPluginRefused, e.Name())
+					continue
+				}
+				if repman.pulledPluginFamilyUnknown(e.Name()) {
+					// newer than this binary: never loaded, so neither verified, copied nor refused
+					// (no WARN0206); one instance-level GINF009 names them
+					delete(repman.pullPluginRefused, e.Name())
+					unknownFamily = append(unknownFamily, e.Name())
 					continue
 				}
 				src := filepath.Join(srcDir, e.Name())
@@ -1199,8 +1237,8 @@ func (repman *ReplicationManager) syncPluginDataFromPull(pullDir string) {
 			if cluster.Configurator.DocHelp != nil {
 				cluster.Configurator.DocHelp.Reload()
 			}
-			// Reload db_distributions.json (safe to auto-refresh)
-			cluster.Configurator.ReloadDBDistributions()
+			// Reload the MariaDB distribution (repos.json, else db_distributions.json; safe to auto-refresh)
+			cluster.Configurator.ReloadDBDistribution()
 			// Reload repos.json (docker image tags) into the per-cluster list.
 			cluster.ReloadDockerRepos()
 		}

@@ -56,7 +56,6 @@ import (
 	clog "github.com/sirupsen/logrus"
 	log "github.com/sirupsen/logrus"
 	logsql "github.com/sirupsen/logrus"
-	"golang.org/x/crypto/ssh"
 )
 
 var clusterError = config.ClusterError
@@ -110,6 +109,12 @@ type Cluster struct {
 	// same action succeeds, and the host actions a refused executable was not asked, by
 	// refused:<orchestrator>:target@action, until it is accepted (ERR00149, orchestrator_script.go)
 	orchestratorFailures sync.Map `json:"-"`
+	// provScriptFailures are the client's pre and post scripts that failed, by target@key, until
+	// the same script succeeds on the target or its key is emptied (prov_action_scripts.go): one
+	// entry per service and key at most
+	provScriptFailures sync.Map `json:"-"`
+	// provScriptLegacyWarned: the script keys whose former name was warned about, once each
+	provScriptLegacyWarned sync.Map `json:"-"`
 	// secretsWithheld are the secrets the last saves of the config files left out, by file: they
 	// could not be encrypted (no key) and are never written in clear (ERR00151, F9)
 	secretsWithheld config.WithheldSecrets
@@ -176,6 +181,9 @@ type Cluster struct {
 	lastDynamicResize             time.Time                      `json:"-"`                                  // last dynamic in-plan grow (DriveDynamicResize); cooldown = one step per scale-up window
 	lastDynamicGrowAxis           string                         `json:"-"`                                  // axis of the last dynamic grow ("cpu"/"mem"/"io"); drives the QPS-feedback mem->io escalation
 	qpsBeforeDynamicGrow          float64                        `json:"-"`                                  // cluster QPS sampled just before that grow; next window compares to detect a plateau
+
+	logicalVerdict logicalBackupVerdict // the last answer of logicalBackupServesMaster, for WARN0111 (#2398)
+
 	// Per-axis consumed-vs-reference detail is PER SERVER (ServerMonitor.ResourceConsumedOver/UnderConfigAxes for raise/shrink resources, .ResourceConsumedOver/UnderPlanAxes composed here).
 	IsNeedDatabasesReprov        bool                `json:"isNeedDatabasesReprov" groups:"web"`
 	IsNeedDatabasesConfigChange  bool                `json:"isNeedDatabasesConfigChange" groups:"web"`
@@ -466,7 +474,6 @@ type Cluster struct {
 	HaveAutoTLS                         bool                          `json:"haveAutoTLS" groups:"web"` // set when any server auto-detected require_secure_transport=ON via error 3159
 	tlsconf                             *tls.Config                   `json:"-"`
 	tlsoldconf                          *tls.Config                   `json:"-"`
-	tunnel                              *ssh.Client                   `json:"-"`
 	QueryRules                          map[uint32]config.QueryRule   `json:"-"`
 	BackupMetaMap                       *backupmgr.BackupMetaMap      `json:"backupList" groups:"web"`
 	snapshotMetadata                    *snapshotMetadataManager      `json:"-"`
@@ -605,6 +612,17 @@ type Cluster struct {
 	appErrStatesByApp     map[string]map[string]state.State      `json:"-"`
 	appRefreshEpoch       uint64                                 `json:"-"`
 	publishedAppErrStates atomic.Pointer[map[string]state.State] `json:"-"`
+
+	// the last start or stop of the cluster's services (cluster_services_start.go), its outcomes
+	// kept as they come. servicesMu is held while a start or a stop is set up, the stop's hold
+	// included (servicesHoldMu, then the package's interventionMu, a Save): a GET of the last run
+	// may wait behind it, never the monitor, which does not take it. servicesHoldMu serializes the
+	// changes of a stop's hold (cluster_services_stop.go); the monitor takes it with TryLock only,
+	// never waiting (a busy lock leaves the check to the next tick). Order: servicesMu,
+	// servicesHoldMu, interventionMu; never the reverse.
+	servicesMu     sync.Mutex
+	servicesRun    *ServicesRun
+	servicesHoldMu sync.Mutex
 
 	// The apps' checks at a glance (the GUI, APPERR007): the oldest check in flight, the
 	// latest end, the longest last duration, the number of apps.
@@ -1164,12 +1182,8 @@ func (cluster *Cluster) InitFromConf() {
 		log.Fatal("missing important file, giving up")
 	}
 
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorLocalhost:
-		cluster.DropDBTagConfig("docker")
-		cluster.DropDBTagConfig("threadpool")
-		cluster.AddDBTagConfig("pkg")
-	}
+	// the database tags the backend cannot run go (localhost: packages, no docker, no threadpool)
+	cluster.serviceOrchestrator().ApplyDatabaseTagDefaults()
 
 	cluster.detachDeadBackupMountAtStart() // the servers read their backups: never through a mount left by a previous run (#2091)
 	err = cluster.newServerList()
@@ -1239,18 +1253,9 @@ func (cluster *Cluster) initOrchetratorNodes() {
 
 	//defer cluster.insideInitNodes = false
 	//cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral,LvlInfo, "Loading nodes from orchestrator %s", cluster.Conf.ProvOrchestrator)
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		cluster.Agents, cluster.errorInitNodes = cluster.OpenSVCGetNodes()
-	case config.ConstOrchestratorKubernetes:
-		cluster.Agents, cluster.errorInitNodes = cluster.K8SGetNodes()
-	case config.ConstOrchestratorSlapOS:
-		cluster.Agents, cluster.errorInitNodes = cluster.SlapOSGetNodes()
-	case config.ConstOrchestratorLocalhost:
-		cluster.Agents, cluster.errorInitNodes = cluster.LocalhostGetNodes()
-	case config.ConstOrchestratorOnPremise:
-		cluster.Agents, cluster.errorInitNodes = cluster.OnPremiseGetNodes()
-	default:
+	if agents, err := cluster.serviceOrchestrator().Nodes(); !errors.Is(err, ErrOrchestratorNotSupported) {
+		cluster.Agents, cluster.errorInitNodes = agents, err
+	} else {
 		// an unknown orchestrator (a block removed, a typo) loads without provisioning: never
 		// a stop of the monitor (F2, ORCHESTRATOR_INTERFACE.md 3.4)
 		cluster.errorInitNodes = fmt.Errorf("prov-orchestrator %s not supported", cluster.Conf.ConfiguredOrchestrator())
@@ -1511,6 +1516,8 @@ func (cluster *Cluster) tickBody() {
 		wg.Wait()
 
 		cluster.CheckInterventionSchedule()
+		// a stop's hold on the failover, kept before the failure check below (cluster_services_stop.go)
+		cluster.checkServicesHold()
 
 		if cluster.runOnceAfterTopology {
 			if cluster.Conf.BackupEncryption {
@@ -1682,6 +1689,7 @@ func (cluster *Cluster) tickBody() {
 				cluster.CheckOrchestratorResolved() // ERR00148 while prov-orchestrator names nothing known
 				cluster.CheckSecretsWithheld()      // ERR00151 while a saved file left a secret out (no key)
 				cluster.CheckOrchestratorFailures() // ERR00149 while an orchestrator action failed and has not succeeded since
+				cluster.CheckProvScriptFailures()   // ERR00153 / WARN0393 while a pre or post script failed and has not succeeded since
 				cluster.checkProvisionStopped()     // WARN0391 while the last full provisioning stopped before its end
 				cluster.checkTagRefusals()          // WARN0382 while a tag refusal stands
 				cluster.checkVolumeResizeRefusals() // WARN0384 while a volume grow refusal stands
@@ -2104,7 +2112,7 @@ func (cluster *Cluster) Stop() {
 		cluster.releaseBackupSlots()
 
 		phase("replicationPlugins", cluster.StopReplicationPlugins)
-		// the goroutines each server and proxy monitor runs (log tailers and watchers, tunnel,
+		// the goroutines each server and proxy monitor runs (log tailers and watchers,
 		// internal proxy): a deleted cluster left them running forever (T18)
 		phase("monitors", cluster.releaseMonitors)
 		phase("scheduler", func() {
@@ -2656,16 +2664,15 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 	var withheld []string
 
 	// a cluster on an [orchestrator.<name>] block: prov-orchestrator is saved as the block's
-	// name (in memory it holds the type), and the keys the block sets are never saved here
+	// name (in memory it holds the type). The keys the block sets are saved too, as they are in
+	// memory (the block's values, ResolveOrchestrator): the cluster's file holds a copy of its
+	// orchestrator's values, written at each change of the block, for the BO's per-cluster
+	// reload (#2657). The block stays the source of truth: the cluster never changes one (409).
 	if cluster.Conf.ProvOrchestratorName != "" {
 		s.Set("prov-orchestrator", cluster.Conf.ProvOrchestratorName)
 	}
 
 	for _, key := range keys {
-		if cluster.Conf.OrchestratorBlockOwns(key) {
-			s.Delete(key)
-			continue
-		}
 		_, ok := cluster.Conf.GetImmuableFlag(key)
 		if ok && isDynamicResourceKey(key) {
 			// a resource set in /etc is saved too: the start keeps the /etc value while it is
@@ -2674,6 +2681,12 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 		}
 		_, dynamic := cluster.Conf.GetDynamicFlag(key)
 		_, secret := cluster.Conf.Secrets.Lookup(key)
+		if !ok && config.IsInstanceDefaultKey(key) {
+			// the cluster's orchestrator is always saved, also at the setting's default: inherited
+			// at creation or chosen, it is the cluster's, and a later change of the instance
+			// default never moves it (#2657)
+			continue
+		}
 		if ok || config.IsArchiveLegacyKey(key) || cluster.Conf.ArchiveHoldsSecret(key) || cluster.Conf.SecretKvHoldsLegacyKey(key) {
 			// a legacy archive key is carried by the archive list (#2077), a secret the
 			// connected archive holds by its entry (#2088), a vault-* key by the primary
@@ -2699,7 +2712,9 @@ func (cluster *Cluster) SaveConfigFile() (bool, error) {
 			cluster.writeSecretLine(&buf, key, &withheld)
 		} else {
 			v, ok := cluster.Conf.DefaultFlagMap[key]
-			if ok && fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) {
+			if ok && fmt.Sprintf("%v", s.Get(key)) == fmt.Sprintf("%v", v) && !cluster.Conf.InstanceOrchestratorValueDiffers(key, s.Get(key)) {
+				// at the setting's default: left out, unless the instance would give the
+				// cluster another value at the next load (an empty value is empty, #2681)
 				s.Delete(key)
 			} else if !ok {
 				s.Delete(key)
@@ -2896,6 +2911,13 @@ func (cluster *Cluster) Overwrite() (bool, error) {
 		// the secrets that cannot be encrypted (no key): left out, never written in clear (F9)
 		var withheld []string
 		for _, key := range keys {
+			if cluster.Conf.OrchestratorBlockOwns(key) {
+				// a key of the cluster's orchestrator block is the block's value, changed in the
+				// block, never a change of the cluster over its configuration file: no overwrite
+				// line, no WARN0102 (#2657)
+				s.Delete(key)
+				continue
+			}
 			v, ok := cluster.Conf.GetImmuableFlag(key)
 			if !ok {
 				s.Delete(key)
@@ -3013,6 +3035,8 @@ func (cluster *Cluster) GetEncryptedValueFromMemory(key string) (string, bool) {
 		return cluster.Conf.GetStableEncryptedValue(key, cluster.Conf.GetDecryptedValue(key))
 	case "mail-smtp-password":
 		return cluster.Conf.GetStableEncryptedValue("mail-smtp-password", cluster.Conf.GetDecryptedValue("mail-smtp-password"))
+	case "assistant-llm-api-key":
+		return cluster.Conf.GetStableEncryptedValue("assistant-llm-api-key", cluster.Conf.GetDecryptedValue("assistant-llm-api-key"))
 	case "api-oauth-client-secret":
 		return cluster.Conf.GetStableEncryptedValue("api-oauth-client-secret", cluster.Conf.GetDecryptedValue("api-oauth-client-secret"))
 	case "cloud18-gitlab-password":
@@ -3776,15 +3800,8 @@ func (cluster *Cluster) MonitorMasterTableSchema() error {
 
 			if haschanged {
 				for _, pri := range cluster.Proxies {
-					if prx, ok := pri.(*MariadbShardProxy); ok {
-						if t.TableSchema != "replication_manager_schema" &&
-							!strings.Contains(t.TableName, "_copy") &&
-							!strings.Contains(t.TableName, "_back") &&
-							!strings.Contains(t.TableName, "_old") &&
-							!strings.Contains(t.TableName, "_reshard") {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Shard proxy vtable %s.%s found on %d servers", t.TableSchema, t.TableName, len(duplicates))
-							cluster.ShardProxyCreateVTable(prx, t.TableSchema, t.TableName, duplicates, false)
-						}
+					if sh, ok := pri.(TableSharder); ok {
+						sh.AddShardTable(t.TableSchema, t.TableName, duplicates)
 					}
 				}
 			}
@@ -4027,8 +4044,8 @@ func (cluster *Cluster) MonitorQueryRules() {
 		return
 	}
 	for _, pri := range cluster.Proxies {
-		if prx, ok := pri.(*ProxySQLProxy); ok {
-			qr := prx.QueryRules
+		if prx, ok := pri.(QueryRuleRouter); ok {
+			qr := prx.TrackedQueryRules()
 			for _, rule := range qr {
 				var myRule config.QueryRule
 				if clrule, ok := cluster.QueryRules[rule.Id]; ok {
@@ -4043,14 +4060,14 @@ func (cluster *Cluster) MonitorQueryRules() {
 					// Check if current proxy already tracked
 					found := false
 					for _, prxid := range proxyIds {
-						if prx.Id == prxid {
+						if pri.GetId() == prxid {
 							found = true
 							break
 						}
 					}
 
 					if !found {
-						proxyIds = append(proxyIds, prx.Id)
+						proxyIds = append(proxyIds, pri.GetId())
 					}
 
 					myRule.Proxies = strings.Join(proxyIds, ",")
@@ -4063,7 +4080,7 @@ func (cluster *Cluster) MonitorQueryRules() {
 					myRule.MirrorHostgroup = rule.MirrorHostgroup
 					myRule.DestinationHostgroup = rule.DestinationHostgroup
 					myRule.Multiplex = rule.Multiplex
-					myRule.Proxies = prx.Id
+					myRule.Proxies = pri.GetId()
 				}
 				cluster.QueryRules[rule.Id] = myRule
 			}

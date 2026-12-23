@@ -99,6 +99,323 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/assistant/actions/ask": {
+            "post": {
+                "description": "Queues a question to Vigie answered from the asking user's context, gathered by the program: the clusters the user sees (as the cluster list shows them), each with its topology, its servers by state, its open states counted and its errors named, the user's rights there, and the Cloud18 credit the user's session carries (a claim of the Cloud18 sign-in, never asked to anyone). A question that names one of the user's clusters is answered about it (when the user may ask about it: cluster-analyze); one about a single cluster that several match is answered at once by asking which (writer \"program\"). Documentation questions need no cluster. A user who sees no cluster and may create one is offered the New cluster window: for free (the instance's admin, the person who registered it with Cloud18, a holder of cluster-create), or on the self-service path, paid, only with credit; without credit the answer says so and where credit is added. Poll GET /api/assistant/requests/{requestId}. Any signed-in user: the answer reads only what the user sees.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "Ask Vigie, the assistant, a question without a selected cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "The question (2 KB at most)",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.AssistantAskRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "The request, its id and its position in the queue (or done: the program's answer)",
+                        "schema": {
+                            "$ref": "#/definitions/assistantplugin.Request"
+                        }
+                    },
+                    "400": {
+                        "description": "No question, or a question over 2 KB",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "401": {
+                        "description": "Not signed in",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "Vigie is not installed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "Vigie is disabled (assistant-enabled)",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "429": {
+                        "description": "Vigie is busy: the queue is full",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/assistant/actions/new-conversation": {
+            "post": {
+                "description": "The GUI's \"New conversation\" button. Cancels the user's running question, removes their queued ones, forgets every answer kept for them and any form the chat was filling for them. Only the asking user's own conversation; nothing else changes.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "Start a new Vigie conversation: forget the user's questions, answers and form in progress",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "dropped: the requests forgotten",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "integer"
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Not signed in",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "The assistant plugin is not installed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/assistant/actions/run": {
+            "post": {
+                "description": "Runs an MCP tool of this instance in process, as the signed-in user the way the REST API takes the session (its login, or its API token with the token's scope): mcp-server-auth, the MCP server's policy for its own clients, does not apply. The tool's own ACL (the REST rule of the call it mirrors) is always checked, the tool runs its own handler, and the call is logged in the cluster's log. A tool whose MCP destructiveHint is true needs confirm, the name of its target (its app, proxy, server or cluster); one that names no target is refused. Nothing else runs.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "Run an MCP tool as the signed-in user (Vigie's cards)",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "The tool and its arguments",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.AssistantRunRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The tool's result, ok false when it refused or failed",
+                        "schema": {
+                            "$ref": "#/definitions/server.AssistantRunResult"
+                        }
+                    },
+                    "400": {
+                        "description": "A destructive tool without its target's name typed or with no target, or a body that does not decode",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "401": {
+                        "description": "Not signed in",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "An API token invalid, revoked or expired, or a session that names no user",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such tool",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/assistant/requests/{requestId}": {
+            "get": {
+                "description": "As GET /api/clusters/{clusterName}/assistant/requests/{requestId}, for a question asked with POST /api/assistant/actions/ask (and any question of the user). Only the user who asked reads it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "A question asked to Vigie without a selected cluster: its progress, then its answer",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "The request id the ask returned",
+                        "name": "requestId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request",
+                        "schema": {
+                            "$ref": "#/definitions/assistantplugin.Request"
+                        }
+                    },
+                    "401": {
+                        "description": "Not signed in",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such request for this user",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/assistant/requests/{requestId}/actions/cancel": {
+            "post": {
+                "description": "As POST /api/clusters/{clusterName}/assistant/requests/{requestId}/actions/cancel, for a question of the user. Only the user who asked cancels it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "Cancel a question asked to Vigie without a selected cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "The request id the ask returned",
+                        "name": "requestId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Cancelled",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "401": {
+                        "description": "Not signed in",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such request for this user",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/assistant/status": {
+            "get": {
+                "description": "Whether Vigie is enabled (assistant-enabled), installed (its commercial plugin delivered: on an instance without it the GUI shows nothing), and able to answer; when it cannot, the reason, in the words of the state GWARN034 the instance holds (the licence, the plugin's build for this processor, its data delivered (the model and the index its -pull repository links) and loadable, the memory the model needs and the memory available). Also the processor's build, the model run, the writer (local or the external provider, its endpoint and model; never the key, only whether one is set), the process (running, resident memory, cap), the queue and the first verification of a model in progress. Any signed-in user.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "Vigie on this instance: installed, able to answer, its writer, its memory",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The status",
+                        "schema": {
+                            "$ref": "#/definitions/assistantplugin.Status"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/auth/cloud18": {
             "get": {
                 "description": "On a partner repman with a public address (cloud18 on, plan partner, a public https api-public-url, cloud18-sso-login on), the login page offers Sign in with Cloud18 (#2185). Public.",
@@ -323,6 +640,51 @@ const docTemplate = `{
                         "description": "to the realm, or back to /login?cloud18_error= when it cannot start",
                         "schema": {
                             "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/billing/personal": {
+            "get": {
+                "description": "The Cloud18 account the session carries, read from the realm's token claims\n(cloud18_plan, cloud18_credit in credits, 1 credit = 1 EUR, cloud18_credit_at,\ncloud18_debit_allowed, cloud18_debit_limit), the same reader as Vigie\n(assistantSessionAccount). replication-manager never asks the CRM: the CRM writes the\naccount to the realm. Absent claims are left out: an empty object for a session\nwithout a Cloud18 sign-in.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Cloud18"
+                ],
+                "summary": "The signed-in person's Cloud18 credit",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The session's Cloud18 account",
+                        "schema": {
+                            "$ref": "#/definitions/server.cloud18Account"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthenticated",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "405": {
+                        "description": "Method not allowed",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
                         }
                     }
                 }
@@ -8114,6 +8476,197 @@ const docTemplate = `{
                     },
                     "403": {
                         "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/assistant/actions/ask": {
+            "post": {
+                "description": "Queues a question to Vigie, the assistant of the GUI: it answers from the documentation of the running release and from the cluster's own tracked state (its open states, its topology, the replication of its servers, and the settings the question names when the user may read the cluster's settings), read under the asking user's rights and redacted (no secret ever leaves the instance). The program chooses the context, answers \"I don't know\" when the documentation does not cover the question, quotes the states verbatim and writes the Sources line; the model only writes the answer: the local model delivered with the commercial plugin, or the external provider of assistant-llm-provider (the question and the redacted state are then sent to it). One question is answered at a time: the answer comes later, poll GET /api/clusters/{clusterName}/assistant/requests/{requestId}. A full queue refuses (429). The grant is cluster-analyze: an analysis, no change, heavy on CPU.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "Ask Vigie, the assistant, a question about a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "The question (2 KB at most)",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/server.AssistantAskRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "The request, its id and its position in the queue",
+                        "schema": {
+                            "$ref": "#/definitions/assistantplugin.Request"
+                        }
+                    },
+                    "400": {
+                        "description": "No question, or a question over 2 KB",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL (cluster-analyze)",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No cluster, or Vigie is not installed",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "Vigie is disabled (assistant-enabled)",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "429": {
+                        "description": "Vigie is busy: the queue is full",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/assistant/requests/{requestId}": {
+            "get": {
+                "description": "The question's phase (queued with its position, starting, retrieval, prefill, decode, done) and, once done, its answer: the text, the states quoted verbatim, the Sources (state codes and document URLs of the context), whether the \"I don't know\" gate held, the writer (local or the external provider) and, when the local model answered for a failing provider, why. Only the user who asked reads it; an answer is kept 15 minutes, 4 per user at most.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "A question asked to Vigie: its progress, then its answer",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "The request id the ask returned",
+                        "name": "requestId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The request",
+                        "schema": {
+                            "$ref": "#/definitions/assistantplugin.Request"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such request for this user",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/assistant/requests/{requestId}/actions/cancel": {
+            "post": {
+                "description": "Removes a waiting question from the queue, or stops the one being answered (the plugin is told to stop, and killed if it does not within a few seconds; the next question starts a fresh one). Only the user who asked cancels it.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "Assistant"
+                ],
+                "summary": "Cancel a question asked to Vigie",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "The request id the ask returned",
+                        "name": "requestId",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Cancelled",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No such request for this user",
                         "schema": {
                             "type": "string"
                         }
@@ -22900,6 +23453,163 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/clusters/{clusterName}/services/actions/start": {
+            "get": {
+                "description": "Who asked, when, and each service's outcome: pending, starting, started (its start returned without error: the monitor sees it come up), failed (with its error), skipped (with why), running (nothing to do).",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterProvision"
+                ],
+                "summary": "The last start of the services of a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "The last start",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ServicesRun"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No cluster, or no start of the services since the monitor started",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "post": {
+                "description": "Starts, in the background and one after the other, every failed service of the cluster: the database servers (the master first), then the proxies, then the apps, each through its own start (as POST /api/clusters/{clusterName}/servers/{serverName}/actions/start, .../proxies/{proxyName}/actions/start and .../apps/{appName}/actions/start do). A service the caller may not start (its own start's grant: db-start, proxy-start, app-start), a server in maintenance or an app not provisioned is skipped, with why. Returns the plan at once; GET on this path gives each service's outcome. The MCP tool cluster-start does the same.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterProvision"
+                ],
+                "summary": "Start the services of a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "The plan: each service pending, running or skipped",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ServicesRun"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "A start of the services is already running: its state",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ServicesRun"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/clusters/{clusterName}/services/actions/stop": {
+            "post": {
+                "description": "Holds the cluster's failover first: failover-mode manual (saved, so the peers read it too), inside an intervention naming the stop and who asked, kept across a restart. Then stops, in the background and one after the other, the cluster's running services: the apps, the proxies, the replicas, the master last, each through its own stop (as .../apps/{appName}/actions/stop, .../proxies/{proxyName}/actions/stop and .../servers/{serverName}/actions/stop do). No replication link is changed. A stop that fails ends the run there: what is stopped is said, the hold stays. The hold stays while the services are down; a start of the services where every database server comes back lifts it (failover-mode given back). Refused before anything changes: a failover or a switchover running, a running service the caller may not stop (its own stop's grant: db-stop, proxy-stop, app-stop). Returns the plan at once; GET .../services/actions/start gives the outcome of the last start or stop. The MCP tool cluster-stop does the same.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "ClusterProvision"
+                ],
+                "summary": "Stop the services of a cluster",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "default": "Bearer \u003cAdd access token here\u003e",
+                        "description": "Insert your access token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Cluster Name",
+                        "name": "clusterName",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "The plan: each service pending, or skipped when it does not run",
+                        "schema": {
+                            "$ref": "#/definitions/cluster.ServicesRun"
+                        }
+                    },
+                    "403": {
+                        "description": "No valid ACL, or a running service the caller may not stop",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "404": {
+                        "description": "No cluster",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "409": {
+                        "description": "A start or a stop is running, or a failover or a switchover is",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "/api/clusters/{clusterName}/services/actions/unprovision": {
             "post": {
                 "description": "This endpoint unprovisions services for the specified cluster.",
@@ -28038,7 +28748,7 @@ const docTemplate = `{
                 }
             },
             "post": {
-                "description": "Creates the [orchestrator.\u003cname\u003e] block, or changes it: type, keys to set (the keys of the flat configuration of that type, under the same names; an empty secret keeps the one held), keys to clear. The name is lowercase letters, digits, - and _, never a type. A block of a configuration file is refused. The clusters using it take the change at once; the block is saved in the instance's default.toml, its secrets encrypted with the local key. Only the local admin account changes it.",
+                "description": "Creates the [orchestrator.\u003cname\u003e] block, or changes it: type, keys to set (the keys of the flat configuration of that type, under the same names; an empty secret keeps the one held), keys to clear. A block holds the infrastructure (access, templates and image, network and DNS, SSH port and scripts, host upgrade); the SSH identity (onpremise-ssh, onpremise-ssh-private-key, onpremise-ssh-credential) is the cluster's and is refused here (it may be cleared). The name is lowercase letters, digits, - and _, never a type. A block of a configuration file is refused. The clusters using it take the change at once; the block is saved in the instance's default.toml, its secrets encrypted with the local key. Only the local admin account changes it.",
                 "consumes": [
                     "application/json"
                 ],
@@ -30015,6 +30725,147 @@ const docTemplate = `{
         }
     },
     "definitions": {
+        "assistantplugin.Request": {
+            "type": "object",
+            "properties": {
+                "answer": {
+                    "$ref": "#/definitions/wire.Answer"
+                },
+                "cluster": {
+                    "type": "string"
+                },
+                "created": {
+                    "type": "string"
+                },
+                "detail": {
+                    "description": "Detail: what the start is doing (the model verified, loaded), for the GUI.",
+                    "type": "string"
+                },
+                "error": {
+                    "type": "string"
+                },
+                "finished": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "phase": {
+                    "description": "Phase: queued, starting, retrieval, prefill, decode, done; Position in the queue while\nqueued (1 = next).",
+                    "type": "string"
+                },
+                "position": {
+                    "type": "integer"
+                },
+                "question": {
+                    "type": "string"
+                },
+                "tokens": {
+                    "type": "integer"
+                }
+            }
+        },
+        "assistantplugin.Status": {
+            "type": "object",
+            "properties": {
+                "available": {
+                    "description": "Available: the plugin can answer (the last start succeeded, or nothing refuses it yet);\nReason says why not, in the words of the state (StateCode) the instance holds.",
+                    "type": "boolean"
+                },
+                "baseline": {
+                    "type": "string"
+                },
+                "binary": {
+                    "description": "Binary: the build this processor runs; Baseline the processor's.",
+                    "type": "string"
+                },
+                "busy": {
+                    "type": "boolean"
+                },
+                "capBytes": {
+                    "type": "integer"
+                },
+                "dataDir": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "endpoint": {
+                    "type": "string"
+                },
+                "engine": {
+                    "type": "string"
+                },
+                "external": {
+                    "type": "boolean"
+                },
+                "installed": {
+                    "description": "Installed: a plugin binary is delivered (any build): without it Vigie is not shown at all.",
+                    "type": "boolean"
+                },
+                "keySet": {
+                    "type": "boolean"
+                },
+                "lastExit": {
+                    "type": "string"
+                },
+                "memory": {
+                    "$ref": "#/definitions/hostres.Memory"
+                },
+                "model": {
+                    "type": "string"
+                },
+                "needBytes": {
+                    "type": "integer"
+                },
+                "peakRssBytes": {
+                    "type": "integer"
+                },
+                "providerFailing": {
+                    "description": "ProviderFailing: the provider's last failure while the local model answers in its place.",
+                    "type": "string"
+                },
+                "providerModel": {
+                    "type": "string"
+                },
+                "queueLength": {
+                    "description": "Queue: waiting, its size, the request running.",
+                    "type": "integer"
+                },
+                "queueSize": {
+                    "type": "integer"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "refused": {
+                    "description": "Refused: questions refused because the queue was full, in the window of the state.",
+                    "type": "integer"
+                },
+                "reserveBytes": {
+                    "type": "integer"
+                },
+                "rssBytes": {
+                    "type": "integer"
+                },
+                "running": {
+                    "description": "Process: running, its resident memory, its start.",
+                    "type": "boolean"
+                },
+                "started": {
+                    "type": "string"
+                },
+                "variant": {
+                    "description": "Variant: the local model run (its name), Model its file in DataDir, NeedBytes the memory it\nneeds; DataDir: where Vigie's data is (the submodule of the -pull repository, cloned apart).",
+                    "type": "string"
+                },
+                "writer": {
+                    "description": "Writer: local or the external provider; Endpoint and Model its (no key, ever).",
+                    "type": "string"
+                }
+            }
+        },
         "backupmgr.ArtifactFingerprint": {
             "type": "object",
             "properties": {
@@ -34029,6 +34880,53 @@ const docTemplate = `{
                 }
             }
         },
+        "cluster.ServiceRun": {
+            "type": "object",
+            "properties": {
+                "detail": {
+                    "type": "string"
+                },
+                "kind": {
+                    "description": "database, proxy, app",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "the server's or proxy's URL, the app's name",
+                    "type": "string"
+                },
+                "path": {
+                    "description": "Path is the service's own start in the REST API, relative to the cluster\n(/servers/{id}/actions/start): the right a caller needs to start it, and what an operator\nreplays to start it alone (F11).",
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
+        "cluster.ServicesRun": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "description": "start, stop",
+                    "type": "string"
+                },
+                "by": {
+                    "type": "string"
+                },
+                "finished": {
+                    "type": "string"
+                },
+                "services": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/cluster.ServiceRun"
+                    }
+                },
+                "started": {
+                    "type": "string"
+                }
+            }
+        },
         "cluster.SnapbackState": {
             "type": "object",
             "properties": {
@@ -36007,6 +36905,18 @@ const docTemplate = `{
                         "$ref": "#/definitions/config.ArchiveConfig"
                     }
                 },
+                "assistantEnabled": {
+                    "type": "boolean"
+                },
+                "assistantLlmEndpoint": {
+                    "type": "string"
+                },
+                "assistantLlmModel": {
+                    "type": "string"
+                },
+                "assistantLlmProvider": {
+                    "type": "string"
+                },
                 "autorejoin": {
                     "type": "boolean"
                 },
@@ -36670,6 +37580,12 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "cloud18LoginAcr": {
+                    "type": "string"
+                },
+                "cloud18LoginIdp": {
+                    "type": "string"
+                },
+                "cloud18LoginIdpLabel": {
                     "type": "string"
                 },
                 "cloud18LoginResume": {
@@ -37842,15 +38758,6 @@ const docTemplate = `{
                 },
                 "monitoringTicker": {
                     "type": "integer"
-                },
-                "monitoringTunnelCredential": {
-                    "type": "string"
-                },
-                "monitoringTunnelHost": {
-                    "type": "string"
-                },
-                "monitoringTunnelKeyPath": {
-                    "type": "string"
                 },
                 "monitoringVariableChange": {
                     "type": "boolean"
@@ -39476,6 +40383,34 @@ const docTemplate = `{
                 }
             }
         },
+        "hostres.Memory": {
+            "type": "object",
+            "properties": {
+                "availableBytes": {
+                    "description": "AvailableBytes: what is left to use: the limit less the use, never more than what the host\nhas available.",
+                    "type": "integer"
+                },
+                "hostAvailableBytes": {
+                    "description": "HostAvailableBytes: the host's MemAvailable; HostTotalBytes its MemTotal.",
+                    "type": "integer"
+                },
+                "hostTotalBytes": {
+                    "type": "integer"
+                },
+                "limitBytes": {
+                    "description": "LimitBytes: the cgroup's memory limit (the lowest of its hierarchy), 0 when none.",
+                    "type": "integer"
+                },
+                "source": {
+                    "description": "Source names where the limit comes from: \"cgroup v2\", \"cgroup v1\" or \"host\".",
+                    "type": "string"
+                },
+                "usedBytes": {
+                    "description": "UsedBytes: what that cgroup holds now, its reclaimable file cache excepted.",
+                    "type": "integer"
+                }
+            }
+        },
         "mailer.Email": {
             "type": "object",
             "properties": {
@@ -40216,6 +41151,42 @@ const docTemplate = `{
                 }
             }
         },
+        "server.AssistantAskRequest": {
+            "type": "object",
+            "properties": {
+                "question": {
+                    "type": "string"
+                }
+            }
+        },
+        "server.AssistantRunRequest": {
+            "type": "object",
+            "properties": {
+                "arguments": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "confirm": {
+                    "type": "string"
+                },
+                "tool": {
+                    "type": "string"
+                }
+            }
+        },
+        "server.AssistantRunResult": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "text": {
+                    "type": "string"
+                }
+            }
+        },
         "server.AuthTokenWithUpgrade": {
             "type": "object",
             "properties": {
@@ -40830,6 +41801,13 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "lockedKeys": {
+                    "description": "LockedKeys are the keys of a type entry set in the configuration file, the command line or\nthe environment of the instance: they win and are not changed here (T16)",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "name": {
                     "type": "string"
                 },
@@ -40841,6 +41819,10 @@ const docTemplate = `{
                 },
                 "type": {
                     "type": "string"
+                },
+                "typeEntry": {
+                    "description": "TypeEntry: the type's own entry (named after the type), which every cluster of the type\ninherits; never removed (#2657)",
+                    "type": "boolean"
                 }
             }
         },
@@ -41510,6 +42492,26 @@ const docTemplate = `{
                 }
             }
         },
+        "server.cloud18Account": {
+            "type": "object",
+            "properties": {
+                "cloud18_credit": {
+                    "type": "number"
+                },
+                "cloud18_credit_at": {
+                    "type": "string"
+                },
+                "cloud18_debit_allowed": {
+                    "type": "boolean"
+                },
+                "cloud18_debit_limit": {
+                    "type": "number"
+                },
+                "cloud18_plan": {
+                    "type": "string"
+                }
+            }
+        },
         "server.globalAlertsResponse": {
             "type": "object",
             "properties": {
@@ -42126,6 +43128,136 @@ const docTemplate = `{
                 }
             }
         },
+        "wire.Action": {
+            "type": "object",
+            "properties": {
+                "auto": {
+                    "description": "Auto: the GUI opens an ActionFlow at once, without a confirmation: the program sets it only on\na flow that changes nothing (a cluster's page the user asked to open, a window opened\nprefilled after its questions, where the user still confirms), in answer to the user's request.",
+                    "type": "boolean"
+                },
+                "kind": {
+                    "description": "ActionCall or ActionOpen",
+                    "type": "string"
+                },
+                "label": {
+                    "description": "what the button says",
+                    "type": "string"
+                },
+                "method": {
+                    "description": "ActionCall: POST",
+                    "type": "string"
+                },
+                "name": {
+                    "description": "stable id, e.g. \"server-start-slave\", \"open-setting\"",
+                    "type": "string"
+                },
+                "open": {
+                    "description": "Open: ActionOpen's location.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/wire.Location"
+                        }
+                    ]
+                },
+                "path": {
+                    "description": "ActionCall: /api/clusters/{cluster}/...",
+                    "type": "string"
+                },
+                "prefill": {
+                    "description": "Prefill: an ActionFlow's window opened with these values (field name: value), from the\nquestions the program asked; the user still reviews and confirms in the window.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "run": {
+                    "description": "Run: an ActionRun's tool call.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/wire.RunAction"
+                        }
+                    ]
+                },
+                "setting": {
+                    "description": "Setting: an ActionSetting's change.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/wire.SettingChange"
+                        }
+                    ]
+                },
+                "target": {
+                    "description": "the server or the cluster it acts on; the setting it opens",
+                    "type": "string"
+                }
+            }
+        },
+        "wire.Answer": {
+            "type": "object",
+            "properties": {
+                "actions": {
+                    "description": "Actions the answer offers: the API call of the ask's list the model proposes, kept only when\nit names one of them exactly, and the GUI locations of the settings its context cites, on\nthe pages of the ask. replication-manager keeps only those (assistantplugin.KeepOffered).",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/wire.Action"
+                    }
+                },
+                "error": {
+                    "description": "Error: the ask failed (cancelled, engine error, provider error without a local model).",
+                    "type": "string"
+                },
+                "fallback": {
+                    "type": "string"
+                },
+                "gated": {
+                    "description": "Gated: no state code in the question and a term of it the index never names: the\ndocumentation does not cover it, Text is the program's \"I don't know\" and no model ran.",
+                    "type": "boolean"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "notes": {
+                    "description": "Notes the program adds whatever the model wrote (User.Notes when the question is the user's).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "providerError": {
+                    "description": "ProviderError: the external provider failed (the core keeps the fallback state open until a\nprovider answer succeeds); empty when it answered or was not asked.",
+                    "type": "string"
+                },
+                "sources": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/wire.Source"
+                    }
+                },
+                "states": {
+                    "description": "States explained verbatim, Sources of the chunks put in the prompt, in prompt order.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/wire.StateNote"
+                    }
+                },
+                "stats": {
+                    "$ref": "#/definitions/wire.Stats"
+                },
+                "text": {
+                    "type": "string"
+                },
+                "unknown": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "writer": {
+                    "description": "Writer that wrote Text; Fallback says why the local model wrote it instead of the provider.",
+                    "type": "string"
+                }
+            }
+        },
         "wire.IndexVersion": {
             "type": "object",
             "properties": {
@@ -42230,6 +43362,107 @@ const docTemplate = `{
                 }
             }
         },
+        "wire.Location": {
+            "type": "object",
+            "properties": {
+                "frame": {
+                    "description": "Frame: the titled frame, accordion or group inside the section that holds the setting.",
+                    "type": "string"
+                },
+                "label": {
+                    "description": "Label: the setting's row label.",
+                    "type": "string"
+                },
+                "page": {
+                    "description": "one of Pages",
+                    "type": "string"
+                },
+                "section": {
+                    "description": "Section: the Setup section's key (isRepFailOverOpen), opened as the settings links of the\nGUI open one; or the panel a Maintenance tab shows on demand (showBackupSettings).",
+                    "type": "string"
+                },
+                "setting": {
+                    "type": "string"
+                },
+                "tabs": {
+                    "description": "Tabs are the tab labels to select, outermost first: the page's own tab (Setup, Maintenance,\nConfigs), then the tabs inside it (High Availability, Failover).",
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "wire.RunAction": {
+            "type": "object",
+            "properties": {
+                "arguments": {
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
+                "confirm": {
+                    "type": "string"
+                },
+                "destructive": {
+                    "type": "boolean"
+                },
+                "effect": {
+                    "type": "string"
+                },
+                "fill": {
+                    "type": "string"
+                },
+                "follow": {
+                    "description": "Follow: a read tool the card calls with the same arguments until it says the run is done\n(get-cluster-services after cluster-start: each service's outcome).",
+                    "type": "string"
+                },
+                "missing": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "tool": {
+                    "type": "string"
+                }
+            }
+        },
+        "wire.SettingChange": {
+            "type": "object",
+            "properties": {
+                "applyValue": {
+                    "type": "string"
+                },
+                "cluster": {
+                    "type": "string"
+                },
+                "current": {
+                    "type": "string"
+                },
+                "help": {
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "new": {
+                    "type": "string"
+                },
+                "scope": {
+                    "description": "\"cluster\" or \"instance\"",
+                    "type": "string"
+                },
+                "tool": {
+                    "description": "Tool: the MCP tool that applies it (cluster-set-setting for a cluster's setting; none for an\ninstance's, which keeps the global settings API), with ApplyValue and UndoValue the values the\ntool takes (on/off for a switch).",
+                    "type": "string"
+                },
+                "undoValue": {
+                    "type": "string"
+                }
+            }
+        },
         "wire.Snapshot": {
             "type": "object",
             "properties": {
@@ -42259,6 +43492,23 @@ const docTemplate = `{
                 }
             }
         },
+        "wire.Source": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "description": "state, doc, impl, api, setting, mcp",
+                    "type": "string"
+                },
+                "ref": {
+                    "description": "the state code, else the document's URL",
+                    "type": "string"
+                },
+                "title": {
+                    "description": "the chunk's title",
+                    "type": "string"
+                }
+            }
+        },
         "wire.StageTime": {
             "type": "object",
             "properties": {
@@ -42270,6 +43520,53 @@ const docTemplate = `{
                 },
                 "stage": {
                     "type": "string"
+                }
+            }
+        },
+        "wire.StateNote": {
+            "type": "object",
+            "properties": {
+                "cause": {
+                    "type": "string"
+                },
+                "code": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "open": {
+                    "description": "open on this cluster now",
+                    "type": "boolean"
+                },
+                "severity": {
+                    "type": "string"
+                }
+            }
+        },
+        "wire.Stats": {
+            "type": "object",
+            "properties": {
+                "decodeMillis": {
+                    "type": "integer"
+                },
+                "generatedTokens": {
+                    "type": "integer"
+                },
+                "prefillMillis": {
+                    "type": "integer"
+                },
+                "promptBytes": {
+                    "type": "integer"
+                },
+                "promptTokens": {
+                    "type": "integer"
+                },
+                "retrievalMillis": {
+                    "type": "integer"
+                },
+                "totalMillis": {
+                    "type": "integer"
                 }
             }
         }

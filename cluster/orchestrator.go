@@ -9,8 +9,10 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/opensvc"
 )
@@ -35,6 +37,36 @@ type Orchestrator interface {
 	SecretOrchestrator
 	TerminalOrchestrator
 	HostOrchestrator
+	ServiceObserver
+}
+
+// ServiceObserver reads what the orchestrator observes of a service, without acting on it.
+type ServiceObserver interface {
+	// ServiceInstances is each instance of the service named serviceName (a database server's, a
+	// proxy's or an app's GetServiceName) as the orchestrator observes it now: its node, its
+	// availability, its monitor state, frozen, stopped on purpose, provisioned. None: the
+	// service does not exist there. ErrOrchestratorNotSupported: the orchestrator does not tell
+	// (the monitor's own state of the service is then all there is).
+	ServiceInstances(serviceName string) ([]ServiceInstance, error)
+	// ScrapeResourceSensors measures the apps and proxies of the cluster from the backend's own
+	// metrics and records the readings (the compute sensor). ErrOrchestratorNotSupported: the
+	// backend gives none.
+	ScrapeResourceSensors() error
+}
+
+// ServiceInstance is one instance of a service as its orchestrator observes it.
+type ServiceInstance struct {
+	Node         string `json:"node"`
+	Avail        string `json:"avail"`        // up, down, warn, stdby up, stdby down, n/a
+	MonitorState string `json:"monitorState"` // idle, starting, stopping, stop failed...
+	Frozen       bool   `json:"frozen"`       // the operator froze it: never started nor stopped on its own
+	Stopped      bool   `json:"stopped"`      // stopped on purpose: a stop, never a crash
+	Provisioned  string `json:"provisioned"`  // true, false, mixed, n/a
+}
+
+// Running: the instance runs, or is on its way up.
+func (i ServiceInstance) Running() bool {
+	return i.Avail == "up" || i.Avail == "warn" || i.Avail == "stdby up" || strings.HasPrefix(i.MonitorState, "start")
 }
 
 // OrchestratorInfo identifies an orchestrator and states what it can do.
@@ -54,26 +86,34 @@ type OrchestratorInfo interface {
 
 // OrchestratorTraits are facts about a backend, not per-cluster settings: the settings that
 // refine a trait (prov-net-cni, haproxy-mode, prov-*-start-fetch-config) stay where they
-// are and are tested beside it. They replace the "== OpenSVC || == Kubernetes" checks.
+// are and are tested beside it. They replace the "== OpenSVC || == Kubernetes" checks. The cluster
+// API (GET /api/clusters/{cluster}, orchestratorTraits) hands them to the GUI, which shows an action
+// from the trait that gates it on the server, never from a list of types.
 type OrchestratorTraits struct {
-	IsContainer         bool // the services are containers: configurator/distribution.go isContainerOrchestrator, the provisioned TLS CA path, the xtrabackup image, the run-as UID
-	HasDNS              bool // the services have a DNS name: prx_has.go, app_has.go HasDNS
-	HasSharedSecret     bool // a secret object the services read: store_orchestrator.go
-	HasPlacement        bool // the agents mean something: prov-db-agents, placementNode, CheckClusterServiceAgents
-	HasPlanDisk         bool // the provisioned disk is the plan's: srv_binlog_budget.go planDiskBytes
-	HasImage            bool // the service runs an image: prov_image.go ResolveDatabaseImage, the two-phase pull upgrade
-	RunsJobsInContainer bool // the jobs run in a container beside the database: cluster_chk.go WARN0170 gate, cluster_sec_job_login.go
-	StartFetchesConfig  bool // a start re-fetches the configuration: prov.go startReappliesProxyConfig
-	ProvisionsNewHosts  bool // a child or self-service cluster can be provisioned on new servers: server_child_cluster.go, server_selfservice.go
-	HasTerminal         bool // a shell into the service container: server_tty.go, api.go
-	HasAtomicRestart    bool // a restart that is not a stop then a start: api_database.go restartSupportedForOrchestrator
-	HasHost             bool // the backend drives the machine under a database server (a hypervisor): the HostOrchestrator facet, the host step of the rolling upgrade
-	HostIsLocal         bool // the database runs on the monitor's own host: a command for the database host runs locally (srv_volume_snapshot.go)
-	HostBySSH           bool // the database host is reached over SSH (onpremise-ssh): a command for the database host runs there (srv_volume_snapshot.go)
-	UpgradesByScript    bool // an upgrade is the backend's own script (UpgradeDatabaseService), no image passes: the action workflow's upgrade (cluster_action.go rollingPolicyFor, cluster_action_members.go)
-	DefinitionReplaces  bool // a change pushed to a live service definition makes the backend's controller replace the running instance (a Kubernetes Deployment): an upgrade's image is pushed after the stop, and the push of its pull pass is the upgrade itself
-	AppResourceSensor   bool // the backend gives an app's service the resource sensor sidecar (prov_opensvc_app.go, with monitoring-system-resources): resource_sensor_state.go appHasResourceSensor
-	MakesDiskFS         bool // the backend makes the database's filesystem from prov-db-disk-fs (zfs datasets, the split path layout under .system): cluster_split_path.go SplitPathAtCreation
+	IsContainer                   bool `json:"isContainer"`                   // the services are containers: configurator/configurator_get.go isContainerOrchestrator, the provisioned TLS CA path, the xtrabackup image, the run-as UID
+	HasDNS                        bool `json:"hasDns"`                        // the services have a DNS name: prx_has.go, app_has.go HasDNS
+	HasSharedSecret               bool `json:"hasSharedSecret"`               // a secret object the services read: store_orchestrator.go
+	HasPlacement                  bool `json:"hasPlacement"`                  // the agents mean something: prov-db-agents, placementNode, CheckClusterServiceAgents
+	HasPlanDisk                   bool `json:"hasPlanDisk"`                   // the provisioned disk is the plan's: srv_binlog_budget.go planDiskBytes
+	HasImage                      bool `json:"hasImage"`                      // the service runs an image: prov_image.go ResolveDatabaseImage, the two-phase pull upgrade
+	RunsJobsInContainer           bool `json:"runsJobsInContainer"`           // the jobs run in a container beside the database: cluster_chk.go WARN0170 gate, cluster_sec_job_login.go
+	StartFetchesConfig            bool `json:"startFetchesConfig"`            // a start re-fetches the configuration: prov.go startReappliesProxyConfig
+	ProvisionsNewHosts            bool `json:"provisionsNewHosts"`            // a child or self-service cluster can be provisioned on new servers: server_child_cluster.go, server_selfservice.go
+	HasTerminal                   bool `json:"hasTerminal"`                   // a shell into the service container: server_tty.go, api.go
+	HasAtomicRestart              bool `json:"hasAtomicRestart"`              // a restart that is not a stop then a start: api_database.go restartSupportedForOrchestrator
+	HasHost                       bool `json:"hasHost"`                       // the backend drives the machine under a database server (a hypervisor): the HostOrchestrator facet, the host step of the rolling upgrade
+	HostIsLocal                   bool `json:"hostIsLocal"`                   // the database runs on the monitor's own host: a command for the database host runs locally (srv_volume_snapshot.go)
+	HostBySSH                     bool `json:"hostBySsh"`                     // the database host is reached over SSH (onpremise-ssh): a command for the database host runs there (srv_volume_snapshot.go)
+	UpgradesByScript              bool `json:"upgradesByScript"`              // an upgrade is the backend's own script (UpgradeDatabaseService), no image passes: the action workflow's upgrade (cluster_action.go rollingPolicyFor, cluster_action_members.go)
+	DefinitionReplaces            bool `json:"definitionReplaces"`            // a change pushed to a live service definition makes the backend's controller replace the running instance (a Kubernetes Deployment): an upgrade's image is pushed after the stop, and the push of its pull pass is the upgrade itself
+	AppResourceSensor             bool `json:"appResourceSensor"`             // the backend gives an app's service the resource sensor sidecar (prov_opensvc_app.go, with monitoring-system-resources): resource_sensor_state.go appHasResourceSensor
+	MakesDiskFS                   bool `json:"makesDiskFs"`                   // the backend makes the database's filesystem from prov-db-disk-fs (zfs datasets, the split path layout under .system): cluster_split_path.go SplitPathAtCreation
+	StartAppliesConfig            bool `json:"startAppliesConfig"`            // a start renders and applies the proxy's configuration itself, whatever prov-proxy-start-fetch-config says (the processes on the monitor's host): prov.go startReappliesProxyConfig
+	VolumeOwnedByStorage          bool `json:"volumeOwnedByStorage"`          // a data volume without prov-db-volume-uid keeps the owner its storage gives it (a persistent volume claim): prov.go dbRunAsVolumeMismatchFor
+	DefinitionPushedBeforeRestart bool `json:"definitionPushedBeforeRestart"` // the rolling upgrade pushes each node's service definition before the restarts, inert until the node restarts: cluster_roll_plan.go
+	AlwaysProvisioned             bool `json:"alwaysProvisioned"`             // the services exist before replication-manager (the client's hosts): a cluster is provisioned as soon as it is declared, cluster_has.go IsProvisioned
+	HasServiceConfigKeys          bool `json:"hasServiceConfigKeys"`          // each service has config keys its containers read (AppConfigKey): srv_job_postgres.go
+	RunsInPartition               bool `json:"runsInPartition"`               // each service runs in its own partition: it binds its host's address and keeps its data and configuration under the partition's directory (srv_cnf.go, srv_get.go, prx_get.go, app_get.go)
 }
 
 // ServiceLayout is where a service keeps its data, configuration, binaries and socket, and
@@ -150,6 +190,44 @@ type DatabaseOrchestrator interface {
 	// empty member list of the rendered configuration is the bootstrap, rendered again at each
 	// start), or not where this version of its API is covered (OpenSVC v2: a per-pod section).
 	RemoveDatabaseBootstrapOption(server *ServerMonitor) error
+	// ArmDatabaseResourceCap marks the server for the live apply of its container's resource cap
+	// once it is up (a provision, a start, a restart): the backend applies the cap only on such an
+	// update (OpenSVC's pg update of the PG slice). ErrOrchestratorNotSupported: the cap is in the
+	// definition and applied with it.
+	ArmDatabaseResourceCap(server *ServerMonitor) error
+	// ApplyDatabaseResourceCap runs, at each refresh of a connected server, the cap armed by
+	// ArmDatabaseResourceCap and the periodic reconciliation of the cap with prov-db-*, off the
+	// tick. ErrOrchestratorNotSupported: nothing to apply.
+	ApplyDatabaseResourceCap(server *ServerMonitor) error
+	// PrepareTestDatabase prepares a provisioned database for the test bootstrap (prov.go,
+	// test mode): the jobs table of a backend whose jobs read it. ErrOrchestratorNotSupported:
+	// nothing to prepare.
+	PrepareTestDatabase(server *ServerMonitor) error
+	// DatabaseResizer is the live resource resizer of the cluster's databases.
+	// ErrOrchestratorNotSupported: no live resize, a restart applies the new size.
+	DatabaseResizer() (ResourceResizer, error)
+	// ResizeDatabaseCPU moves the container's cpu cap live after the cpu tuning of the database
+	// (ResizeDynamicResources); the error says what failed, the cap unchanged.
+	// ErrOrchestratorNotSupported: the container's cpu is not moved live.
+	ResizeDatabaseCPU(server *ServerMonitor, grow bool) error
+	// PushDatabaseServiceDefinition pushes the definition rendered now, inert until the service
+	// restarts: the step a rolling upgrade runs on every node before the restarts
+	// (DefinitionPushedBeforeRestart). ErrOrchestratorNotSupported: no such push.
+	PushDatabaseServiceDefinition(server *ServerMonitor) error
+	// RunsJobsContainer: the database services run a jobs container that logs in to
+	// replication-manager at each run (cluster_sec_job_login.go). False: no such container.
+	RunsJobsContainer() bool
+	// ApplyDatabaseTagDefaults adjusts the cluster's database tags to what the backend can run,
+	// once at the cluster's initialization. ErrOrchestratorNotSupported: the tags stay.
+	ApplyDatabaseTagDefaults() error
+	// FreeServicePort is a free TCP port on the host the services of the cluster run on, for a
+	// service a plan adds (SetServicePlan). ErrOrchestratorNotSupported: the backend places the
+	// services itself.
+	FreeServicePort() (string, error)
+	// ServiceDomain is the DNS domain the services of the cluster named clusterName resolve in,
+	// with its leading dot, "" for none. ErrOrchestratorNotSupported: the backend gives the
+	// services no domain of its own (the host domain may, GetDomain).
+	ServiceDomain(clusterName string) (string, error)
 }
 
 // ProxyOrchestrator drives one proxy service.
@@ -160,6 +238,9 @@ type ProxyOrchestrator interface {
 	StopProxyService(prx DatabaseProxy) error
 	RefreshProxyServiceDefinition(prx DatabaseProxy) error
 	ProxyWorkingNode(prx DatabaseProxy) (string, error)
+	// RefreshProxyWorkingAgent sets the proxy's working agent to the node the backend runs its
+	// service on. ErrOrchestratorNotSupported: the backend does not tell.
+	RefreshProxyWorkingAgent(proxy *Proxy) error
 	AbortProxyService(prx DatabaseProxy) error
 	ClearProxyInstanceState(prx DatabaseProxy, node string) error
 }
@@ -196,6 +277,24 @@ type AppOrchestrator interface {
 	// ReloadAppService makes the running app reload its configuration (its template's
 	// APP_RELOAD_COMMAND, the step a live resize ends with), on each of its instances.
 	ReloadAppService(app *App) error
+	// AppResourceCap is the container cap the app's service runs under, read from the backend
+	// (its definition), never remembered: memory in MB, cpu in percent of one core.
+	// ErrOrchestratorNotSupported: the backend does not tell.
+	AppResourceCap(app *App) (memMB int, cpuPct int, err error)
+	// ApplyAppResourceCap runs, at a refresh that sees the app running, the cap armed at its
+	// start (OpenSVC's pg update of the PG slice), off the refresh. ErrOrchestratorNotSupported:
+	// nothing to apply.
+	ApplyAppResourceCap(app *App) error
+	// AppConfigKey reads the config key of the app's service. ErrOrchestratorNotSupported: the
+	// backend keeps no config key for a service.
+	AppConfigKey(app *App, key string) ([]byte, error)
+	// SetAppConfigKey creates or updates the config key of the app's service.
+	// ErrOrchestratorNotSupported: the backend keeps no config key for a service.
+	SetAppConfigKey(app *App, key string, value string) error
+	// WithdrawDroppedApp removes what a dropped app left on the backend: its gateway routes and
+	// the managed DNS names of its routes (cluster_del.go). ErrOrchestratorNotSupported: nothing
+	// was left.
+	WithdrawDroppedApp(app *App, appcnf *config.AppConfig) error
 }
 
 // SecretOrchestrator is the shared secret the services of a cluster read.
@@ -204,10 +303,22 @@ type SecretOrchestrator interface {
 	// backend without a shared secret returns a writer whose every method returns
 	// ErrOrchestratorNotSupported.
 	SecretStore() orchestratorStore
-	ServerSecretStore(namespace string) (credstore.StoreWriter, error)
+	// ServerSecretStore is a server credential store of plugin (ServerOrchestratorStore) in
+	// namespace; errServerStoreOrchestrator when plugin is another backend's.
+	ServerSecretStore(plugin string, namespace string) (credstore.StoreWriter, error)
 	InitCredentials() []initCredential
 	RotateDatabasePassword(password string) error
 	UnprovisionSecret() error
+	// FollowAdminPassword copies a changed admin API password to the key the init containers
+	// log in with (cluster_user_rotate.go). ErrOrchestratorNotSupported: no such key.
+	FollowAdminPassword(password string) error
+	// WriteClusterConfigKey writes a key of the cluster's own configuration object, which every
+	// service of the cluster reads (bootstrap_dr.go). ErrOrchestratorNotSupported: no such object.
+	WriteClusterConfigKey(key string, value string) error
+	// CheckDatabaseSecret checks, at each tick of the active monitor, that the cluster's secret
+	// holds the current database password, and writes it again while it is behind (WARN0275),
+	// in the background. ErrOrchestratorNotSupported: no such check, the drift state is cleared.
+	CheckDatabaseSecret() error
 }
 
 // TerminalOrchestrator opens a shell on a service: in its container, or on its host.

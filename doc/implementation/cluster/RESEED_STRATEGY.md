@@ -36,7 +36,8 @@ cannot prove a node was never seeded (`RESET MASTER` in bootstrap and rejoin emp
 
 - **Automatic reseed** (`autoseed`, the rejoin path, also piloted by the rolling reprov):
   only a fresh node is restored. Otherwise refused, recorded as rejoin result
-  `restore-refused` (WARN0237, GUI history), left to an explicit operator reseed.
+  `restore-refused` (WARN0186 until the node is attached, WARN0237 too with `autoseed` on, GUI
+  history), left to an explicit operator reseed.
 - **Former primary with no crash record** (#2579): the rejoin of a node that repman remembers
   as the old master (`cluster.oldMaster`, set by a switchover or a failover, memory only,
   cleared by `ResetStates` and not by `ForgetInstance`) and for which no crash record exists
@@ -47,7 +48,9 @@ cannot prove a node was never seeded (`RESET MASTER` in bootstrap and rejoin emp
   (the rejoin hooks and the fencing that run before this branch are unchanged, and what the node
   is afterwards is what they and the monitor made it). It is not attached on its own: a
   replication position cannot be chosen with no divergence record. The decision does not depend
-  on `autoseed`. Guard-first changes one recorded result: a node holding data, with no SST
+  on `autoseed`. With `autoseed` off the operator sees the refusal in the log, in the rejoin
+  history and through WARN0186, open until the node is attached (#2656).
+  Guard-first changes one recorded result: a node holding data, with no SST
   method armed, is now `restore-refused` where it was `no-rejoin-method`; neither sends it
   anything. Not covered by this check, on purpose: the crash-backed rejoin (its
   incremental-failure fallback to `RejoinMasterSST`) and an operator's explicit method, which

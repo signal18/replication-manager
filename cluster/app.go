@@ -122,7 +122,7 @@ type App struct {
 	// liveResizePending coalesces the plan changes that arrive meanwhile into one more.
 	liveResizeMutex   sync.Mutex
 	liveResizePending atomic.Bool
-	pgCapInFlight     atomic.Bool  // ApplyOpenSVCPGCapIfPending runs one at a time
+	pgCapInFlight     atomic.Bool  // ApplyOpenSVCPGCapIfPending (applyResourceCap) runs one at a time
 	pgCapAttempts     atomic.Int32 // failed pg updates after start, bounded (appPGCapMaxAttempts)
 	// liveResizeArmedReprov: the reprovision cookie was armed by a failed live resize and by
 	// nothing else since, so a later successful one may clear it. Reset by every other arm
@@ -455,7 +455,7 @@ func (app *App) Refresh() error {
 		app.SetState(stateAppRunning)
 		app.SetFailCount(0)
 		app.SetWarnCount(0)
-		app.ApplyOpenSVCPGCapIfPending()
+		app.applyResourceCap()
 	case stateFailed:
 		app.applyFailedObservation()
 	case stateAppWarning:
@@ -471,7 +471,7 @@ func (app *App) Refresh() error {
 		// App (BackendsStateChange() calls Refresh() directly and is not
 		// covered by the async single-flight guarantee in
 		// maybeRefreshAppsAsync).
-		app.ApplyOpenSVCPGCapIfPending() // the container runs: a check (route, DNS) warns
+		app.applyResourceCap() // the container runs: a check (route, DNS) warns
 		warnThreshold := appErrorDebounceThreshold(cluster.Conf)
 		warnCount := app.IncWarnCount(warnThreshold)
 		if warnCount >= warnThreshold {

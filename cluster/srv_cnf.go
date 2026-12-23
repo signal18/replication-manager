@@ -162,9 +162,9 @@ func (server *ServerMonitor) GetDatabaseDatadir() string {
 	}
 
 	// If server is localhost or slapOS return the default datadir based on the server
-	if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorLocalhost {
+	if server.ClusterGroup.Orchestrator().Traits().HostIsLocal {
 		return server.Datadir + "/var"
-	} else if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorSlapOS {
+	} else if server.ClusterGroup.Orchestrator().Traits().RunsInPartition {
 		return server.SlapOSDatadir + "/var/lib/mysql"
 	}
 
@@ -173,35 +173,35 @@ func (server *ServerMonitor) GetDatabaseDatadir() string {
 }
 
 func (server *ServerMonitor) GetDatabaseConfdir() string {
-	if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorLocalhost {
+	if server.ClusterGroup.Orchestrator().Traits().HostIsLocal {
 		return server.Datadir + "/init/etc/mysql"
-	} else if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorSlapOS {
+	} else if server.ClusterGroup.Orchestrator().Traits().RunsInPartition {
 		return server.SlapOSDatadir + "/etc/mysql"
 	}
 	return "/etc/mysql"
 }
 
 func (server *ServerMonitor) GetDatabaseBinary() string {
-	if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorLocalhost {
+	if server.ClusterGroup.Orchestrator().Traits().HostIsLocal {
 		return server.ClusterGroup.Conf.ProvDBBinaryBasedir + "/mysqld"
-	} else if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorSlapOS {
+	} else if server.ClusterGroup.Orchestrator().Traits().RunsInPartition {
 		return server.SlapOSDatadir + "/usr/sbin/mysqld"
 	}
 	return "/usr/sbin/mysqld"
 }
 func (server *ServerMonitor) GetDatabaseSocket() string {
-	if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorLocalhost {
+	if server.ClusterGroup.Orchestrator().Traits().HostIsLocal {
 		return server.Datadir + "/" + server.Id + ".sock"
-	} else if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorSlapOS {
+	} else if server.ClusterGroup.Orchestrator().Traits().RunsInPartition {
 		return server.SlapOSDatadir + "/var/mysqld.sock"
 	}
 	return "/var/run/mysqld/mysqld.sock"
 }
 
 func (server *ServerMonitor) GetDatabaseClientBasedir() string {
-	if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorLocalhost {
+	if server.ClusterGroup.Orchestrator().Traits().HostIsLocal {
 		return server.ClusterGroup.Conf.ProvDBClientBasedir
-	} else if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorSlapOS {
+	} else if server.ClusterGroup.Orchestrator().Traits().RunsInPartition {
 		return server.SlapOSDatadir + "/usr/bin/"
 	}
 	return "/usr/bin"

@@ -114,6 +114,8 @@ var ClusterError = map[string]string{
 	"WARN0388":  "Replication plugin %s of %s: index %s: %s",
 	"WARN0390":  "Replication user %s not created on %s by its provisioning: %s -- a replica of this server fails with error 1045 (ERR00007); create the account with the replication grant, or provision the server again",
 	"WARN0391":  "Provisioning of cluster %s stopped before its end: %s -- the steps after it did not run (the replication user, the proxies, the replication bootstrap); provision the cluster again once the cause is fixed",
+	"WARN0392":  "Reseed of %s refused: %s. %s",
+	"WARN0393":  "%s failed after the %s of %s (%s): %s -- the action stays done, the script's own work may be missing",
 	"WARN0387":  "Replication plugin %s of %s: the store of index %s lost it: %s -- replication-manager loads the index again from its source; a store that keeps losing it needs persistence or more memory",
 	"WARN0385":  "Replication plugin %s of %s: index %s is not sorted whole by its sort-key in this build: %s -- raise replication-plugin-sort-key-memory-mb, lower replication-plugin-restore-batch-gb, or fix the index's sort-key; the next reload takes it",
 	"WARN0384":  "Volume grow or creation refused by the orchestrator: %s -- the volume keeps its size, or a volume the definition gained is not made (never reprovisioned: it is data or memory in use); the next push of the service definition (update-opensvc-template, update-opensvc-config) asks again",
@@ -253,7 +255,7 @@ var ClusterError = map[string]string{
 	"WARN0108":  "Default users still use default password. Please change the credentials for users: (%s)",
 	"WARN0109":  "Error while checking master log file for purging in slave [%s] (%s) : %s\n",
 	"WARN0110":  "Pending %s backup using %s for [%s] due to another job. Waiting...",
-	"WARN0111":  "Cluster does not have logical backup for current master",
+	"WARN0111":  "Cluster does not have a logical backup the current master can serve",
 	"WARN0112":  "Cluster does not have physical backup for current master",
 	"WARN0113":  "Failed to reseed physical backup on server %s, please check %s.out",
 	"WARN0114":  "Unable to process job on slave %s due to SUPER READ ONLY",
@@ -419,6 +421,7 @@ var ClusterError = map[string]string{
 	"ERR00143":  "Action %s on %s stopped at its %s step: %s -- the member is %s; the action stops there, fix the cause and run it again",
 	"ERR00144":  "Action %s refused %s and skipped it: %s -- the other members went on; check how this member is attached to the cluster",
 	"ERR00145":  "A monitoring tick of cluster %s stopped on a panic, last at %s, %d time(s) (%s): the next ticks run; the stack is in the log and in panic.log",
+	"ERR00153":  "%s failed before the %s of %s (%s): %s -- the action was canceled, nothing was done; fix the script or empty the key",
 	"ERR00149":  "Orchestrator %s: %s of %s failed (%s): %s -- the service cannot do its job until someone acts",
 	"ERR00148":  "Cluster %s: prov-orchestrator %s names neither an orchestrator block nor a type -- no provisioning action until it names one",
 	"ERR00151":  "Secrets not saved, no encryption key to encrypt them (monitoring-key-path): %s -- left out of the saved configuration and the config repository, never written in clear; once the key can be read the next save writes them, a restart before loses those set at runtime",
@@ -505,7 +508,7 @@ var GlobalError = map[string]string{
 	"GWARN002": "ReplicationManager git push reported warning-level failure: %s",
 	"GWARN003": "ReplicationManager git pull reported warning-level failure: %s",
 	"GWARN004": "ReplicationManager cannot reach GitLab identity provider: %s",
-	"GWARN005": "ReplicationManager cannot reach Cloud18 CRM API: %s",
+	// GWARN005 (the CRM reachability probe) is retired and never reused: replication-manager never calls the CRM.
 	"GERR001":  "ReplicationManager detected prolonged stalled cluster heartbeat for %s",
 	"GERR002":  "ReplicationManager git push reported persistent failure: %s",
 	"GERR003":  "ReplicationManager git pull reported persistent failure: %s",
@@ -534,6 +537,12 @@ var GlobalError = map[string]string{
 	"GWARN031": "Commercial plugin(s) %s installed but not started: %s. They start with a Cloud18 licence of this instance (a paid licence, valid or expired, or a test licence still running); nothing is deleted",
 	"GWARN032": "The plugin signing public key %s is not the official Signal18 key (sha256 %s, official %s): every plugin signed with the official key, every delivered plugin, is refused. A source build without the signer credentials ships its local key: set plugin-signing-public-key to the official public key, or run an official build",
 	"GWARN033": "Pulled plugin file %s refused, the installed copy of %s is kept and runs: %s",
+	// Vigie, the assistant (cluster/assistantplugin, ASSISTANT_PLUGIN.md § States): enabled and its
+	// plugin delivered, yet it cannot answer (the licence, its build for this processor, its data,
+	// the memory); a free instance has no plugin and no state
+	"GWARN034": "Vigie cannot answer: %s",
+	"GWARN036": "monitoring-tunnel-* is retired and ignored: the remote site tunnel replaces it. Remove monitoring-tunnel-host, monitoring-tunnel-credential and monitoring-tunnel-key-path from %s",
+	"GWARN035": "Vigie refused %d question(s) in the last %d minutes, its queue of %d being full: one question is answered at a time",
 	"GWARN022": "Action required: register this replication-manager again through Cloud18 (Cloud18 settings, Register, same URI: it reconnects to its repositories): %s",
 	// GINF: informational operating modes (state-as-tag), never counted as alerts
 	"GINF001": "ReplicationManager has %d cluster(s) in standby pulling config from active peer: %s",
@@ -542,4 +551,6 @@ var GlobalError = map[string]string{
 	"GINF004": "ReplicationManager registered on Cloud18 as %s (plan %s)",
 	"GINF005": "Support chat connected",
 	"GINF006": "News panel: the news.json delivered by the back office is refused, the panel of %s (%s) is shown: %s",
+	"GINF008": "Vigie: the external provider failed, the local model answers in its place until a provider answer succeeds: %s",
+	"GINF009": "Delivered plugins newer than this replication-manager, they start after an update of replication-manager: %s",
 }

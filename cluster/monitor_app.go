@@ -171,6 +171,15 @@ type AppProductMonitorTags interface {
 	ConfiguratorTags() []string
 }
 
+// AppProductMonitorApplication is a product monitor of an application (a site and its runtime: the
+// php monitor), not of a data product (Redis/Valkey, Memcached, Manticore, Elasticsearch...): its
+// app holds no data, is the target of no replication link (CanReplicate) and is no row of the
+// database servers table; it keeps its place among the cluster's apps. A product monitor without
+// this method is a data product's.
+type AppProductMonitorApplication interface {
+	IsApplication() bool
+}
+
 // maxAppProductLinks bounds the links of one status (F4).
 const maxAppProductLinks = 32
 

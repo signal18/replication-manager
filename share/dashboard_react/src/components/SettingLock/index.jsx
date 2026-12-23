@@ -7,6 +7,7 @@ import remarkGfm from 'remark-gfm'
 import RMIconButton from '../RMIconButton'
 import CommonModal from '../Modals/CommonModal'
 import modalStyles from '../Modals/styles.module.scss'
+import { orchestratorBlockOwns, orchestratorName } from '../../utility/orchestrator'
 
 // #2268: the settings set in the system config (the configuration file, the command line or the
 // environment), each with its value there (a secret masked). /api/monitor carries the global ones,
@@ -23,6 +24,14 @@ export function useGlobalSettingLock(setting) {
 export function useClusterSettingLock(setting) {
   const immutable = useSelector((state) => state?.cluster?.clusterData?.immutableSettings)
   return lockOf(immutable, setting)
+}
+
+// a cluster setting set by the cluster's orchestrator block ([orchestrator.<name>]): the cluster
+// settings API refuses it (409), it is changed in the block (Setup → Orchestrators)
+export function useOrchestratorBlockLock(setting) {
+  const cluster = useSelector((state) => state?.cluster?.clusterData)
+  if (!orchestratorBlockOwns(cluster, setting)) return null
+  return { setting, name: orchestratorName(cluster) }
 }
 
 function lockOf(immutable, setting) {
@@ -91,10 +100,17 @@ export function PlanLockButton({ title, text }) {
 export function SettingLabel({ setting, clusterSetting, children }) {
   const globalLock = useGlobalSettingLock(setting)
   const clusterLock = useClusterSettingLock(clusterSetting)
-  if (!globalLock && !clusterLock) return children
+  const blockLock = useOrchestratorBlockLock(clusterSetting)
+  if (!globalLock && !clusterLock && !blockLock) return children
   return (
     <Flex align='center' justify='space-between' gap={2} w='100%'>
       <Box>{children}</Box>
+      {blockLock && (
+        <PlanLockButton
+          title={`Set by orchestrator ${blockLock.name}`}
+          text={`This setting is set by the orchestrator block \`${blockLock.name}\` the cluster uses. The cluster settings API refuses to change it here: change it in Setup → Orchestrators.\n\nConfig: \`${blockLock.setting}\``}
+        />
+      )}
       {globalLock && (
         <LockButton
           icon={HiLockClosed}
@@ -115,11 +131,13 @@ export function SettingLabel({ setting, clusterSetting, children }) {
   )
 }
 
-// a row value: a locked global setting's controls are disabled (a disabled fieldset disables every
-// input and button inside it); a cluster setting's stay editable
-export function SettingValue({ setting, children }) {
+// a row value: the controls of a locked global setting and of a cluster setting its orchestrator
+// block sets are disabled (a disabled fieldset disables every input and button inside it); a
+// cluster setting of the system config stays editable
+export function SettingValue({ setting, clusterSetting, children }) {
   const lock = useGlobalSettingLock(setting)
-  if (!lock) return children
+  const blockLock = useOrchestratorBlockLock(clusterSetting)
+  if (!lock && !blockLock) return children
   return (
     <fieldset disabled style={{ border: 0, margin: 0, padding: 0, minWidth: 0, opacity: 0.6 }}>
       {children}

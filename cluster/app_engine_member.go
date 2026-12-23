@@ -162,7 +162,7 @@ func (app *App) refreshFromServer(server *ServerMonitor) error {
 	app.SetFailCount(0)
 	app.SetWarnCount(0)
 	if !server.IsDown() && st != stateMaintenance {
-		app.ApplyOpenSVCPGCapIfPending()
+		app.applyResourceCap()
 	}
 	// advance the app's previous state silently: the server logs its own transition (ALERT)
 	app.CommitStateTransition()

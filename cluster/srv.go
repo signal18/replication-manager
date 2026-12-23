@@ -18,12 +18,10 @@ import (
 	"fmt"
 	"hash/crc64"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -90,7 +88,6 @@ type ServerMonitor struct {
 	Host                        string                   `json:"host" groups:"apps"`
 	HostCnf                     string                   `json:"hostCnf"` // the entry of db-servers-hosts this server was made from (the GUI tells a system config server by it)
 	Port                        string                   `json:"port" groups:"apps"`
-	TunnelPort                  string                   `json:"tunnelPort"`
 	IP                          string                   `json:"ip"`
 	Strict                      string                   `json:"strict"`
 	ServerID                    uint64                   `json:"serverId"`
@@ -375,12 +372,12 @@ type ServerMonitor struct {
 	binlogCopies                binlogCopyQueue                    // the binlogs to copy into the backup directory, one worker (#2091)
 	logTailersMu                sync.Mutex                         // guards the four log tailers while they are swapped or stopped
 	released                    atomic.Bool                        // Release ran: the monitor left its cluster, its goroutines are stopped
-	tunnelListener              net.Listener                       // the local end of the SSH tunnel, closed by Release
 	rejoinInProgress            atomic.Bool                        // guards RejoinMaster re-entrancy so it runs async (a reseed can take hours/days; it must never block the monitor loop)
 	reseedFromRejoin            atomic.Bool                        // set when a rejoin armed an ASYNC reseed; reconcileDeferredRejoinReseeds records finishRejoin from observed health once the reseed completes (IsReseeding clears), and RejoinMaster holds the one-shot while it is set
 	rejoinReseedStart           atomic.Int64                       // unix-nanos when the rejoin armed its reseed; drives the generic "rejoin reseed in progress, started T" state (WARN0189) for methods without byte instrumentation
 	reseedFailedAt              atomic.Int64                       // unix-nanos of the last reseed job that reported a failure (#1866): a reseed armed before it is reconciled as FAILED whatever the replica looks like
 	reseedLastError             atomic.Value                       // string: the error of that failure
+	reseedRefusal               atomic.Value                       // reseedRefusal: the last default reseed refused because no backup can be served by the primary, WARN0392 (#2398)
 	logicalRestorePosition      atomic.Pointer[splitdump.Metadata] // the replication position of the last mysqldump restored (its stream, or the splitdump metadata), read by the reseed to point the replica after the load (pointLogicalReseedReplica)
 	reseedInfo                  atomic.Value                       // *ReseedProgress: the in-flight restore's backup (nil when idle) — for the progress state
 	reseedBytes                 atomic.Int64                       // raw bytes streamed so far (compressed input; no decompression accounting yet)
@@ -552,10 +549,6 @@ func (cluster *Cluster) newServerMonitor(url string, user string, pass string, c
 	// server.Id (just computed above) is deterministic and stable across the
 	// recreation, so a pending resize tracked under it can be restored here.
 	cluster.restorePendingK8sMemoryResize(server)
-
-	if cluster.Conf.TunnelHost != "" {
-		go server.Tunnel()
-	}
 
 	server.SetCredential(url, user, pass)
 	server.ReplicationSourceName = cluster.Conf.MasterConn
@@ -1771,7 +1764,7 @@ func (server *ServerMonitor) Refresh() error {
 	}
 
 	// a container cap armed by a start or a provision is applied once the server is up
-	server.ApplyOpenSVCPGCapIfPending()
+	cluster.serviceOrchestrator().ApplyDatabaseResourceCap(server)
 
 	// Set channel source name is dangerous with multi cluster
 
@@ -1875,6 +1868,7 @@ func (server *ServerMonitor) Refresh() error {
 		}
 	}
 	server.ReplicationHealth = server.CheckReplication()
+	server.checkReseedRefusal()      // WARN0392: the default reseed refused, no catalogued backup the primary can serve (#2398)
 	server.checkLinkChanges()        // WARN0252, WARN0352: links repman stopped, reset or repointed and that do not run (T27, #2093)
 	server.checkLinkActionErrs()     // WARN0373: an operator's stop or start that failed
 	server.checkReplicationUserErr() // WARN0390: the provisioning could not create the replication user here
@@ -2179,27 +2173,6 @@ func (server *ServerMonitor) FlushTables() (string, error) {
 		return "", errors.New("No database connection pool")
 	}
 	return dbhelper.FlushTables(server.Conn)
-}
-
-func (server *ServerMonitor) Uprovision() {
-	cluster := server.ClusterGroup
-	// one provisioning operation of the cluster at a time (#1769)
-	cluster.provisioningMutex.Lock()
-	defer cluster.provisioningMutex.Unlock()
-	if err := cluster.OpenSVCUnprovisionDatabaseService(server); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision database service %s: %s", server.ServiceName, err)
-	}
-}
-
-func (server *ServerMonitor) Provision() {
-	cluster := server.ClusterGroup
-	// one provisioning operation of the cluster at a time (#1769); the result is returned now
-	// (design 2.2): sent on the old shared channel with no reader, it blocked this goroutine
-	cluster.provisioningMutex.Lock()
-	defer cluster.provisioningMutex.Unlock()
-	if err := cluster.OpenSVCProvisionDatabaseService(server); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision database service %s: %s", server.ServiceName, err)
-	}
 }
 
 func (server *ServerMonitor) KillThread(id string) (string, error) {
@@ -2854,35 +2827,6 @@ func (server *ServerMonitor) CpuFromStatWorkLoad(start_time time.Time) time.Time
 	}
 }
 
-func (server *ServerMonitor) GetWorkingOrchestratorNode() error {
-	cluster := server.ClusterGroup
-	if cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC {
-		return nil
-	}
-
-	srvname := server.ServiceName
-
-	svc := cluster.OpenSVCConnect()
-	agents, err := svc.GetServiceNodeFromState(srvname)
-	if err != nil {
-		return fmt.Errorf("unable to get database agent from OpenSVC: %v", err)
-	}
-
-	if len(agents) == 0 {
-		return fmt.Errorf("no database agents found for service %s", srvname)
-	}
-
-	server.workingAgentMu.Lock()
-	defer server.workingAgentMu.Unlock()
-	if !slices.Contains(agents, server.Agent) {
-		server.WorkingAgent = agents[0]
-	} else {
-		server.WorkingAgent = server.Agent
-	}
-
-	return nil
-}
-
 // refreshResolvedIP keeps IP current for GetServerFromURL's IP-based match
 // (server.IP == url / server.IP+":"+server.Port == url, cluster/cluster_get.go)
 // and for ServerMonitor.RuntimeAPIAddr (cluster/srv_get.go), which
@@ -2991,4 +2935,14 @@ func linksUseGTID(links ReplicationList) bool {
 		}
 	}
 	return false
+}
+
+// GetWorkingOrchestratorNode sets the server's working agent to the node its backend runs its
+// service on (DatabaseWorkingNode): nothing on a backend that does not tell.
+func (server *ServerMonitor) GetWorkingOrchestratorNode() error {
+	_, err := server.ClusterGroup.serviceOrchestrator().DatabaseWorkingNode(server)
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return nil
+	}
+	return err
 }

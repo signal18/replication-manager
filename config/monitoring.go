@@ -38,11 +38,11 @@ type MonitoringConfig struct {
 	Pause                     bool   `mapstructure:"monitoring-pause" toml:"monitoring-pause" json:"monitoringPause"`
 	QueryTimeout              int    `mapstructure:"monitoring-query-timeout" toml:"monitoring-query-timeout" json:"monitoringQueryTimeout" validate:"min=100,max=300000"`
 
-	// Tunnel Configuration
-	Socket           string `mapstructure:"monitoring-socket" toml:"monitoring-socket" json:"monitoringSocket"`
-	TunnelHost       string `mapstructure:"monitoring-tunnel-host" toml:"monitoring-tunnel-host" json:"monitoringTunnelHost"`
-	TunnelCredential string `mapstructure:"monitoring-tunnel-credential" toml:"monitoring-tunnel-credential" json:"monitoringTunnelCredential"`
-	TunnelKeyPath    string `mapstructure:"monitoring-tunnel-key-path" toml:"monitoring-tunnel-key-path" json:"monitoringTunnelKeyPath"`
+	Socket string `mapstructure:"monitoring-socket" toml:"monitoring-socket" json:"monitoringSocket"`
+	// Deprecated: the SSH tunnel is retired, read so that an old config still loads, ignored (GWARN036).
+	TunnelHost       string `swaggerignore:"true" mapstructure:"monitoring-tunnel-host" toml:"monitoring-tunnel-host" json:"monitoringTunnelHost"`
+	TunnelCredential string `swaggerignore:"true" mapstructure:"monitoring-tunnel-credential" toml:"monitoring-tunnel-credential" json:"monitoringTunnelCredential"`
+	TunnelKeyPath    string `swaggerignore:"true" mapstructure:"monitoring-tunnel-key-path" toml:"monitoring-tunnel-key-path" json:"monitoringTunnelKeyPath"`
 
 	// Heartbeat
 	WriteHeartbeat           bool   `mapstructure:"monitoring-write-heartbeat" toml:"monitoring-write-heartbeat" json:"monitoringWriteHeartbeat"`

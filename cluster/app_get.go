@@ -568,7 +568,7 @@ func (app *App) GetJanitorWeight() string {
 // Remove unused method
 
 func (app *App) GetBindAddress() string {
-	if app.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorSlapOS {
+	if app.ClusterGroup.Orchestrator().Traits().RunsInPartition {
 		return app.Host
 	}
 	return "0.0.0.0"
@@ -581,18 +581,14 @@ func (app *App) GetBindAddressExtraIPV6() string {
 }
 
 func (app *App) GetConfigDatadir() string {
-	if app.GetOrchestrator() == config.ConstOrchestratorSlapOS {
+	if app.GetCluster().Orchestrator().Traits().RunsInPartition {
 		return app.SlapOSDatadir
 	}
-	if app.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
-		return "/var/lib/" + app.Type
-	}
-
 	return "/var/lib/" + app.Type
 }
 
 func (app *App) GetConfigConfigdir() string {
-	if app.GetOrchestrator() == config.ConstOrchestratorSlapOS {
+	if app.GetCluster().Orchestrator().Traits().RunsInPartition {
 		return app.SlapOSDatadir + "/etc/" + app.GetType()
 	}
 	return "/etc"
@@ -717,10 +713,6 @@ func (p *App) GetPrevState() string {
 	p.Lock()
 	defer p.Unlock()
 	return p.PrevState
-}
-
-func (p *App) GetOrchestrator() string {
-	return p.GetCluster().Conf.ProvOrchestrator
 }
 
 func (p *App) GetServiceName() string {

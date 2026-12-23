@@ -4065,12 +4065,34 @@ func (repman *ReplicationManager) handlerMuxAppTemplatesList(w http.ResponseWrit
 	}
 
 	forceRefresh := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("forceRefresh")), "true")
-	templates, _ := repman.GetAppTemplatesFromLocal(mycluster.Name)
-	repolist, repoErr := mycluster.Conf.LoadAppTemplateListWithRefresh(forceRefresh)
+	result, repoErr := repman.appTemplateCatalogue(mycluster, forceRefresh, false)
 	if repoErr != nil {
+		setAppTemplateRepoErrorHeader(w, repoErr)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(result)
+}
+
+// errAppTemplateRepoNotRead: the app template repository has never been read into its cache.
+var errAppTemplateRepoNotRead = errors.New("the app template repository has not been read on this instance yet")
+
+// appTemplateCatalogue is the app template catalogue a cluster offers, as the GUI's New server
+// window lists it (GET /api/clusters/{clusterName}/templates/apps): the cluster's and the
+// instance's local templates, the shared dummy and the template repository's, each once, in name
+// order. The repository is read from its cache (cloned the first time), refreshed when
+// forceRefresh; its error is returned with the list of what could be read. cachedOnly never clones
+// it: a repository not read yet is left out, with errAppTemplateRepoNotRead.
+func (repman *ReplicationManager) appTemplateCatalogue(mycluster *cluster.Cluster, forceRefresh, cachedOnly bool) ([]appTemplateSummary, error) {
+	templates, _ := repman.GetAppTemplatesFromLocal(mycluster.Name)
+	var repolist []string
+	var repoErr error
+	if cachedOnly && mycluster.Conf.AppTemplateRepoNeedsClone() {
+		repoErr = errAppTemplateRepoNotRead
+	} else if repolist, repoErr = mycluster.Conf.LoadAppTemplateListWithRefresh(forceRefresh); repoErr != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr,
 			"Error refreshing app template repository for cluster %s: %v", mycluster.Name, repoErr)
-		setAppTemplateRepoErrorHeader(w, repoErr)
 	}
 	templates = append(templates, "shared/dummy")
 	for _, name := range repolist {
@@ -4092,10 +4114,7 @@ func (repman *ReplicationManager) handlerMuxAppTemplatesList(w http.ResponseWrit
 	sort.Slice(result, func(i, j int) bool {
 		return result[i].Name < result[j].Name
 	})
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(result)
+	return result, repoErr
 }
 
 // @Summary Get App Template Structure Guide

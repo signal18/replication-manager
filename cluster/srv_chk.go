@@ -614,8 +614,8 @@ func (server *ServerMonitor) CheckMonitoringCredentialsRotation() {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Vault monitoring credential applied to %s", server.URL) // never the user nor the password (F10)
 
 				for _, pri := range cluster.Proxies {
-					if prx, ok := pri.(*ProxySQLProxy); ok {
-						prx.RotateMonitoringPasswords(newpass)
+					if m, ok := pri.(MonitorAccountHolder); ok {
+						m.RotateMonitoringPasswords(newpass)
 					}
 				}
 				//upgrade openSVC secret

@@ -76,3 +76,11 @@ func (proxy *MyProxyProxy) CertificatesReload() error {
 
 	return nil
 }
+
+// ReleaseMonitor closes the internal MyProxy listener and its accept loop.
+func (proxy *MyProxyProxy) ReleaseMonitor() {
+	if proxy.InternalProxy != nil {
+		proxy.InternalProxy.Close()
+		proxy.InternalProxy = nil
+	}
+}

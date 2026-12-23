@@ -108,10 +108,11 @@ catalogue, `MarketplaceCatalogue`, see peer/MARKETPLACE.md §3), `list-cloud18-c
 (`global-admin-show`): `cloud18-register`, `cloud18-register-confirm`, `cloud18-unregister`,
 `cloud18-change-subscription`. Prompt `cloud18-onboarding`.
 
-The registration core was extracted from the REST handlers (`startCloud18Registration`,
-`confirmCloud18Registration`) so both paths share it. From MCP the GitLab password is
-generated server-side (`generateCloud18Password`), kept in `regPassword` for the confirm step
-and stored by `applyCloudConnect` on success, never returned. The REST registration and
+Registration goes through Cloud18 (#2159) and needs the person's Cloud18 password, which an
+assistant never handles: `cloud18-register` and `cloud18-register-confirm` only answer where to
+register (the GUI's Cloud18 settings or `replication-manager-cli register`). The registration
+through the CRM (`startCloud18Registration`, `confirmCloud18Registration`, the confirm step) is
+removed (#2671, `doc/implementation/server/CRM_CALLS.md`). The REST registration and
 subscription endpoints now authorize with `isCloud18Admin` (`global-admin-show` on the
 caller's effective grants, token narrowing applied; the literal `admin` login is still
 accepted when no cluster is loaded) instead of the literal user name `admin`, which a narrowed
@@ -464,3 +465,48 @@ No read tool for the feed (lag, GTID, last merge): the feed is shown as a replic
 the replication interface's CDC backend, which reads `Cluster.AnalyticFeedStatus()`; its tool
 will be that interface's. Until then the states CINF0017 and CINF0030 (`get-cluster-alerts`)
 carry it.
+
+## Annotations, calls in process, the start of a cluster's services (2026-12-18)
+
+- **Annotations.** mcp-go gives every tool the protocol's defaults: `destructiveHint` true,
+  `readOnlyHint` false. A client therefore had to treat every tool, a read included, as
+  destructive. `addTool` now sets the hints on the tools themselves (`annotate`):
+  - a read tool (`get-`, `list-`, `check-`) is `readOnlyHint` true;
+  - the acting tools that neither stop, remove, overwrite, rewire nor charge anything are
+    `destructiveHint` false (`toolNotDestructive`: a start, a backup, a setting the settings page
+    changes, a creation);
+  - every other tool stays destructive.
+
+  `TestToolAnnotations` pins them; a name in `toolNotDestructive` that is no tool fails it.
+- **Calls in process** (`mcp/call.go`, Vigie's cards, ASSISTANT_PLUGIN.md § Actions through MCP):
+  `CallToolAs(ctx, principal, tool, args)` runs a registered tool's own handler after its ACL
+  (`checkTool`, the check the wrapper of `addTool` makes).
+  - The ACL always runs, even with `mcp-auth-enabled` off: that setting exists for the
+    unauthenticated stdio transport, never for the GUI's users. The context carries `forcedACL`,
+    which `authorize` honours too, for the checks a handler makes itself (the start's per-service
+    rights).
+  - The principal is the session's own, through `AuthenticateMCP`, so the MCP's sign-in rules apply
+    (a Cloud18-only instance refuses a local password session, as for an MCP client).
+  - `Tool(name)` describes a tool to such a caller: its parameters, the required ones, and its
+    hints.
+  - `ToolURL` is the REST URL a tool mirrors, for the rights an offer checks.
+  - What Vigie can do, an MCP client can do, with the same rules.
+- **Every acting tool call is logged** (`logCall`, F11): in the cluster's log, the tool, the
+  principal and the arguments. A secret setting's value, and any argument named password, secret
+  or token, is masked (F10). Read tools are not logged.
+- **The call log** masks, whatever its case (F10):
+  - an argument whose name holds pass, pwd, secret, token, credential, auth, bearer or key
+    (`secretArgument`). Over-masking a log line is the safe side: an argument such as `key_name`
+    is masked too;
+  - a secret setting's value;
+  - everything from `://` to the last `@` of a URL or DSN, its user and password, one that holds an
+    `@` or a `/` included. The last `@` of the whole value is used: a URL followed by text that
+    holds an `@` (`https://host/x?mail=a@b`) is masked up to that `@`, the safe side for a log.
+
+  Each value is written on one line (a newline is escaped, never a line of its own) and cut at
+  200 bytes on a character's boundary (`logValue`).
+- **`cluster-start`, `cluster-stop` and `get-cluster-services`** (`/services/actions/start` and
+  `stop`): the start of a cluster's failed services, and the stop of its running services with the
+  failover held (CLUSTER_SERVICES_START.md). `cluster-start` is not destructive, and `cluster-stop`
+  is. `get-cluster-services` reads the outcome of the last start or stop.
+

@@ -72,6 +72,9 @@ const (
 	// FamilyOrchestrator: a delivered orchestrator executable (orchestrator-proxmox,
 	// orchestrator-openstack), run through the script contract (ORCHESTRATOR_INTERFACE.md 14.3)
 	FamilyOrchestrator = "orchestrator"
+	// FamilyAssistant: the plugin of Vigie, the assistant of the GUI (assistantplugin-rag), a
+	// long-running process fed by the frames of cluster/assistantplugin/wire (ASSISTANT_PLUGIN.md)
+	FamilyAssistant = "assistant"
 )
 
 // SnapshotBinaryPrefix names an external snapshot plugin (config.ConstSnapshotPluginBinaryPrefix).
@@ -97,6 +100,17 @@ const OrchestratorBinaryPrefix = "orchestrator-"
 // the releases of one wire keep receiving their builds when a later release changes it.
 const OrchestratorWireVersion = 2
 
+// AssistantBinaryPrefix names an assistant plugin: assistantplugin-<name> (assistantplugin-rag,
+// and assistantplugin-rag-avx, its build for x86 processors without AVX2). Not "plugin-": the log
+// plugin loader takes every plugin-* it finds.
+const AssistantBinaryPrefix = "assistantplugin-"
+
+// AssistantWireVersion is the version of the assistant plugin contract: the init, ready, ask,
+// progress, answer and cancel frames and the --manifest JSON of cluster/assistantplugin/wire. Any
+// change to one of those messages bumps it: replication-manager then refuses a plugin built for
+// another version, and the plugin refuses an init of another version.
+const AssistantWireVersion = 1
+
 // replNamedPrefix: a replication plugin named after its link, repl-<source>-<target>-cdc.
 const replNamedPrefix = "repl-"
 
@@ -120,6 +134,7 @@ var MinBuildVersion = map[string]string{
 	FamilyArchive:      "",
 	FamilySnapshot:     "",
 	FamilyOrchestrator: "",
+	FamilyAssistant:    "",
 }
 
 // parseBuildVersion reads a build version: "v4.0.3", "4.0.3", "v4.0.2-25-g49b95d29e" (25 commits
@@ -221,6 +236,8 @@ func FamilyOf(name string) (family string, wire int, err error) {
 		return FamilyLog, logwire.WireVersion, nil
 	case strings.HasPrefix(name, OrchestratorBinaryPrefix):
 		return FamilyOrchestrator, OrchestratorWireVersion, nil
+	case strings.HasPrefix(name, AssistantBinaryPrefix):
+		return FamilyAssistant, AssistantWireVersion, nil
 	}
 	return "", 0, fmt.Errorf("%w: %s", ErrUnknownFamily, name)
 }

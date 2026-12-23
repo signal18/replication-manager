@@ -8,9 +8,10 @@ package cluster
 
 import (
 	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"os"
 	"strings"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -236,23 +237,7 @@ func (cluster *Cluster) RemoveAppMonitor(host string, port string) error {
 		// What the app left on the gateway and in the DNS goes with it (curepipe
 		// 2026-10-02: a dropped app kept its HAProxy fragment and its CNAME), and so does
 		// its provision cookie, so a new app of the same name starts clean.
-		if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
-			if err := cluster.withdrawGatewayRoutes(app); err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Drop app %s: gateway routes not withdrawn: %s", app.GetName(), err)
-			}
-			if appcnf != nil && appcnf.Deployment != nil {
-				for _, route := range appcnf.Deployment.Routes {
-					if route.CName == "" {
-						continue
-					}
-					if _, managed := cluster.ManagedHostCNAME(route.CName); managed {
-						if err := cluster.BashScriptDeprovDNS(route.CName); err != nil {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Drop app %s: CNAME %s not removed: %s", app.GetName(), route.CName, err)
-						}
-					}
-				}
-			}
-		}
+		cluster.serviceOrchestrator().WithdrawDroppedApp(app, appcnf)
 		cluster.revokeAppAPIToken(appcnf) // its API token (#2158) goes with it
 		app.DelProvisionCookie()
 		cluster.RunDropMonitorScript(cluster.monitorHookApp(appcnf, app))

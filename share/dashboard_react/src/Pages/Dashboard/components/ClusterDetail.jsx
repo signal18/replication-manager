@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import Card from '../../../components/Card'
 import { Box, Flex, Text, Wrap } from '@chakra-ui/react'
 import TagPill from '../../../components/TagPill'
@@ -29,7 +29,9 @@ import {
   switchOverCluster,
   toggleTraffic,
   toggleTrafficStaging,
-  unProvisionCluster
+  unProvisionCluster,
+  startClusterServices,
+  stopClusterServices
 } from '../../../redux/clusterSlice'
 import NewServerModal from '../../../components/Modals/NewServerModal'
 import PeerAppImportModal from '../../../components/Modals/PeerAppImportModal'
@@ -41,6 +43,8 @@ import CreateStagingModal from '../../../components/Modals/CreateStagingModal'
 import RMIconButton from '../../../components/RMIconButton'
 import { HiCog } from 'react-icons/hi'
 import { clusterService } from '../../../services/clusterService'
+import { clearClusterRequest } from '../../../redux/commonSlice'
+import { orchestratorLabel } from '../../../utility/orchestrator'
 
 function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings }) {
   const dispatch = useDispatch()
@@ -52,9 +56,12 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
   const menuActionsLoading = useSelector((state) => state.cluster.loadingStates.menuActions)
   const rollingActionLoading = useSelector((state) => state.cluster.loadingStates.rollingAction)
   const baseURL = useSelector((state) => state?.auth?.baseURL)
+  const clusterRequest = useSelector((state) => state.common.clusterRequest)
 
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [isNewServerModalOpen, setIsNewServerModalOpen] = useState(false)
+  const [newServerType, setNewServerType] = useState('') // a type the opener set (Vigie: app)
+  const [newServerPrefill, setNewServerPrefill] = useState(null) // the values Vigie's chat asked
   const [isPeerAppImportModalOpen, setIsPeerAppImportModalOpen] = useState(false)
   const [isNewClusterModalOpen, setIsNewClusterModalOpen] = useState(false)
   const [childClusterKind, setChildClusterKind] = useState('')
@@ -66,6 +73,22 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
   const [confirmBody, setConfirmBody] = useState('')
   const [credentialType, setCredentialType] = useState('')
   const confirmBootrapMessage = 'Bootstrap operation will destroy your existing replication setup. \n Are you sure?'
+
+  // Vigie's "Create an app in <cluster>" and "Add a server to <cluster>": this cluster's New server
+  // window, its type set when asked (app), as the New Monitor menu opens it; the request is done then
+  useEffect(() => {
+    if (!clusterRequest?.dialog || !selectedCluster?.name || clusterRequest.cluster !== selectedCluster.name) return
+    if (clusterRequest.dialog === 'new-child' || clusterRequest.dialog === 'new-staging') {
+      // the New Child Cluster window (MCP tools cluster-create-child, cluster-create-staging)
+      setChildClusterKind(clusterRequest.dialog === 'new-child' ? 'child' : 'staging')
+    } else {
+      setNewServerType(clusterRequest.type || '')
+      setNewServerPrefill(clusterRequest.prefill || null)
+      setIsNewServerModalOpen(true)
+    }
+    dispatch(clearClusterRequest(clusterRequest.id))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clusterRequest?.id, selectedCluster?.name])
 
   const openConfirmModal = () => {
     setConfirmBody('')
@@ -191,6 +214,30 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
             openConfirmModal()
             setConfirmTitle('Provision cluster?')
             setConfirmHandler(() => () => dispatch(provisionCluster({ clusterName: selectedCluster?.name })))
+          }
+        },
+        {
+          // every failed service (databases, then proxies, then apps), each with its own start;
+          // a service the user may not start is skipped, and said
+          name: 'Start Cluster Services',
+          isDisabled: !(g['db-start'] || g['proxy-start'] || g['app-start']),
+          onClick: () => {
+            openConfirmModal()
+            setConfirmTitle('Start the failed services of the cluster?')
+            setConfirmHandler(() => () => dispatch(startClusterServices({ clusterName: selectedCluster?.name })))
+          }
+        },
+        {
+          // the failover held first (failover-mode manual inside an intervention), then the apps,
+          // the proxies, the replicas and the master last; a start of the services lifts the hold
+          name: 'Stop Cluster Services',
+          isDisabled: !(g['db-stop'] || g['proxy-stop'] || g['app-stop']),
+          onClick: () => {
+            openConfirmModal()
+            setConfirmTitle(
+              `Stop every service of ${selectedCluster?.name}? Its failover is held until you start the services again; the master stops last.`
+            )
+            setConfirmHandler(() => () => dispatch(stopClusterServices({ clusterName: selectedCluster?.name })))
           }
         },
         {
@@ -508,7 +555,7 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
 
   const dataObject = [
     { key: 'Name', value: selectedCluster?.name },
-    { key: 'Orchestrator', value: selectedCluster?.config?.provOrchestrator },
+    { key: 'Orchestrator', value: orchestratorLabel(selectedCluster) },
     // its parent clusters: of this replication-manager (cluster head) or of another one, the
     // source of its S3 feed ("<cluster> on <uri>")
     ...(selectedCluster?.parents?.length > 0 ? [{ key: 'Parent', value: selectedCluster.parents.map((p) => p.label).join(', ') }] : []),
@@ -604,7 +651,7 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
         <NewClusterModal 
         plans={monitor?.servicePlans} 
         orchestrators={monitor?.serviceOrchestrators} 
-        defaultOrchestrator={monitor?.config.provOrchestrator} 
+        defaultOrchestrator={monitor?.defaultOrchestrator || monitor?.config?.provOrchestrator} 
         isOpen={isNewClusterModalOpen} 
         clusterHead={selectedCluster?.name}
         closeModal={() => setIsNewClusterModalOpen(false)} />
@@ -614,7 +661,13 @@ function ClusterDetail({ selectedCluster, user, readOnly = false, onOpenSettings
         <NewServerModal
           clusterName={selectedCluster?.name}
           isOpen={isNewServerModalOpen}
-          closeModal={() => setIsNewServerModalOpen(false)}
+          initialType={newServerType}
+          initialValues={newServerPrefill}
+          closeModal={() => {
+            setIsNewServerModalOpen(false)
+            setNewServerType('')
+            setNewServerPrefill(null)
+          }}
         />
       )}
       {isPeerAppImportModalOpen && (

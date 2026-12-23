@@ -9,6 +9,8 @@
     "lint": "eslint . --ext js,jsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
     "test:terminal-rid": "node src/Pages/Terminal/__tests__/ridUtils.test.js",
+    "test:form-spec": "node src/utility/__tests__/formSpec.test.js",
+    "test:vigie-conversation": "node src/components/Vigie/__tests__/conversation.test.js",
     "test:s3-provider-picker": "node src/Pages/ClusterApp/components/Storage/__tests__/s3DirectoryProviderPicker.test.js",
     "test:s3-provider-bulk-sync": "node src/Pages/Settings/__tests__/s3ProviderBulkSyncUtils.test.js",
     "test:sync-diff-utils": "node src/components/__tests__/syncDiffUtils.test.js",
@@ -16,10 +18,13 @@
     "test:git-clone-volume-dir": "node src/Pages/ClusterApp/components/Storage/__tests__/gitCloneVolumeDir.test.js",
     "test:s3-volume-dir": "node src/Pages/ClusterApp/components/Storage/__tests__/s3VolumeDir.test.js",
     "test:crash-pill": "node src/utility/__tests__/crashPill.test.js",
+    "test:orchestrator": "node src/utility/__tests__/orchestrator.test.js",
     "test:events-matrix": "node src/Pages/Shards/Events/__tests__/eventsMatrix.test.js",
     "test:reseed-progress": "node src/utility/__tests__/reseedProgress.test.js",
     "test:text-form-focus": "node src/utility/__tests__/textFormFocus.test.js",
-    "test:cloud18-partner-login": "node src/utility/__tests__/cloud18PartnerLogin.test.js"
+    "test:cloud18-partner-login": "node src/utility/__tests__/cloud18PartnerLogin.test.js",
+    "test:list-load-state": "node src/utility/__tests__/listLoadState.test.js",
+    "test:vigie-run": "node src/components/Vigie/__tests__/run.test.js"
   },
   "dependencies": {
     "@chakra-ui/react": "^2.10.5",

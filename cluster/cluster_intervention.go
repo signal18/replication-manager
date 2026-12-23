@@ -15,12 +15,18 @@ import (
 type InterventionEntry struct {
 	User             string    `json:"user"`
 	Reason           string    `json:"reason"`
-	Scope            string    `json:"scope"`    // "cluster" or "global"
+	Scope            string    `json:"scope"` // "cluster" or "global"
 	StartedAt        time.Time `json:"startedAt"`
 	EndedAt          time.Time `json:"endedAt,omitempty"`
 	ScheduledAt      time.Time `json:"scheduledAt,omitempty"` // future start time (zero = immediate)
 	AutoEndAt        time.Time `json:"autoEndAt,omitempty"`   // auto-unmute time (zero = manual)
 	SuppressedAlerts int       `json:"suppressedAlerts"`
+	// ServicesHold: the hold a stop of the cluster's services put on its failover while this
+	// intervention runs (cluster_services_stop.go); cluster-start lifts it.
+	ServicesHold *ServicesHold `json:"servicesHold,omitempty"`
+	// EndPostponed: its scheduled end came while it carried a stop's hold, said once (the end waits
+	// for the hold's lift)
+	EndPostponed bool `json:"endPostponed,omitempty"`
 }
 
 var interventionMu sync.Mutex
@@ -87,6 +93,11 @@ func (cluster *Cluster) EndIntervention(user string) error {
 
 	cluster.InterventionCurrent.EndedAt = time.Now()
 	cluster.InterventionCurrent.SuppressedAlerts = cluster.InterventionSuppressedAlerts
+	if h := cluster.InterventionCurrent.ServicesHold; h != nil {
+		// ended by hand (or its scheduled end) while a stop of the services holds the failover
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn,
+			"Intervention ended by %s while the services stopped by %s were held: the hold is dropped, failover-mode stays %s (set it back by hand)", user, h.By, cluster.Conf.FailMode)
+	}
 
 	duration := cluster.InterventionCurrent.EndedAt.Sub(cluster.InterventionCurrent.StartedAt)
 	suppressedCount := cluster.InterventionSuppressedAlerts
@@ -116,7 +127,12 @@ func (cluster *Cluster) CheckInterventionSchedule() {
 	}
 	if cluster.IsIntervention && cluster.InterventionCurrent != nil {
 		cur := cluster.InterventionCurrent
-		cluster.SetState("WARN0173", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["WARN0173"], cur.StartedAt.Format(time.RFC3339), cur.User, cur.Reason), ErrFrom: "INTERVENTION"})
+		reason := cur.Reason
+		if h := cur.ServicesHold; h != nil && !h.OpenedIntervention {
+			// an operator's intervention holding a stop of the services: the state names the stop too
+			reason += fmt.Sprintf("; cluster services stopped by %s: failover held (failover-mode manual) until a start", h.By)
+		}
+		cluster.SetState("WARN0173", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["WARN0173"], cur.StartedAt.Format(time.RFC3339), cur.User, reason), ErrFrom: "INTERVENTION"})
 	}
 
 	// Check pending → start
@@ -130,7 +146,21 @@ func (cluster *Cluster) CheckInterventionSchedule() {
 
 	// Check active → auto-end
 	if cluster.IsIntervention && cluster.InterventionCurrent != nil {
-		if !cluster.InterventionCurrent.AutoEndAt.IsZero() && time.Now().After(cluster.InterventionCurrent.AutoEndAt) {
+		// an intervention carrying the hold of a stop of the services ends with that hold: its
+		// scheduled end waits for the start that lifts it (cluster_services_stop.go)
+		interventionMu.Lock()
+		var waitsFor string
+		if cur := cluster.InterventionCurrent; cur != nil && !cur.AutoEndAt.IsZero() && time.Now().After(cur.AutoEndAt) && cur.ServicesHold != nil && !cur.EndPostponed {
+			cur.EndPostponed = true // said once
+			waitsFor = cur.ServicesHold.By
+		}
+		interventionMu.Unlock()
+		if waitsFor != "" {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
+				"Intervention's scheduled end waits: it carries the failover hold of the services stopped by %s, lifted by a start of the services", waitsFor)
+		}
+		if !cluster.InterventionCurrent.AutoEndAt.IsZero() && time.Now().After(cluster.InterventionCurrent.AutoEndAt) &&
+			cluster.InterventionCurrent.ServicesHold == nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo,
 				"Intervention auto-unmute triggered (scheduled end: %s)", cluster.InterventionCurrent.AutoEndAt.Format(time.RFC3339))
 			cluster.EndIntervention("auto-unmute")

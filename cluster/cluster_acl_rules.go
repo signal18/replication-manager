@@ -379,6 +379,10 @@ var clusterACLRules = []ACLRule{
 	{"/configurator/compliance-diff", nil, []string{config.GrantDBConfigGet}},
 	{"/settings/actions/switch", nil, []string{config.GrantClusterSettings, config.GrantGlobalSettings}},
 	{"/settings/actions/set", nil, []string{config.GrantClusterSettings, config.GrantGlobalSettings}},
+	// which orchestrator (block or type) the cluster deploys on (#2657): also the provisioning
+	// settings grant. The blocks themselves are the instance admin's (/api/orchestrators); the
+	// trailing slash keeps prov-orchestrator-cluster and prov-orchestrator-script out of the rule
+	{"/settings/actions/set/prov-orchestrator/", nil, []string{config.GrantProvSettings}},
 	{"/settings/actions/change-plan-units", nil, []string{config.GrantClusterSettings, config.GrantGlobalSettings}},
 	{"/settings/actions/clear", nil, []string{config.GrantClusterSettings, config.GrantGlobalSettings}},
 	{"/settings/actions/discover", nil, []string{config.GrantClusterSettings}},
@@ -398,9 +402,19 @@ var clusterACLRules = []ACLRule{
 	{"/actions/checksum-cancel", nil, []string{config.GrantClusterChecksum}}, // cancel the running table checksums (#2465)
 	{"/actions/checksum-repair-all-tables", nil, []string{config.GrantClusterChecksumRepair}},
 	{"/actions/analyze-all-tables", nil, []string{config.GrantClusterAnalyze}},
+	// Vigie, the assistant (api_assistant.go): an analysis, no change, heavy on CPU; a request is
+	// read and cancelled by the user who asked only (the handler checks it)
+	{"/assistant/actions/ask", nil, []string{config.GrantClusterAnalyze}},
+	{"/assistant/requests/", nil, []string{config.GrantClusterAnalyze}},
 
 	// Provisioning
 	{"/services/actions/provision", nil, []string{config.GrantProvCluster}},
+	// the start of the cluster's services: any of the services' own start grants; each service is
+	// started only with its own (cluster_services_start.go), the others are skipped
+	{"/services/actions/start", nil, []string{config.GrantDBStart, config.GrantProxyStart, config.GrantAppStart}},
+	// the stop of the cluster's services: any of the services' own stop grants; a running service
+	// the caller may not stop refuses the whole stop (cluster_services_stop.go)
+	{"/services/actions/stop", nil, []string{config.GrantDBStop, config.GrantProxyStop, config.GrantAppStop}},
 	{"/services/actions/unprovision", nil, []string{config.GrantProvClusterUnprovision}},
 	{"/api/clusters/actions/add", nil, []string{config.GrantProvCluster, config.GrantClusterCreate}},
 	{"/opensvc-gateway", nil, []string{config.GrantProvCluster}},
@@ -647,4 +661,15 @@ func (cluster *Cluster) checkDBLogAccess(strUser string, URL string) bool {
 		}
 	}
 	return false
+}
+
+// the pre and post scripts of the orchestrator actions (prov-<type>-<action>-pre-script, ...) are
+// programs run on the replication-manager host around each action: the instance admin's, never a
+// cluster owner's, set or cleared, as backup-snapshot-script (exclusive rules)
+func init() {
+	for _, key := range config.ProvActionScriptKeys() {
+		pricingACLRules = append(pricingACLRules,
+			ACLRule{"/settings/actions/set/" + key, nil, []string{config.GrantGlobalSettings}},
+			ACLRule{"/settings/actions/clear/" + key, nil, []string{config.GrantGlobalSettings}})
+	}
 }

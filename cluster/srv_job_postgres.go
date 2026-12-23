@@ -252,7 +252,13 @@ func (server *ServerMonitor) armPostgresNextStart(task config.TaskName, primary 
 // the restart-container cookie, as the MariaDB jobs upgrade does), nothing else touched.
 func (server *ServerMonitor) checkPostgresJobsVersion() error {
 	cluster := server.ClusterGroup
-	if !server.HasProvisionCookie() || cluster.IsInFailover() || cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC {
+	if !server.HasProvisionCookie() || cluster.IsInFailover() {
+		return nil
+	}
+	// the jobs script is a config key of the service: a backend without config keys has no
+	// such sidecar to check (OpenSVC only)
+	orch := cluster.serviceOrchestrator()
+	if !orch.Traits().HasServiceConfigKeys {
 		return nil
 	}
 	app := cluster.engineAppOfServer(server)
@@ -266,8 +272,7 @@ func (server *ServerMonitor) checkPostgresJobsVersion() error {
 	newsum := fmt.Sprintf("%x", sha256.Sum256([]byte(embedded)))
 	if server.pgJobsScriptSum == "" {
 		// read once from the orchestrator; kept in memory until a refresh changes it
-		svc := cluster.OpenSVCConnect()
-		delivered, err := svc.GetConfigKeyValueV3(cluster.Name, app.Name, appJobsScriptKey)
+		delivered, err := orch.AppConfigKey(app, appJobsScriptKey)
 		if err != nil {
 			return err
 		}
@@ -277,8 +282,7 @@ func (server *ServerMonitor) checkPostgresJobsVersion() error {
 		return nil
 	}
 	cluster.SetState("WARN0147", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0147"], server.URL, newsum, server.pgJobsScriptSum, "jobs script changed"), ErrFrom: "JOB", ServerUrl: server.URL})
-	svc := cluster.OpenSVCConnect()
-	if err := svc.CreateConfigKeyValue(cluster.Name, app.Name, appJobsScriptKey, embedded); err != nil { // create updates an existing key (409)
+	if err := orch.SetAppConfigKey(app, appJobsScriptKey, embedded); err != nil { // create updates an existing key (409)
 		return fmt.Errorf("jobs script refresh on %s: %w", server.URL, err)
 	}
 	server.pgJobsScriptSum = newsum
