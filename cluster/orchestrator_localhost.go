@@ -56,7 +56,7 @@ func (o *localhostOrchestrator) ApplyDatabaseTagDefaults() error {
 }
 
 // FreeServicePort is a free port on the monitor's host.
-func (o *localhostOrchestrator) FreeServicePort() (string, error) {
+func (o *localhostOrchestrator) FreePort(NamespaceDescription) (string, error) {
 	return o.cluster.localhostBackend().FreePort()
 }
 

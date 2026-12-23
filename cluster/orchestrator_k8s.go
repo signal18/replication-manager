@@ -180,14 +180,16 @@ func (o *k8sOrchestrator) Resize(d ServiceDescription) error {
 	return nil
 }
 
-func (o *k8sOrchestrator) SecretStore() orchestratorStore { return o.cluster.k8sStore() }
-
-// ServerSecretStore is the Secret repman-system in namespace.
-func (o *k8sOrchestrator) ServerSecretStore(plugin string, namespace string) (credstore.StoreWriter, error) {
-	if plugin != config.ConstSecretKvPluginKubernetes {
+// Secrets: the cluster's Secret (k8sStore), or the Secret repman-system in n.Name for the server
+// level (n.Plugin).
+func (o *k8sOrchestrator) Secrets(n NamespaceDescription) (credstore.StoreWriter, error) {
+	if n.Plugin == "" {
+		return o.cluster.k8sStore(), nil
+	}
+	if n.Plugin != config.ConstSecretKvPluginKubernetes {
 		return nil, errServerStoreOrchestrator
 	}
-	return &k8sStore{Backend: o.cluster.k8sBackend(), Namespace: namespace, Secret: config.ConstSecretKvKubernetesServerSecret, Prefixed: true, Timeout: o.cluster.storeTimeout}, nil
+	return &k8sStore{Backend: o.cluster.k8sBackend(), Namespace: n.Name, Secret: config.ConstSecretKvKubernetesServerSecret, Prefixed: true, Timeout: o.cluster.storeTimeout}, nil
 }
 
 // InitCredentials: the init containers' API auth header (k8sAPIAuthHeaderValue) and the jobs key.
@@ -220,11 +222,11 @@ func (o *k8sOrchestrator) DatabaseResizer() (ResourceResizer, error) {
 	return scriptResizer{o.cluster}, nil
 }
 
-// ServiceDomain: the headless Service's per-pod domain with prov-net-cni, none without (a bare
-// Service name resolves to a ClusterIP).
-func (o *k8sOrchestrator) ServiceDomain(clusterName string) (string, error) {
+// Domain: the headless Service's per-pod domain with prov-net-cni, none without (a bare Service
+// name resolves to a ClusterIP).
+func (o *k8sOrchestrator) Domain(n NamespaceDescription) (string, error) {
 	if o.cluster.Conf.ProvNetCNI {
-		return "." + k8sHeadlessServiceName + "." + clusterName + ".svc." + k8sClusterDomain(o.cluster), nil
+		return "." + k8sHeadlessServiceName + "." + n.Name + ".svc." + k8sClusterDomain(o.cluster), nil
 	}
 	return "", nil
 }

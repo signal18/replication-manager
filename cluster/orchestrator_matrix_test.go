@@ -84,18 +84,19 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"DatabaseResizer":          allBackends(implemented),
 	"RunsJobsContainer":        backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"ApplyDatabaseTagDefaults": backends(notSupportedS, notSupportedS, notSupportedS, implemented, notSupportedS),
-	"FreeServicePort":          backends(notSupportedS, notSupportedS, notSupportedS, implemented, notSupportedS),
-	"ServiceDomain":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"ScrapeResourceSensors":    openSVCOnly(),
 	"FollowAdminPassword":      backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"WriteClusterConfigKey":    openSVCOnly(),
 	"CheckDatabaseSecret":      openSVCOnly(),
-	// SecretOrchestrator
-	"SecretStore":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"ServerSecretStore":      backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	// Namespace: the cluster's namespace and its secret
+	"CreateNamespace": allBackends(notSupportedS),
+	"RemoveNamespace": openSVCOnly(),
+	"Secrets":         backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"FreePort":        backends(notSupportedS, notSupportedS, notSupportedS, implemented, notSupportedS),
+	"Domain":          backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	// NamespaceSecrets: the keys of the secret the backend names
 	"InitCredentials":        backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"RotateDatabasePassword": backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"UnprovisionSecret":      backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
 	// TerminalOrchestrator
 	"TerminalCommand":  backends(implemented, notSupportedS, implemented, notSupportedS, notSupportedS),
 	"DefaultContainer": backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
@@ -157,7 +158,7 @@ func openSVCOnly() map[string]matrixStatus {
 // notSupported cell of theirs is the zero value, checked as such.
 var methodsNotReturningError = map[string]bool{
 	"Name": true, "Type": true, "Traits": true, "Layout": true, "ProxyLayout": true,
-	"SecretStore": true, "InitCredentials": true, "DefaultContainer": true, "RunsJobsContainer": true,
+	"Secrets": true, "InitCredentials": true, "DefaultContainer": true, "RunsJobsContainer": true,
 }
 
 // declaredMethods are the methods an adapter file declares on its receiver type.
@@ -246,10 +247,11 @@ func TestOrchestratorMatrix(t *testing.T) {
 			}
 			out := m.Call(args)
 			if methodsNotReturningError[method] {
-				if method == "SecretStore" {
+				if method == "Secrets" {
+					// the cluster's secret (a zero description): a writer answering the sentinel
 					store := out[0].Interface().(orchestratorStore)
 					if _, _, err := store.ReadCurrent("k"); !errors.Is(err, ErrOrchestratorNotSupported) {
-						t.Errorf("%s.SecretStore().ReadCurrent: got %v, want ErrOrchestratorNotSupported", backend, err)
+						t.Errorf("%s.Secrets().ReadCurrent: got %v, want ErrOrchestratorNotSupported", backend, err)
 					}
 				}
 				continue

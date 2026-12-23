@@ -60,7 +60,9 @@ func (cluster *Cluster) orchestratorStoreWriter() orchestratorStore {
 	if !orch.Traits().HasSharedSecret {
 		return nil
 	}
-	return orch.SecretStore()
+	w, _ := orch.Secrets(cluster.clusterNamespace())
+	store, _ := w.(orchestratorStore)
+	return store
 }
 
 // queueOrchestrator queues one env-named credential to the orchestrator sink, so its copy is
@@ -95,8 +97,8 @@ var errServerStoreOrchestrator = errors.New("the cluster named by the server cre
 func (cluster *Cluster) ServerOrchestratorStore(plugin, namespace string) (credstore.StoreWriter, error) {
 	switch plugin {
 	case config.ConstSecretKvPluginOpenSVC, config.ConstSecretKvPluginKubernetes:
-		// the backend of the cluster writes its own plugin's store (ServerSecretStore)
-		w, err := cluster.serviceOrchestrator().ServerSecretStore(plugin, namespace)
+		// the backend of the cluster writes its own plugin's store (Secrets of the server level)
+		w, err := cluster.serviceOrchestrator().Secrets(NamespaceDescription{Name: namespace, Plugin: plugin})
 		if errors.Is(err, ErrOrchestratorNotSupported) {
 			return nil, errServerStoreOrchestrator
 		}

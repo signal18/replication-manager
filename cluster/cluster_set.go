@@ -1848,7 +1848,7 @@ func (cluster *Cluster) SetServicePlan(theplan string) error {
 					for i := 1; i <= srvcount; i++ {
 						if i > srvcountnow {
 							if cluster.serviceOrchestrator().Traits().HostIsLocal {
-								port, err := cluster.serviceOrchestrator().FreeServicePort()
+								port, err := cluster.serviceOrchestrator().FreePort(cluster.clusterNamespace())
 								if err != nil {
 									cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlErr, "Adding DB monitor on 127.0.0.1 %s", err)
 								} else {
@@ -1882,13 +1882,13 @@ func (cluster *Cluster) SetServicePlan(theplan string) error {
 					// cluster head is used to copy exiting proxy from an other cluster
 					if cluster.Conf.ClusterHead == "" {
 						if cluster.serviceOrchestrator().Traits().HostIsLocal {
-							portproxysql, err := cluster.serviceOrchestrator().FreeServicePort()
+							portproxysql, err := cluster.serviceOrchestrator().FreePort(cluster.clusterNamespace())
 							if err != nil {
 								cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlErr, "Adding proxysql monitor on 127.0.0.1 %s", err)
 							} else {
 								cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Adding proxysql monitor 127.0.0.1:%s", portproxysql)
 							}
-							portshardproxy, err := cluster.serviceOrchestrator().FreeServicePort()
+							portshardproxy, err := cluster.serviceOrchestrator().FreePort(cluster.clusterNamespace())
 							if err != nil {
 								cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlErr, "Adding shard proxy monitor on 127.0.0.1 %s", err)
 							} else {
@@ -1925,7 +1925,7 @@ func (cluster *Cluster) SetServicePlan(theplan string) error {
 								}
 							}
 							if cluster.serviceOrchestrator().Traits().HostIsLocal {
-								portproxysql, err := cluster.serviceOrchestrator().FreeServicePort()
+								portproxysql, err := cluster.serviceOrchestrator().FreePort(cluster.clusterNamespace())
 								if err != nil {
 									cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlErr, "Adding proxysql monitor on 127.0.0.1 %s", err)
 								} else {

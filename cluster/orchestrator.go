@@ -9,7 +9,6 @@ package cluster
 import (
 	"fmt"
 
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 )
@@ -65,8 +64,10 @@ type Orchestrator interface {
 	orchestrators.AppRoutes
 	orchestrators.HostStatusReader
 	orchestrators.Terminal
+	// the cluster's namespace, and the keys of its secret the backend names itself
+	orchestrators.Namespace
+	NamespaceSecrets
 	DatabaseBackend
-	SecretOrchestrator
 }
 
 // DatabaseBackend are the backend-level facts and loops of the cluster's databases that take no
@@ -81,14 +82,6 @@ type DatabaseBackend interface {
 	// ApplyDatabaseTagDefaults adjusts the cluster's database tags to what the backend can run,
 	// once at the cluster's initialization. ErrOrchestratorNotSupported: the tags stay.
 	ApplyDatabaseTagDefaults() error
-	// FreeServicePort is a free TCP port on the host the services of the cluster run on, for a
-	// service a plan adds (SetServicePlan). ErrOrchestratorNotSupported: the backend places the
-	// services itself.
-	FreeServicePort() (string, error)
-	// ServiceDomain is the DNS domain the services of the cluster named clusterName resolve in,
-	// with its leading dot, "" for none. ErrOrchestratorNotSupported: the backend gives the
-	// services no domain of its own (the host domain may, GetDomain).
-	ServiceDomain(clusterName string) (string, error)
 }
 
 // OrchestratorInfo identifies an orchestrator and states what it can do.
@@ -122,18 +115,13 @@ type NodeInventory interface {
 // NodeStats is the per-node usage an orchestrator reports; OpenSVC is the only producer today.
 type NodeStats = opensvc.DaemonNodeStats
 
-// SecretOrchestrator is the shared secret the services of a cluster read.
-type SecretOrchestrator interface {
-	// SecretStore is the cluster's secret as a copy sink (store_orchestrator.go). Never nil: a
-	// backend without a shared secret returns a writer whose every method returns
-	// ErrOrchestratorNotSupported.
-	SecretStore() orchestratorStore
-	// ServerSecretStore is a server credential store of plugin (ServerOrchestratorStore) in
-	// namespace; errServerStoreOrchestrator when plugin is another backend's.
-	ServerSecretStore(plugin string, namespace string) (credstore.StoreWriter, error)
+// NamespaceSecrets are the keys of the namespace's secret each backend names and writes its own
+// way (OpenSVC's env secret keys, the Kubernetes API auth header): the rotation, the follow and the
+// check stay the backend's until they are common code over Secrets with a key map, which would
+// change what is written where (SERVICE_DESCRIPTION.md section 8).
+type NamespaceSecrets interface {
 	InitCredentials() []initCredential
 	RotateDatabasePassword(password string) error
-	UnprovisionSecret() error
 	// FollowAdminPassword copies a changed admin API password to the key the init containers
 	// log in with (cluster_user_rotate.go). ErrOrchestratorNotSupported: no such key.
 	FollowAdminPassword(password string) error

@@ -488,20 +488,21 @@ func (o *openSVCOrchestrator) RunsJobsContainer() bool {
 	return o.cluster.Conf.ProvType == "docker" || o.cluster.Conf.ProvType == "podman"
 }
 
-// ServiceDomain: <cluster>.svc.<prov-orchestrator-cluster> with prov-net-cni.
-func (o *openSVCOrchestrator) ServiceDomain(clusterName string) (string, error) {
+// Domain: <namespace>.svc.<prov-orchestrator-cluster> with prov-net-cni.
+func (o *openSVCOrchestrator) Domain(n NamespaceDescription) (string, error) {
 	if !o.cluster.Conf.ProvNetCNI {
 		return "", notSupported("ServiceDomain", o)
 	}
-	return "." + clusterName + ".svc." + o.cluster.Conf.ProvOrchestratorCluster, nil
+	return "." + n.Name + ".svc." + o.cluster.Conf.ProvOrchestratorCluster, nil
 }
 
-func (o *openSVCOrchestrator) SecretStore() orchestratorStore { return o.cluster.openSVCStore() }
-
-// ServerSecretStore is system/sec/repman reached through this cluster's agent; the namespace is
-// the server level's own.
-func (o *openSVCOrchestrator) ServerSecretStore(plugin string, namespace string) (credstore.StoreWriter, error) {
-	if plugin != config.ConstSecretKvPluginOpenSVC {
+// Secrets: the cluster's env secret (openSVCStore), or system/sec/repman reached through this
+// cluster's agent for the server level (n.Plugin), whose namespace is the server level's own.
+func (o *openSVCOrchestrator) Secrets(n NamespaceDescription) (credstore.StoreWriter, error) {
+	if n.Plugin == "" {
+		return o.cluster.openSVCStore(), nil
+	}
+	if n.Plugin != config.ConstSecretKvPluginOpenSVC {
 		return nil, errServerStoreOrchestrator
 	}
 	s := o.cluster.openSVCStoreOf(config.ConstSecretKvOpenSVCServerNamespace, config.ConstSecretKvOpenSVCServerObject)
@@ -546,7 +547,8 @@ func (o *openSVCOrchestrator) RotateDatabasePassword(password string) error {
 	return o.cluster.writeOpenSVCRootPassword(o.cluster.OpenSVCConnect(), password)
 }
 
-func (o *openSVCOrchestrator) UnprovisionSecret() error {
+// RemoveNamespace removes the cluster's env secret (OpenSVCUnprovisionSecret).
+func (o *openSVCOrchestrator) RemoveNamespace(NamespaceDescription) error {
 	o.cluster.OpenSVCUnprovisionSecret()
 	return nil
 }

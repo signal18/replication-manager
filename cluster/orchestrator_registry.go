@@ -345,18 +345,30 @@ func (u *unsupportedOrchestrator) WithdrawDropped(d ServiceDescription, _ *confi
 func (u *unsupportedOrchestrator) HostStatus(d ServiceDescription) (HostStatus, error) {
 	return HostStatus{}, notSupported(legacyOp("HostStatus", d), u.orch)
 }
-func (u *unsupportedOrchestrator) SecretStore() orchestratorStore {
-	return &notSupportedStore{orch: u.orch}
+func (u *unsupportedOrchestrator) CreateNamespace(NamespaceDescription) error {
+	return notSupported("CreateNamespace", u.orch)
 }
-func (u *unsupportedOrchestrator) ServerSecretStore(string, string) (credstore.StoreWriter, error) {
+func (u *unsupportedOrchestrator) RemoveNamespace(NamespaceDescription) error {
+	return notSupported("UnprovisionSecret", u.orch)
+}
+
+// Secrets: the cluster's shared secret is a writer answering ErrOrchestratorNotSupported, never
+// nil; a server-level store is not supported.
+func (u *unsupportedOrchestrator) Secrets(n NamespaceDescription) (credstore.StoreWriter, error) {
+	if n.Plugin == "" {
+		return &notSupportedStore{orch: u.orch}, nil
+	}
 	return nil, notSupported("ServerSecretStore", u.orch)
+}
+func (u *unsupportedOrchestrator) FreePort(NamespaceDescription) (string, error) {
+	return "", notSupported("FreeServicePort", u.orch)
+}
+func (u *unsupportedOrchestrator) Domain(NamespaceDescription) (string, error) {
+	return "", notSupported("ServiceDomain", u.orch)
 }
 func (u *unsupportedOrchestrator) InitCredentials() []initCredential { return nil }
 func (u *unsupportedOrchestrator) RotateDatabasePassword(string) error {
 	return notSupported("RotateDatabasePassword", u.orch)
-}
-func (u *unsupportedOrchestrator) UnprovisionSecret() error {
-	return notSupported("UnprovisionSecret", u.orch)
 }
 func (u *unsupportedOrchestrator) TerminalCommand(TerminalRequest) (TerminalCommand, error) {
 	return TerminalCommand{}, notSupported("TerminalCommand", u.orch)
@@ -368,12 +380,6 @@ func (u *unsupportedOrchestrator) DatabaseResizer() (ResourceResizer, error) {
 func (u *unsupportedOrchestrator) RunsJobsContainer() bool { return false }
 func (u *unsupportedOrchestrator) ApplyDatabaseTagDefaults() error {
 	return notSupported("ApplyDatabaseTagDefaults", u.orch)
-}
-func (u *unsupportedOrchestrator) FreeServicePort() (string, error) {
-	return "", notSupported("FreeServicePort", u.orch)
-}
-func (u *unsupportedOrchestrator) ServiceDomain(string) (string, error) {
-	return "", notSupported("ServiceDomain", u.orch)
 }
 func (u *unsupportedOrchestrator) FollowAdminPassword(string) error {
 	return notSupported("FollowAdminPassword", u.orch)

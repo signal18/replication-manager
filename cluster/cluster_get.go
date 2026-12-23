@@ -371,7 +371,7 @@ func (cluster *Cluster) GetMysqlServerBinaryPath() string {
 // only when it creates its VMs (hostNetworkDomain): an existing proxmox cluster
 // keeps its servers' names, an openstack one without a DNS zone their addresses.
 func (cluster *Cluster) GetDomain() string {
-	if d, err := cluster.serviceOrchestrator().ServiceDomain(cluster.Name); !errors.Is(err, ErrOrchestratorNotSupported) {
+	if d, err := cluster.serviceOrchestrator().Domain(cluster.clusterNamespace()); !errors.Is(err, ErrOrchestratorNotSupported) {
 		return d
 	}
 	// a backend that creates the servers' VMs (proxmox on its SDN, openstack with a Designate
@@ -385,7 +385,7 @@ func (cluster *Cluster) GetDomain() string {
 // GetDomainHeadCluster is GetDomain for a child cluster resolving its
 // parent (cluster.Conf.ClusterHead).
 func (cluster *Cluster) GetDomainHeadCluster() string {
-	if d, err := cluster.serviceOrchestrator().ServiceDomain(cluster.Conf.ClusterHead); !errors.Is(err, ErrOrchestratorNotSupported) {
+	if d, err := cluster.serviceOrchestrator().Domain(NamespaceDescription{Name: cluster.Conf.ClusterHead}); !errors.Is(err, ErrOrchestratorNotSupported) {
 		return d
 	}
 	return ""

@@ -402,7 +402,7 @@ func (cluster *Cluster) Unprovision() error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Failed to wait for all databases down : %s", err)
 	}
 	// the shared secret the services read (OpenSVC); the other backends have none to remove
-	if err := cluster.Orchestrator().UnprovisionSecret(); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
+	if err := cluster.Orchestrator().RemoveNamespace(cluster.clusterNamespace()); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Unprovision of the cluster secret: %s", err)
 	}
 	// a provisioning that stopped before its end is not the last provisioning operation any more
