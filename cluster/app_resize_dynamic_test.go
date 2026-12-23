@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
+
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -136,7 +138,7 @@ func TestAppCapFromDefinition(t *testing.T) {
 		"[DEFAULT]\nnodes = n1\n[container#app]\nrun_args = --memory=1024m --memory-swap=1024m --cpus=1.0\n":    {1024, 100, 1},
 		"[DEFAULT]\nnodes = n1\n[container#app]\nrun_args = --sysctl x=1\n":                                     {0, 0, 0},
 	} {
-		m, p, ok := appCapFromDefinition(raw)
+		m, p, ok := osvcbackend.AppCapFromDefinition(raw)
 		okInt := 0
 		if ok {
 			okInt = 1

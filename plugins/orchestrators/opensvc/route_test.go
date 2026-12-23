@@ -1,4 +1,4 @@
-package cluster
+package opensvc
 
 import (
 	"strings"
@@ -14,7 +14,7 @@ func TestBuildRouteFragment_HostRouteReturnsErrorNotSingleRoute(t *testing.T) {
 		CName:           "console.example.com",
 		DestinationPort: "9001",
 	}
-	_, _, err := buildRouteFragment(route, "minio.crm.svc.cluster.local", 2)
+	_, _, err := BuildRouteFragment(route, "minio.crm.svc.cluster.local", 2)
 	if err == nil {
 		t.Fatal("expected error for host-mode route, got nil")
 	}
@@ -29,7 +29,7 @@ func TestBuildRouteFragment_PortRouteUsesReadableNames(t *testing.T) {
 		DestinationPort: "9001",
 	}
 
-	key, fragment, err := buildRouteFragment(route, "minio.crm.svc.cluster.local", 2)
+	key, fragment, err := BuildRouteFragment(route, "minio.crm.svc.cluster.local", 2)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -66,11 +66,11 @@ func TestBuildRouteFragment_PortRoutesDifferentCNamesHaveDifferentKeys(t *testin
 	routeB := routeA
 	routeB.CName = "api-b.example.com"
 
-	keyA, _, err := buildRouteFragment(routeA, "minio.crm.svc.cluster.local", 1)
+	keyA, _, err := BuildRouteFragment(routeA, "minio.crm.svc.cluster.local", 1)
 	if err != nil {
 		t.Fatalf("unexpected error for routeA: %v", err)
 	}
-	keyB, _, err := buildRouteFragment(routeB, "minio.crm.svc.cluster.local", 1)
+	keyB, _, err := BuildRouteFragment(routeB, "minio.crm.svc.cluster.local", 1)
 	if err != nil {
 		t.Fatalf("unexpected error for routeB: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestBuildRouteFragment_HostRouteReturnsError(t *testing.T) {
 		CName:           "app.example.com",
 		DestinationPort: "8080",
 	}
-	_, _, err := buildRouteFragment(route, "app.cluster.svc.local", 2)
+	_, _, err := BuildRouteFragment(route, "app.cluster.svc.local", 2)
 	if err == nil {
 		t.Fatal("expected error for host-mode route, got nil")
 	}
@@ -105,9 +105,9 @@ func TestNormalizeRouteCNAME(t *testing.T) {
 		{"   ", ""},
 	}
 	for _, tt := range tests {
-		got := normalizeRouteCNAME(tt.input)
+		got := NormalizeRouteCNAME(tt.input)
 		if got != tt.want {
-			t.Errorf("normalizeRouteCNAME(%q) = %q, want %q", tt.input, got, tt.want)
+			t.Errorf("NormalizeRouteCNAME(%q) = %q, want %q", tt.input, got, tt.want)
 		}
 	}
 }
@@ -116,7 +116,7 @@ func TestBuildGroupedHostRouteFragment_SingleRoute(t *testing.T) {
 	routes := []config.Route{
 		{Mode: "host", CName: "app.example.com", DestinationPort: "8080"},
 	}
-	key, frag, err := buildGroupedHostRouteFragment(routes, "app.cluster.svc.local", 2)
+	key, frag, err := BuildGroupedHostRouteFragment(routes, "app.cluster.svc.local", 2)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestBuildGroupedHostRouteFragment_MultipleHostsSamePort(t *testing.T) {
 		{Mode: "host", CName: "app.example.com", DestinationPort: "8080"},
 		{Mode: "host", CName: "www.example.com", DestinationPort: "8080"},
 	}
-	key, frag, err := buildGroupedHostRouteFragment(routes, "app.cluster.svc.local", 3)
+	key, frag, err := BuildGroupedHostRouteFragment(routes, "app.cluster.svc.local", 3)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestBuildGroupedHostRouteFragment_NormalizesHostnames(t *testing.T) {
 		{Mode: "host", CName: "APP.EXAMPLE.COM.", DestinationPort: "9000"},
 		{Mode: "host", CName: "WWW.EXAMPLE.COM. ", DestinationPort: "9000"},
 	}
-	_, frag, err := buildGroupedHostRouteFragment(routes, "svc.ns.svc.local", 1)
+	_, frag, err := BuildGroupedHostRouteFragment(routes, "svc.ns.svc.local", 1)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestBuildGroupedHostRouteFragment_NormalizesHostnames(t *testing.T) {
 }
 
 func TestBuildGroupedHostRouteFragment_EmptyRoutes_Errors(t *testing.T) {
-	_, _, err := buildGroupedHostRouteFragment(nil, "svc.ns.svc.local", 1)
+	_, _, err := BuildGroupedHostRouteFragment(nil, "svc.ns.svc.local", 1)
 	if err == nil {
 		t.Fatal("expected error for empty routes slice")
 	}
@@ -199,7 +199,7 @@ func TestBuildGroupedHostRouteFragment_EmptyRoutes_Errors(t *testing.T) {
 // by the gateway and carries no such header.
 func TestRouteFragments_XForwardedProto(t *testing.T) {
 	const xfp = "http-request set-header X-Forwarded-Proto https"
-	_, host, err := buildGroupedHostRouteFragment([]config.Route{{Mode: "host", Protocol: "https", CName: "meet.example.com", DestinationPort: "8065"}}, "mattermost.ns.svc.local", 1)
+	_, host, err := BuildGroupedHostRouteFragment([]config.Route{{Mode: "host", Protocol: "https", CName: "meet.example.com", DestinationPort: "8065"}}, "mattermost.ns.svc.local", 1)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestRouteFragments_XForwardedProto(t *testing.T) {
 		t.Fatalf("host route fragment must set, not add, X-Forwarded-Proto:\n%s", host)
 	}
 	for _, proto := range []string{"http", "tcp"} {
-		_, port, err := buildRouteFragment(config.Route{Mode: "port", Protocol: proto, CName: "api.example.com", SourcePort: "9000", DestinationPort: "9001"}, "minio.ns.svc.local", 1)
+		_, port, err := BuildRouteFragment(config.Route{Mode: "port", Protocol: proto, CName: "api.example.com", SourcePort: "9000", DestinationPort: "9001"}, "minio.ns.svc.local", 1)
 		if err != nil {
 			t.Fatalf("unexpected error for %s port route: %v", proto, err)
 		}

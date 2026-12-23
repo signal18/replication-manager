@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
@@ -805,6 +806,9 @@ func (cluster *Cluster) openSVCBackendWith(svc opensvc.Collector) *osvcbackend.B
 			V3ProvisionDelay:     cluster.Conf.ProvOpensvcV3ProvisionDelay,
 		},
 		Log: cluster.openSVCLog,
+		LogModule: func(module int, level string, format string, args ...interface{}) {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, module, level, format, args...)
+		},
 		OpenState: func(code string) {
 			cluster.SetState(code, state.State{ErrType: "WARNING", ErrDesc: clusterError[code], ErrFrom: "TOPO"})
 		},
@@ -1060,4 +1064,311 @@ func (cluster *Cluster) openSVCNamespace(agent string) osvcbackend.NamespaceDesc
 			{Name: "REPLICATION_MANAGER_CLUSTER_NAME", Value: cluster.GetClusterName()},
 		},
 	}
+}
+
+// The app's variable maps on the agent (the backend's PushAppMaps): the keys the common code
+// resolves (app_maps.go), written in the app's sec and cfg objects.
+
+// openSVCAppMaps are the app's maps as the backend writes them.
+func (cluster *Cluster) openSVCAppMaps(agent string, app *App) osvcbackend.AppMaps {
+	conv := func(keys []appMapKey) []osvcbackend.MapKey {
+		out := make([]osvcbackend.MapKey, 0, len(keys))
+		for _, k := range keys {
+			out = append(out, osvcbackend.MapKey{Secret: k.secret, Name: k.name, Value: k.value, Conditional: k.conditional, Bare: k.bare})
+		}
+		return out
+	}
+	m := cluster.appVariableMaps(app)
+	maps := osvcbackend.AppMaps{
+		Namespace:    cluster.Name,
+		Object:       app.Name,
+		Agent:        agent,
+		Variables:    app.AppConfig.Deployment.Variables,
+		VariableKeys: conv(m.variables),
+	}
+	for _, group := range m.then {
+		maps.Then = append(maps.Then, func() ([]osvcbackend.MapKey, error) {
+			keys, err := group()
+			return conv(keys), err
+		})
+	}
+	return maps
+}
+
+// OpenSVCCreateAppVariableMaps creates the app's sec and cfg objects and writes its keys.
+func (cluster *Cluster) OpenSVCCreateAppVariableMaps(agent string, app *App) error {
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return osvcbackend.ErrMapsCollectorAPI
+	}
+	b := cluster.openSVCBackend()
+	return b.PushAppMaps(cluster.openSVCAppMaps(agent, app), cluster.reportOrchestratorSecret)
+}
+
+func (cluster *Cluster) OpenSVCPushAppVariableMaps(app *App) error {
+	// a monitor-only app has no config or secret object of ours: creating them would write
+	// into the namespace of a service that is not ours
+	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
+		return err
+	}
+	// Agent is used only for the object-creation step (CreateSecret/CreateConfig).
+	// On V3 the agent argument is ignored entirely; on V2 it becomes the o-node
+	// header, with an empty string falling back to "ANY". Key-value writes always
+	// use ANY. So we try to resolve the agent but do not block on failure.
+	agentName := ""
+	if agent, err := cluster.OpenSVCFoundAppAgent(app); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
+			"Could not resolve agent for app %q (configured agents: %s): %v — proceeding with agent=ANY",
+			app.Name, cluster.GetAppAgents(app.AppConfig), err)
+	} else {
+		agentName = agent.Node_name
+	}
+	if err := cluster.OpenSVCCreateAppVariableMaps(agentName, app); err != nil {
+		return err
+	}
+	// the rendering the maps were pushed from, recorded in the app's config object
+	return cluster.openSVCBackend().MarkAppMaps(cluster.Name, app.Name, cluster.appMapsDigest(app))
+}
+
+// OpenSVCAppConfigCurrent: the app's config object holds the marker of what repman renders now.
+func (cluster *Cluster) OpenSVCAppConfigCurrent(app *App) (bool, error) {
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return false, ErrOrchestratorNotSupported
+	}
+	b := cluster.openSVCBackend()
+	return b.AppMapsCurrent(cluster.Name, app.Name, cluster.appMapsDigest(app))
+}
+
+// OpenSVCUpdateAppConfig is update-opensvc-config: it pushes the app's config/secret maps,
+// then refreshes the definition of a provisioned app (the backend's RefreshAppConfig): on v3 in
+// place, on v2 its environment keywords (#2282).
+func (cluster *Cluster) OpenSVCUpdateAppConfig(app *App) error {
+	if err := cluster.OpenSVCPushAppVariableMaps(app); err != nil {
+		return err
+	}
+	return cluster.openSVCBackend().RefreshAppConfig(osvcbackend.AppConfigRefresh{
+		ServiceName: app.ServiceName,
+		Agent:       app.Agent,
+		ProvType:    cluster.Conf.ProvType,
+		Render:      func() (osvcbackend.Sections, error) { return cluster.OpenSVCGetAppTemplateSectionMap(app) },
+		Refresh:     func() error { return cluster.OpenSVCUpdateAppTemplate(app) },
+	})
+}
+
+// openSVCResizeAppDisk moves each volume of the app that follows its disk to gb (the backend's
+// ResizeAppDisk); a volume the orchestrator does not shrink is errAppDiskStaysAbove.
+func (cluster *Cluster) openSVCResizeAppDisk(app *App, gb int) (bool, error) {
+	applied, above, err := cluster.openSVCBackend().ResizeAppDisk(app.ServiceName, appDiskVolumes(app), gb, app.Name)
+	if err != nil {
+		return false, err
+	}
+	if above {
+		return false, errAppDiskStaysAbove
+	}
+	return applied, nil
+}
+
+// The app's live cap and reload on the agent: the pg update after a start, the live resize of
+// its cap, the reload of its configuration, the read of the cap in force.
+
+// appCookiePGCapPending: the app was (re)started with its cap on the om3 slice, which om3
+// applies on a pg update only (project notes: nothing applies it at start); the next
+// refresh that sees the app running runs it, as ArmOpenSVCPGCap does for a database server.
+const appCookiePGCapPending = "pgcap"
+
+// ArmOpenSVCPGCap marks the app for a pg update once it runs (no-op when its cap is a
+// docker limit or outside OpenSVC v3).
+func (app *App) ArmOpenSVCPGCap() {
+	cluster := app.ClusterGroup
+	if cluster == nil || cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC || cluster.Conf.ProvOpensvcUseCollectorAPI || !cluster.appCapOnSlice(app) {
+		return
+	}
+	app.createCookie(appCookiePGCapPending)
+}
+
+// appPGCapMaxAttempts bounds the retries of the pg update after start (F4: nothing is
+// retried to infinity): past it the cookie is dropped and APPERR011 says the cap is not on
+// the slice until the next start or resize.
+const appPGCapMaxAttempts = 5
+
+// ApplyOpenSVCPGCapIfPending runs the armed pg update on the nodes of the app, off the
+// refresh (one at a time), and keeps the cookie until they took it, at most
+// appPGCapMaxAttempts times.
+func (app *App) ApplyOpenSVCPGCapIfPending() {
+	if !app.hasCookie(appCookiePGCapPending) || !app.pgCapInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	cluster := app.ClusterGroup
+	go func() {
+		defer app.pgCapInFlight.Store(false)
+		defer func() {
+			if r := recover(); r != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlErr, "App %s: pg update after start panicked: %v", app.Name, r)
+			}
+		}()
+		b := cluster.openSVCBackend()
+		if !b.Svc.IsV3() {
+			app.delCookie(appCookiePGCapPending)
+			return
+		}
+		nodes, anyNode := appInstanceNodes(app)
+		err := appOnNodes(nodes, anyNode, func(node string) error { return b.PGUpdateInstance(node, app.ServiceName) })
+		if err != nil {
+			if n := app.pgCapAttempts.Add(1); n >= appPGCapMaxAttempts {
+				app.pgCapAttempts.Store(0)
+				app.delCookie(appCookiePGCapPending)
+				app.setLiveResizeError(fmt.Sprintf("container cap not applied on the PG slice after start (%d attempts): %s", n, err))
+				return
+			}
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: pg update after start failed, retried next refresh: %s", app.Name, err)
+			return
+		}
+		app.pgCapAttempts.Store(0)
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo,
+			"App %s: container cap applied on the PG slice after start (om %s instance pg update)", app.Name, app.ServiceName)
+		app.delCookie(appCookiePGCapPending)
+	}()
+}
+
+// openSVCResizeApp moves the app's container cap live: the pg keywords of its plan in the
+// service DEFAULT section, then a pg update on each node (the database primitive). False
+// with no error when no live path exists: OpenSVC v2, or the docker run_args cap binds.
+func (cluster *Cluster) openSVCResizeApp(app *App) (bool, error) {
+	b := cluster.openSVCBackend()
+	if !b.Svc.IsV3() || cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return false, nil
+	}
+	if cluster.Conf.ProvDBDockerRunArgsLimit {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo,
+			"App %s: the container cap is the docker --memory/--cpus of run_args (prov-db-docker-run-args-limit), moved by the reprovision only", app.Name)
+		return false, nil
+	}
+	kv := cluster.appPGKeywords(app)
+	if len(kv) == 0 {
+		return false, fmt.Errorf("no memory or cores in the plan of %s", app.Name)
+	}
+	nodes, anyNode := appInstanceNodes(app)
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo,
+		"App %s: container cap pg_mem_limit=%s pg_cpu_quota=%s written to %s, applying with om %s instance pg update --node %s",
+		app.Name, kv["pg_mem_limit"], kv["pg_cpu_quota"], app.ServiceName, app.ServiceName, strings.Join(nodes, ","))
+	if !anyNode {
+		if err := cluster.openSVCApplyServicePGKeywords(app.ServiceName, nodes, kv); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	// a failover app on an unknown node: the keywords once, the pg update where it runs
+	ns, kind, svcname, err := cluster.openSVCWriteObjectKeywords(app.ServiceName, "DEFAULT", kv)
+	if err != nil {
+		return false, err
+	}
+	if err := appOnNodes(nodes, true, func(node string) error {
+		return b.SettleAndPGUpdate(ns, kind, svcname, node)
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// reloadAppConfiguration makes the running app take its new plan: the configurator files
+// rendered again and pushed with the app's keys, then task#reload on each node once the
+// node loaded the new keys.
+func (cluster *Cluster) reloadAppConfiguration(app *App) error {
+	// any configurator type, not only a database engine (isDatabaseEngineApp): a php app's
+	// files follow its plan too
+	hasConfigurator := app.ConfiguratorType() != ""
+	if !hasConfigurator && appReloadCommand(app) == "" {
+		return nil // nothing in the app follows its size
+	}
+	b := cluster.openSVCBackend()
+	nodes, anyNode := appInstanceNodes(app)
+	if hasConfigurator {
+		if err := cluster.OpenSVCPushAppVariableMaps(app); err != nil {
+			return fmt.Errorf("configuration not pushed: %w", err)
+		}
+		if b.Svc.IsV3() {
+			if err := appOnNodes(nodes, anyNode, func(node string) error {
+				return b.WaitAppConfigSettled(node, cluster.Name, app.Name)
+			}); err != nil {
+				return fmt.Errorf("configuration not loaded: %w", err)
+			}
+		}
+	}
+	if err := cluster.reloadAppTask(app); err != nil {
+		if errors.Is(err, ErrAppNoReload) || errors.Is(err, ErrAppNoReloadTask) {
+			// the new configuration applies at its next start
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: %s: the new configuration applies at its next start", app.Name, err)
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// reloadAppTask runs the app's task#reload (its template's APP_RELOAD_COMMAND) on each node:
+// the last step of a live resize (reloadAppConfiguration) and the operator's Reload
+// (ReloadAppService). ErrAppNoReload, ErrAppNoReloadTask: nothing to run.
+func (cluster *Cluster) reloadAppTask(app *App) error {
+	if appReloadCommand(app) == "" {
+		return ErrAppNoReload
+	}
+	b := cluster.openSVCBackend()
+	if !b.HasSection(app.ServiceName, appReloadTask) {
+		return ErrAppNoReloadTask
+	}
+	nodes, anyNode := appInstanceNodes(app)
+	return appOnNodes(nodes, anyNode, func(node string) error {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo,
+			"App %s: reloading with om %s instance run --rid %s --node %s", app.Name, app.ServiceName, appReloadTask, node)
+		return b.RunTask(cluster.Name, app.ServiceName, node, appReloadTask)
+	})
+}
+
+// openSVCAppResourceCap is the cap the app's service runs under as its definition on the v3
+// agent says (appCapInForce; the backend's AppResourceCap).
+func (cluster *Cluster) openSVCAppResourceCap(app *App) (memMB int, cpuPct int, err error) {
+	parts := strings.SplitN(app.ServiceName, "/", 3)
+	if cluster.Conf.ProvOpensvcUseCollectorAPI || len(parts) != 3 {
+		return 0, 0, errAppCapNotRead
+	}
+	return cluster.openSVCBackend().AppResourceCap(app.ServiceName)
+}
+
+// errAppCapNotRead: the cap in force of the app's service could not be read from its definition.
+var errAppCapNotRead = osvcbackend.ErrAppCapNotRead
+
+// The routes of an app on the gateway (app_route.go): the fragments built and published by the
+// backend, a leftover of the OpenSVC backend until the routes are common code.
+
+// ErrSlice is the failures of the merge task on the gateway's nodes, one per line.
+type ErrSlice = osvcbackend.ErrSlice
+
+var (
+	normalizeRouteCNAME           = osvcbackend.NormalizeRouteCNAME
+	buildRouteFragment            = osvcbackend.BuildRouteFragment
+	buildGroupedHostRouteFragment = osvcbackend.BuildGroupedHostRouteFragment
+)
+
+// openSVCAppDNSName is the name the gateway reaches the app's instances by.
+func (cluster *Cluster) openSVCAppDNSName(app *App) string {
+	return osvcbackend.AppDNSName(app.Name, cluster.Name, cluster.Conf.ProvOrchestratorCluster)
+}
+
+// openSVCPublishRoutes writes the app's desired fragments on every gateway (the backend's
+// PublishRoutes), on the connection b made where the route provisioning starts.
+func (cluster *Cluster) openSVCPublishRoutes(b *osvcbackend.Backend, app *App, opensvcDNS string, gateways []string, desired map[string]string) error {
+	return b.PublishRoutes(osvcbackend.RoutePublication{
+		App:               app.Name,
+		AppID:             app.GetId(),
+		Namespace:         cluster.Name,
+		Gateways:          gateways,
+		OwnerPrefix:       osvcbackend.AppRouteFragmentPrefix(opensvcDNS),
+		StaleBranchPrefix: osvcbackend.StaleBranchRoutePrefix(cluster.Name, app.Name),
+		Desired:           desired,
+	})
+}
+
+// openSVCWithdrawRoutes deletes the app's fragments from one gateway service.
+func (cluster *Cluster) openSVCWithdrawRoutes(app *App, gwNamespace, gwService string) error {
+	return cluster.openSVCBackend().WithdrawRoutes(gwNamespace, gwService, app.Name,
+		osvcbackend.AppRouteFragmentPrefix(cluster.openSVCAppDNSName(app)), osvcbackend.StaleBranchRoutePrefix(cluster.Name, app.Name))
 }

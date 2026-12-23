@@ -43,6 +43,9 @@ type Backend struct {
 	Settings ActionSettings
 	// Log is the orchestrator module's logger.
 	Log func(level string, format string, args ...interface{})
+	// LogModule logs in another module of the cluster's log (the app's, the general one): the
+	// lines that were written there before the move stay there.
+	LogModule func(module int, level string, format string, args ...interface{})
 	// OpenState opens a cluster state of the orchestrator (WARN0045, WARN0046: a queued or
 	// waiting collector action).
 	OpenState func(code string)

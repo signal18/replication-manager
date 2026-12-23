@@ -313,3 +313,28 @@ func (app *App) applyResourceCap() {
 		cluster.serviceOrchestrator().ApplyAppResourceCap(app)
 	}
 }
+
+// appCapOnSlice: the app's container cap lives on the om3 PG slice (moved live), like a
+// database server's when prov-db-docker-run-args-limit is off.
+func (cluster *Cluster) appCapOnSlice(app *App) bool {
+	return cluster.AppLiveResizeEnabled(app) && !cluster.Conf.ProvDBDockerRunArgsLimit
+}
+
+// appPGKeywords are the cgroup keywords of the app's plan: its memory, its cores in the
+// om3 quota syntax on the node of its first agent (OpenSVCCPUQuotaKeyword).
+func (cluster *Cluster) appPGKeywords(app *App) map[string]string {
+	kv := map[string]string{}
+	if memMB, err := config.ParseUnitMeasurementToInt("M,bytes,required", cluster.GetAppMemory(app.AppConfig), true); err == nil && memMB > 0 {
+		kv["pg_mem_limit"] = strconv.FormatInt(int64(memMB)*1024*1024, 10)
+	}
+	if cores, err := strconv.ParseFloat(strings.TrimSpace(cluster.GetAppCores(app.AppConfig)), 64); err == nil && cores > 0 {
+		node := ""
+		if agents := app.GetAppAgents(); len(agents) > 0 {
+			node = agents[0]
+		}
+		if q := OpenSVCCPUQuotaKeyword(cluster.cpuQuotaCoresOnNode(node, cores)); q != "" {
+			kv["pg_cpu_quota"] = q
+		}
+	}
+	return kv
+}

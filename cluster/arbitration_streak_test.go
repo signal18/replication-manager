@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
+
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -39,26 +41,26 @@ func TestArbitrationVerdictStreak(t *testing.T) {
 // The gateway's health check follows the route monitor: a path other than the root with
 // its expected status, nothing without a monitor or on the root (#1929).
 func TestRouteHealthCheckLines(t *testing.T) {
-	if got := routeHealthCheckLines(config.Route{}); got != "" {
+	if got := osvcbackend.RouteHealthCheckLines(config.Route{}); got != "" {
 		t.Fatalf("no monitor: no check, got %q", got)
 	}
-	if got := routeHealthCheckLines(config.Route{Monitor: &config.RouteMonitor{Path: "/"}}); got != "" {
+	if got := osvcbackend.RouteHealthCheckLines(config.Route{Monitor: &config.RouteMonitor{Path: "/"}}); got != "" {
 		t.Fatalf("root path: no check, got %q", got)
 	}
-	got := routeHealthCheckLines(config.Route{Monitor: &config.RouteMonitor{Path: "/health"}})
+	got := osvcbackend.RouteHealthCheckLines(config.Route{Monitor: &config.RouteMonitor{Path: "/health"}})
 	if !strings.Contains(got, "option httpchk GET /health") || !strings.Contains(got, "http-check expect status 200") {
 		t.Fatalf("health path with the default status: %q", got)
 	}
-	got = routeHealthCheckLines(config.Route{Monitor: &config.RouteMonitor{Path: "/api/method/ping", ExpectStatus: "204"}})
+	got = osvcbackend.RouteHealthCheckLines(config.Route{Monitor: &config.RouteMonitor{Path: "/api/method/ping", ExpectStatus: "204"}})
 	if !strings.Contains(got, "GET /api/method/ping") || !strings.Contains(got, "expect status 204") {
 		t.Fatalf("explicit status: %q", got)
 	}
 	for _, bad := range []config.RouteMonitor{{Path: "/health\n    option foo"}, {Path: "/he alth"}, {Path: "/health", ExpectStatus: "200 or 1"}, {Path: "/health", ExpectStatus: "ok"}} {
-		if got := routeHealthCheckLines(config.Route{Monitor: &bad}); got != "" {
+		if got := osvcbackend.RouteHealthCheckLines(config.Route{Monitor: &bad}); got != "" {
 			t.Fatalf("a path or status that could carry a directive never reaches the config: %+v -> %q", bad, got)
 		}
 	}
-	_, frag, err := buildGroupedHostRouteFragment([]config.Route{{Mode: "host", Protocol: "https", CName: "arb.example", DestinationPort: "10001", Monitor: &config.RouteMonitor{Path: "/health"}}}, "arbitrator.crm.svc.cloud18", 3)
+	_, frag, err := osvcbackend.BuildGroupedHostRouteFragment([]config.Route{{Mode: "host", Protocol: "https", CName: "arb.example", DestinationPort: "10001", Monitor: &config.RouteMonitor{Path: "/health"}}}, "arbitrator.crm.svc.cloud18", 3)
 	if err != nil || !strings.Contains(frag, "option httpchk GET /health\n") || !strings.Contains(frag, "server-template srv 3") {
 		t.Fatalf("host fragment carries the check before the servers: %v %q", err, frag)
 	}

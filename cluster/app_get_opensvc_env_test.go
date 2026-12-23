@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
+
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -194,11 +196,11 @@ func TestStaleConditionalKeys(t *testing.T) {
 		{Name: "MAIL@HOST", Type: config.VariableTypeEnv},
 	}
 	cfgKeys := []string{"DB_HOST", "DB_HOST@n1", "DB_HOST@n2", "PASS@n1", "MAIL@HOST", "GIT_REPO", "OTHER@n2"}
-	if got, want := strings.Join(staleConditionalKeys(vars, cfgKeys, false), ","), "DB_HOST@n2"; got != want {
+	if got, want := strings.Join(osvcbackend.StaleConditionalKeys(vars, cfgKeys, false), ","), "DB_HOST@n2"; got != want {
 		t.Fatalf("cfg: expected stale %q, got %q", want, got)
 	}
 	secKeys := []string{"PASS", "PASS@n1", "PASS@n2", "DB_HOST@n2"}
-	if got, want := strings.Join(staleConditionalKeys(vars, secKeys, true), ","), "PASS@n1"; got != want {
+	if got, want := strings.Join(osvcbackend.StaleConditionalKeys(vars, secKeys, true), ","), "PASS@n1"; got != want {
 		t.Fatalf("sec: expected stale %q, got %q", want, got)
 	}
 }
@@ -213,7 +215,7 @@ func TestAppEnvironmentKeywordsV2(t *testing.T) {
 		"secrets_environment":    "app1/*",
 		"image":                  "{env.app_img}",
 	}
-	set, unset := appEnvironmentKeywordsV2(section, []string{"n1", "n2"})
+	set, unset := osvcbackend.AppEnvironmentKeywordsV2(section, []string{"n1", "n2"})
 	wantSet := []string{
 		"container#app.configs_environment=app1/*",
 		"container#app.configs_environment@n1=app1/* X=app1/X@n1",
@@ -240,7 +242,7 @@ func TestAppEnvironmentKeywordsV2NotRendered(t *testing.T) {
 		cl := &Cluster{Conf: &config.Config{ProvType: pt}}
 		app := &App{Name: "app1", ClusterGroup: cl, AppConfig: &config.AppConfig{Deployment: config.NewDeploymentConfig()}}
 		app.AppConfig.Deployment.Variables = config.VariableMaps{{Name: "X", Type: config.VariableTypeEnv, Value: "d", Conditional: config.AVSlice{{Agent: "n1", Value: "v1"}}}}
-		set, unset := appEnvironmentKeywordsV2(mustAppContainerSection(t, cl, app), []string{"n1", "n2"})
+		set, unset := osvcbackend.AppEnvironmentKeywordsV2(mustAppContainerSection(t, cl, app), []string{"n1", "n2"})
 		if pt == "docker" {
 			if len(set) == 0 || len(unset) == 0 {
 				t.Fatalf("docker: expected keywords to set and unset, got set=%q unset=%q", set, unset)

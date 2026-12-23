@@ -34,7 +34,7 @@ func TestOpenSVCConfigValue(t *testing.T) {
 	if v := osvcbackend.ConfigValue(om3, "env", "pg_mem_limit"); v != "" {
 		t.Fatalf("the DEFAULT block is not another section's: %q", v)
 	}
-	if m, p, ok := appCapFromDefinition(om3); !ok || m != 512 || p != 100 {
+	if m, p, ok := osvcbackend.AppCapFromDefinition(om3); !ok || m != 512 || p != 100 {
 		t.Fatalf("cap in force from an om3-rewritten definition: %d %d %v", m, p, ok)
 	}
 }
