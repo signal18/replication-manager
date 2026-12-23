@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/helloyi/go-sshclient"
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/cluster/hostsession"
 	"github.com/signal18/replication-manager/config"
@@ -89,7 +88,7 @@ func (o *onPremiseOrchestrator) ProvisionDatabaseService(server *ServerMonitor) 
 	if err := o.cluster.provisionHostFirst(DatabaseHost(server)); err != nil {
 		return err
 	}
-	return o.backend.ProvisionDatabase(onPremiseDatabase(server))
+	return o.cluster.applyDatabaseHostConfiguration(server)
 }
 
 // UnprovisionDatabaseService: an on-premise host keeps its database; on a backend that drives
@@ -164,24 +163,10 @@ func (h onPremiseHost) UpgradeDatabaseScript() string {
 	return h.cluster.Configurator.GetSshUpgradeDBScript()
 }
 
-func (h onPremiseHost) BootstrapCommand(path string) string { return onPremiseBootstrapCommand(path) }
-
 // RedactGuestOutput: every Database the adapter hands the backend is a *ServerMonitor.
 func (h onPremiseHost) RedactGuestOutput(db orchestrators.Database, out string) string {
 	server, _ := db.(*ServerMonitor)
 	return h.cluster.redactGuestOutput(server, out)
-}
-
-// onPremiseBootstrapPath is the on-premise bootstrap of a service type (onpremise.BootstrapPath),
-// under the cluster's database tags.
-func (cluster *Cluster) onPremiseBootstrapPath(typ string) string {
-	return onpremise.BootstrapPath(typ, func(tag string) bool { return cluster.Configurator.HaveTag(configurator.TypeDB, tag) })
-}
-
-// onPremiseRunBootstrap runs the on-premise bootstrap of path on the host client is connected
-// to (onpremise.RunBootstrap, the one way for a database server and a proxy).
-func (cluster *Cluster) onPremiseRunBootstrap(client *sshclient.Client, url string, env string, path string, redact func(string) string) error {
-	return onpremise.RunBootstrap(onPremiseHost{cluster: cluster}, client, url, env, path, onPremiseBootstrapCommand, redact)
 }
 
 // guestBearer is an API token a guest script traced (the bootstrap's set -x prints its calls).

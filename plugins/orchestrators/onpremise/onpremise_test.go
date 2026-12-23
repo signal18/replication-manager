@@ -31,7 +31,6 @@ func (h *fakeHost) Databases() []orchestrators.Database { return h.dbs }
 func (h *fakeHost) HaveDBTag(tag string) bool           { return h.tags[tag] }
 func (h *fakeHost) StartDatabaseScript() string         { return "/nonexistent/start" }
 func (h *fakeHost) UpgradeDatabaseScript() string       { return "/nonexistent/upgrade" }
-func (h *fakeHost) BootstrapCommand(path string) string { return "bootstrap " + path }
 func (h *fakeHost) RedactGuestOutput(_ orchestrators.Database, out string) string {
 	return out
 }
@@ -63,7 +62,7 @@ func TestBackendIdentityAndTerminal(t *testing.T) {
 }
 
 // With onpremise-ssh off, every host is named in the error and a slot without a server is
-// skipped; a nil server cannot be provisioned or started.
+// skipped.
 func TestBackendWithoutSSH(t *testing.T) {
 	h := &fakeHost{dbs: []orchestrators.Database{fakeDB{"db1", "h1"}, nil, fakeDB{"db3", "h3"}}}
 	b := New(h, "onpremise")
@@ -71,14 +70,5 @@ func TestBackendWithoutSSH(t *testing.T) {
 	if err == nil || len(agents) != 0 || !strings.Contains(err.Error(), "h1:3306") || !strings.Contains(err.Error(), "h3:3306") ||
 		!strings.Contains(err.Error(), "could not read 2 host(s)") {
 		t.Fatalf("nodes: %v %v", agents, err)
-	}
-	if err := b.ProvisionDatabase(nil); err == nil || !strings.Contains(err.Error(), "no server instance") {
-		t.Fatalf("provision of nil: %v", err)
-	}
-	if err := b.ProvisionDatabase(fakeDB{"db1", "h1"}); err == nil || !strings.Contains(err.Error(), "onpremise-ssh disable") {
-		t.Fatalf("provision without ssh: %v", err)
-	}
-	if len(h.lines) == 0 || !strings.HasPrefix(h.lines[len(h.lines)-1], config.LvlErr+" OnPremise provision database failed to connect") {
-		t.Fatalf("the failure is logged: %v", h.lines)
 	}
 }

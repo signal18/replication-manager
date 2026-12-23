@@ -5,8 +5,8 @@
 // This source code is licensed under the GNU General Public License, version 3.
 
 // Package onpremise is the on-premise (SSH) orchestrator backend: the client's own hosts,
-// reached over onpremise-ssh. It drives the database services (bootstrap, start, stop, the
-// upgrade script), lists the hosts with their capacity and gives the SSH login of a terminal.
+// reached over onpremise-ssh. It drives the database services (start, stop, the upgrade
+// script; the configuration bootstrap is the configurator's step, cluster/configurator), lists the hosts with their capacity and gives the SSH login of a terminal.
 // It sees the cluster only through Host and the servers through orchestrators.Database; the
 // cluster's adapter (cluster/orchestrator_onpremise.go) wires it to the Orchestrator
 // interface. The proxy services of the on-premise backend are still in the cluster package
@@ -29,7 +29,6 @@ import (
 	"github.com/signal18/replication-manager/cluster/hostsession"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
-	"github.com/signal18/replication-manager/utils/misc"
 )
 
 // Host is the cluster as the on-premise backend sees it.
@@ -48,9 +47,6 @@ type Host interface {
 	// UpgradeDatabaseScript is the local script an upgrade sends to the host
 	// (onpremise-ssh-upgrade-db-script, else the built-in one).
 	UpgradeDatabaseScript() string
-	// BootstrapCommand is the shell command that fetches the bootstrap at path from
-	// replication-manager (the main URL, then the DR ones) and runs it.
-	BootstrapCommand(path string) string
 	// RedactGuestOutput masks, in what a script printed on db's host, the secrets its
 	// environment gave it (F10).
 	RedactGuestOutput(db orchestrators.Database, out string) string
@@ -78,56 +74,6 @@ func (b *Backend) connect(db orchestrators.Database) (*sshcli.Client, error) {
 		return nil, errors.New("OnPremise provisioning failed no server instance")
 	}
 	return hostsession.Dial(b.host.SSH(), db.GetHost())
-}
-
-// ProvisionDatabase runs the bootstrap of a database server over SSH; it returns its error.
-// The VM of a backend that drives the hosts is the adapter's step before it.
-func (b *Backend) ProvisionDatabase(db orchestrators.Database) error {
-	client, err := b.connect(db)
-	if err != nil {
-		b.host.Log(config.LvlErr, "OnPremise provision database failed to connect : %s", err)
-		return err
-	}
-	defer client.Close()
-	redact := func(out string) string { return b.host.RedactGuestOutput(db, out) }
-	return RunBootstrap(b.host, client, db.GetURL(), db.GetSshEnv(), BootstrapPath("mariadb", b.host.HaveDBTag), b.host.BootstrapCommand, redact)
-}
-
-// BootstrapPath is the on-premise bootstrap of a service type (mariadb, proxysql, haproxy)
-// under static/configurator/onpremise: repository/debian/<type>, repository/redhat/<type>
-// with the rpm database tag, package/linux/<type> with the package tag. One path: the rpm and
-// package variants used to be appended to the debian command instead of replacing it.
-func BootstrapPath(typ string, haveDBTag func(tag string) bool) string {
-	path := "repository/debian/" + typ
-	if haveDBTag("rpm") {
-		path = "repository/redhat/" + typ
-	}
-	if haveDBTag("package") {
-		path = "package/linux/" + typ
-	}
-	return path
-}
-
-// RunBootstrap runs, on the host client is connected to, the on-premise bootstrap of path
-// (BootstrapPath), the one way for a database server and a proxy: the bootstrap is downloaded
-// from replication-manager by the command command(path) builds (the main URL, then the DR
-// ones), and run with the environment env (the service's GetSshEnv). The environment and the
-// command go to one shell, on its input (as RunScript and the start script do): exported in a
-// first session, it was gone in the session that ran the bootstrap, which then stopped at its
-// check of REPLICATION_MANAGER_URL; on the input, the secrets never show in the host's process
-// list. The output is logged through redact (F10: a bootstrap may trace its commands, the
-// credentials among them), the last lines of the error output on a failure, returned with it.
-func RunBootstrap(log orchestrators.Host, client *sshcli.Client, url string, env string, path string, command func(path string) string, redact func(string) string) error {
-	cmd := command(path)
-	in := io.MultiReader(strings.NewReader(env), strings.NewReader(cmd+"\n"))
-	var stdout, stderr bytes.Buffer
-	if err := client.Shell().SetStdio(in, &stdout, &stderr).Start(); err != nil {
-		last := redact(misc.LastLines(stderr.String(), 15))
-		log.Log(config.LvlErr, "OnPremise provisioning of %s failed: %s, last output: %s", url, err, last)
-		return fmt.Errorf("%w, last output: %s", err, last)
-	}
-	log.Log(config.LvlInfo, "OnPremise Provisioning of %s done: %s", url, redact(misc.LastLines(stdout.String(), 5)))
-	return nil
 }
 
 // StopDatabase stops the database with a SQL shutdown: the host keeps no service manager of

@@ -221,24 +221,33 @@ Today's methods (cluster/orchestrator.go, develop f1ba6faf0), mapped:
 | `RunsJobsContainer` | a trait (the description carries the jobs container where the backend runs one) | backend |
 | `Name`, `Type`, `Traits`, `Check`, `Nodes`, `Storages`, `NodeStats`, `ScrapeResourceSensors` | the backend itself, not a service nor a namespace | backend |
 
-### The host-based backends: on-premise, and the VM backends composed on it
+### Provision creates where the service runs; the configuration is the configurator's
 
-- **On-premise**: a service is a process on an existing host of the client. Every action and
-  every job is a command triggered over SSH. On-premise installs nothing and creates nothing:
-  its `Provision` is the configuration bootstrap over SSH on the existing host (it fetches the
-  configuration the configurator generated and restarts the service: "c'est la config", the
-  maintainer, 2026-12-23), and its `Unprovision` is today's cleanup. `Start`, `Stop`, `Restart`,
-  the upgrade script and the jobs go over SSH. Nothing changes in what it does today.
+- **The orchestrator's `Provision` creates where the service runs**: a VM and its packages, a
+  container service, a SlapOS instance. On-premise has nothing to create: its `Provision` does
+  nothing, its `Unprovision` is today's cleanup.
+- **Applying the configuration is a configurator step** ("c'est la config", the maintainer,
+  2026-12-23): fetch the configuration the configurator generated, put it in place, restart. The
+  common code runs it the same way for every backend, after the orchestrator's `Provision`.
+  On-premise and the VMs run it over SSH (the bootstrap scripts: `configurator.RunHostBootstrap`
+  and `Configurator.HostBootstrapPath`, cluster/configurator/host_bootstrap.go, for a database
+  server and for the HAProxy and ProxySQL proxies); the containers already get it from their init
+  container, which reads the same generated archive. The bootstrap is not part of any
+  orchestrator `Service`: plugins/orchestrators/onpremise has no bootstrap code.
+- **On-premise**: a service is a process on an existing host of the client. `Start`, `Stop`,
+  `Restart`, the upgrade script and the jobs are commands over SSH.
 - **The VM backends** (Proxmox, OpenStack, the script contract's host actions) differ from
-  on-premise **only** in what comes before: their `Provision` creates the VM and installs the
-  product (its repositories and packages), then runs exactly the same configuration bootstrap,
-  the same code; their `Unprovision` destroys the VM. Every other action is exactly the
-  on-premise code, over SSH, with no copy and no second path.
+  on-premise **only** by `Provision` (create the VM, install the product's repositories and
+  packages) and `Unprovision` (destroy the VM). Every other action is exactly the on-premise code,
+  over SSH, with no copy and no second path; the configuration step after their `Provision` is the
+  same configurator step.
 - So a VM backend's `Service` is the on-premise `Service` with `Provision` and `Unprovision`
-  added, by composition: `plugins/orchestrators/onpremise` exports its `Service` (and the bootstrap
-  `RunBootstrap`), and a VM backend embeds it. `HostOrchestrator` is not a separate interface: it
-  is the Provision/Unprovision half of a VM backend's `Service`. Proxmox and OpenStack themselves
-  go to the enterprise repository later; only this public composition point exists now.
+  added, by composition: plugins/orchestrators/onpremise exports its `Service`, and a VM backend
+  embeds it. `HostOrchestrator` is not a separate interface: it is the Provision/Unprovision half
+  of a VM backend's `Service`. Proxmox and OpenStack themselves go to the enterprise repository
+  later; only this public composition point exists now.
+- Nothing changes in what runs: the same scripts, in the same order, with the same result; the
+  goldens prove it.
 
 ### How the product is delivered: one part of the description, one variant per family
 
