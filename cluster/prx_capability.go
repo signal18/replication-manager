@@ -76,8 +76,8 @@ type MonitorReleaser interface {
 }
 
 // ContainerProxy runs as a container and describes it (ProxyContainer); the orchestrator renders
-// it the same way for every proxy (#2691). HaproxyProxy, ProxySQLProxy, MaxscaleProxy,
-// MariadbShardProxy, SphinxProxy.
+// it the same way for every proxy (#2691). HaproxyProxy, ProxySQLProxy, MariadbShardProxy, and
+// MaxScale and Sphinx (plugins/proxies).
 type ContainerProxy interface {
 	ProxyContainer() ProxyContainer
 }
@@ -91,7 +91,7 @@ type EnginesBundleProxy interface {
 	EnginesBundleImage() string
 }
 
-// ScheduledTaskProxy runs a task of its service on a schedule. SphinxProxy (the reindex).
+// ScheduledTaskProxy runs a task of its service on a schedule. Sphinx (the reindex).
 type ScheduledTaskProxy interface {
 	ScheduledTask() ProxyTask
 }
@@ -125,8 +125,8 @@ type ProxyTemplateProvisioning struct {
 
 // TemplatedProxy renders a whole service template of its own, for an orchestrator that takes one
 // (the OpenSVC collector API, opensvc-use-collector-api; OpenSVC v2): the template is the proxy's
-// code, unchanged (#2691). HaproxyProxy, ProxySQLProxy, MaxscaleProxy, MariadbShardProxy,
-// SphinxProxy.
+// code, unchanged (#2691). HaproxyProxy, ProxySQLProxy, MariadbShardProxy, and MaxScale and
+// Sphinx (plugins/proxies).
 type TemplatedProxy interface {
 	TemplateProvisioning() ProxyTemplateProvisioning
 	ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error)
@@ -156,7 +156,22 @@ type OwnHostProxy interface {
 	OwnHost() bool
 }
 
-// compile-time: each proxy declares the capabilities it has
+// ReadOnMasterPusher applies proxy-servers-read-on-master live, when the setting changes
+// (PushMaxscaleReadOnMaster), never on the monitoring tick. MaxScale (master_accept_reads).
+type ReadOnMasterPusher interface {
+	PushMasterAcceptReads()
+}
+
+// FailoverFalsePositiveChecker tells whether the proxy still sees the master the failover is
+// about to replace running: the failover is then a false positive (isMaxscaleSupectRunning,
+// failover-falsepositive-maxscale). MaxScale.
+type FailoverFalsePositiveChecker interface {
+	// master is the cluster's master, read at each use (it may change during the check's wait)
+	CheckFailoverFalsePositive(master func() *ServerMonitor) bool
+}
+
+// compile-time: each proxy declares the capabilities it has (the proxies moved under
+// plugins/proxies declare theirs in their own package)
 var (
 	_ QueryRuleRouter           = (*ProxySQLProxy)(nil)
 	_ MonitorAccountHolder      = (*ProxySQLProxy)(nil)
@@ -168,16 +183,11 @@ var (
 	_ MonitorReleaser           = (*MyProxyProxy)(nil)
 	_ ContainerProxy            = (*HaproxyProxy)(nil)
 	_ ContainerProxy            = (*ProxySQLProxy)(nil)
-	_ ContainerProxy            = (*MaxscaleProxy)(nil)
 	_ ContainerProxy            = (*MariadbShardProxy)(nil)
-	_ ContainerProxy            = (*SphinxProxy)(nil)
 	_ EnginesBundleProxy        = (*MariadbShardProxy)(nil)
-	_ ScheduledTaskProxy        = (*SphinxProxy)(nil)
 	_ TemplatedProxy            = (*HaproxyProxy)(nil)
 	_ TemplatedProxy            = (*ProxySQLProxy)(nil)
-	_ TemplatedProxy            = (*MaxscaleProxy)(nil)
 	_ TemplatedProxy            = (*MariadbShardProxy)(nil)
-	_ TemplatedProxy            = (*SphinxProxy)(nil)
 	_ SelfServingProxy          = (*MariadbShardProxy)(nil)
 	_ HostProcessProxy          = (*HaproxyProxy)(nil)
 	_ HostProcessProxy          = (*ProxySQLProxy)(nil)

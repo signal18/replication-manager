@@ -1,4 +1,4 @@
-package cluster
+package maxscale
 
 import (
 	"encoding/json"
@@ -10,10 +10,18 @@ import (
 	"strings"
 	"testing"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
-func newTestMaxscaleProxyProxy(cluster *Cluster) *MaxscaleProxy {
+// newTestCluster is the cluster package's test cluster (prov_k8s_test.go): a name and an empty
+// configuration.
+func newTestCluster(name string) *rmcluster.Cluster {
+	return &rmcluster.Cluster{Name: name, Conf: &config.Config{}}
+}
+
+func newTestMaxscaleProxyProxy(cluster *rmcluster.Cluster) *MaxscaleProxy {
 	prx := &MaxscaleProxy{}
 	prx.ClusterGroup = cluster
 	prx.Host = "maxscale1.example.com"
@@ -53,91 +61,12 @@ func TestNewMaxscaleClient_UsesMaxAdminPortWhenRestDisabled(t *testing.T) {
 	}
 }
 
-// --- MaxscaleUsesPinloki mode resolution ---
-
-func TestMaxscaleUsesPinloki_ExplicitLegacyIgnoresImageTag(t *testing.T) {
-	cluster := newTestCluster("k8stest")
-	cluster.Conf.MxsMode = "legacy"
-	cluster.Conf.ProvProxMaxscaleImg = "mariadb/maxscale:23.08"
-	if cluster.MaxscaleUsesPinloki() {
-		t.Fatalf("expected explicit legacy mode to ignore a modern-looking tag")
-	}
-}
-
-func TestMaxscaleUsesPinloki_ExplicitPinlokiIgnoresImageTag(t *testing.T) {
-	cluster := newTestCluster("k8stest")
-	cluster.Conf.MxsMode = "pinloki"
-	cluster.Conf.ProvProxMaxscaleImg = "mariadb/maxscale:2.2"
-	if !cluster.MaxscaleUsesPinloki() {
-		t.Fatalf("expected explicit pinloki mode to ignore a legacy-looking tag")
-	}
-}
-
-func TestMaxscaleUsesPinloki_AutoDetectsCalendarVersionedTagAsPinloki(t *testing.T) {
-	cluster := newTestCluster("k8stest")
-	cluster.Conf.MxsMode = "auto"
-	for _, tag := range []string{"mariadb/maxscale:23.08", "mariadb/maxscale:22.08", "mariadb/maxscale:25.01", "mariadb/maxscale:6.4"} {
-		cluster.Conf.ProvProxMaxscaleImg = tag
-		if !cluster.MaxscaleUsesPinloki() {
-			t.Fatalf("expected %q to auto-detect as pinloki (calendar-versioned majors are always >= 2.5 numerically)", tag)
-		}
-	}
-}
-
-func TestMaxscaleUsesPinloki_AutoDetectsOldSemverTagAsLegacy(t *testing.T) {
-	cluster := newTestCluster("k8stest")
-	cluster.Conf.MxsMode = "auto"
-	for _, tag := range []string{"mariadb/maxscale:2.2", "mariadb/maxscale:2.4", "mariadb/maxscale:1.4"} {
-		cluster.Conf.ProvProxMaxscaleImg = tag
-		if cluster.MaxscaleUsesPinloki() {
-			t.Fatalf("expected %q to auto-detect as legacy (pre-2.5)", tag)
-		}
-	}
-}
-
-func TestMaxscaleUsesPinloki_AutoFallsBackToLegacyWhenTagUnparseable(t *testing.T) {
-	cluster := newTestCluster("k8stest")
-	cluster.Conf.MxsMode = "auto"
-	for _, tag := range []string{"mariadb/maxscale:latest", "mariadb/maxscale", "myregistry.example.com:5000/mariadb/maxscale:custom-build"} {
-		cluster.Conf.ProvProxMaxscaleImg = tag
-		if cluster.MaxscaleUsesPinloki() {
-			t.Fatalf("expected unparseable tag %q to fall back to legacy (the safe, non-breaking default)", tag)
-		}
-	}
-}
-
-func TestMaxscaleUsesPinloki_UnsetModeDefaultsToAutoDetection(t *testing.T) {
-	cluster := newTestCluster("k8stest")
-	// MxsMode left as the struct zero value (""), matching a test cluster
-	// that never went through AddFlags -- must behave like "auto", not
-	// silently force one choice.
-	cluster.Conf.ProvProxMaxscaleImg = "mariadb/maxscale:23.08"
-	if !cluster.MaxscaleUsesPinloki() {
-		t.Fatalf("expected unset MxsMode to auto-detect from the image tag")
-	}
-	cluster.Conf.ProvProxMaxscaleImg = "mariadb/maxscale:2.2"
-	if cluster.MaxscaleUsesPinloki() {
-		t.Fatalf("expected unset MxsMode to auto-detect the legacy tag too")
-	}
-}
-
-func TestMaxscaleUsesPinloki_RegistryPortNotMistakenForTag(t *testing.T) {
-	cluster := newTestCluster("k8stest")
-	cluster.Conf.MxsMode = "auto"
-	// myregistry.example.com:5000/mariadb/maxscale has no tag at all (bare
-	// "latest" pull) -- the ":5000" must not be parsed as if it were one.
-	cluster.Conf.ProvProxMaxscaleImg = "myregistry.example.com:5000/mariadb/maxscale"
-	if cluster.MaxscaleUsesPinloki() {
-		t.Fatalf("expected a registry port to never be mistaken for a version tag")
-	}
-}
-
 // --- Init(): must not fight a running MaxScale monitor over server state ---
 
 // newTestMaxscaleInitCluster wires a cluster+proxy pair pointed at a REST
 // mock and a one-master-one-slave topology, the minimum Init() needs to run
 // past its early-return guards.
-func newTestMaxscaleInitCluster(t *testing.T, name string, srv *httptest.Server) (*Cluster, *MaxscaleProxy) {
+func newTestMaxscaleInitCluster(t *testing.T, name string, srv *httptest.Server) (*rmcluster.Cluster, *MaxscaleProxy) {
 	t.Helper()
 	host, portStr, err := net.SplitHostPort(srv.Listener.Addr().String())
 	if err != nil {
@@ -163,10 +92,10 @@ func newTestMaxscaleInitCluster(t *testing.T, name string, srv *httptest.Server)
 	prx.User = "admin"
 	prx.Pass = "mariadb"
 
-	master := &ServerMonitor{Id: "master", Host: "master", Port: "3306", URL: "master:3306", ClusterGroup: cluster, MxsServerName: "server1"}
-	slave := &ServerMonitor{Id: "slave", Host: "slave", Port: "3306", URL: "slave:3306", ClusterGroup: cluster, MxsServerName: "server2", State: stateSlave}
-	cluster.master = master
-	cluster.Servers = []*ServerMonitor{master, slave}
+	master := &rmcluster.ServerMonitor{Id: "master", Host: "master", Port: "3306", URL: "master:3306", ClusterGroup: cluster, MxsServerName: "server1"}
+	slave := &rmcluster.ServerMonitor{Id: "slave", Host: "slave", Port: "3306", URL: "slave:3306", ClusterGroup: cluster, MxsServerName: "server2", State: rmcluster.StateSlave}
+	cluster.SetMasterForTesting(master)
+	cluster.Servers = []*rmcluster.ServerMonitor{master, slave}
 
 	return cluster, prx
 }
@@ -320,11 +249,11 @@ func TestMaxscaleRefresh_BackendsWrite_OnlyIncludesReportedMaster(t *testing.T) 
 	defer srv.Close()
 
 	cluster, prx := newTestMaxscaleInitCluster(t, "mxs-refresh-write-group", srv)
-	db1 := &ServerMonitor{Id: "db1", Host: "db1", Port: "3306", URL: "db1:3306", ClusterGroup: cluster, State: stateMaster}
-	db2 := &ServerMonitor{Id: "db2", Host: "db2", Port: "3306", URL: "db2:3306", ClusterGroup: cluster, State: stateSlave}
-	db3 := &ServerMonitor{Id: "db3", Host: "db3", Port: "3306", URL: "db3:3306", ClusterGroup: cluster, State: stateSlave}
-	cluster.master = db1
-	cluster.Servers = []*ServerMonitor{db1, db2, db3}
+	db1 := &rmcluster.ServerMonitor{Id: "db1", Host: "db1", Port: "3306", URL: "db1:3306", ClusterGroup: cluster, State: rmcluster.StateMaster}
+	db2 := &rmcluster.ServerMonitor{Id: "db2", Host: "db2", Port: "3306", URL: "db2:3306", ClusterGroup: cluster, State: rmcluster.StateSlave}
+	db3 := &rmcluster.ServerMonitor{Id: "db3", Host: "db3", Port: "3306", URL: "db3:3306", ClusterGroup: cluster, State: rmcluster.StateSlave}
+	cluster.SetMasterForTesting(db1)
+	cluster.Servers = []*rmcluster.ServerMonitor{db1, db2, db3}
 
 	if err := prx.Refresh(); err != nil {
 		t.Fatalf("Refresh() returned an error: %s", err)
@@ -360,11 +289,11 @@ func TestMaxscaleRefresh_BackendsRead_ExcludesMasterAndDownServers(t *testing.T)
 	defer srv.Close()
 
 	cluster, prx := newTestMaxscaleInitCluster(t, "mxs-refresh-read-group", srv)
-	db1 := &ServerMonitor{Id: "db1", Host: "db1", Port: "3306", URL: "db1:3306", ClusterGroup: cluster, State: stateMaster}
-	db2 := &ServerMonitor{Id: "db2", Host: "db2", Port: "3306", URL: "db2:3306", ClusterGroup: cluster, State: stateSlave}
-	db3 := &ServerMonitor{Id: "db3", Host: "db3", Port: "3306", URL: "db3:3306", ClusterGroup: cluster, State: stateFailed}
-	cluster.master = db1
-	cluster.Servers = []*ServerMonitor{db1, db2, db3}
+	db1 := &rmcluster.ServerMonitor{Id: "db1", Host: "db1", Port: "3306", URL: "db1:3306", ClusterGroup: cluster, State: rmcluster.StateMaster}
+	db2 := &rmcluster.ServerMonitor{Id: "db2", Host: "db2", Port: "3306", URL: "db2:3306", ClusterGroup: cluster, State: rmcluster.StateSlave}
+	db3 := &rmcluster.ServerMonitor{Id: "db3", Host: "db3", Port: "3306", URL: "db3:3306", ClusterGroup: cluster, State: rmcluster.StateFailed}
+	cluster.SetMasterForTesting(db1)
+	cluster.Servers = []*rmcluster.ServerMonitor{db1, db2, db3}
 
 	if err := prx.Refresh(); err != nil {
 		t.Fatalf("Refresh() returned an error: %s", err)
@@ -400,10 +329,10 @@ func TestMaxscaleRefresh_BackendsRead_IncludesMasterWhenReadOnMasterPolicyEnable
 	cluster, prx := newTestMaxscaleInitCluster(t, "mxs-refresh-read-group-policy", srv)
 	cluster.Conf.PRXServersReadOnMaster = true
 	cluster.Configurator.ClusterConfig.PRXServersReadOnMaster = true
-	db1 := &ServerMonitor{Id: "db1", Host: "db1", Port: "3306", URL: "db1:3306", ClusterGroup: cluster, State: stateMaster}
-	db2 := &ServerMonitor{Id: "db2", Host: "db2", Port: "3306", URL: "db2:3306", ClusterGroup: cluster, State: stateSlave}
-	cluster.master = db1
-	cluster.Servers = []*ServerMonitor{db1, db2}
+	db1 := &rmcluster.ServerMonitor{Id: "db1", Host: "db1", Port: "3306", URL: "db1:3306", ClusterGroup: cluster, State: rmcluster.StateMaster}
+	db2 := &rmcluster.ServerMonitor{Id: "db2", Host: "db2", Port: "3306", URL: "db2:3306", ClusterGroup: cluster, State: rmcluster.StateSlave}
+	cluster.SetMasterForTesting(db1)
+	cluster.Servers = []*rmcluster.ServerMonitor{db1, db2}
 
 	if err := prx.Refresh(); err != nil {
 		t.Fatalf("Refresh() returned an error: %s", err)
@@ -579,7 +508,7 @@ func TestMaxscaleSetMaintenance_StillPushesStateWhenNoMaster(t *testing.T) {
 	defer srv.Close()
 
 	cluster, prx := newTestMaxscaleInitCluster(t, "mxs-set-maintenance-no-master", srv)
-	cluster.master = nil
+	cluster.SetMasterForTesting(nil)
 	slave := cluster.Servers[1]
 	slave.IsMaintenance = true
 
@@ -602,7 +531,7 @@ func TestMaxscaleSetMaintenance_StillPushesStateWhenNoMaster(t *testing.T) {
 // bad collector export reverting one variant back to a hardcoded literal
 // fails this test instead of silently shipping.
 func TestModulesetMaxscaleTemplates_UseDynamicReadOnMasterAndServerID(t *testing.T) {
-	data, err := os.ReadFile("../share/opensvc/moduleset_mariadb.svc.mrm.proxy.json")
+	data, err := os.ReadFile("../../../share/opensvc/moduleset_mariadb.svc.mrm.proxy.json")
 	if err != nil {
 		t.Fatalf("failed to read moduleset_mariadb.svc.mrm.proxy.json: %v", err)
 	}
@@ -649,5 +578,70 @@ func TestModulesetMaxscaleTemplates_UseDynamicReadOnMasterAndServerID(t *testing
 	}
 	if found != 6 {
 		t.Fatalf("expected 6 maxscale.cnf template variants (3 legacy monitor modules + 3 pinloki), found %d", found)
+	}
+}
+
+// Regression: the failover false-positive check (the cluster's isMaxscaleSupectRunning,
+// CheckFailoverFalsePositive since the move) used to build its own
+// maxscale.MaxScale{Host: cluster.Conf.MxsHost, ...} literal, always
+// defaulting to UseRest=false (MaxAdmin) regardless of maxscale-rest-api, and
+// dialing the raw configured MxsHost instead of the proxy's resolved host
+// (broken on Kubernetes, where the proxy's Host carries the Service DNS
+// suffix). This proves the fixed path reaches the *MaxscaleProxy's own REST
+// endpoint via newMaxscaleClient(), not cluster.Conf.MxsHost -- a plain TCP
+// dial against this httptest server (the old MaxAdmin path) would fail its
+// handshake instead of ever hitting /v1/servers.
+func TestCheckFailoverFalsePositive_UsesProxyClientOverConfiguredMxsHost(t *testing.T) {
+	hit := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/servers" {
+			select {
+			case hit <- struct{}{}:
+			default:
+			}
+			w.Write([]byte(`{"data":[]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	host, portStr, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("could not split httptest server address: %s", err)
+	}
+	restPort, err := strconv.Atoi(portStr)
+	if err != nil {
+		t.Fatalf("could not parse httptest server port: %s", err)
+	}
+
+	cluster := newTestCluster("mxs-fp-test")
+	cluster.Conf.MxsOn = true
+	cluster.Conf.CheckFalsePositiveMaxscale = true
+	cluster.Conf.MxsRestApi = true
+	cluster.Conf.MxsRestPort = restPort
+	// Deliberately wrong/unreachable: proves the check never dials this.
+	cluster.Conf.MxsHost = "mxshost-should-not-be-dialed.invalid"
+	cluster.Conf.MxsPort = "6603"
+
+	prx := &MaxscaleProxy{}
+	prx.ClusterGroup = cluster
+	prx.Host = host
+	prx.Port = "6603"
+	prx.User = "admin"
+	prx.Pass = "mariadb"
+
+	// MxsServerName left empty on purpose: CheckFailoverFalsePositive returns
+	// false right after Connect() succeeds, which is exactly the boundary
+	// this test needs -- it only has to prove Connect() reached the right
+	// server, not exercise the full monitor-restart flow.
+	master := &rmcluster.ServerMonitor{Id: "master", Host: "master", Port: "3306", URL: "master:3306", ClusterGroup: cluster}
+
+	prx.CheckFailoverFalsePositive(func() *rmcluster.ServerMonitor { return master })
+
+	select {
+	case <-hit:
+	default:
+		t.Fatalf("expected the false-positive check to reach the proxy's own REST endpoint (%s), not cluster.Conf.MxsHost", srv.URL)
 	}
 }

@@ -41,7 +41,7 @@ func (p *Proxy) SetLock() {
 
 // SetVersion sets Version under p.Lock. Refresh() implementations on
 // several proxy types (ExternalProxy, MariadbShardProxy, ProxySQLProxy,
-// HaproxyProxy, ProxyJanitor, SphinxProxy) reassign Version every refresh
+// HaproxyProxy, ProxyJanitor, Sphinx) reassign Version every refresh
 // cycle; GetAppsSubstitutionJSon's buildProxySubstitutionView reads it
 // concurrently from a different goroutine (refreshProxies runs
 // independently of app-refresh workers). Locking inside the setter/getter

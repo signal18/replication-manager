@@ -204,7 +204,11 @@ func (cluster *Cluster) newProxyList() error {
 
 	if cluster.Conf.MxsHost != "" && cluster.Conf.MxsOn {
 		for k, proxyHost := range strings.Split(cluster.Conf.MxsHost, ",") {
-			prx := NewMaxscaleProxy(k, cluster, proxyHost)
+			// plugins/proxies/maxscale
+			prx := cluster.newRegisteredProxy(config.ConstProxyMaxscale, k, proxyHost)
+			if prx == nil {
+				continue
+			}
 			cluster.AddProxy(prx)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "New Maxscale proxy created: %s %s", prx.GetHost(), prx.GetPort())
 		}
@@ -246,8 +250,11 @@ func (cluster *Cluster) newProxyList() error {
 	}
 	if cluster.Conf.SphinxHosts != "" && cluster.Conf.SphinxOn {
 		for k, proxyHost := range strings.Split(cluster.Conf.SphinxHosts, ",") {
-			prx := NewSphinxProxy(k, cluster, proxyHost)
-
+			// plugins/proxies/sphinx
+			prx := cluster.newRegisteredProxy(config.ConstProxySphinx, k, proxyHost)
+			if prx == nil {
+				continue
+			}
 			cluster.AddProxy(prx)
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "New SphinxSearch proxy created: %s %s", prx.GetHost(), prx.GetPort())
 		}

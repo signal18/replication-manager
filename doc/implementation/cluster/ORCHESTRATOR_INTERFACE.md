@@ -2369,15 +2369,18 @@ capability by implementing it, and a new proxy gets the behaviour with no change
 | `ProvisionedSettingsHolder` | the settings its provisioned service was rendered with | HAProxy |
 | `ActiveBootstrapper` | a bootstrap run again when the monitor becomes Active | ProxySQL |
 | `MonitorReleaser` | a background listener stopped with its monitor | MyProxy |
+| `ReadOnMasterPusher` | proxy-servers-read-on-master applied live when the setting changes | MaxScale |
+| `FailoverFalsePositiveChecker` | the master still seen running before a failover (failover-falsepositive-maxscale) | MaxScale |
 
 `TestNoConcreteProxyTypeOutsideItsImplementation` (cluster/proxy_dispatch_test.go) counts the
 concrete proxy type assertions per file and only lets the count shrink. Left: the backends' proxy
 provisioning (the next step: a proxy describes itself, its service, packages and files, and the
 backend does the same generic gesture for all), the pending on-premise HAProxy work, the proxies'
-own files, and three sites for the maintainer: the MaxScale false-positive check of the failover
-(cluster_chk.go), and two assertions on the base `*Proxy` that never match, since no proxy is a bare
+own files, and two assertions on the base `*Proxy` that never match, since no proxy is a bare
 `*Proxy` (cluster_has.go HasAllProxyUp, which therefore never sees a proxy down, and
-srv_log_plugins.go, which never adds a proxy version).
+srv_log_plugins.go, which never adds a proxy version, #2690). The MaxScale false-positive check of
+the failover asks `FailoverFalsePositiveChecker` since MaxScale moved to plugins/proxies/maxscale:
+the proxies' package split is in doc/implementation/plugins/proxies/PACKAGE_SPLIT.md.
 
 ### 16.1 The proxies describe themselves to the orchestrators (#2691)
 

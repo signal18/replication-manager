@@ -8,29 +8,48 @@
 // Redistribution/Reuse of this code is permitted under the GNU v3 license, as
 // an additional term, ALL code must carry the original Author(s) credit in comment form.
 // See LICENSE in this directory for the integral text.
-package cluster
+
+// Package maxscale is the MaxScale proxy (maxscale, maxscale-servers): an implementation of
+// cluster.DatabaseProxy under plugins/proxies, registered at init (plugins/proxies).
+package maxscale
 
 import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/router/maxscale"
 	"github.com/signal18/replication-manager/utils/state"
-	"github.com/signal18/replication-manager/utils/version"
 	"github.com/spf13/pflag"
 )
 
+func init() {
+	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+		Type: config.ConstProxyMaxscale,
+		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
+			return NewMaxscaleProxy(placement, cluster, host)
+		},
+		AddFlags: new(MaxscaleProxy).AddFlags,
+	})
+}
+
+// compile-time: the capabilities MaxScale declares (cluster/prx_capability.go)
+var (
+	_ rmcluster.DatabaseProxy                = (*MaxscaleProxy)(nil)
+	_ rmcluster.ContainerProxy               = (*MaxscaleProxy)(nil)
+	_ rmcluster.TemplatedProxy               = (*MaxscaleProxy)(nil)
+	_ rmcluster.ReadOnMasterPusher           = (*MaxscaleProxy)(nil)
+	_ rmcluster.FailoverFalsePositiveChecker = (*MaxscaleProxy)(nil)
+)
+
 type MaxscaleProxy struct {
-	Proxy
+	rmcluster.Proxy
 }
 
-func (cluster *Cluster) refreshMaxscale(proxy *MaxscaleProxy) error {
-	return proxy.Refresh()
-}
-
-func NewMaxscaleProxy(placement int, cluster *Cluster, proxyHost string) *MaxscaleProxy {
+func NewMaxscaleProxy(placement int, cluster *rmcluster.Cluster, proxyHost string) *MaxscaleProxy {
 	conf := cluster.Conf
 	prx := new(MaxscaleProxy)
 	prx.Type = config.ConstProxyMaxscale
@@ -46,7 +65,7 @@ func NewMaxscaleProxy(placement int, cluster *Cluster, proxyHost string) *Maxsca
 	prx.Host = proxyHost
 	// the formula every proxy shares (proxyHostSuffix): the Kubernetes domain falls back
 	// "local" -> "cluster.local"; a backend that creates hosts publishes the VM's name
-	prx.Host = prx.Host + cluster.proxyHostSuffix("", proxyGetsHost(prx))
+	prx.Host = prx.Host + cluster.ProxyHostSuffix(prx)
 
 	return prx
 }
@@ -83,38 +102,6 @@ func (proxy *MaxscaleProxy) AddFlags(flags *pflag.FlagSet, conf *config.Config) 
 	flags.IntVar(&conf.MxsRestPort, "maxscale-rest-port", 8989, "MaxScale REST API port (only used when maxscale-rest-api is on)")
 }
 
-// MaxscaleUsesPinloki resolves conf.MxsMode to a concrete legacy/pinloki
-// choice. "auto" parses the tag in ProvProxMaxscaleImg via utils/version:
-// MaxScale's versioning went from semver (...2.4, 2.5) to calendar-based
-// YY.MM (21.06, 22.08...), but every calendar major is far larger than 2, so
-// a plain >= "2.5" comparison holds without special-casing the transition.
-// An unparseable tag (e.g. "latest", a private-registry name) falls back to
-// legacy, same as the explicit legacy mode.
-func (cluster *Cluster) MaxscaleUsesPinloki() bool {
-	switch cluster.Conf.MxsMode {
-	case "pinloki":
-		return true
-	case "legacy":
-		return false
-	}
-
-	// registry[:port]/repo/image[:tag]: isolate the last "/"-segment before
-	// splitting on ":", so a registry port isn't read as a version tag.
-	lastPart := cluster.Conf.ProvProxMaxscaleImg
-	if i := strings.LastIndex(lastPart, "/"); i >= 0 {
-		lastPart = lastPart[i+1:]
-	}
-	tag := ""
-	if i := strings.LastIndex(lastPart, ":"); i >= 0 {
-		tag = lastPart[i+1:]
-	}
-	v, tokens := version.NewVersionFromString("maxscale", tag)
-	if tokens == 0 {
-		return false
-	}
-	return v.GreaterEqual("2.5")
-}
-
 // MaxscaleUsesMaxinfo reports whether maxscale-get-info-method=maxinfo should
 // actually be used for proxy. The maxinfo HTTP plugin doesn't exist in
 // pinloki-mode MaxScale (2.5+ dropped it, alongside cli/debugcli -- see
@@ -126,7 +113,7 @@ func (proxy *MaxscaleProxy) MaxscaleUsesMaxinfo() bool {
 		return false
 	}
 	if cluster.MaxscaleUsesPinloki() {
-		cluster.SetState("WARN0211", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0211"], proxy.Name), ErrFrom: "MAXSCALE", ServerUrl: proxy.Name})
+		cluster.SetState("WARN0211", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(config.ClusterError["WARN0211"], proxy.Name), ErrFrom: "MAXSCALE", ServerUrl: proxy.Name})
 		return false
 	}
 	return true
@@ -153,7 +140,7 @@ func (proxy *MaxscaleProxy) Refresh() error {
 	if cluster.Conf.MxsOn {
 		err := m.Connect()
 		if err != nil {
-			cluster.SetState("ERR00018", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00018"], err), ErrFrom: "CONF"})
+			cluster.SetState("ERR00018", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00018"], err), ErrFrom: "CONF"})
 			cluster.StateMachine.CopyOldStateFromUnknowServer(proxy.Name)
 			return err
 		}
@@ -163,7 +150,7 @@ func (proxy *MaxscaleProxy) Refresh() error {
 	proxy.BackendsRead = nil
 	for _, server := range cluster.Servers {
 
-		var bke = Backend{
+		var bke = rmcluster.Backend{
 			Host:    server.Host,
 			Port:    server.Port,
 			Status:  server.State,
@@ -173,7 +160,7 @@ func (proxy *MaxscaleProxy) Refresh() error {
 		if proxy.MaxscaleUsesMaxinfo() {
 			_, err := m.GetMaxInfoServers("http://" + proxy.Host + ":" + strconv.Itoa(cluster.Conf.MxsMaxinfoPort) + "/servers")
 			if err != nil {
-				cluster.SetState("ERR00020", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00020"], server.URL), ErrFrom: "MON", ServerUrl: proxy.Name})
+				cluster.SetState("ERR00020", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00020"], server.URL), ErrFrom: "MON", ServerUrl: proxy.Name})
 			}
 			srvport, _ := strconv.Atoi(server.Port)
 			mxsConnections := 0
@@ -185,7 +172,7 @@ func (proxy *MaxscaleProxy) Refresh() error {
 		} else {
 			_, err := m.ListServers()
 			if err != nil {
-				server.ClusterGroup.StateMachine.AddState("ERR00019", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00019"], server.URL), ErrFrom: "MON", ServerUrl: proxy.Name})
+				server.ClusterGroup.StateMachine.AddState("ERR00019", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00019"], server.URL), ErrFrom: "MON", ServerUrl: proxy.Name})
 			} else {
 				bke.PrxName, bke.PrxStatus, bke.PrxConnections = m.GetServer(server.Host, server.Port, server.ClusterGroup.Conf.MxsServerMatchPort)
 				server.MxsServerStatus = bke.PrxStatus
@@ -245,25 +232,8 @@ func (proxy *MaxscaleProxy) PushMasterAcceptReads() {
 		rwService = "rw-split-router"
 	}
 	if err := m.SetMasterAcceptReads(rwService, cluster.ShouldServeReadsFromMaster()); err != nil {
-		cluster.SetState("ERR00111", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["ERR00111"], proxy.Name, rwService, err), ErrFrom: "PRX", ServerUrl: proxy.Name})
+		cluster.SetState("ERR00111", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00111"], proxy.Name, rwService, err), ErrFrom: "PRX", ServerUrl: proxy.Name})
 	}
-}
-
-// PushMaxscaleReadOnMaster live-patches master_accept_reads on every
-// MaxScale proxy monitored by this cluster. See
-// MaxscaleProxy.PushMasterAcceptReads for why this is called from the
-// proxy-servers-read-on-master setting handlers instead of every
-// monitoring tick.
-func (cluster *Cluster) PushMaxscaleReadOnMaster() {
-	for _, p := range cluster.Proxies {
-		if mxs, ok := p.(*MaxscaleProxy); ok {
-			mxs.PushMasterAcceptReads()
-		}
-	}
-}
-
-func (cluster *Cluster) initMaxscale(proxy DatabaseProxy) {
-	proxy.Init()
 }
 
 func (proxy *MaxscaleProxy) Init() {
@@ -333,7 +303,7 @@ func (proxy *MaxscaleProxy) Init() {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModMaxscale, config.LvlDbg, "MaxScale monitor %q is running and owns server state; not pushing manual server states", monitor)
 		}
 	} else {
-		cluster.SetState("ERR00017", state.State{ErrType: "ERROR", ErrDesc: clusterError["ERR00017"], ErrFrom: "TOPO", ServerUrl: proxy.Name})
+		cluster.SetState("ERR00017", state.State{ErrType: "ERROR", ErrDesc: config.ClusterError["ERR00017"], ErrFrom: "TOPO", ServerUrl: proxy.Name})
 	}
 
 	if !driveServerStateManually {
@@ -362,7 +332,7 @@ func (proxy *MaxscaleProxy) Init() {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModMaxscale, config.LvlErr, "MaxScale client could not send command:%s", err)
 				}
 
-				if s.State != stateSlave {
+				if s.State != rmcluster.StateSlave {
 					err = m.ClearServer(s.MxsServerName, "slave")
 					if err != nil {
 						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModMaxscale, config.LvlErr, "MaxScale client could not send command:%s", err)
@@ -388,10 +358,6 @@ func (proxy *MaxscaleProxy) Init() {
 	}
 }
 
-func (cluster *Cluster) setMaintenanceMaxscale(pr DatabaseProxy, server *ServerMonitor) {
-	pr.SetMaintenance(server)
-}
-
 func (proxy *MaxscaleProxy) BackendsStateChange() {
 	// TODO
 }
@@ -400,7 +366,7 @@ func (proxy *MaxscaleProxy) BackendsStateChange() {
 // does not require an elected master: quarantining a broken replica can
 // matter most during a failover/all-down window. HaproxyProxy and
 // ProxySQLProxy's SetMaintenance don't gate on GetMaster() either.
-func (pr *MaxscaleProxy) SetMaintenance(server *ServerMonitor) {
+func (pr *MaxscaleProxy) SetMaintenance(server *rmcluster.ServerMonitor) {
 	cluster := pr.ClusterGroup
 	if !cluster.Conf.MxsOn {
 		return
@@ -408,7 +374,7 @@ func (pr *MaxscaleProxy) SetMaintenance(server *ServerMonitor) {
 	m := pr.newMaxscaleClient()
 	err := m.Connect()
 	if err != nil {
-		cluster.SetState("ERR00018", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(clusterError["ERR00018"], err), ErrFrom: "CONF"})
+		cluster.SetState("ERR00018", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00018"], err), ErrFrom: "CONF"})
 		return
 	}
 	defer m.Close()
@@ -434,17 +400,81 @@ func (proxy *MaxscaleProxy) CertificatesReload() error {
 // ProxyContainer: the MaxScale image with the configuration file its mode selects
 // (MaxscaleUsesPinloki: maxscale-pinloki.cnf or maxscale.cnf) at /etc/maxscale.cnf, or, in the pod
 // layout, its configuration directory at /etc/maxscale.d.
-func (proxy *MaxscaleProxy) ProxyContainer() ProxyContainer {
+func (proxy *MaxscaleProxy) ProxyContainer() rmcluster.ProxyContainer {
 	sourceFile := "maxscale.cnf"
 	if proxy.ClusterGroup.MaxscaleUsesPinloki() {
 		sourceFile = "maxscale-pinloki.cnf"
 	}
-	return ProxyContainer{
+	return rmcluster.ProxyContainer{
 		Image:    "maxscale_img",
-		PodBinds: []ProxyBind{{BindService, "etc/maxscale", "/etc/maxscale.d", "rw"}},
-		VolumeBinds: []ProxyBind{
-			{BindHost, "/etc/localtime", "/etc/localtime", "ro"},
-			{BindService, "etc/maxscale/" + sourceFile, "/etc/maxscale.cnf", "rw"},
+		PodBinds: []rmcluster.ProxyBind{{Root: rmcluster.BindService, Path: "etc/maxscale", Target: "/etc/maxscale.d", Mode: "rw"}},
+		VolumeBinds: []rmcluster.ProxyBind{
+			{Root: rmcluster.BindHost, Path: "/etc/localtime", Target: "/etc/localtime", Mode: "ro"},
+			{Root: rmcluster.BindService, Path: "etc/maxscale/" + sourceFile, Target: "/etc/maxscale.cnf", Mode: "rw"},
 		},
 	}
+}
+
+// CheckFailoverFalsePositive (FailoverFalsePositiveChecker, failover-falsepositive-maxscale):
+// restarts the MaxScale monitor found stopped, waits failover-falsepositive-maxscale-timeout, and
+// tells whether MaxScale still sees the master running, a false positive of the failover
+// (ERR00030). master is read at each use, as the cluster's master was before the move: after the
+// wait it is the cluster's master of that moment.
+// Moved unchanged from the cluster's isMaxscaleSupectRunning, which still gates it on maxscale
+// and failover-falsepositive-maxscale and picks the first proxy that has the capability.
+func (proxy *MaxscaleProxy) CheckFailoverFalsePositive(master func() *rmcluster.ServerMonitor) bool {
+	cluster := proxy.ClusterGroup
+	mxsProxy := proxy
+	// Reuses newMaxscaleClient() rather than building a parallel MaxScale{}
+	// literal here: that's the one place that resolves the K8s Service DNS
+	// host and honors maxscale-rest-api, so a hand-rolled client here would
+	// silently fall back to a raw MxsHost (unresolvable on Kubernetes) and
+	// the legacy MaxAdmin protocol even when REST is configured.
+	m := mxsProxy.newMaxscaleClient()
+	err := m.Connect()
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not connect to MaxScale: %v", err)
+		return false
+	}
+	defer m.Close()
+	if master().MxsServerName == "" {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "MaxScale server name undiscovered")
+		return false
+	}
+	//disable monitoring
+
+	var monitor string
+	if mxsProxy.MaxscaleUsesMaxinfo() {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Getting Maxscale monitor via maxinfo")
+		m.GetMaxInfoMonitors("http://" + mxsProxy.GetHost() + ":" + strconv.Itoa(cluster.Conf.MxsMaxinfoPort) + "/monitors")
+		monitor = m.GetMaxInfoStoppedMonitor()
+
+	} else {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Getting Maxscale monitor via maxadmin")
+		_, err = m.ListMonitors()
+		if err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "MaxScale client could not list monitors: %s", err)
+			return false
+		}
+		monitor = m.GetStoppedMonitor()
+	}
+	if monitor != "" {
+		cmd := "Restart monitor \"" + monitor + "\""
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO : %s", cmd)
+		err = m.RestartMonitor(monitor)
+		if err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "MaxScale client could not startup monitor: %s", err)
+			return false
+		}
+	} else {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "MaxScale Monitor not found")
+		return false
+	}
+
+	time.Sleep(time.Duration(cluster.Conf.CheckFalsePositiveMaxscaleTimeout) * time.Second)
+	if strings.Contains(master().MxsServerStatus, "Running") {
+		cluster.SetState("ERR00030", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(config.ClusterError["ERR00030"], master().MxsServerStatus), ErrFrom: "CHECK"})
+		return true
+	}
+	return false
 }

@@ -20,10 +20,11 @@ var proxyTypeAssertAllowed = map[string]int{
 	"cluster/prov_onpremise_prx.go": 11,
 	// inside the proxy implementations: a kind finding its own siblings
 	"cluster/prx_mariadbshardproxy.go": 3,
-	"cluster/prx_maxscale.go":          1,
-	// not moved, for the maintainer (#2688): the MaxScale false-positive check of the failover;
-	// two assertions on the base *Proxy that never match (no proxy is a bare *Proxy)
-	"cluster/cluster_chk.go":     1,
+	// the sharding proxy's API handlers (a qualified *cluster.MariadbShardProxy, counted since the
+	// lock also reads the selector form): they go with the sharding proxy's move
+	"server/api_cluster.go": 3,
+	// not moved, for the maintainer (#2688): two assertions on the base *Proxy that never match
+	// (no proxy is a bare *Proxy, #2690)
 	"cluster/cluster_has.go":     1,
 	"cluster/srv_log_plugins.go": 1,
 }
@@ -33,13 +34,20 @@ var concreteProxyTypes = map[string]bool{
 	"SphinxProxy": true, "MyProxyProxy": true, "ConsulProxy": true, "ExternalProxy": true, "ProxyJanitor": true,
 }
 
+// isConcreteProxyStar: *ProxySQLProxy, or *maxscale.MaxscaleProxy for a proxy moved under
+// plugins/proxies (the cluster package cannot import it; the server and mcp packages could).
 func isConcreteProxyStar(e ast.Expr) bool {
 	st, ok := e.(*ast.StarExpr)
 	if !ok {
 		return false
 	}
-	id, ok := st.X.(*ast.Ident)
-	return ok && concreteProxyTypes[id.Name]
+	switch x := st.X.(type) {
+	case *ast.Ident:
+		return concreteProxyTypes[x.Name]
+	case *ast.SelectorExpr:
+		return concreteProxyTypes[x.Sel.Name]
+	}
+	return false
 }
 
 func proxyTypeAssertLines(t *testing.T, path string) int {

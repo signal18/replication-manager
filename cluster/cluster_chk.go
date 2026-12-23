@@ -304,9 +304,9 @@ func (cluster *Cluster) isMaxscaleSupectRunning() bool {
 		return false
 	}
 	//cluster.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModGeneral,"CHECK: Failover Maxscale Master Satus")
-	var mxsProxy *MaxscaleProxy
+	var mxsProxy FailoverFalsePositiveChecker
 	for _, p := range cluster.Proxies {
-		if mp, ok := p.(*MaxscaleProxy); ok {
+		if mp, ok := p.(FailoverFalsePositiveChecker); ok {
 			mxsProxy = mp
 			break
 		}
@@ -315,58 +315,8 @@ func (cluster *Cluster) isMaxscaleSupectRunning() bool {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "No MaxScale proxy configured for false-positive check")
 		return false
 	}
-	// Reuses newMaxscaleClient() rather than building a parallel MaxScale{}
-	// literal here: that's the one place that resolves the K8s Service DNS
-	// host and honors maxscale-rest-api, so a hand-rolled client here would
-	// silently fall back to a raw MxsHost (unresolvable on Kubernetes) and
-	// the legacy MaxAdmin protocol even when REST is configured.
-	m := mxsProxy.newMaxscaleClient()
-	err := m.Connect()
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not connect to MaxScale: %v", err)
-		return false
-	}
-	defer m.Close()
-	if cluster.master.MxsServerName == "" {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "MaxScale server name undiscovered")
-		return false
-	}
-	//disable monitoring
-
-	var monitor string
-	if mxsProxy.MaxscaleUsesMaxinfo() {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Getting Maxscale monitor via maxinfo")
-		m.GetMaxInfoMonitors("http://" + mxsProxy.GetHost() + ":" + strconv.Itoa(cluster.Conf.MxsMaxinfoPort) + "/monitors")
-		monitor = m.GetMaxInfoStoppedMonitor()
-
-	} else {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Getting Maxscale monitor via maxadmin")
-		_, err = m.ListMonitors()
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "MaxScale client could not list monitors: %s", err)
-			return false
-		}
-		monitor = m.GetStoppedMonitor()
-	}
-	if monitor != "" {
-		cmd := "Restart monitor \"" + monitor + "\""
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, "INFO : %s", cmd)
-		err = m.RestartMonitor(monitor)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "MaxScale client could not startup monitor: %s", err)
-			return false
-		}
-	} else {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "MaxScale Monitor not found")
-		return false
-	}
-
-	time.Sleep(time.Duration(cluster.Conf.CheckFalsePositiveMaxscaleTimeout) * time.Second)
-	if strings.Contains(cluster.master.MxsServerStatus, "Running") {
-		cluster.SetState("ERR00030", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00030"], cluster.master.MxsServerStatus), ErrFrom: "CHECK"})
-		return true
-	}
-	return false
+	// the proxy's own client and monitors (plugins/proxies/maxscale CheckFailoverFalsePositive)
+	return mxsProxy.CheckFailoverFalsePositive(func() *ServerMonitor { return cluster.master })
 }
 
 func (cluster *Cluster) isFoundCandidateMaster() bool {

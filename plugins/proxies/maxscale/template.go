@@ -4,16 +4,17 @@
 //          Stephane Varoqui  <svaroqui@gmail.com>
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+package maxscale
 
 import (
 	"fmt"
 	"log"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/opensvc"
 )
 
-func (cluster *Cluster) GetMaxscaleTemplate(collector opensvc.Collector, servers string, agent opensvc.Host, prx *MaxscaleProxy) (string, error) {
+func getMaxscaleTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, servers string, agent opensvc.Host, prx *MaxscaleProxy) (string, error) {
 
 	conf := `
 [DEFAULT]
@@ -32,14 +33,14 @@ orchestrate = start
 	//	conf = conf + `post_provision = {svcmgr} -s {svcpath} push status;{svcmgr} -s {svcpath} compliance fix --attach --moduleset mariadb.svc.mrm.proxy
 	//`
 	conf = conf + cluster.GetPodNetTemplate(collector, pod, i)
-	conf = conf + cluster.GetPodDockerMaxscaleTemplate(collector, pod)
+	conf = conf + getPodDockerMaxscaleTemplate(cluster, collector, pod)
 	conf = conf + cluster.GetPodPackageTemplate(collector, pod)
 	conf = conf + cluster.GetProxiesEnv(collector, servers, agent, prx)
 	log.Println(conf)
 	return conf, nil
 }
 
-func (cluster *Cluster) GetPodDockerMaxscaleTemplate(collector opensvc.Collector, pod string) string {
+func getPodDockerMaxscaleTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, pod string) string {
 	var vm string
 	if collector.ProvProxMicroSrv == "docker" {
 		// See OpenSVCGetMaxscaleContainerSection.
@@ -63,7 +64,7 @@ netns = container#00` + pod + `
 run_args = -v /etc/localtime:/etc/localtime:ro
 		-v {env.base_dir}/pod` + pod + `/etc/maxscale/` + sourceFile + `:/etc/maxscale.cnf:rw
 `
-		if dockerMinusRm {
+		if rmcluster.DockerMinusRm() {
 			vm = vm + ` --rm
 `
 		}
@@ -72,11 +73,11 @@ run_args = -v /etc/localtime:/etc/localtime:ro
 }
 
 // TemplateProvisioning: how the collector API provisions it (TemplatedProxy).
-func (proxy *MaxscaleProxy) TemplateProvisioning() ProxyTemplateProvisioning {
-	return ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " "}
+func (proxy *MaxscaleProxy) TemplateProvisioning() rmcluster.ProxyTemplateProvisioning {
+	return rmcluster.ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " "}
 }
 
-// ServiceTemplate is its collector-API service template (GetMaxscaleTemplate).
+// ServiceTemplate is its collector-API service template (getMaxscaleTemplate).
 func (proxy *MaxscaleProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
-	return proxy.ClusterGroup.GetMaxscaleTemplate(collector, servers, agent, proxy)
+	return getMaxscaleTemplate(proxy.ClusterGroup, collector, servers, agent, proxy)
 }
