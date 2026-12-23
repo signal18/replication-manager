@@ -6,14 +6,19 @@
 
 package cluster
 
-import "github.com/signal18/replication-manager/config"
+import (
+	"os"
 
-// localhostOrchestrator is the localhost (processes on the monitor host) backend of the
-// Orchestrator interface: every method calls the Localhost* method of prov_localhost*.go,
-// except StopDatabaseService, which keeps the stop prov.go always ran for a localhost server:
-// the on-premise SQL shutdown. LocalhostStopDatabaseService also stops the server's
-// replication link first and returns the shutdown's error; switching to it changes a stop
-// path, so it waits for its own decision (design 1.1).
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators/localhost"
+)
+
+// localhostOrchestrator is the adapter of the localhost backend (plugins/orchestrators/localhost,
+// processes on the monitor host) to the Orchestrator interface: the only file of the cluster
+// package that imports it. StopDatabaseService keeps the stop prov.go always ran for a localhost
+// server: the on-premise SQL shutdown. The backend's unprovision stops the server's replication
+// link first; switching the stop to it changes a stop path, so it waits for its own decision
+// (design 1.1). A proxy runs its own process (HostProcessProxy, #2691).
 type localhostOrchestrator struct {
 	unsupportedOrchestrator
 	cluster *Cluster
@@ -51,7 +56,7 @@ func (o *localhostOrchestrator) ApplyDatabaseTagDefaults() error {
 
 // FreeServicePort is a free port on the monitor's host.
 func (o *localhostOrchestrator) FreeServicePort() (string, error) {
-	return o.cluster.LocalhostGetFreePort()
+	return o.cluster.localhostBackend().FreePort()
 }
 
 // DatabaseResizer: the client change-script, a restart when none is set.
@@ -73,18 +78,19 @@ func (o *localhostOrchestrator) Check() error {
 	return err
 }
 
-func (o *localhostOrchestrator) Nodes() ([]Agent, error) { return o.cluster.LocalhostGetNodes() }
+func (o *localhostOrchestrator) Nodes() ([]Agent, error) { return o.cluster.localhostBackend().Nodes() }
 
 func (o *localhostOrchestrator) ProvisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.LocalhostProvisionDatabaseService(server)
+	return o.cluster.localhostProvisionDatabase(server)
 }
 
 func (o *localhostOrchestrator) UnprovisionDatabaseService(server *ServerMonitor) error {
-	return o.cluster.LocalhostUnprovisionDatabaseService(server)
+	return o.cluster.localhostUnprovisionDatabase(server)
 }
 
 func (o *localhostOrchestrator) StartDatabaseService(server *ServerMonitor) error {
-	return o.cluster.LocalhostStartDatabaseService(server)
+	c := o.cluster
+	return c.localhostBackend().Start(c.describeServiceIdentity(server), localhostDatabase(server), localhostHandle{server})
 }
 
 // StopDatabaseService stops the database with a SQL shutdown, as the on-premise backend does
@@ -95,17 +101,80 @@ func (o *localhostOrchestrator) StopDatabaseService(server *ServerMonitor) error
 }
 
 func (o *localhostOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.LocalhostProvisionProxyService(prx)
+	prx.GetProxyConfig()
+	if p, ok := prx.(HostProcessProxy); ok {
+		return p.ProvisionProcess()
+	}
+	return nil
 }
 
 func (o *localhostOrchestrator) UnprovisionProxyService(prx DatabaseProxy) error {
-	return o.cluster.LocalhostUnprovisionProxyService(prx)
+	if p, ok := prx.(HostProcessProxy); ok {
+		return p.UnprovisionProcess()
+	}
+	return nil
 }
 
 func (o *localhostOrchestrator) StartProxyService(prx DatabaseProxy) error {
-	return o.cluster.LocalhostStartProxyService(prx)
+	if p, ok := prx.(HostProcessProxy); ok {
+		p.StartProcess()
+	}
+	return nil
 }
 
 func (o *localhostOrchestrator) StopProxyService(prx DatabaseProxy) error {
-	return o.cluster.LocalhostStopProxyService(prx)
+	if p, ok := prx.(HostProcessProxy); ok {
+		p.StopProcess()
+	}
+	return nil
 }
+
+// localhostBackend is the backend with the cluster's settings.
+func (cluster *Cluster) localhostBackend() *localhost.Backend {
+	return &localhost.Backend{
+		Settings: localhost.Settings{
+			BinaryBasedir: cluster.Conf.ProvDBBinaryBasedir,
+			ClientBasedir: cluster.Conf.ProvDBClientBasedir,
+			GoOS:          cluster.Conf.GoOS,
+			GoArch:        cluster.Conf.GoArch,
+		},
+		Log: func(level string, format string, args ...interface{}) {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, level, format, args...)
+		},
+	}
+}
+
+// localhostProvisionDatabase provisions a localhost database server (the backend's Provision);
+// the shard proxy provisioning calls it directly.
+func (cluster *Cluster) localhostProvisionDatabase(server *ServerMonitor) error {
+	return cluster.localhostBackend().Provision(cluster.describeServiceIdentity(server), localhostDatabase(server), localhostHandle{server})
+}
+
+// localhostUnprovisionDatabase removes a localhost database server (the backend's Unprovision).
+func (cluster *Cluster) localhostUnprovisionDatabase(server *ServerMonitor) error {
+	return cluster.localhostBackend().Unprovision(cluster.describeServiceIdentity(server), localhostDatabase(server), localhostHandle{server})
+}
+
+// localhostDatabase is the server's working directory, socket, identity and login.
+func localhostDatabase(server *ServerMonitor) localhost.Database {
+	reset := "RESET MASTER"
+	if server.DBVersion.IsMySQLOrPerconaGreater84() {
+		reset = "RESET BINARY LOGS AND GTIDS"
+	}
+	return localhost.Database{Datadir: server.Datadir, Socket: server.GetDatabaseSocket(), ID: server.Id,
+		User: server.User, Pass: server.Pass, DSN: server.DSN, ResetBinaryLogs: reset}
+}
+
+// localhostHandle is a database server as the localhost backend acts on it.
+type localhostHandle struct{ server *ServerMonitor }
+
+func (h localhostHandle) RenderConfig() { h.server.GetDatabaseConfig() }
+
+func (h localhostHandle) Stop() error {
+	h.server.ReplicationLink().Stop(LinkByServiceStop)
+	return h.server.Shutdown()
+}
+
+func (h localhostHandle) SetProcess(p *os.Process) { h.server.Process = p }
+
+func (h localhostHandle) Unprovisioned() { h.server.ClusterGroup.master = nil }

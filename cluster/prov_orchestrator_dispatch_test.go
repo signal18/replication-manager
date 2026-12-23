@@ -221,9 +221,10 @@ func TestProxyServiceReturnsItsResult(t *testing.T) {
 	logger.SetOutput(io.Discard)
 	cl := &Cluster{Name: "sends", Conf: &config.Config{}, Logrus: logger}
 	prx := &fakeProxy{name: "p1", cluster: cl}
+	local := newLocalhostOrchestrator(cl, "local")
 	for name, op := range map[string]func(DatabaseProxy) error{
-		"localhost unprovision": cl.LocalhostUnprovisionProxyService, "onpremise unprovision": cl.OnPremiseUnprovisionProxyService,
-		"localhost start": cl.LocalhostStartProxyService, "onpremise start": cl.OnPremiseStartProxyService,
+		"localhost unprovision": local.UnprovisionProxyService, "onpremise unprovision": cl.OnPremiseUnprovisionProxyService,
+		"localhost start": local.StartProxyService, "onpremise start": cl.OnPremiseStartProxyService,
 	} {
 		done := make(chan error, 1)
 		go func() { done <- op(prx) }()
