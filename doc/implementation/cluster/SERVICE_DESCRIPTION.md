@@ -224,14 +224,16 @@ Today's methods (cluster/orchestrator.go, develop f1ba6faf0), mapped:
 ### The host-based backends: on-premise, and the VM backends composed on it
 
 - **On-premise**: a service is a process on an existing host of the client. Every action and
-  every job is a command triggered over SSH. On-premise has **no provision and no unprovision**:
-  it monitors a host that exists, so `Provision` and `Unprovision` answer not supported. `Start`,
-  `Stop`, `Restart`, the upgrade script and the jobs go over SSH.
+  every job is a command triggered over SSH. On-premise installs nothing and creates nothing:
+  its `Provision` is the configuration bootstrap over SSH on the existing host (it fetches the
+  configuration the configurator generated and restarts the service: "c'est la config", the
+  maintainer, 2026-12-23), and its `Unprovision` is today's cleanup. `Start`, `Stop`, `Restart`,
+  the upgrade script and the jobs go over SSH. Nothing changes in what it does today.
 - **The VM backends** (Proxmox, OpenStack, the script contract's host actions) differ from
-  on-premise **only** by `Provision` and `Unprovision`: `Provision` creates the VM and installs the
-  product (its repositories and packages: the on-premise bootstrap, run on the new VM), and
-  `Unprovision` destroys the VM. Every other action is exactly the on-premise code, over SSH,
-  with no copy and no second path.
+  on-premise **only** in what comes before: their `Provision` creates the VM and installs the
+  product (its repositories and packages), then runs exactly the same configuration bootstrap,
+  the same code; their `Unprovision` destroys the VM. Every other action is exactly the
+  on-premise code, over SSH, with no copy and no second path.
 - So a VM backend's `Service` is the on-premise `Service` with `Provision` and `Unprovision`
   added, by composition: `plugins/orchestrators/onpremise` exports its `Service` (and the bootstrap
   `RunBootstrap`), and a VM backend embeds it. `HostOrchestrator` is not a separate interface: it
