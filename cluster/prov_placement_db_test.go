@@ -7,6 +7,8 @@ package cluster
 import (
 	"testing"
 
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
+
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -72,11 +74,11 @@ func TestDBFailoverPlacement(t *testing.T) {
 // A template refresh keeps the placement the live service was provisioned with: its exact
 // node list, whatever prov-db-agents says now.
 func TestDBFailoverRefreshKeepsLiveNodes(t *testing.T) {
-	nodes, err := liveConfigNodes([]byte("[DEFAULT]\nnodes = s18-fr-4 s18-fr-5\n"))
+	nodes, err := osvcbackend.LiveConfigNodes([]byte("[DEFAULT]\nnodes = s18-fr-4 s18-fr-5\n"))
 	if err != nil || len(nodes) != 2 {
 		t.Fatalf("live nodes: %v (%v)", nodes, err)
 	}
-	if one, _ := liveConfigNodes([]byte("[DEFAULT]\nnodes = s18-fr-4\n")); len(one) != 1 {
+	if one, _ := osvcbackend.LiveConfigNodes([]byte("[DEFAULT]\nnodes = s18-fr-4\n")); len(one) != 1 {
 		t.Fatalf("a pinned service has one node, got %v", one)
 	}
 	cluster := setupTestCluster(t, 1)

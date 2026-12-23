@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1542,4 +1543,65 @@ func (cluster *Cluster) openSVCScrapeComputeSensors() {
 	cluster.openSVCBackend().ScrapeComputeSensors(units, cluster.Conf.ProvHost, func(u osvcbackend.ComputeUnit, start, end time.Time, memBytes int64, cores float64) {
 		cluster.IngestAppConsumedAPU(of[u.ID].kind, of[u.ID].name, start, end, memBytes, cores, 0)
 	})
+}
+
+// Where a service runs, as the agent says (the backend's placement.go).
+
+// openSVCServiceNodes reads the live service's DEFAULT.nodes (the backend's ServiceNodes).
+func (cluster *Cluster) openSVCServiceNodes(svc opensvc.Collector, serviceName string) ([]string, error) {
+	return cluster.openSVCBackendWith(svc).ServiceNodes(serviceName)
+}
+
+// Uprovision and Provision run the OpenSVC unprovision and provision of the server, one
+// provisioning operation of the cluster at a time (#1769).
+func (server *ServerMonitor) Uprovision() {
+	cluster := server.ClusterGroup
+	// one provisioning operation of the cluster at a time (#1769)
+	cluster.provisioningMutex.Lock()
+	defer cluster.provisioningMutex.Unlock()
+	if err := cluster.OpenSVCUnprovisionDatabaseService(server); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision database service %s: %s", server.ServiceName, err)
+	}
+}
+func (server *ServerMonitor) Provision() {
+	cluster := server.ClusterGroup
+	// one provisioning operation of the cluster at a time (#1769); the result is returned now
+	// (design 2.2): sent on the old shared channel with no reader, it blocked this goroutine
+	cluster.provisioningMutex.Lock()
+	defer cluster.provisioningMutex.Unlock()
+	if err := cluster.OpenSVCProvisionDatabaseService(server); err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision database service %s: %s", server.ServiceName, err)
+	}
+}
+
+// openSVCRefreshWorkingAgent sets the server's working agent to the node the daemon runs its
+// service on (GetWorkingOrchestratorNode): its agent when the service runs there.
+func (cluster *Cluster) openSVCRefreshWorkingAgent(server *ServerMonitor) error {
+	agents, err := cluster.openSVCBackend().RunningNodes(server.ServiceName)
+	if err != nil {
+		return err
+	}
+	server.workingAgentMu.Lock()
+	defer server.workingAgentMu.Unlock()
+	if !slices.Contains(agents, server.Agent) {
+		server.WorkingAgent = agents[0]
+	} else {
+		server.WorkingAgent = server.Agent
+	}
+	return nil
+}
+
+// openSVCRefreshProxyWorkingAgent sets the proxy's working agent to the node the daemon runs
+// its service on (GetWorkingOrchestratorNode).
+func (cluster *Cluster) openSVCRefreshProxyWorkingAgent(proxy *Proxy) error {
+	agents, err := cluster.openSVCBackend().RunningNodes(cluster.Name + "/svc/" + proxy.GetName())
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(agents, proxy.GetAgent()) {
+		proxy.SetWorkingAgent(agents[0])
+	} else {
+		proxy.SetWorkingAgent(proxy.GetAgent())
+	}
+	return nil
 }
