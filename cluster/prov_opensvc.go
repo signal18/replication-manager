@@ -22,56 +22,14 @@ var dockerMinusRm bool
 const defaultOpenSVCPoolInfoCacheTTL = 5 * time.Minute
 
 func (cluster *Cluster) GetGottyServer(srv string, rid string, agent string) (string, string, string) {
-	var url, node, ver string
-	var err error
-	svc := cluster.OpenSVCConnect()
-	if svc.IsV3() {
-		ver = "v3"
-		node = agent
-		url, err = svc.GetGottyServerV3(agent, srv, rid)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not GetGottyServer: %s ,Params: %s %s", err, srv, rid)
-			return "", "", ver
-		}
-	} else {
-		ver = "v2"
-		url, node, err = svc.GetGottyServer(srv, rid)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not GetGottyServer: %s ,Params: %s %s", err, srv, rid)
-			return "", "", ver
-		}
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Response from GetGottyServer: %s %s", url, node)
-
-	return url, node, ver
+	return cluster.openSVCBackend().Terminal(srv, rid, agent)
 }
 
 func (cluster *Cluster) OpenSVCGetNodes() ([]Agent, error) {
-	svc := cluster.OpenSVCConnect()
-	hosts, err := svc.GetNodes()
-	if err != nil {
-		cluster.CanInitNodes = false
-		return nil, err
-	} else {
-		cluster.CanInitNodes = true
-	}
-	if hosts == nil {
-		return nil, errors.New("Empty Opensvc Agent list")
-	}
-	agents := []Agent{}
-	for _, n := range hosts {
-		var agent Agent
-		agent.Id = n.Node_id
-		agent.OsName = n.Os_name
-		agent.OsKernel = n.Os_kernel
-		agent.CpuCores = n.Cpu_cores
-		agent.CpuThreads = n.Cpu_threads
-		agent.CpuFreq = n.Cpu_freq
-		agent.MemBytes = n.Mem_bytes
-		agent.HostName = n.Node_name
-		agents = append(agents, agent)
-	}
-	return agents, nil
+	agents, err := cluster.openSVCBackend().Nodes()
+	// the agent answered (an empty list included): the nodes can be initialised
+	cluster.CanInitNodes = err == nil || errors.Is(err, errOpenSVCNoNodes)
+	return agents, err
 }
 
 func (cluster *Cluster) OpenSVCGetPoolList() ([]string, error) {
@@ -142,145 +100,20 @@ func (cluster *Cluster) openSVCGetPoolInfoList(ttl time.Duration, forceRefresh b
 	return cloneOpenSVCPoolInfoList(pools), nil
 }
 
+// OpenSVCCreateMaps creates the cluster's namespace on the agent (the backend's CreateNamespace):
+// its env secret, the password seeds through the store writer, the sensor's API key, its env
+// config with the monitor's login and URL and the cluster's name.
 func (cluster *Cluster) OpenSVCCreateMaps(agent string) error {
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
 		return errors.New("No support of Maps in Collector API")
 	}
-
-	svc := cluster.OpenSVCConnect()
-	if !svc.IsV3() {
-		return cluster.openSVCCreateMapsV2(svc, agent)
-	}
-
-	return cluster.openSVCCreateMapsV3(svc, agent)
-}
-
-func (cluster *Cluster) openSVCCreateMapsV2(svc opensvc.Collector, agent string) error {
-	err := svc.CreateSecretV2(cluster.Name, "env", agent)
-	if err != nil {
-		if errors.Is(err, opensvc.ErrObjectAlreadyExists) && cluster.Conf.ProvObjectAllowOverwrite {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Secret object already exists; updating individual keys in place (not recreating object)")
-		} else {
-			return err
-		}
-	}
-
-	// the password seeds go through the store writer, the single writer of these keys (#2356):
-	// a direct write first left the queue nothing to save, so a reprovision lost <KEY>_OLD
-	for key, err := range cluster.seedOrchestratorPasswords(svc) {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not add key to secrets: %s %s ", key, err)
-	}
-	// APU (Compute) sensor credential -- see openSVCCreateMapsV3 for the rationale.
-	err = svc.CreateSecretKeyValueV2(cluster.Name, "env", "SENSOR_API_KEY", cluster.GetSystemAPIKey())
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not add key to secrets: %s %s ", "SENSOR_API_KEY", err)
-	}
-
-	err = svc.CreateConfigV2(cluster.Name, "env", agent)
-	if err != nil {
-		if errors.Is(err, opensvc.ErrObjectAlreadyExists) && cluster.Conf.ProvObjectAllowOverwrite {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Config object already exists; updating individual keys in place (not recreating object)")
-		} else {
-			return err
-		}
-	}
-
-	err = svc.CreateConfigKeyValueV2(cluster.Name, "env", "REPLICATION_MANAGER_USER", "admin")
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not add key to config: %s %s ", "REPLICATION_MANAGER_USER", err)
-	}
-	err = svc.CreateConfigKeyValueV2(cluster.Name, "env", "REPLICATION_MANAGER_URL", cluster.Conf.MonitorAPIURL())
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not add key to config: %s %s ", "REPLICATION_MANAGER_URL", err)
-	}
-	err = svc.CreateConfigKeyValueV2(cluster.Name, "env", "REPLICATION_MANAGER_CLUSTER_NAME", cluster.GetClusterName())
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not add key to config: %s %s ", "REPLICATION_MANAGER_CLUSTER_NAME", err)
-	}
-
-	return nil
-}
-
-func (cluster *Cluster) openSVCCreateMapsV3(svc opensvc.Collector, agent string) error {
-	var allErr error
-
-	err := svc.CreateSecret(cluster.Name, "env", agent)
-	if err != nil {
-		if isOpenSVCAlreadyExists(err) {
-			if cluster.Conf.ProvObjectAllowOverwrite {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Secret object already exists; updating individual keys in place (not recreating object)")
-			} else {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not create secret: %s", err)
-				return err
-			}
-		} else {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not create secret: %s", err)
-			return err
-		}
-	}
-
-	errs := make(map[string]error)
-	// the password seeds go through the store writer, the single writer of these keys (#2356):
-	// a direct write first left the queue nothing to save, so a reprovision lost <KEY>_OLD
-	for key, e := range cluster.seedOrchestratorPasswords(svc) {
-		errs[key] = e
-	}
-	// APU (Compute) sensor credential: the derived `system` API key, delivered via the
-	// OpenSVC SECRET channel (never svcenv/git). app_job.sh logs in as `system` with it
-	// so stateless proxies/apps -- which have no DB password -- can push /apu. Rotatable
-	// with the repman private key (GetSystemAPIKey = HMAC(SecretKey, cluster)).
-	err = svc.CreateSecretKeyValue(cluster.Name, "env", "SENSOR_API_KEY", cluster.GetSystemAPIKey())
-	if err != nil {
-		errs["SENSOR_API_KEY"] = err
-	}
-
-	if len(errs) > 0 {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not add key to secrets: %v", errs)
-		for key, e := range errs {
-			allErr = errors.Join(allErr, fmt.Errorf("set secret key %s: %w", key, e))
-		}
-	}
-
-	err = svc.CreateConfig(cluster.Name, "env", agent)
-	if err != nil {
-		if isOpenSVCAlreadyExists(err) {
-			if cluster.Conf.ProvObjectAllowOverwrite {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Config object already exists; updating individual keys in place (not recreating object)")
-			} else {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not create config: %s", err)
-				return err
-			}
-		} else {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not create config: %s", err)
-			return err
-		}
-	}
-
-	errs = make(map[string]error)
-	err = svc.CreateConfigKeyValue(cluster.Name, "env", "REPLICATION_MANAGER_USER", "admin")
-	if err != nil {
-		errs["REPLICATION_MANAGER_USER"] = err
-	}
-	err = svc.CreateConfigKeyValue(cluster.Name, "env", "REPLICATION_MANAGER_URL", cluster.Conf.MonitorAPIURL())
-	if err != nil {
-		errs["REPLICATION_MANAGER_URL"] = err
-	}
-	err = svc.CreateConfigKeyValue(cluster.Name, "env", "REPLICATION_MANAGER_CLUSTER_NAME", cluster.GetClusterName())
-	if err != nil {
-		errs["REPLICATION_MANAGER_CLUSTER_NAME"] = err
-	}
-	if len(errs) > 0 {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not add key to config: %v", errs)
-		for key, e := range errs {
-			allErr = errors.Join(allErr, fmt.Errorf("set config key %s: %w", key, e))
-		}
-	}
-
-	if allErr != nil {
-		return allErr
-	}
-
-	return nil
+	b := cluster.openSVCBackend()
+	return b.CreateNamespace(cluster.openSVCNamespace(agent), func() map[string]error {
+		// the password seeds go through the store writer, the single writer of these keys
+		// (#2356): a direct write first left the queue nothing to save, so a reprovision lost
+		// <KEY>_OLD
+		return cluster.seedOrchestratorPasswords(b.Svc)
+	})
 }
 
 // OpenSVCSeviceStatus 0 not provision , 1 prov and up ,2 on error error
@@ -511,12 +344,7 @@ info = 50
 }
 
 func (cluster *Cluster) OpenSVCUnprovisionSecret() {
-	svc := cluster.OpenSVCConnect()
-	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		return
-	}
-	// through the API of the agent's version: on om3 the v2 call left them (#1995)
-	if err := cluster.openSVCBackendWith(svc).PurgeObjects(cluster.Name, "", cluster.Name+"/sec/env", cluster.Name+"/cfg/env"); err != nil {
+	if err := cluster.openSVCBackend().RemoveNamespace(cluster.openSVCNamespace("")); err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision the cluster's secret and config:  %s ", err)
 	}
 }

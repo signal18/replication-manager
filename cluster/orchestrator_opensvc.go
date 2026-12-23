@@ -1039,3 +1039,25 @@ func (cluster *Cluster) openSVCStoreOf(namespace, object string) *openSVCStore {
 // volumeResizeRefusal is a volume object whose grow to its pushed definition's size the
 // orchestrator refused (the backend's VolumeRefusal), kept by the cluster as WARN0384.
 type volumeResizeRefusal = osvcbackend.VolumeRefusal
+
+// errOpenSVCNoNodes: the agent answered with no node.
+var errOpenSVCNoNodes = osvcbackend.ErrNoNodes
+
+// openSVCNamespace is the cluster's namespace as the backend creates it. The APU (Compute)
+// sensor credential is the derived `system` API key, delivered through the OpenSVC secret
+// (never svcenv nor git): app_job.sh logs in as `system` with it, so the stateless proxies and
+// apps, which have no database password, can push /apu. Rotatable with the repman private key
+// (GetSystemAPIKey = HMAC(SecretKey, cluster)).
+func (cluster *Cluster) openSVCNamespace(agent string) osvcbackend.NamespaceDescription {
+	return osvcbackend.NamespaceDescription{
+		Name:           cluster.Name,
+		Agent:          agent,
+		AllowOverwrite: cluster.Conf.ProvObjectAllowOverwrite,
+		Secrets:        []orchestrators.EnvVar{{Name: "SENSOR_API_KEY", Value: cluster.GetSystemAPIKey()}},
+		Config: []orchestrators.EnvVar{
+			{Name: "REPLICATION_MANAGER_USER", Value: "admin"},
+			{Name: "REPLICATION_MANAGER_URL", Value: cluster.Conf.MonitorAPIURL()},
+			{Name: "REPLICATION_MANAGER_CLUSTER_NAME", Value: cluster.GetClusterName()},
+		},
+	}
+}

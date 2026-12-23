@@ -45,10 +45,10 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_k8s_jobs_key.go":       3,  // develop at the 2026-11-23 merge
 	"cluster/prov_k8s_manifest.go":       2,
 	"cluster/prov_k8s_prx.go":            18,
-	"cluster/prov_onpremise_prx.go":      4, // #2628: the shard proxy paths call the database functions that send nothing; section 17: through onPremiseServices
-	"cluster/host_session.go":            2, // section 17: the SSH session of every backend (OnPremiseGetSSHKey, OnPremiseConnect), cluster/hostsession
-	"cluster/prov_host_guest.go":         4, // #2624: a created VM's guest is reached with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun); #2641: proxyHostSuffix, the one formula of the proxies' names (moved here from three proxy constructors)
-	"cluster/prov_opensvc.go":            9,
+	"cluster/prov_onpremise_prx.go":      4,  // #2628: the shard proxy paths call the database functions that send nothing; section 17: through onPremiseServices
+	"cluster/host_session.go":            2,  // section 17: the SSH session of every backend (OnPremiseGetSSHKey, OnPremiseConnect), cluster/hostsession
+	"cluster/prov_host_guest.go":         4,  // #2624: a created VM's guest is reached with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun); #2641: proxyHostSuffix, the one formula of the proxies' names (moved here from three proxy constructors)
+	"cluster/prov_opensvc.go":            5,  // #2696: the namespace, the nodes and the terminal moved to plugins/orchestrators/opensvc
 	"cluster/prov_opensvc_app.go":        26, // #2696: the app lifecycle moved to plugins/orchestrators/opensvc; +2: the app maps marker (openSVCMarkAppMaps, OpenSVCAppConfigCurrent); +1: openSVCResizeAppDisk, moved from app_resize_disk.go (the app's live disk move is OpenSVC backend code)
 	"cluster/prov_opensvc_db.go":         16, // #2696: the database lifecycle moved to plugins/orchestrators/opensvc
 	"cluster/prov_opensvc_haproxy.go":    1,
