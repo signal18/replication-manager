@@ -37,7 +37,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/signal18/replication-manager/cluster/pluginsig"
+	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/utils/s18log"
 )
 
@@ -442,7 +442,7 @@ func (p *ExternalLogPlugin) Evaluate(src LogSource) EvaluateResult {
 
 // VerifyPluginSignature is the signature check of every plugin family (log, replication,
 // archive, snapshot) before a plugin is copied from the pull or run: the signature embedded in
-// the binary (cluster/pluginsig), verified with the public key at pubKeyPath, for the plugin's
+// the binary (plugins/signature), verified with the public key at pubKeyPath, for the plugin's
 // name and the wire version this replication-manager speaks for its family. sigDir
 // (ShareDir/plugins) is read only for a binary built before the embedded signature: such a
 // binary is accepted when the detached <name>.sig there verifies it.

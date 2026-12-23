@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/plugins/logs"
-	"github.com/signal18/replication-manager/cluster/pluginsig"
+	"github.com/signal18/replication-manager/plugins/signature"
 )
 
 const packageFormat = "cloud18-license-package/v1"

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster"
-	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
+	assistantwire "github.com/signal18/replication-manager/plugins/assistant/wire"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/textdist"
 )

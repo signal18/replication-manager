@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/signal18/replication-manager/cluster/pluginsig"
+	"github.com/signal18/replication-manager/plugins/signature"
 )
 
 // An embedded-signed plugin of a seat also gets a detached .sig over the binary as delivered (its

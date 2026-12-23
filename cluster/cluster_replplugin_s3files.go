@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 )
 
 // The Parquet-files destination (target-engine s3files, the enterprise repl-mariadb-s3files-cdc,

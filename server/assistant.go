@@ -5,7 +5,7 @@
 package server
 
 // Vigie, the assistant of the GUI (doc/implementation/cluster/ASSISTANT_PLUGIN.md): the instance's
-// side. cluster/assistantplugin runs the plugin process under its bounds; this file gives it what
+// side. plugins/assistant runs the plugin process under its bounds; this file gives it what
 // it needs from the instance (the settings, where the plugins are delivered, the signature and
 // licence checks, the data directory) and builds the context of a question: the live state of the
 // cluster asked about, read under the asking user's rights, redacted. Its states are the
@@ -23,8 +23,8 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/cluster/assistantplugin"
-	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
+	"github.com/signal18/replication-manager/plugins/assistant"
+	assistantwire "github.com/signal18/replication-manager/plugins/assistant/wire"
 	"github.com/signal18/replication-manager/plugins/logs"
 	"github.com/signal18/replication-manager/config"
 	repmanmcp "github.com/signal18/replication-manager/mcp"

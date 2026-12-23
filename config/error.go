@@ -537,7 +537,7 @@ var GlobalError = map[string]string{
 	"GWARN031": "Commercial plugin(s) %s installed but not started: %s. They start with a Cloud18 licence of this instance (a paid licence, valid or expired, or a test licence still running); nothing is deleted",
 	"GWARN032": "The plugin signing public key %s is not the official Signal18 key (sha256 %s, official %s): every plugin signed with the official key, every delivered plugin, is refused. A source build without the signer credentials ships its local key: set plugin-signing-public-key to the official public key, or run an official build",
 	"GWARN033": "Pulled plugin file %s refused, the installed copy of %s is kept and runs: %s",
-	// Vigie, the assistant (cluster/assistantplugin, ASSISTANT_PLUGIN.md § States): enabled and its
+	// Vigie, the assistant (plugins/assistant, ASSISTANT_PLUGIN.md § States): enabled and its
 	// plugin delivered, yet it cannot answer (the licence, its build for this processor, its data,
 	// the memory); a free instance has no plugin and no state
 	"GWARN034": "Vigie cannot answer: %s",

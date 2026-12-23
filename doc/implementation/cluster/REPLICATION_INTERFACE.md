@@ -197,7 +197,7 @@ table then exchanged). Tiers: the maintainer's decision of 2026-11-26.
   next tick starts `run`.
 - The files stay the exchange with `run`: the link's TOML (written by the save callback only, T25),
   its State, its checkpoints, its status line.
-- The CDC core (`cluster/replplugin/cdc`: checkpoints, initial load, resume, position, `Source` and
+- The CDC core (`plugins/replication/cdc`: checkpoints, initial load, resume, position, `Source` and
   `Destination`) is a **library** the CDC plugins are built with, an SDK. repman never sees `Source`
   or `Destination`.
 - The plugins are signed and verified before they run, with their tier checked against the plan

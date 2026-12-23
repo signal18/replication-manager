@@ -73,7 +73,7 @@ monitored host. Rewiring these is the T2 work of section 3.2.
 | Volume snapshot port check | `cluster/srv_volume_snapshot.go:917` | `net.DialTimeout` |
 | Apps at the site | `cluster/app_chk.go:583`, `cluster/app_chk_ping.go:177`, `cluster/monitor_app_memcached.go:57`, `cluster/monitor_app_redis.go:66`, `cluster/monitor_app.go:93` | `net.Dialer.DialContext`, `http.Client` |
 | OpenSVC agents and collector | `opensvc/clusterapi.go:40` `GetHttpClient`, `opensvc/collectorapi.go` (18 clients, one per call, from line 483) | `http.Client{Transport: tr}` |
-| CDC targets | `cluster/replplugin/cdc/apply.go:418,452,477` | `sqlx.Open` **in a replication plugin process** |
+| CDC targets | `plugins/replication/cdc/apply.go:418,452,477` | `sqlx.Open` **in a replication plugin process** |
 
 Some connections run **outside the repman process**, so an in-process dialer cannot reach
 them:
@@ -268,7 +268,7 @@ whenever the site can open one UDP port.
 
 The tunnel runs in **a separate signed executable**, one process per tunnel, of a new plugin
 family `tunnel-` (wire 1). It is delivered and verified like the `orchestrator-` executables
-(`cluster/pluginsig/pluginsig.go:219` `FamilyOf`, licence of the instance). The name is
+(`plugins/signature/pluginsig.go:219` `FamilyOf`, licence of the instance). The name is
 `tunnel-wireguard`.
 
 | | Public core (this repository) | Private plugin repository (`source/tunnel-wireguard`) |

@@ -1,7 +1,7 @@
 # Vigie, the assistant plugin: answers about a cluster, written from its own state and docs
 
 **Decided with Stéphane on 2026-12-17; implemented the same day:** the core side in
-replication-manager (`cluster/assistantplugin`, `server/assistant.go`, `server/api_assistant.go`,
+replication-manager (`plugins/assistant`, `server/assistant.go`, `server/api_assistant.go`,
 the GUI's Vigie panel), the plugin in the private signer repository
 (`source/assistantplugin-rag`). An assistant in the replication-manager GUI that answers an
 operator's question ("what does WARN0084 mean on my cluster?", "why is my replica in error 1236?",
@@ -78,12 +78,12 @@ GUI popup ──HTTP──> replication-manager (core)                         a
 
 Nothing in it depends on a model.
 
-- **`cluster/pluginsig`**: the family `assistant`, binary prefix `assistantplugin-`,
+- **`plugins/signature`**: the family `assistant`, binary prefix `assistantplugin-`,
   `AssistantWireVersion` (1), `FamilyOf` and `MinBuildVersion` extended. A plugin signed for another
   wire is refused by the signature check (WARN0206, the refusal names both versions).
-- **`cluster/assistantplugin/wire`**: the contract (§ The wire), standard library and pluginsig
+- **`plugins/assistant/wire`**: the contract (§ The wire), standard library and pluginsig
   only, imported by the plugin.
-- **`cluster/assistantplugin`**: the runtime. `Runtime` holds the bounded queue (`QueueSize` 8), one
+- **`plugins/assistant`**: the runtime. `Runtime` holds the bounded queue (`QueueSize` 8), one
   worker, the requests (an answer kept 15 minutes, 4 per user, 64 in all), the plugin process and
   the start sequence: the build for this processor (`BinaryFor`: `assistantplugin-rag` on x86-64
   with AVX2 and FMA and on arm64, `assistantplugin-rag-avx` on x86-64 with AVX only; read with

@@ -67,7 +67,7 @@ sh "$SCRIPT" publish "$B" "$T/w2" "$T/enterprise.list" "$T/src" $names > /dev/nu
 # log wire and two orchestrator wires never share a set: an instance refuses an orchestrator
 # executable of another wire, and each publish replaces its set.
 logw=$(grep -m1 'WireVersion = ' "$ROOT/plugins/logs/wire/wire.go" | awk '{print $NF}')
-orchw=$(sed -n 's/^const OrchestratorWireVersion = \([0-9][0-9]*\).*/\1/p' "$ROOT/cluster/pluginsig/pluginsig.go")
+orchw=$(sed -n 's/^const OrchestratorWireVersion = \([0-9][0-9]*\).*/\1/p' "$ROOT/plugins/signature/pluginsig.go")
 want="wire-v$logw"; [ "$orchw" != 1 ] && want="$want-orchestrator$orchw"
 d=$(make -s -C "$ROOT" plugin-set-dir)
 case "$d" in */embedded/"$want") ok "release set $d (orchestrator wire $orchw)" ;; *) ko "release set $d, want .../embedded/$want" ;; esac
