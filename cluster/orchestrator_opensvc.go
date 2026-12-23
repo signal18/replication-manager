@@ -1411,3 +1411,89 @@ func (cluster *Cluster) openSVCEnsureAppNamespaceEnv(svc opensvc.Collector, agen
 func (cluster *Cluster) openSVCPublishJobsKey(svc opensvc.Collector) error {
 	return cluster.openSVCBackendWith(svc).PublishJobsKey(cluster.Name, cluster.GetJobsKey())
 }
+
+// The templates of the collector API (opensvc-use-collector-api), the backend's collector.go:
+// the parts a proxy's own template is made of (proxies.ClusterProvisioning), the database
+// server's template and its provisioning.
+
+func (cluster *Cluster) GetPodNetTemplate(collector opensvc.Collector, pod string, i int) string {
+	return osvcbackend.CollectorPodNetTemplate(cluster.openSVCSettings(), collector, i)
+}
+
+func (cluster *Cluster) GetPodDiskTemplate(collector opensvc.Collector, pod string, agent string) string {
+	return osvcbackend.CollectorPodDiskTemplate(cluster.openSVCSettings(), collector, pod)
+}
+
+func (cluster *Cluster) GetDockerDiskTemplate(collector opensvc.Collector) string {
+	return osvcbackend.CollectorDockerDiskTemplate(cluster.openSVCSettings(), collector)
+}
+
+func (cluster *Cluster) GetPodPackageTemplate(collector opensvc.Collector, pod string) string {
+	return osvcbackend.CollectorPodPackageTemplate(collector)
+}
+
+// GetProxiesEnv is the env section of a proxy's collector-API template. The VIP of
+// ext-proxy-vip becomes the proxies' route address when none is set, as before.
+func (cluster *Cluster) GetProxiesEnv(collector opensvc.Collector, servers string, agent opensvc.Host, prx DatabaseProxy) string {
+	if cluster.Conf.ExtProxyVIP != "" && cluster.Conf.ProvProxRouteAddr == "" {
+		cluster.Conf.ProvProxRouteAddr, cluster.Conf.ProvProxRoutePort = misc.SplitHostPort(cluster.Conf.ExtProxyVIP)
+	}
+	return osvcbackend.CollectorProxyEnvTemplate(collector, osvcbackend.CollectorProxyEnv{
+		Host:              prx.GetHost(),
+		Port:              prx.GetPort(),
+		SphinxImg:         cluster.Conf.ProvSphinxImg,
+		SphinxMem:         cluster.Conf.ProvSphinxMem,
+		SphinxMaxChildren: cluster.Conf.ProvSphinxMaxChildren,
+		MaxinfoPort:       cluster.Conf.MxsMaxinfoPort,
+		VIPAddr:           cluster.Conf.ProvProxRouteAddr,
+		VIPPort:           cluster.Conf.ProvProxRoutePort,
+		VIPNetmask:        cluster.Conf.ProvProxRouteMask,
+		WritePort:         prx.GetWritePort(),
+		ReadWritePort:     prx.GetReadWritePort(),
+		ReadPort:          prx.GetReadPort(),
+		BinlogPort:        cluster.Conf.MxsBinlogPort,
+		User:              prx.GetUser(),
+		Password:          prx.GetPass(),
+		APIAddr:           cluster.Conf.MonitorAddress + ":" + cluster.Conf.HttpPort,
+		ClusterName:       cluster.GetClusterName(),
+	}, servers, agent.Node_name)
+}
+
+// GenerateDBTemplate is the server's collector-API template: its pods on servers/ports, placed
+// on agent. A Galera node that bootstraps its cluster becomes the cluster's virtual master.
+func (server *ServerMonitor) GenerateDBTemplate(collector opensvc.Collector, servers []string, ports []string, agents []opensvc.Host, name string, agent string) (string, error) {
+	cluster := server.ClusterGroup
+	galera := false
+	if collector.ProvMicroSrv == "docker" && len(servers) > 0 && cluster.isGaleraBootstrapNode(server) {
+		cluster.vmaster = server
+		galera = true
+	}
+	conf := osvcbackend.CollectorDBTemplate(cluster.openSVCSettings(), collector, osvcbackend.CollectorDB{
+		ZFSFlashback:     cluster.GetConf().AutorejoinZFSFlashback && server.IsPrefered(),
+		Snapshot:         server.IsPrefered() && cluster.Conf.ProvDiskSnapshot,
+		SnapshotPool:     cluster.Conf.ProvDiskPool,
+		SnapshotKeep:     cluster.Conf.ProvDiskSnapshotKeep,
+		GaleraBootstrap:  galera,
+		BootstrapCommand: galeraBootstrapCommand,
+		DiskSize:         cluster.provDiskSizeForOpenSVC(),
+		DBPassword:       cluster.GetDbPass(),
+		DBUser:           cluster.GetDbUser(),
+		GComm:            cluster.GetGComm(server),
+		APIAddr:          cluster.Conf.MonitorAddress + ":" + cluster.Conf.HttpPort,
+		ClusterName:      cluster.GetClusterName(),
+		SSLCaUUID:        cluster.Conf.ProvSSLCaUUID,
+		SSLCertUUID:      cluster.Conf.ProvSSLCertUUID,
+		SSLKeyUUID:       cluster.Conf.ProvSSLKeyUUID,
+		ServerID:         string(server.Id[2:10]),
+	}, servers, ports, agent)
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlDbg, conf)
+	return conf, nil
+}
+
+// OpenSVCProvisionDatabaseV1 provisions the server through the collector API (the backend's
+// ProvisionDatabaseV1).
+func (cluster *Cluster) OpenSVCProvisionDatabaseV1(s *ServerMonitor, svc opensvc.Collector, agent opensvc.Host) error {
+	return cluster.openSVCBackendWith(svc).ProvisionDatabaseV1(s.ServiceName, agent.Node_id, func() (string, error) {
+		return s.GenerateDBTemplate(svc, []string{s.Host}, []string{s.Port}, []opensvc.Host{agent}, s.ServiceName, agent.Node_name)
+	})
+}

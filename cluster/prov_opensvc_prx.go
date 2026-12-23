@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/signal18/replication-manager/config"
@@ -88,34 +87,8 @@ func (cluster *Cluster) OpenSVCProvisionProxyService(pri DatabaseProxy) error {
 
 	// Unprovision if already in OpenSVC
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		var idsrv string
-		mysrv, err := svc.GetServiceFromName(cluster.Name + "/svc/" + pri.GetName())
-		if err == nil {
-			idsrv = mysrv.Svc_id
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Found existing service %s service %s", cluster.Name+"/"+pri.GetName(), idsrv)
-
-		} else {
-			idsrv, err = svc.CreateService(cluster.Name+"/svc/"+pri.GetName(), "MariaDB")
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't create OpenSVC proxy service")
-				return err
-			}
-		}
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Attaching internal id  %s to opensvc service id %s", cluster.Name+"/"+pri.GetName(), idsrv)
-
-		err = svc.DeleteServiceTags(idsrv)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't delete service tags")
+		if err := cluster.openSVCBackendWith(svc).CollectorProxyService(cluster.Name, pri.GetName()); err != nil {
 			return err
-		}
-		taglist := strings.Split(svc.ProvProxTags, ",")
-		svctags, _ := svc.GetTags()
-		for _, tag := range taglist {
-			idtag, err := svc.GetTagIdFromTags(svctags, tag)
-			if err != nil {
-				idtag, _ = svc.CreateTag(tag)
-			}
-			svc.SetServiceTag(idtag, idsrv)
 		}
 	}
 	cluster.OpenSVCCreateMaps(agent.Node_name)
@@ -178,19 +151,7 @@ func (cluster *Cluster) openSVCProvisionTemplatedProxy(pri DatabaseProxy, svc op
 	if err != nil {
 		return err
 	}
-	idtemplate, err := svc.CreateTemplate(pri.GetServiceName(), res)
-	if err != nil {
-		return err
-	}
-	idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, pri.GetServiceName())
-	cluster.openSVCBackendWith(svc).WaitDequeue(idaction)
-	task := svc.GetAction(strconv.Itoa(idaction))
-	if task != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)
-	} else {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't fetch task")
-	}
-	return nil
+	return cluster.openSVCBackendWith(svc).ProvisionCollectorTemplate(pri.GetServiceName(), res, agent.Node_id)
 }
 
 func (cluster *Cluster) FoundProxyAgent(proxy DatabaseProxy) (opensvc.Host, error) {
@@ -215,62 +176,4 @@ func (cluster *Cluster) FoundProxyAgent(proxy DatabaseProxy) (opensvc.Host, erro
 		}
 	}
 	return agent, errors.New("Indice not found in proxies agent list")
-}
-
-func (cluster *Cluster) GetProxiesEnv(collector opensvc.Collector, servers string, agent opensvc.Host, prx DatabaseProxy) string {
-	i := 0
-	ipPods := ""
-	//if !cluster.Conf.ProvNetCNI {
-	ipPods = ipPods + `ip_pod` + fmt.Sprintf("%02d", i+1) + ` = ` + prx.GetHost() + `
-	`
-	portPods := `port_pod` + fmt.Sprintf("%02d", i+1) + ` = ` + prx.GetPort() + `
-`
-	/*} else {
-		ipPods = ipPods + `ip_pod` + fmt.Sprintf("%02d", i+1) + ` = 0.0.0.0`
-	}
-	ips := strings.Split(collector.ProvProxNetGateway, ".")
-	masks := strings.Split(collector.ProvProxNetMask, ".")
-	for i, mask := range masks {
-			if mask == "0" {
-				ips[i] = "0"
-			}
-		}
-		network := strings.Join(ips, ".")
-	*/
-	if cluster.Conf.ExtProxyVIP != "" && cluster.Conf.ProvProxRouteAddr == "" {
-		cluster.Conf.ProvProxRouteAddr, cluster.Conf.ProvProxRoutePort = misc.SplitHostPort(cluster.Conf.ExtProxyVIP)
-	}
-
-	conf := `
-[env]
-nodes = ` + agent.Node_name + `
-size = ` + collector.ProvProxDisk + `
-` + ipPods + `
-` + portPods + `
-sphinx_img = ` + cluster.Conf.ProvSphinxImg + `
-sphinx_mem = ` + cluster.Conf.ProvSphinxMem + `
-sphinx_max_children = ` + cluster.Conf.ProvSphinxMaxChildren + `
-haproxy_img = ` + collector.ProvProxDockerHaproxyImg + `
-proxysql_img = ` + collector.ProvProxDockerProxysqlImg + `
-maxscale_img = ` + collector.ProvProxDockerMaxscaleImg + `
-maxscale_maxinfo_port =` + strconv.Itoa(cluster.Conf.MxsMaxinfoPort) + `
-vip_addr = ` + cluster.Conf.ProvProxRouteAddr + `
-vip_port  = ` + cluster.Conf.ProvProxRoutePort + `
-vip_netmask =  ` + cluster.Conf.ProvProxRouteMask + `
-port_rw = ` + strconv.Itoa(prx.GetWritePort()) + `
-port_rw_split =  ` + strconv.Itoa(prx.GetReadWritePort()) + `
-port_r_lb =  ` + strconv.Itoa(prx.GetReadPort()) + `
-port_http = 80
-base_dir = /srv/{namespace}-{svcname}
-backend_ips = ` + servers + `
-port_binlog = ` + strconv.Itoa(cluster.Conf.MxsBinlogPort) + `
-port_telnet = ` + prx.GetPort() + `
-port_admin = ` + prx.GetPort() + `
-user_admin = ` + prx.GetUser() + `
-password_admin = ` + prx.GetPass() + `
-mrm_api_addr = ` + cluster.Conf.MonitorAddress + ":" + cluster.Conf.HttpPort + `
-mrm_cluster_name = ` + cluster.GetClusterName() + `
-`
-
-	return conf
 }

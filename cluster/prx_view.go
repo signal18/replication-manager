@@ -151,6 +151,9 @@ func (cluster *Cluster) SetServerProxySQLHostgroup(url string, hostgroup string)
 	}
 }
 
+// dockerMinusRm: the collector-API templates end a container's run arguments with --rm.
+var dockerMinusRm bool
+
 func (cluster *Cluster) GetDockerMinusRm() bool { return dockerMinusRm }
 
 func (cluster *Cluster) ServerHasReplicationIssue(url string) bool {
