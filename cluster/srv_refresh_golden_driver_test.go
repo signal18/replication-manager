@@ -66,7 +66,6 @@ func kv(pairs map[string]string) [][]driver.Value {
 	return rows
 }
 
-
 var goldenSpaces = regexp.MustCompile(`\s+`)
 
 func goldenKind(q string) string {
@@ -114,12 +113,16 @@ func (g *goldenDB) take() []goldenStmt {
 
 type goldenConnector struct{ db *goldenDB }
 
-func (c goldenConnector) Connect(context.Context) (driver.Conn, error) { return &goldenConn{db: c.db}, nil }
-func (c goldenConnector) Driver() driver.Driver                        { return goldenDriver{} }
+func (c goldenConnector) Connect(context.Context) (driver.Conn, error) {
+	return &goldenConn{db: c.db}, nil
+}
+func (c goldenConnector) Driver() driver.Driver { return goldenDriver{} }
 
 type goldenDriver struct{}
 
-func (goldenDriver) Open(string) (driver.Conn, error) { return nil, errors.New("open through the connector") }
+func (goldenDriver) Open(string) (driver.Conn, error) {
+	return nil, errors.New("open through the connector")
+}
 
 type goldenConn struct{ db *goldenDB }
 

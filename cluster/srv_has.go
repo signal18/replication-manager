@@ -284,45 +284,15 @@ func (server *ServerMonitor) HasReadOnly() bool {
 }
 
 func (server *ServerMonitor) HasLogMutex() bool {
-	if !server.HasLogPFS() {
-		return false
-	}
-	if !server.IsMariaDB() && !server.DBVersion.IsMySQLOrPercona() {
-		return false
-	}
-	//if !server.GetCluster().Conf.MonitorPFSInstruments{
-	//	 return false
-	// }
-	if !server.GetCluster().Conf.MonitorPFSMutex {
-		return false
-	}
-	return true
+	return server.Observation.HasLogMutexWith(server.GetCluster().Conf.MonitorPFSMutex)
 }
 
 func (server *ServerMonitor) HasLogLatch() bool {
-	if !server.HasLogPFS() {
-		return false
-	}
-	if !server.IsMariaDB() && !server.DBVersion.IsMySQLOrPercona() {
-		return false
-	}
-	// if !server.GetCluster().Conf.MonitorPFSInstruments{
-	//	 return false
-	// }
-	if !server.GetCluster().Conf.MonitorPFSLatch {
-		return false
-	}
-	if server.IsMariaDB() && server.DBVersion.GreaterEqual("10.5") {
-		return true
-	}
-	return false
+	return server.Observation.HasLogLatchWith(server.GetCluster().Conf.MonitorPFSLatch)
 }
 
 func (server *ServerMonitor) HasLogPFSMemory() bool {
-	if server.GetCluster().Conf.MonitorPFSMemory && server.HasLogPFS() {
-		return true
-	}
-	return false
+	return server.Observation.HasLogPFSMemoryWith(server.GetCluster().Conf.MonitorPFSMemory)
 }
 
 func (server *ServerMonitor) HasLogPFSSlowQuery() bool {
