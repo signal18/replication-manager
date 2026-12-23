@@ -98,14 +98,23 @@ verified automatically.
   and no server of the cluster is reseeding. Until a request finds it eligible it stays, and the requests
   that find it are refused (a directory without a valid owner file is never removed by replication-manager).
   A job that still wanted it refuses at its recheck; it never restores another backup.
-- A published job that is cancelled before it starts leaves its staged copy. The job's own removal runs when
-  the job ends, and a job that never starts never ends: the cancel marks the entry cancelled and releases the
-  reservation, and nothing else removes the directory of that request (the other order, a cancel ordered
-  before the request's store, makes the request remove its own copy). The copy then follows the rule above:
-  the refusals that name it, and removal by a later staging request once it is eligible. Source-supported
-  behaviour: no Go test and no run exercises a cancel between the store and the start of a staged job. The
-  directory is replication-manager's to remove, through that rule, which checks its owner file and that no
-  server of the cluster is reseeding and no verification of this process holds it.
+- A published job that is cancelled before it starts: the cancel removes the staged copy. The job's own removal runs
+  when the job ends, and a job that never starts never ends; the cancel releases the reservation, so the dispatcher
+  (which starts a job only for a replica armed for its task) never starts it. Exactly one side owns the copy at a
+  time, decided in the cancel's one critical section (`cancelReleaseReseed`, under `reseedEntryMu`, reading and
+  releasing the reservation under `reseedMutex`): the request while it is still publishing (it removes its own copy
+  when its job is not stored); the job from the moment it read its payload (`reseedJobPayload` records the
+  generation in `reseedJobGen` under the same mutex), because from then it may be reading the directory: a cancel
+  that comes after that point releases the reservation and leaves the copy to the job, which removes it when it
+  ends; the cancel in between (job published, not started), which removes the copy the entry's payload names. The
+  removal is made after the cancel released its locks (`removeCancelledStagedWork`: no filesystem call under
+  `reseedEntryMu` or `reseedMutex`), by the same checks and the same observed-outcome log as a job's removal
+  (`removeJobStagedWork`): only that exact directory, only if it is this flow's staging directory of that backup
+  and snapshot. A cancel that is delayed, or whose payload names a directory that no longer is that copy, removes
+  nothing of a later request: the directory names are unique, the checks name the backup and the snapshot, and the
+  cancel holds no reservation of the later request. What does not pass, or cannot be removed, stays and is logged
+  (never reported as removed); it then follows the stale-copy rule above. The cancel's result does not depend on
+  the removal: the entry is cancelled and the reservation released in every case.
 - What a job removes when it ends is only the directory its payload names, once that directory passes
   these checks: directly under the backup directory of the source (the one the rule gives for the source's
   URL, whether or not the cluster still monitors the source; the payload never names it), a plain directory
@@ -207,7 +216,9 @@ generation is the current one:
   branch of `JobsCancelTasks`, which takes it before the jobs-table lock. A cancel is thereby ordered against the
   request's check-and-store: before it (the request stores nothing and removes its staged copy, the entry stays the
   cancelled one) or after it (the cancel cancels the job the request stored). It does not stop a request that is
-  fetching or checking: that request meets the cancel only at its store.
+  fetching or checking: that request meets the cancel only at its store. The three branches decide who removes a
+  staged copy in the same way (`cancelReleaseReseed`, see the staged copy above) and remove it after they released
+  the locks.
 
 Lock order, as documented at the lock declarations in `cluster/srv.go`: `Cluster.stateMutex`, then
 `ServerMonitor.stateMutex`, then `reseedEntryMu`, then `reseedMutex`. `reseedMutex` is a leaf lock and is never held
@@ -239,6 +250,15 @@ database and stub commands, the order fixed by channels and named pipes
 (`srv_job_backup_direct_gen_test.go`): the job, running or started by the dispatcher after the cancel, neither releases
 the direct state nor writes the task entry or the failure mark. They use the real request, dispatcher, job, cancel and
 `RejoinDirectDump`; no restore is made by them.
+A published staged job cancelled before it starts is covered by Go tests with the real request, dispatcher, job and cancel
+(`srv_job_backup_staged_cancel_test.go`): the copy is removed and the next request for the same source stages; the cancel
+and the dispatcher at their boundary in both orders (the copy removed once, by the cancel or by the job); a cancel while the
+job runs leaves the copy until the job ends; a cancel that is delayed past a later request's staging leaves that request's
+copy, entry and reservation alone; a cancel while a request is still publishing removes nothing; an unreadable payload, a
+foreign or missing owner file, a missing directory and a failed removal leave the copy and say so. The order is fixed by
+channels and the seams `reseedDispatchHook`, `reseedJobOwnedHook` and `reseedCancelCleanupHook`; it shows that each order
+is handled, not how often either happens. Only the cancel branch of a replica without a connection is exercised (as above);
+the jobs-table and down-server branches use the same function and are reviewed from the source.
 The release by task name of the other restore callers, and the rest of the cancel and job lifecycle, are as before.
 
 ## Verification of the same artifact (on demand)

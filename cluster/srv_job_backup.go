@@ -8016,8 +8016,15 @@ func (server *ServerMonitor) processReseedLogical(task string) (uint64, error) {
 		// stored its job: the entry is not this job's to run, and nothing of the replica is touched
 		return gen, errReseedNotPublished
 	}
+	if hook := reseedJobOwnedHook; hook != nil {
+		hook(server, task, gen)
+	}
 	return gen, server.runLogicalReseedJob(task, gen, jobPayload)
 }
+
+// reseedJobOwnedHook is a test seam, nil in production: called by processReseedLogical once the job has read its payload
+// (and so owns the staged copy the payload names, reseedJobPayload) and before it runs.
+var reseedJobOwnedHook func(server *ServerMonitor, task string, gen uint64)
 
 func (server *ServerMonitor) runLogicalReseedJob(task string, gen uint64, jobPayload string) error {
 	cluster := server.ClusterGroup

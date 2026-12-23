@@ -859,14 +859,79 @@ func (server *ServerMonitor) lockReseedEntryForCancel() (unlock func()) {
 }
 
 // cancelledByUser is a user's cancel of reseed tasks in the runtime states: the task entries are marked cancelled and the
-// reservations released as one step with regard to the publication of a request's job.
+// reservations released as one step with regard to the publication of a request's job. The staged copies of the jobs that
+// had not started are removed after the lock is released (removeCancelledStagedWork).
 func (server *ServerMonitor) cancelledByUser(tasks []string) {
-	defer server.lockReseedEntryForCancel()()
-	for _, task := range tasks {
-		server.JobsUpdateState(task, "cancelled by user", 5, 1)
-		if server.HasReseedingState(task) {
-			server.SetInReseedBackup("")
+	var staged []cancelledStagedWork
+	func() {
+		defer server.lockReseedEntryForCancel()()
+		for _, task := range tasks {
+			server.JobsUpdateState(task, "cancelled by user", 5, 1)
+			if s := server.cancelReleaseReseed(task); s != nil {
+				staged = append(staged, cancelledStagedWork{task, s})
+			}
 		}
+	}()
+	server.removeCancelledStagedWork(staged)
+}
+
+// cancelledStagedWork is the staged copy of a published job that a cancel released before the job started.
+type cancelledStagedWork struct {
+	task   string
+	staged *stagedArchiveBackup
+}
+
+// reseedCancelCleanupHook is a test seam, nil in production: called by removeCancelledStagedWork with no lock held, after
+// the cancel released the reservation and before it removes the staged copies.
+var reseedCancelCleanupHook func(server *ServerMonitor, task string)
+
+// cancelReleaseReseed releases the reservation of task for a user's cancel (reseedEntryMu held by the caller) and says which
+// staged copy the cancel is then responsible for, nil when it is none. The staged copy of an archived backup has one owner
+// at a time, decided here in the one critical section that also releases the reservation:
+//   - while the request that armed the task is still publishing, the request: it removes the copy itself when its job is not
+//     stored (storeReseedEntryHeldBy fails once the reservation is released);
+//   - once the job has started (reseedJobPayload recorded its generation), the job, which removes the copy when it ends and
+//     may be reading it now: a cancel never removes files a job may be using;
+//   - between the two, the job is published and not started, nobody would start it (the dispatcher needs the armed state)
+//     and the cancel is: it returns the copy named in the payload of the entry the request stored. The entry is the
+//     request's: it was stored before the publishing mark went down, and a later request can not store its own while the
+//     caller holds reseedEntryMu.
+//
+// The removal is done by the caller after it released the locks (no I/O under reseedEntryMu or reseedMutex).
+func (server *ServerMonitor) cancelReleaseReseed(task string) *stagedArchiveBackup {
+	server.reseedMutex.Lock()
+	if server.IsReseeding != task {
+		server.reseedMutex.Unlock()
+		return nil
+	}
+	publishing := server.reseedPublishing
+	started := server.reseedJobGen == server.reseedGen
+	server.setInReseedBackupLocked("")
+	server.reseedMutex.Unlock()
+	if publishing || started {
+		return nil
+	}
+	e := server.JobResults.Get(task)
+	if e == nil || e.Payload == "" {
+		return nil
+	}
+	payload, err := parseJobPayload(e.Payload)
+	if err != nil {
+		return nil
+	}
+	return stagedSelectionFromPayload(payload)
+}
+
+// removeCancelledStagedWork removes what cancelReleaseReseed returned, with no lock held, by the checks that remove a job's
+// copy (removeJobStagedWork): only the directory the payload names, when it is this flow's staging directory of that
+// backup and snapshot; what does not pass stays and is reported, and a removal that could not be observed is not reported
+// as done.
+func (server *ServerMonitor) removeCancelledStagedWork(staged []cancelledStagedWork) {
+	for _, w := range staged {
+		if hook := reseedCancelCleanupHook; hook != nil {
+			hook(server, w.task)
+		}
+		server.removeJobStagedWork(w.task, w.staged)
 	}
 }
 
@@ -903,6 +968,10 @@ func (server *ServerMonitor) reseedJobPayload(task string) (payload string, gen 
 	gen = server.reseedGen
 	if server.IsReseeding != task {
 		gen = 0
+	} else {
+		// From here the job owns the staged copy its payload names: a cancel that comes after this point finds the job
+		// started and leaves the copy to it (cancelReleaseReseed), one that came before it removed the copy itself.
+		server.reseedJobGen = gen
 	}
 	if e := server.JobResults.Get(task); e != nil {
 		return e.Payload, gen, true

@@ -1272,10 +1272,17 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 
 	if server.IsDown() {
 		if canCancel || force {
+			var staged []cancelledStagedWork
 			func() {
 				defer server.lockReseedEntryForCancel()()
+				for _, task := range tasks {
+					if s := server.cancelReleaseReseed(task); s != nil {
+						staged = append(staged, cancelledStagedWork{task, s})
+					}
+				}
 				server.SetInReseedBackup("")
 			}()
+			server.removeCancelledStagedWork(staged)
 			server.SetNeedRefreshJobs(true)
 			cleanupRequested = true
 		}
@@ -1288,6 +1295,10 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 
 	// the update of the jobs rows and the release of the reservations below are ordered against the publication of a
 	// request's job like the runtime states above (lockReseedEntryForCancel); taken before the jobs-table lock
+	// registered before the lock's release below, so that it runs after it: the staged copies of the jobs this cancel
+	// released before they started are removed with no lock held
+	var staged []cancelledStagedWork
+	defer func() { server.removeCancelledStagedWork(staged) }()
 	defer server.lockReseedEntryForCancel()()
 
 	conn, err := server.GetConnNoBinlog(server.Conn)
@@ -1328,8 +1339,8 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 	if err == nil {
 		if aff > 0 {
 			for _, task := range tasks {
-				if server.HasReseedingState(task) {
-					server.SetInReseedBackup("")
+				if s := server.cancelReleaseReseed(task); s != nil {
+					staged = append(staged, cancelledStagedWork{task, s})
 				}
 			}
 			cleanupRequested = true

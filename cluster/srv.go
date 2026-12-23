@@ -412,6 +412,7 @@ type ServerMonitor struct {
 	reseedMutex              sync.Mutex // protects IsReseeding state from concurrent reseed operations
 	reseedPublishing         bool       // reseedMutex: the request that armed IsReseeding has not stored its job yet (see TrySetInReseedBackupPublishing)
 	reseedGen                uint64     // reseedMutex: the number of owners the armed state had on this server (a reservation, or a state armed by name); a job is bound to the one it ran under
+	reseedJobGen             uint64     // reseedMutex: the generation whose job has started, that is read its payload (and so owns the staged copy it names); the cancel of a job that has not started owns it instead
 	reseedEntryMu            sync.Mutex // excludes the publication of a request's task entry from the end-of-job writes of a job (whileOwningReservation)
 	resticReseedMutex        sync.Mutex // protects pendingResticReseed
 	pendingResticReseed      *ResticReseedRequest
