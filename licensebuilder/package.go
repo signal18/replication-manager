@@ -3,7 +3,7 @@
 // tests it on the replication-manager monitor it runs beside. See
 // dbaas-portal/doc/LICENSE_PACKAGE_DESIGN.md and doc/implementation/licensebuilder/LICENSE_BUILDER.md.
 //
-// This file writes the package tar.gz that cluster/logplugin.ExtractPackage reads: the plugins
+// This file writes the package tar.gz that plugins/logs.ExtractPackage reads: the plugins
 // and their signatures (made by the Makefile with the Signal18 plugin key) and the manifest.
 // The public key is not in the package: every replication-manager release ships it
 // (share/plugins/plugin-signing.pub), so a package cannot bring a key of its own.
@@ -19,7 +19,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/plugins/logs"
 	"github.com/signal18/replication-manager/cluster/pluginsig"
 )
 

@@ -33,7 +33,7 @@
 # telemetry agent (`Permission denied`) and the server logs it; this is reported as info, the
 # server itself runs.
 #
-# Default images: every LTS line of cluster/logplugin/plugins/plugin-score-lts/lts-versions.json
+# Default images: every LTS line of plugins/logs/plugin-score-lts/lts-versions.json
 # (MariaDB, MySQL, Percona Server). The run is sequential on purpose (one server at a time) and
 # takes a while: about a minute per image and identity.
 #
@@ -45,7 +45,7 @@
 set -u
 for tool in docker python3; do command -v "$tool" >/dev/null || { echo "FAIL: $tool is required"; exit 2; }; done
 cd "$(dirname "$0")/../../../.." || exit 2
-LTS=cluster/logplugin/plugins/plugin-score-lts/lts-versions.json
+LTS=plugins/logs/plugin-score-lts/lts-versions.json
 IDS=${IDS:-"default custom mixed root rootkeep"}
 VOLUME_OWNER=${CONTROL_VOLUME_OWNER:-}
 PW=pw; fail=0; ran=0; P=uidgid_$$

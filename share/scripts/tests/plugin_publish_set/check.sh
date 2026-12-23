@@ -66,7 +66,7 @@ sh "$SCRIPT" publish "$B" "$T/w2" "$T/enterprise.list" "$T/src" $names > /dev/nu
 # The set directory: the log wire, and the orchestrator wire when it is above 1. Two releases of one
 # log wire and two orchestrator wires never share a set: an instance refuses an orchestrator
 # executable of another wire, and each publish replaces its set.
-logw=$(grep -m1 'WireVersion = ' "$ROOT/cluster/logplugin/plugins/wire/wire.go" | awk '{print $NF}')
+logw=$(grep -m1 'WireVersion = ' "$ROOT/plugins/logs/wire/wire.go" | awk '{print $NF}')
 orchw=$(sed -n 's/^const OrchestratorWireVersion = \([0-9][0-9]*\).*/\1/p' "$ROOT/cluster/pluginsig/pluginsig.go")
 want="wire-v$logw"; [ "$orchw" != 1 ] && want="$want-orchestrator$orchw"
 d=$(make -s -C "$ROOT" plugin-set-dir)

@@ -25,7 +25,7 @@ import (
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/cluster/assistantplugin"
 	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
-	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/plugins/logs"
 	"github.com/signal18/replication-manager/config"
 	repmanmcp "github.com/signal18/replication-manager/mcp"
 	"github.com/signal18/replication-manager/utils/state"

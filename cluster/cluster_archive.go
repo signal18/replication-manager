@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/pelletier/go-toml"
-	"github.com/signal18/replication-manager/cluster/archiveplugin/wire"
+	"github.com/signal18/replication-manager/plugins/archives/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/state"

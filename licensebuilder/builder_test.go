@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/plugins/logs"
 	"github.com/signal18/replication-manager/utils/githelper"
 )
 

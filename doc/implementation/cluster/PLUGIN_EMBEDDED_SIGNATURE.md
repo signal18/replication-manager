@@ -46,9 +46,9 @@ The family comes from the binary name; the wire version is the one this checkout
 
 | prefix | family | wire constant |
 |---|---|---|
-| `plugin-` | log | `cluster/logplugin/plugins/wire.WireVersion` |
+| `plugin-` | log | `plugins/logs/wire.WireVersion` |
 | `replplugin-`, `repl-` | replication | `cluster/replplugin/wire.WireVersion` |
-| `archiveplugin-` | archive | `cluster/archiveplugin/wire.WireVersion` |
+| `archiveplugin-` | archive | `plugins/archives/wire.WireVersion` |
 | `snapshotplugin-` | snapshot | `pluginsig.SnapshotWireVersion` (the volume_snapshot.sh contract) |
 
 The signing tool is built from the same checkout as the plugins, so the wire it writes is the

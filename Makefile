@@ -87,18 +87,18 @@ arb:
 	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH)  go build -v --tags "arbitrator" --ldflags "-w -s -X github.com/signal18/replication-manager/arbitrator.Version=$(VERSION) -X github.com/signal18/replication-manager/arbitrator.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/arbitrator.Build=$(BUILD)"   $(LDFLAGS) -o $(BINDIR)/$(BIN-ARB)
 
 # ---- External log-tailer plugins --------------------------------------------
-# Each subdirectory under cluster/logplugin/plugins/ that contains a main.go
+# Each subdirectory under plugins/logs/ that contains a main.go
 # is built as a standalone plugin binary under build/plugins/.
 #
 # Usage:  make plugins
 #         make plugins GOOS=linux GOARCH=amd64
 
-PLUGIN_SRC_DIRS := $(shell find cluster/logplugin/plugins -mindepth 2 -maxdepth 2 -name "main.go" -exec dirname {} \; 2>/dev/null)
+PLUGIN_SRC_DIRS := $(shell find plugins/logs -mindepth 2 -maxdepth 2 -name "main.go" -exec dirname {} \; 2>/dev/null)
 # plugin-licence carries one seat's licence URI: built per seat by `make plugin-licence`, never
 # by `make plugins` (a build without a URI raises ERR00122).
 PLUGIN_NAMES    := $(filter-out plugin-licence,$(notdir $(PLUGIN_SRC_DIRS)))
 # Common sources shared by all plugins — any change here triggers a full rebuild.
-PLUGIN_COMMON_SRCS := $(wildcard cluster/logplugin/*.go) $(wildcard cluster/logplugin/plugins/wire/*.go)
+PLUGIN_COMMON_SRCS := $(wildcard plugins/logs/*.go) $(wildcard plugins/logs/wire/*.go)
 PLUGIN_BINDIR   := build/plugins
 
 # Replication plugins (#2015): long-running, supervised by replication-manager; each one a Go
@@ -107,9 +107,9 @@ REPLPLUGIN_SRC_DIRS := $(shell find cluster/replplugin/plugins -mindepth 2 -maxd
 REPLPLUGIN_NAMES    := $(addprefix replplugin-,$(notdir $(REPLPLUGIN_SRC_DIRS)))
 
 # Archive plugins (#2091): an archive engine embedded (archiveplugin-plakar: plakar's kloset),
-# run once per operation; each one a Go module of its own under cluster/archiveplugin/plugins/<name>/,
+# run once per operation; each one a Go module of its own under plugins/archives/<name>/,
 # built as archiveplugin-<name>, so its dependencies never enter replication-manager's go.mod.
-ARCHPLUGIN_SRC_DIRS := $(shell find cluster/archiveplugin/plugins -mindepth 2 -maxdepth 2 -name "go.mod" -exec dirname {} \; 2>/dev/null)
+ARCHPLUGIN_SRC_DIRS := $(shell find plugins/archives -mindepth 2 -maxdepth 2 -name "go.mod" -exec dirname {} \; 2>/dev/null)
 ARCHPLUGIN_NAMES    := $(addprefix archiveplugin-,$(notdir $(ARCHPLUGIN_SRC_DIRS)))
 
 # Every public plugin the build signs and publishes, all families: log, replication, archive. One
@@ -120,7 +120,7 @@ PLUGIN_SIGNED_NAMES := $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES)
 
 # Wire protocol version — read directly from source so it never drifts.
 # Bump WireVersion in wire.go only when the stdin/stdout JSON protocol changes.
-WIRE_VERSION := $(shell grep -m1 'WireVersion = ' cluster/logplugin/plugins/wire/wire.go | awk '{print $$NF}')
+WIRE_VERSION := $(shell grep -m1 'WireVersion = ' plugins/logs/wire/wire.go | awk '{print $$NF}')
 # The orchestrator executables' contract version (OrchestratorWireVersion, cluster/pluginsig), read
 # from source the same way. Every release of a line and log wire shares one set directory, replaced
 # at each publish, and an instance refuses an orchestrator executable of another wire: so a set holds
@@ -257,7 +257,7 @@ plugins: $(PLUGIN_SIGNER_BIN)
 		  go build -v $(PLUGIN_BUILD_FLAGS) \
 		    --ldflags "-extldflags '-static' -w -s -buildid=" \
 		    -o $(PLUGIN_BINDIR)/$$name \
-		    ./cluster/logplugin/plugins/$$name/... || exit 1; \
+		    ./plugins/logs/$$name/... || exit 1; \
 	done
 	@for dir in $(REPLPLUGIN_SRC_DIRS); do \
 		name=replplugin-$$(basename $$dir); \
@@ -299,7 +299,7 @@ plugin-licence: $(PLUGIN_SIGNER_BIN) plugin-keys
 	  go build $(PLUGIN_BUILD_FLAGS) \
 	    --ldflags "-extldflags '-static' -w -s -buildid= -X main.licenceURI=$(LICENCE_URI) -X main.licenceExpiry=$(LICENCE_EXPIRY)" \
 	    -o $(PLUGIN_BINDIR)/plugin-licence \
-	    ./cluster/logplugin/plugins/plugin-licence/...
+	    ./plugins/logs/plugin-licence/...
 	$(PLUGIN_SIGNER_BIN) sign --build-version "$(FULLVERSION)" --private-key "$(PLUGIN_SIGNING_KEY)" $(PLUGIN_BINDIR)/plugin-licence
 
 # Rebuilt at every make, like plugins: Go's build cache makes it cheap. Built only when missing,

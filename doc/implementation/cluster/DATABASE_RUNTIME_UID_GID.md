@@ -334,7 +334,7 @@ by these options.
   already correct volume left untouched (ctime unchanged).
 - `share/scripts/tests/db_runtime_uid_gid/docker_check.sh` (real Docker, T13): the images
   really run and restart under what is rendered. For every LTS line of
-  `cluster/logplugin/plugins/plugin-score-lts/lts-versions.json` (MariaDB, MySQL, Percona
+  `plugins/logs/plugin-score-lts/lts-versions.json` (MariaDB, MySQL, Percona
   Server) and each identity (`default` = both settings empty, `custom` 1234, `mixed`,
   `root` = both 0, `rootkeep` = run-as 0 with the owner left empty) it creates data and run
   volumes owned by the owner, starts the server with the run-as user, checks the mysqld
@@ -378,7 +378,7 @@ identity (see the Docker script above).
 ### OpenSVC, final settings
 
 Through replication-manager provisioning on an OpenSVC test cluster, one case at a time, for every
-LTS line of `cluster/logplugin/plugins/plugin-score-lts/lts-versions.json` (official images:
+LTS line of `plugins/logs/plugin-score-lts/lts-versions.json` (official images:
 MariaDB 10.6, 10.11, 11.4, 11.8, 12.3; MySQL 8.0, 8.4; Percona Server 8.0, 8.4) and six identities:
 **9 images x 6 identities = 54 cases**. One database is provisioned per case through the per-server
 provision API; a second server entry of the test cluster stays unprovisioned. Each case checks the
