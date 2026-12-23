@@ -35,7 +35,7 @@ func TestOpenSVCCertStateConcurrentFirstFailure(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if first, _ := c.observe(nil, "", loadErr); first {
+			if first, _ := c.Observe(nil, "", loadErr); first {
 				firsts.Add(1)
 			}
 		}()
@@ -44,11 +44,11 @@ func TestOpenSVCCertStateConcurrentFirstFailure(t *testing.T) {
 	if n := firsts.Load(); n != 1 {
 		t.Fatalf("first failures = %d, want 1", n)
 	}
-	if first, _ := c.observe(nil, "", loadErr); first {
+	if first, _ := c.Observe(nil, "", loadErr); first {
 		t.Fatalf("a repeated failure counted as first")
 	}
-	c.observe([]byte("p12"), "pw", nil)
-	if first, _ := c.observe(nil, "", loadErr); !first {
+	c.Observe([]byte("p12"), "pw", nil)
+	if first, _ := c.Observe(nil, "", loadErr); !first {
 		t.Fatalf("a failure after a success is not first")
 	}
 }
@@ -57,21 +57,21 @@ func TestOpenSVCCertStateConcurrentFirstFailure(t *testing.T) {
 // password is.
 func TestOpenSVCCertStateRotation(t *testing.T) {
 	var c openSVCCertState
-	if _, rotated := c.observe([]byte("p12-a"), "pw", nil); rotated {
+	if _, rotated := c.Observe([]byte("p12-a"), "pw", nil); rotated {
 		t.Fatalf("first load counted as rotation")
 	}
-	if _, rotated := c.observe([]byte("p12-a"), "pw", nil); rotated {
+	if _, rotated := c.Observe([]byte("p12-a"), "pw", nil); rotated {
 		t.Fatalf("same p12 counted as rotation")
 	}
-	if _, rotated := c.observe([]byte("p12-b"), "pw", nil); !rotated {
+	if _, rotated := c.Observe([]byte("p12-b"), "pw", nil); !rotated {
 		t.Fatalf("new p12 not seen as rotation")
 	}
-	if _, rotated := c.observe([]byte("p12-b"), "pw2", nil); !rotated {
+	if _, rotated := c.Observe([]byte("p12-b"), "pw2", nil); !rotated {
 		t.Fatalf("new password not seen as rotation")
 	}
 	// a failure in between keeps the last fingerprint
-	c.observe(nil, "", errors.New("gone"))
-	if _, rotated := c.observe([]byte("p12-b"), "pw2", nil); rotated {
+	c.Observe(nil, "", errors.New("gone"))
+	if _, rotated := c.Observe([]byte("p12-b"), "pw2", nil); rotated {
 		t.Fatalf("the same p12 back after a failure counted as rotation")
 	}
 }

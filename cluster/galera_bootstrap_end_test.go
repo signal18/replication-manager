@@ -18,6 +18,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/sirupsen/logrus"
 )
@@ -349,11 +350,11 @@ func TestOpenSVCRemoveGaleraBootstrapCommandV3(t *testing.T) {
 	if writes != 1 {
 		t.Fatalf("%d writes, want 1", writes)
 	}
-	if v := openSVCConfigValue(conf, "container#db", "command"); v != "" {
+	if v := osvcbackend.ConfigValue(conf, "container#db", "command"); v != "" {
 		t.Fatalf("container#db.command still %q", v)
 	}
 	for _, kv := range [][3]string{{"container#db", "image", "{env.docker_image}"}, {"container#db", "blocking_pre_start", "sh -c 'getent hosts db1.'"}, {"env", "docker_image", "mariadb:11.8"}, {"DEFAULT", "orchestrate", "ha"}} {
-		if v := openSVCConfigValue(conf, kv[0], kv[1]); v != kv[2] {
+		if v := osvcbackend.ConfigValue(conf, kv[0], kv[1]); v != kv[2] {
 			t.Fatalf("%s.%s = %q after the removal, want %q", kv[0], kv[1], v, kv[2])
 		}
 	}
@@ -371,8 +372,8 @@ func TestOpenSVCRemoveGaleraBootstrapCommandV3(t *testing.T) {
 	if err := cl.openSVCRemoveGaleraBootstrapCommandV3(svc, server); err != nil {
 		t.Fatalf("remove with an operator's command: %v", err)
 	}
-	if conf, _, writes = agent.state(); writes != 1 || openSVCConfigValue(conf, "container#db", "command") != "--skip-slave-start" {
-		t.Fatalf("an operator's command was changed (%d writes): %q", writes, openSVCConfigValue(conf, "container#db", "command"))
+	if conf, _, writes = agent.state(); writes != 1 || osvcbackend.ConfigValue(conf, "container#db", "command") != "--skip-slave-start" {
+		t.Fatalf("an operator's command was changed (%d writes): %q", writes, osvcbackend.ConfigValue(conf, "container#db", "command"))
 	}
 
 	// off Galera: nothing read
@@ -416,7 +417,7 @@ func TestOpenSVCRemoveDatabaseBootstrapOptionAdapter(t *testing.T) {
 	if err := orch.RemoveDatabaseBootstrapOption(server); err != nil {
 		t.Fatalf("v3: %v", err)
 	}
-	if conf, _, writes := agent.state(); writes != 1 || openSVCConfigValue(conf, "container#db", "command") != "" {
-		t.Fatalf("v3: %d writes, container#db.command %q, want the option removed", writes, openSVCConfigValue(conf, "container#db", "command"))
+	if conf, _, writes := agent.state(); writes != 1 || osvcbackend.ConfigValue(conf, "container#db", "command") != "" {
+		t.Fatalf("v3: %d writes, container#db.command %q, want the option removed", writes, osvcbackend.ConfigValue(conf, "container#db", "command"))
 	}
 }

@@ -99,7 +99,9 @@ type Tag struct {
 type HostList []*Host
 
 type Collector struct {
-	ClusterConf                 *config.Config
+	// Loggable says whether a line of module at level is printed (the cluster's verbosity); nil
+	// prints nothing. The client takes no configuration: only this predicate of it.
+	Loggable                    func(module int, level string) bool
 	PemDir                      string // the om3 client's key and certificate files (GeneratePemFromP12)
 	Logrus                      *log.Logger
 	Host                        string
@@ -163,10 +165,10 @@ type Collector struct {
 	MessageChan                 chan sharedlog.Message
 }
 
-// isLoggable returns false if ClusterConf is nil, preventing nil-deref panics
-// when a Collector is instantiated without a config (e.g. in tests or arbitration).
+// isLoggable returns false without a Loggable predicate, as a Collector instantiated without a
+// configuration (in tests or arbitration) printed nothing.
 func (c *Collector) isLoggable(module int, level string) bool {
-	return c.ClusterConf != nil && c.ClusterConf.IsEligibleForPrinting(module, level)
+	return c.Loggable != nil && c.Loggable(module, level)
 }
 
 func (c *Collector) logToCluster(module int, level, text string) {

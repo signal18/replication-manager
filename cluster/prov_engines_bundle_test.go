@@ -14,6 +14,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
@@ -456,7 +457,7 @@ func TestEnginesBundleColumnstoreOpenSVC(t *testing.T) {
 	}
 
 	// unprovisioned with its /dev/shm volume, as the columnstore topology's
-	if got := strings.Join(c.openSVCDBServiceObjects("dwh/svc/db1", "db1"), " "); !strings.HasSuffix(got, "/vol/db1-shm") {
+	if got := strings.Join(osvcbackend.Objects(c.describeOpenSVCUnprovision(&ServerMonitor{ServiceName: "dwh/svc/db1", Name: "db1"})), " "); !strings.HasSuffix(got, "/vol/db1-shm") {
 		t.Errorf("unprovisioned objects: %s", got)
 	}
 

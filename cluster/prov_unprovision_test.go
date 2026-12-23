@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -37,7 +38,7 @@ func TestOrchestratorNotFound(t *testing.T) {
 // #1995: a database or proxy service is removed with its volume and its -sec volume.
 func TestOpenSVCServiceObjects(t *testing.T) {
 	c := &Cluster{Name: "dev3-staging"}
-	got := c.openSVCServiceObjects("dev3-staging/svc/db1", "db1")
+	got := osvcbackend.Objects(ServiceDescription{Namespace: c.Name, ServiceName: "dev3-staging/svc/db1", Name: "db1"})
 	want := []string{"dev3-staging/svc/db1", "dev3-staging/vol/db1", "dev3-staging/vol/db1-sec"}
 	if len(got) != len(want) {
 		t.Fatalf("got %v, want %v", got, want)
@@ -56,12 +57,12 @@ func TestOpenSVCDBServiceObjectsColumnstore(t *testing.T) {
 	if err := cl.BootstrapTopology(config.TopoColumnstore); err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Join(cl.openSVCDBServiceObjects("belair-mcs/svc/db1", "db1"), " ")
+	got := strings.Join(osvcbackend.Objects(cl.describeOpenSVCUnprovision(&ServerMonitor{ServiceName: "belair-mcs/svc/db1", Name: "db1"})), " ")
 	if got != "belair-mcs/svc/db1 belair-mcs/vol/db1 belair-mcs/vol/db1-sec belair-mcs/vol/db1-shm" {
 		t.Fatalf("got %s", got)
 	}
 	plain := &Cluster{Name: "belair", Conf: &config.Config{}}
-	if got := plain.openSVCDBServiceObjects("belair/svc/db1", "db1"); len(got) != 3 {
+	if got := osvcbackend.Objects(plain.describeOpenSVCUnprovision(&ServerMonitor{ServiceName: "belair/svc/db1", Name: "db1"})); len(got) != 3 {
 		t.Fatalf("no shm volume outside the columnstore topology: %v", got)
 	}
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/opensvc"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 )
 
 // The orchestrator's view of an app's instances: stopped only when none runs and none is still
@@ -41,7 +42,7 @@ func TestOpenSVCInstancesStopped(t *testing.T) {
 		{"no instance", nil, "", true},
 	}
 	for _, c := range cases {
-		got, detail, err := openSVCInstancesStopped(c.states, c.node)
+		got, detail, err := osvcbackend.InstancesStopped(c.states, c.node)
 		if err != nil || got != c.want {
 			t.Errorf("%s: stopped=%v (%s) err=%v, want %v", c.name, got, detail, err, c.want)
 		}
@@ -54,7 +55,7 @@ func TestOpenSVCInstancesStopped(t *testing.T) {
 func TestStartWhenStopped(t *testing.T) {
 	stopping := errors.New(`unexpected status code: 408, body: {"detail":"dev3-cdcver/svc/elasticsearch1 is stopping on s18-fr-4: the instance monitor reads the request when the action ends, and may refuse it then","status":408,"title":"set instance monitor"}`)
 	calls := 0
-	if err := startWhenStopped(func() error {
+	if err := osvcbackend.StartWhenStopped(func() error {
 		calls++
 		if calls < 3 {
 			return stopping
@@ -65,11 +66,11 @@ func TestStartWhenStopped(t *testing.T) {
 	}
 	other := errors.New("unexpected status code: 404, body: object not found")
 	calls = 0
-	if err := startWhenStopped(func() error { calls++; return other }, time.Minute, time.Millisecond); err != other || calls != 1 {
+	if err := osvcbackend.StartWhenStopped(func() error { calls++; return other }, time.Minute, time.Millisecond); err != other || calls != 1 {
 		t.Fatalf("another error returns at once: err=%v calls=%d", err, calls)
 	}
 	calls = 0
-	if err := startWhenStopped(func() error { calls++; return stopping }, 20*time.Millisecond, time.Millisecond); err != stopping || calls < 2 {
+	if err := osvcbackend.StartWhenStopped(func() error { calls++; return stopping }, 20*time.Millisecond, time.Millisecond); err != stopping || calls < 2 {
 		t.Fatalf("a stop that never ends gives up at the deadline: err=%v calls=%d", err, calls)
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 	"github.com/signal18/replication-manager/utils/state"
 	ini "gopkg.in/ini.v1"
 )
@@ -187,18 +188,18 @@ func TestGaleraNameWait(t *testing.T) {
 
 	f := ini.Empty()
 	s, _ := f.NewSection("container#db")
-	if !galeraNameWaitPatch(s, "db3.c.svc.cloud18", "c/svc/db3") || s.Key("blocking_pre_start").String() != cmd {
+	if !osvcbackend.GaleraNameWaitPatch(s, galeraNameWaitCommand("db3.c.svc.cloud18", "c/svc/db3")) || s.Key("blocking_pre_start").String() != cmd {
 		t.Fatal("a service provisioned before the wait gets it")
 	}
-	if galeraNameWaitPatch(s, "db3.c.svc.cloud18", "c/svc/db3") {
+	if osvcbackend.GaleraNameWaitPatch(s, galeraNameWaitCommand("db3.c.svc.cloud18", "c/svc/db3")) {
 		t.Fatal("already there: no write")
 	}
 	s.Key("blocking_pre_start").SetValue("sh -c 'echo x not resolvable after 60s'")
-	if !galeraNameWaitPatch(s, "db3.c.svc.cloud18", "c/svc/db3") || s.Key("blocking_pre_start").String() != cmd {
+	if !osvcbackend.GaleraNameWaitPatch(s, galeraNameWaitCommand("db3.c.svc.cloud18", "c/svc/db3")) || s.Key("blocking_pre_start").String() != cmd {
 		t.Fatal("an older version of the wait is replaced")
 	}
 	s.Key("blocking_pre_start").SetValue("/usr/local/bin/mine")
-	if galeraNameWaitPatch(s, "db3.c.svc.cloud18", "c/svc/db3") || s.Key("blocking_pre_start").String() != "/usr/local/bin/mine" {
+	if osvcbackend.GaleraNameWaitPatch(s, galeraNameWaitCommand("db3.c.svc.cloud18", "c/svc/db3")) || s.Key("blocking_pre_start").String() != "/usr/local/bin/mine" {
 		t.Fatal("an operator's own command is left alone")
 	}
 }
@@ -215,18 +216,18 @@ func TestGaleraCommandPatch(t *testing.T) {
 		return s
 	}
 	s := sec(galeraBootstrapCommand)
-	if !galeraCommandPatch(s, false) || s.HasKey("command") {
+	if !osvcbackend.GaleraCommandPatch(s, false) || s.HasKey("command") {
 		t.Fatal("a joining node: the bootstrap option left by a previous bootstrap is removed")
 	}
-	if galeraCommandPatch(s, false) {
+	if osvcbackend.GaleraCommandPatch(s, false) {
 		t.Fatal("nothing to remove: no write")
 	}
 	s = sec("")
-	if !galeraCommandPatch(s, true) || s.Key("command").String() != galeraBootstrapCommand {
+	if !osvcbackend.GaleraCommandPatch(s, true) || s.Key("command").String() != galeraBootstrapCommand {
 		t.Fatal("the bootstrap node of a cluster entirely down gets the option")
 	}
 	s = sec("--skip-slave-start")
-	if galeraCommandPatch(s, false) || galeraCommandPatch(s, true) || s.Key("command").String() != "--skip-slave-start" {
+	if osvcbackend.GaleraCommandPatch(s, false) || osvcbackend.GaleraCommandPatch(s, true) || s.Key("command").String() != "--skip-slave-start" {
 		t.Fatal("an operator's own command is left alone")
 	}
 }

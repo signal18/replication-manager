@@ -9,153 +9,17 @@ package cluster
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/opensvc"
-	"github.com/signal18/replication-manager/utils/misc"
-	"github.com/signal18/replication-manager/utils/state"
 )
 
 var dockerMinusRm bool
 
-var (
-	ErrOpenSVCAbortNotSupported = errors.New("abort not supported for this OpenSVC API version")
-	ErrOpenSVCClearNotSupported = errors.New("clear not supported for this OpenSVC API version")
-)
-
-// isOpenSVCStatus checks if an error from the OpenSVC v3 API has a specific HTTP status code.
-func isOpenSVCStatus(err error, statusCode int) bool {
-	if err == nil {
-		return false
-	}
-	var statusErr *opensvc.StatusError
-	if errors.As(err, &statusErr) {
-		return statusErr.StatusCode == statusCode
-	}
-	return false
-}
-
-// isOpenSVC409 checks if an error is a 409 Conflict (service in warn state).
-func isOpenSVC409(err error) bool {
-	return isOpenSVCStatus(err, 409)
-}
-
-// isOpenSVC408 checks if an error is a 408 Timeout (daemon publish timeout).
-func isOpenSVC408(err error) bool {
-	return isOpenSVCStatus(err, 408)
-}
-
-const defaultOpenSVCV3ProvisionDelay = 10
 const defaultOpenSVCPoolInfoCacheTTL = 5 * time.Minute
-
-func isOpenSVCAlreadyExists(err error) bool {
-	if err == nil {
-		return false
-	}
-
-	if errors.Is(err, opensvc.ErrObjectAlreadyExists) {
-		return true
-	}
-
-	var se *opensvc.StatusError
-	return errors.As(err, &se) && se != nil && se.StatusCode == 409
-}
-
-func normalizeOpenSVCV3ProvisionDelay(delay int) int {
-	if delay < 0 {
-		return defaultOpenSVCV3ProvisionDelay
-	}
-
-	return delay
-}
-
-func (cluster *Cluster) OpenSVCConnect() opensvc.Collector {
-	var svc opensvc.Collector
-	svc.ClusterConf = cluster.Conf
-	svc.PemDir = filepath.Join(cluster.Conf.WorkingDir, ".opensvc-pem")
-	svc.Logrus = cluster.Logrus
-	svc.UseCollectorAPI = cluster.Conf.ProvOpensvcUseCollectorAPI
-	if !cluster.Conf.ProvOpensvcUseCollectorAPI {
-		svc.CertsDERSecret = cluster.Conf.GetDecryptedValue("opensvc-p12-secret")
-		err := svc.LoadCert(cluster.Conf.ProvOpensvcP12Certificate)
-		cluster.recordOpenSVCCertLoad(svc.CertsDER, svc.CertsDERSecret, err)
-	}
-	svc.Host, svc.Port = misc.SplitHostPort(cluster.Conf.ProvHost)
-	svc.User, svc.Pass = misc.SplitPair(cluster.Conf.ProvAdminUser)
-	svc.RplMgrUser, svc.RplMgrPassword = misc.SplitPair(cluster.Conf.ProvUser)
-	svc.RplMgrCodeApp = cluster.Conf.ProvCodeApp
-	svc.ProvAgents = cluster.Conf.ProvAgents
-	provMemMB, _ := config.ParseUnitMeasurementToInt("M,bytes,required", cluster.Conf.ProvMem, true)
-	svc.ProvMem = strconv.Itoa(provMemMB)
-	svc.ProvPwd = cluster.GetDbPass()
-	svc.ProvIops = cluster.Conf.ProvIops
-	svc.ProvCores = cluster.Conf.ProvCores
-	svc.ProvTags = cluster.Conf.ProvTags
-	svc.ProvDisk = cluster.Conf.ProvDisk
-	svc.ProvProxDisk = cluster.Conf.ProvProxDisk
-	svc.ProvNetMask = cluster.Conf.ProvNetmask
-	svc.ProvNetGateway = cluster.Conf.ProvGateway
-	svc.ProvNetIface = cluster.Conf.ProvNetIface
-	svc.ProvMicroSrv = cluster.Conf.ProvType
-	svc.ProvFSType = cluster.Conf.ProvDiskFS
-	svc.ProvFSPool = cluster.Conf.ProvDiskPool
-	svc.ProvFSMode = cluster.Conf.ProvDiskType
-	svc.ProvFSPath = cluster.Conf.ProvDiskDevice
-	svc.ProvDockerImg = cluster.Conf.ProvDbImg
-	svc.ProvProxAgents = cluster.Conf.ProvProxAgents
-	svc.ProvProxDisk = cluster.Conf.ProvProxDisk
-	svc.ProvProxNetMask = cluster.Conf.ProvProxNetmask
-	svc.ProvProxNetGateway = cluster.Conf.ProvProxGateway
-	svc.ProvProxNetIface = cluster.Conf.ProvProxNetIface
-	svc.ProvProxMicroSrv = cluster.Conf.ProvProxType
-	svc.ProvProxFSType = cluster.Conf.ProvProxDiskFS
-	svc.ProvProxFSPool = cluster.Conf.ProvProxDiskPool
-	svc.ProvProxFSMode = cluster.Conf.ProvProxDiskType
-	svc.ProvProxFSPath = cluster.Conf.ProvProxDiskDevice
-	svc.ProvProxDockerMaxscaleImg = cluster.Conf.ProvProxMaxscaleImg
-	svc.ProvProxDockerHaproxyImg = cluster.Conf.ProvProxHaproxyImg
-	svc.ProvProxDockerProxysqlImg = cluster.ProxysqlImage()
-	svc.ProvProxDockerShardproxyImg = cluster.Conf.ProvProxShardingImg
-	svc.ProvNetCNI = cluster.Conf.ProvNetCNI
-	svc.ProvProxTags = cluster.Conf.ProvProxTags
-	svc.Verbose = cluster.GetLogLevel()
-	svc.ContextTimeoutSecond = 10
-	svc.EventTimeoutSecond = cluster.Conf.ProvEventTimeout
-	svc.MessageChan = cluster.MessageChan
-
-	if !cluster.Conf.ProvOpensvcUseCollectorAPI {
-		switch cluster.GetOrchestratorVersion() {
-		case "v3":
-			// Set collector to v3 if already detected.
-			svc.SetV3()
-		case "v2":
-			// v2 already selected, do not probe again.
-		default:
-			// Try to detect v3, throttled to avoid probing every call.
-			if cluster.ShouldProbeOrchestratorVersion(30 * time.Second) {
-				err := svc.GetAuthInfoV3()
-				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlDbg, "Can not connect to OpenSVC v3 API, using v2 API: %s ", err)
-				}
-
-				if svc.IsV3() {
-					cluster.SetOrchestratorVersion("v3")
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlDbg, "OpenSVC API version selected: v3")
-				} else {
-					cluster.SetOrchestratorVersion("v2")
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlDbg, "OpenSVC API version selected: v2")
-				}
-			}
-		}
-	}
-
-	return svc
-}
 
 func (cluster *Cluster) GetGottyServer(srv string, rid string, agent string) (string, string, string) {
 	var url, node, ver string
@@ -419,32 +283,6 @@ func (cluster *Cluster) openSVCCreateMapsV3(svc opensvc.Collector, agent string)
 	return nil
 }
 
-func (cluster *Cluster) OpenSVCWaitDequeue(svc opensvc.Collector, idaction int) error {
-	ct := 0
-	if idaction == 0 {
-		return errors.New("Error Timout idaction 0")
-	}
-	for {
-		time.Sleep(2 * time.Second)
-		status := svc.GetActionStatus(strconv.Itoa(idaction))
-		if status == "Q" {
-			cluster.SetState("WARN0045", state.State{ErrType: "WARNING", ErrDesc: clusterError["WARN0045"], ErrFrom: "TOPO"})
-		}
-		if status == "W" {
-			cluster.SetState("WARN0046", state.State{ErrType: "WARNING", ErrDesc: clusterError["WARN0046"], ErrFrom: "TOPO"})
-		}
-		if status == "T" {
-			return nil
-		}
-		ct++
-		if ct > 900 {
-			break
-		}
-
-	}
-	return errors.New("Waiting to long more 400s for OpenSVC dequeue")
-}
-
 // OpenSVCSeviceStatus 0 not provision , 1 prov and up ,2 on error error
 func (cluster *Cluster) GetOpenSVCSeviceStatus() (int, error) {
 
@@ -678,51 +516,9 @@ func (cluster *Cluster) OpenSVCUnprovisionSecret() {
 		return
 	}
 	// through the API of the agent's version: on om3 the v2 call left them (#1995)
-	if err := cluster.openSVCPurgeObjects(svc, "", cluster.Name+"/sec/env", cluster.Name+"/cfg/env"); err != nil {
+	if err := cluster.openSVCBackendWith(svc).PurgeObjects(cluster.Name, "", cluster.Name+"/sec/env", cluster.Name+"/cfg/env"); err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision the cluster's secret and config:  %s ", err)
 	}
-}
-
-// openSVCPurgeObjects purges OpenSVC objects (namespace/kind/name) through the agent's
-// API version. An object the agent does not have is already gone: not an error, so the
-// caller only sees real failures (#1995, #1994 reads not-found as removed).
-func (cluster *Cluster) openSVCPurgeObjects(svc opensvc.Collector, agent string, paths ...string) error {
-	var opErr error
-	for _, path := range paths {
-		var err error
-		if svc.IsV3() {
-			err = svc.PurgeServiceV3(cluster.Name, path)
-		} else {
-			err = svc.PurgeServiceV2(cluster.Name, path, agent)
-		}
-		switch {
-		case err == nil:
-		case orchestratorNotFound(err):
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Unprovision %s: the orchestrator answers object not found, counted as removed", path)
-		default:
-			opErr = errors.Join(opErr, fmt.Errorf("%s: %w", path, err))
-		}
-	}
-	return opErr
-}
-
-// openSVCServiceObjects are the objects a database or proxy service is deployed with:
-// the service, its volume and its -sec volume (the templates' {name}-sec, #1995).
-func (cluster *Cluster) openSVCServiceObjects(serviceName, name string) []string {
-	return []string{serviceName, cluster.Name + "/vol/" + name, cluster.Name + "/vol/" + name + "-sec"}
-}
-
-// openSVCDBServiceObjects are the objects of a database service: those of every service,
-// and with ColumnStore (the columnstore topology, or the mcs tag with the engines bundle:
-// HasColumnstore, the same rule as the volume's rendering) its /dev/shm volume {name}-shm (#2007;
-// preprod: left behind by an unprovision of belair-mcs; a test cluster 01/12: of a bundle's
-// ColumnStore).
-func (cluster *Cluster) openSVCDBServiceObjects(serviceName, name string) []string {
-	objects := cluster.openSVCServiceObjects(serviceName, name)
-	if cluster.HasColumnstore() {
-		objects = append(objects, cluster.Name+"/vol/"+name+"-shm")
-	}
-	return objects
 }
 
 // templateLogBase64 matches a base64 payload embedded in a service template (the
@@ -732,14 +528,6 @@ func (cluster *Cluster) openSVCDBServiceObjects(serviceName, name string) []stri
 // It intentionally matches only single-line standard base64: MIME-wrapped and base64url
 // payloads must be handled explicitly if added to templates.
 var templateLogBase64 = regexp.MustCompile(`[A-Za-z0-9+/]{256,}={0,2}`)
-
-// templateForLog is the service template as it is logged: each embedded base64 payload is
-// replaced by its size, the template sent to the orchestrator is left as it is.
-func templateForLog(template string) string {
-	return templateLogBase64.ReplaceAllStringFunc(template, func(b64 string) string {
-		return fmt.Sprintf("<base64, %d bytes>", len(b64)*3/4-strings.Count(b64, "="))
-	})
-}
 
 func (cluster *Cluster) ReloadOpenSVCDaemonNodeStats() error {
 	if cluster.GetOrchestrator() == config.ConstOrchestratorOpenSVC {

@@ -59,6 +59,9 @@ type Placement struct {
 	Node string
 	// Agent is the node the service was assigned at its declaration.
 	Agent string
+	// Agents are the agents a database service may be placed on (prov-db-agents, an engine
+	// app's agents): on several, the orchestrator places it.
+	Agents []string
 	// Nodes are the nodes a failover service may run on, its agent first; empty for a
 	// service pinned to Node.
 	Nodes []string
@@ -109,6 +112,9 @@ type DatabaseService struct {
 	// outside Galera.
 	GaleraBootstrap bool
 	GaleraNameWait  string
+	// Galera: the cluster is a Galera cluster (its start patches the bootstrap option and the
+	// name wait of the live definition).
+	Galera bool
 	// Columnstore: the server runs ColumnStore (its volumes, its /dev/shm, its stop timeout).
 	Columnstore bool
 	// XtrabackupImage is the image the xtrabackup bundle is copied from, "" without it;
@@ -247,6 +253,8 @@ type AppService struct {
 	// APIAddr and ClusterName are the API address and the cluster's name its env section names.
 	APIAddr     string
 	ClusterName string
+	// Volumes are the app's own volume objects, purged with its service.
+	Volumes []string
 }
 
 // EnvVar is one variable of an environment.
@@ -258,6 +266,8 @@ type EnvVar struct {
 // ServiceDescription is one service as every backend sees it.
 type ServiceDescription struct {
 	Kind ServiceKind
+	// ID is the service's identifier in replication-manager, for the logs.
+	ID string
 	// Name is the service's own name (db1); ServiceName its name in the orchestrator
 	// (namespace/kind/name for OpenSVC); Namespace the cluster's.
 	Name        string

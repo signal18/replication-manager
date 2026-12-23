@@ -9,12 +9,16 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strconv"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 	"github.com/signal18/replication-manager/utils/misc"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 // openSVCOrchestrator is the OpenSVC backend of the Orchestrator interface. Migration step
@@ -418,7 +422,7 @@ func (o *openSVCOrchestrator) AppServiceStopped(app *App, node string) (bool, st
 	if err != nil {
 		return false, "", err
 	}
-	return openSVCInstancesStopped(states, node)
+	return osvcbackend.InstancesStopped(states, node)
 }
 
 // ServiceInstances reads the instances of a service from the v3 daemon state, as AppServiceStopped
@@ -779,3 +783,227 @@ func (cluster *Cluster) OpenSVCGetAppTemplateV3(app *App) ([]byte, error) {
 }
 
 const appImageReference = osvcbackend.AppImageReference
+
+// The lifecycle actions of the OpenSVC backend (plugins/orchestrators/opensvc Backend), as the
+// cluster calls them: one connection per action, the settings the actions read, the descriptions
+// of the services, their handles.
+
+// openSVCBackend connects to the agent and returns the backend for one action.
+func (cluster *Cluster) openSVCBackend() *osvcbackend.Backend {
+	return cluster.openSVCBackendWith(cluster.OpenSVCConnect())
+}
+
+// openSVCBackendWith is the backend on a connection already made.
+func (cluster *Cluster) openSVCBackendWith(svc opensvc.Collector) *osvcbackend.Backend {
+	return &osvcbackend.Backend{
+		Svc: svc,
+		Settings: osvcbackend.ActionSettings{
+			UseCollectorAPI:      cluster.Conf.ProvOpensvcUseCollectorAPI,
+			UseOrchestratedStart: cluster.Conf.ProvOpensvcUseOrchestratedStart,
+		},
+		Log: cluster.openSVCLog,
+		OpenState: func(code string) {
+			cluster.SetState(code, state.State{ErrType: "WARNING", ErrDesc: clusterError[code], ErrFrom: "TOPO"})
+		},
+	}
+}
+
+// describeOpenSVCDatabase is a database server's identity, the agents it may be placed on, and on
+// a Galera cluster the bootstrap option and the name wait of its next start.
+func (cluster *Cluster) describeOpenSVCDatabase(server *ServerMonitor) ServiceDescription {
+	d := cluster.describeServiceIdentity(server)
+	d.Placement.Agents = cluster.GetDatabaseAgentNames(server)
+	if cluster.GetTopologyTarget() == config.TopoMultiMasterWsrep {
+		d.Database.Galera = true
+		d.Database.GaleraBootstrap = cluster.isGaleraBootstrapNode(server)
+		d.Database.GaleraNameWait = galeraNameWaitCommand(server.Host, server.ServiceName)
+	}
+	return d
+}
+
+// describeOpenSVCUnprovision is a database server's identity and its ColumnStore volume (the
+// columnstore topology, or the mcs tag with the engines bundle: HasColumnstore, the same rule as
+// the volume's rendering, #2007).
+func (cluster *Cluster) describeOpenSVCUnprovision(server *ServerMonitor) ServiceDescription {
+	d := cluster.describeServiceIdentity(server)
+	d.Database.Columnstore = cluster.HasColumnstore()
+	return d
+}
+
+// describeOpenSVCProxy is a proxy's identity.
+func (cluster *Cluster) describeOpenSVCProxy(prx DatabaseProxy) ServiceDescription {
+	d := cluster.describeProxyIdentity(prx)
+	if prx != nil {
+		d.ID = prx.GetId()
+	}
+	return d
+}
+
+// describeOpenSVCApp is an app's identity and its configuration.
+func (cluster *Cluster) describeOpenSVCApp(app *App) ServiceDescription {
+	return ServiceDescription{
+		Kind:        orchestrators.KindApp,
+		Namespace:   cluster.Name,
+		ID:          app.GetId(),
+		Name:        app.Name,
+		ServiceName: app.GetServiceName(),
+		Host:        app.Host,
+		Placement:   orchestrators.Placement{Agent: app.GetAgent(), Node: app.GetAgent()},
+		App:         &orchestrators.AppService{Config: app.GetAppConfig()},
+	}
+}
+
+// openSVCHandle is a service as the OpenSVC backend asks for it (osvcbackend.Handle).
+type openSVCHandle struct {
+	running func() string
+	agent   func() (opensvc.Host, error)
+	agents  func() ([]opensvc.Host, error)
+	started func()
+}
+
+func (h openSVCHandle) RunningNode() string { return h.running() }
+
+func (h openSVCHandle) CollectorAgent() (opensvc.Host, error) { return h.agent() }
+
+func (h openSVCHandle) CollectorAgents() ([]opensvc.Host, error) {
+	if h.agents == nil {
+		return nil, errors.New("no agent list for this service")
+	}
+	return h.agents()
+}
+
+func (h openSVCHandle) Started() {
+	if h.started != nil {
+		h.started()
+	}
+}
+
+// openSVCDatabaseHandle: a database runs where its working agent is (placementNode).
+func openSVCDatabaseHandle(server *ServerMonitor) openSVCHandle {
+	cluster := server.ClusterGroup
+	return openSVCHandle{
+		running: server.placementNode,
+		agent:   func() (opensvc.Host, error) { return cluster.OpenSVCFoundDatabaseAgent(server) },
+	}
+}
+
+func (cluster *Cluster) openSVCProxyHandle(prx DatabaseProxy) openSVCHandle {
+	return openSVCHandle{
+		running: prx.GetAgent,
+		agent:   func() (opensvc.Host, error) { return cluster.FoundProxyAgent(prx) },
+	}
+}
+
+// openSVCAppHandle: an app started or restarted arms the pg update of its cap.
+func (cluster *Cluster) openSVCAppHandle(app *App) openSVCHandle {
+	return openSVCHandle{
+		running: app.GetAgent,
+		agent:   func() (opensvc.Host, error) { return cluster.OpenSVCFoundAppAgent(app) },
+		agents:  func() ([]opensvc.Host, error) { return cluster.FoundAllAppAgents(app) },
+		started: app.ArmOpenSVCPGCap,
+	}
+}
+
+// ErrOpenSVCAbortNotSupported and ErrOpenSVCClearNotSupported are the backend's refusals of an
+// abort and a clear on an API version without them (the server package tests them).
+var (
+	ErrOpenSVCAbortNotSupported = osvcbackend.ErrAbortNotSupported
+	ErrOpenSVCClearNotSupported = osvcbackend.ErrClearNotSupported
+)
+
+func (cluster *Cluster) OpenSVCConnect() opensvc.Collector {
+	return osvcbackend.Connect(cluster.openSVCConnSettings(), cluster.openSVCConnHooks())
+}
+
+// openSVCConnSettings are the keys the OpenSVC agent client is built from.
+func (cluster *Cluster) openSVCConnSettings() osvcbackend.ConnSettings {
+	conf := cluster.Conf
+	s := osvcbackend.ConnSettings{
+		UseCollectorAPI:    conf.ProvOpensvcUseCollectorAPI,
+		P12Path:            conf.ProvOpensvcP12Certificate,
+		PemDir:             filepath.Join(conf.WorkingDir, ".opensvc-pem"),
+		EventTimeoutSecond: conf.ProvEventTimeout,
+		Verbose:            cluster.GetLogLevel(),
+	}
+	if !conf.ProvOpensvcUseCollectorAPI {
+		s.P12Secret = conf.GetDecryptedValue("opensvc-p12-secret")
+	}
+	s.Host, s.Port = misc.SplitHostPort(conf.ProvHost)
+	s.User, s.Pass = misc.SplitPair(conf.ProvAdminUser)
+	s.RplMgrUser, s.RplMgrPassword = misc.SplitPair(conf.ProvUser)
+	s.RplMgrCodeApp = conf.ProvCodeApp
+	s.ProvAgents = conf.ProvAgents
+	provMemMB, _ := config.ParseUnitMeasurementToInt("M,bytes,required", conf.ProvMem, true)
+	s.ProvMem = strconv.Itoa(provMemMB)
+	s.ProvPwd = cluster.GetDbPass()
+	s.ProvIops = conf.ProvIops
+	s.ProvCores = conf.ProvCores
+	s.ProvTags = conf.ProvTags
+	s.ProvDisk = conf.ProvDisk
+	s.ProvNetMask = conf.ProvNetmask
+	s.ProvNetGateway = conf.ProvGateway
+	s.ProvNetIface = conf.ProvNetIface
+	s.ProvMicroSrv = conf.ProvType
+	s.ProvFSType = conf.ProvDiskFS
+	s.ProvFSPool = conf.ProvDiskPool
+	s.ProvFSMode = conf.ProvDiskType
+	s.ProvFSPath = conf.ProvDiskDevice
+	s.ProvDockerImg = conf.ProvDbImg
+	s.ProvProxAgents = conf.ProvProxAgents
+	s.ProvProxDisk = conf.ProvProxDisk
+	s.ProvProxNetMask = conf.ProvProxNetmask
+	s.ProvProxNetGateway = conf.ProvProxGateway
+	s.ProvProxNetIface = conf.ProvProxNetIface
+	s.ProvProxMicroSrv = conf.ProvProxType
+	s.ProvProxFSType = conf.ProvProxDiskFS
+	s.ProvProxFSPool = conf.ProvProxDiskPool
+	s.ProvProxFSMode = conf.ProvProxDiskType
+	s.ProvProxFSPath = conf.ProvProxDiskDevice
+	s.ProvProxDockerMaxscaleImg = conf.ProvProxMaxscaleImg
+	s.ProvProxDockerHaproxyImg = conf.ProvProxHaproxyImg
+	s.ProvProxDockerProxysqlImg = cluster.ProxysqlImage()
+	s.ProvProxDockerShardproxyImg = conf.ProvProxShardingImg
+	s.ProvNetCNI = conf.ProvNetCNI
+	s.ProvProxTags = conf.ProvProxTags
+	return s
+}
+
+// openSVCConnHooks are the cluster's side of the connection: its verbosity and log, the
+// certificate state and its WARN0099, the API version detected.
+func (cluster *Cluster) openSVCConnHooks() osvcbackend.ConnHooks {
+	conf := cluster.Conf
+	return osvcbackend.ConnHooks{
+		Loggable:    conf.IsEligibleForPrinting,
+		Logrus:      cluster.Logrus,
+		MessageChan: cluster.MessageChan,
+		Log:         cluster.openSVCLog,
+		Cert:        &cluster.openSVCCert,
+		CertFailed: func(loadErr error) {
+			cluster.SetState("WARN0099", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0099"], conf.ProvOpensvcP12Certificate, loadErr), ErrFrom: "OpenSVC"})
+		},
+		Version:     cluster.GetOrchestratorVersion,
+		ShouldProbe: cluster.ShouldProbeOrchestratorVersion,
+		SetVersion:  cluster.SetOrchestratorVersion,
+	}
+}
+
+// openSVCCertState is the cluster's view of its OpenSVC client certificate, kept by the backend
+// (plugins/orchestrators/opensvc CertState, recorded at each connection).
+type openSVCCertState = osvcbackend.CertState
+
+// AppRestartAllNodes: no node, ALL or * restarts every instance.
+func AppRestartAllNodes(node string) bool { return osvcbackend.AllNodes(node) }
+
+// The backend's names the cluster package's OpenSVC code not moved yet still uses.
+var (
+	isOpenSVCAlreadyExists           = osvcbackend.IsAlreadyExists
+	normalizeOpenSVCV3ProvisionDelay = osvcbackend.NormalizeV3ProvisionDelay
+	isOrchestrationInProgress        = osvcbackend.IsOrchestrationInProgress
+	templateForLog                   = osvcbackend.TemplateForLog
+	openSVCConfigValue               = osvcbackend.ConfigValue
+)
+
+const (
+	orchestrationSettleTimeout = osvcbackend.OrchestrationSettleTimeout
+	galeraNameWaitMark         = osvcbackend.GaleraNameWaitMark
+)

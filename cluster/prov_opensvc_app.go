@@ -39,332 +39,23 @@ func (cluster *Cluster) OpenSVCUnprovisionAppService(app *App) error {
 	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
 		return err
 	}
-	svc := cluster.OpenSVCConnect()
-	var opErr error
-	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		node, err := cluster.OpenSVCFoundAppAgent(app)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't find app agent %s, %s", app.GetId(), err)
-			opErr = errors.Join(opErr, err)
-		} else {
-			for _, service := range node.Svc {
-				if app.GetServiceName() == service.Svc_name {
-					idaction, err := svc.UnprovisionService(node.Node_id, service.Svc_id)
-					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't queue unprovision app %s, %s", app.GetId(), err)
-						opErr = errors.Join(opErr, err)
-						continue
-					}
-
-					err = cluster.OpenSVCWaitDequeue(svc, idaction)
-					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't unprovision app %s, %s", app.GetId(), err)
-						opErr = errors.Join(opErr, err)
-					}
-				}
-			}
-		}
-	} else if svc.IsV3() {
-		err := cluster.openSVCActionWhenIdleV3(svc, app.GetServiceName(), func() error { return svc.PurgeServiceV3(cluster.Name, app.GetServiceName()) })
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision app service:  %s ", err)
-			opErr = errors.Join(opErr, err)
-		}
-		for _, volumename := range app.GetVolumes(true) {
-			if verr := config.ValidateVolumeName(volumename); verr != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Not unprovisioning app volume: %s", verr)
-				opErr = errors.Join(opErr, verr)
-				continue
-			}
-			err = svc.PurgeServiceV3(cluster.Name, cluster.Name+"/vol/"+volumename)
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision app volume:  %s ", err)
-				opErr = errors.Join(opErr, err)
-			}
-		}
-	} else {
-		err := svc.PurgeServiceV2(cluster.GetName(), app.GetServiceName(), app.GetAgent())
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision app service:  %s ", err)
-			opErr = errors.Join(opErr, err)
-		}
-		for _, volumename := range app.GetVolumes(true) {
-			if verr := config.ValidateVolumeName(volumename); verr != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Not unprovisioning app volume: %s", verr)
-				opErr = errors.Join(opErr, verr)
-				continue
-			}
-			err = svc.PurgeServiceV2(cluster.Name, cluster.Name+"/vol/"+volumename, app.GetAgent())
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision app volume:  %s ", err)
-				opErr = errors.Join(opErr, err)
-			}
-		}
-	}
-
-	return opErr
+	d := cluster.describeOpenSVCApp(app)
+	d.App.Volumes = app.GetVolumes(true)
+	return cluster.openSVCBackend().Unprovision(d, cluster.openSVCAppHandle(app))
 }
 
 func (cluster *Cluster) OpenSVCStopAppService(app *App, node string) error {
 	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
 		return err
 	}
-	svc := cluster.OpenSVCConnect()
-	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		service, err := svc.GetServiceFromName(cluster.Name + "/svc/" + app.GetName())
-		if err != nil {
-			return err
-		}
-
-		if node != "" {
-			agents, err := cluster.FoundAllAppAgents(app)
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not find app agents:  %s ", err)
-				return err
-			}
-			for _, agent := range agents {
-				if strings.ToUpper(node) == "ALL" || strings.EqualFold(node, agent.Node_name) {
-					_, err := svc.StopService(agent.Node_id, service.Svc_id)
-					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop app in %s:  %s ", agent.Node_name, err)
-						return err
-					}
-				}
-			}
-		} else {
-			agent, err := cluster.OpenSVCFoundAppAgent(app)
-			if err != nil {
-				return err
-			}
-			svc.StopService(agent.Node_id, service.Svc_id)
-		}
-	} else if svc.IsV3() {
-		if !AppRestartAllNodes(node) {
-			// a node given: that instance only, like the restart (#2223), frozen first so the
-			// orchestrator does not start it again or move it while it is stopped; its start
-			// on the node unfreezes it
-			if err := svc.FreezeInstanceV3(node, app.GetServiceName()); err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can not freeze app %s on %s: %s (stopping it unfrozen)", app.Name, node, err)
-			}
-			if err := svc.StopInstanceV3(node, app.GetServiceName()); err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop app %s on %s: %s", app.Name, node, err)
-				return err
-			}
-			return nil
-		}
-		err := svc.StopServiceV3(cluster.Name, app.GetServiceName())
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop app:  %s ", err)
-			return err
-		}
-	} else {
-		if strings.ToUpper(node) == "ALL" {
-			err := svc.StopServiceV2(cluster.Name, app.GetServiceName(), "*")
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop app:  %s ", err)
-				return err
-			}
-		} else {
-			agentName := app.GetAgent()
-			if node != "" {
-				agentName = node
-			}
-			err := svc.StopServiceV2(cluster.Name, app.GetServiceName(), agentName)
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop app:  %s ", err)
-				return err
-			}
-		}
-	}
-	return nil
+	return cluster.openSVCBackend().Stop(cluster.describeOpenSVCApp(app), cluster.openSVCAppHandle(app), node)
 }
 
 func (cluster *Cluster) OpenSVCStartAppService(app *App, node string) error {
 	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
 		return err
 	}
-	svc := cluster.OpenSVCConnect()
-	if svc.IsV3() && !AppRestartAllNodes(node) {
-		// a node given: that instance only, then unfrozen (its stop on the node froze it)
-		if err := startWhenStopped(func() error { return svc.StartInstanceV3(node, app.GetServiceName()) }, appStartStoppingTimeout, appStartStoppingPause); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not start app %s on %s: %s", app.Name, node, err)
-			return err
-		}
-		if err := svc.UnfreezeInstanceV3(node, app.GetServiceName()); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can not unfreeze app %s on %s: %s", app.Name, node, err)
-		}
-		app.ArmOpenSVCPGCap()
-		return nil
-	}
-	if svc.IsV3() {
-		err := startWhenStopped(func() error { return cluster.openSVCStartOrRecoverV3(svc, app.GetServiceName()) }, appStartStoppingTimeout, appStartStoppingPause)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not start app:  %s ", err)
-			return err
-		}
-		app.ArmOpenSVCPGCap()
-		return nil
-	}
-	agent := app.GetAgent()
-	if strings.ToUpper(node) == "ALL" {
-		nodes := strings.Split(app.GetAppConfig().ProvAppAgents, ",")
-		for _, n := range nodes {
-			err := svc.StartServiceV2(cluster.Name, app.GetServiceName(), n)
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not start app:  %s ", err)
-				return err
-			}
-		}
-	} else {
-		if node != "" {
-			agent = node
-		}
-		err := svc.StartServiceV2(cluster.Name, app.GetServiceName(), agent)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not start app:  %s ", err)
-			return err
-		}
-		return nil
-	}
-	return nil
-}
-
-// appStartStoppingTimeout bounds how long an app start is sent again while the orchestrator
-// answers that the instance is still stopping; appStartStoppingPause is the pause between two
-// sends (variables for the tests).
-var (
-	appStartStoppingTimeout = 3 * time.Minute
-	appStartStoppingPause   = 5 * time.Second
-)
-
-// startWhenStopped sends a start and, while the orchestrator refuses it because the instance is
-// still in its stop (408 "<svc> is stopping on <node>: the instance monitor reads the request
-// when the action ends, and may refuse it then"), sends it again every pause until it is
-// accepted or the deadline passes. The restart's stop step waits on the orchestrator's stopped
-// state first; this covers a start sent by hand, or one that races a stop asked elsewhere. Any
-// other answer is returned as is.
-func startWhenStopped(start func() error, deadline, pause time.Duration) error {
-	until := time.Now().Add(deadline)
-	for {
-		err := start()
-		if err == nil || !isStopStillRunning(err) || time.Now().After(until) {
-			return err
-		}
-		time.Sleep(pause)
-	}
-}
-
-// openSVCInstancesStopped judges the daemon's instances of an app (the one on node, every one
-// when node is "", ALL or *): stopped when none is available (avail up, warn or stdby up) and
-// none is in an action (a monitor state ending in "ing": stopping, shutting, starting...). An
-// instance whose stop failed is not stopped: the wait reports it at its deadline. No instance
-// (none on that node) is stopped. detail lists what was read.
-func openSVCInstancesStopped(states []opensvc.InstanceStateV3, node string) (bool, string, error) {
-	all := AppRestartAllNodes(node)
-	stopped := true
-	parts := []string{}
-	for _, st := range states {
-		if !all && !strings.EqualFold(st.Node, node) {
-			continue
-		}
-		avail, mon := st.Avail, st.MonitorState
-		parts = append(parts, fmt.Sprintf("%s avail %q monitor %q", st.Node, avail, mon))
-		switch {
-		case strings.HasSuffix(mon, "ing"), strings.HasSuffix(mon, "failed"):
-			stopped = false
-		case avail == "up", avail == "warn", avail == "stdby up":
-			stopped = false
-		}
-	}
-	if len(parts) == 0 {
-		return true, "no instance", nil
-	}
-	return stopped, strings.Join(parts, ", "), nil
-}
-
-// openSVCStartOrRecoverV3 starts a service by orchestration and, when the orchestrator
-// refuses because the failover object sits in warn state (an instance whose last start
-// failed: 409 "failover object is warn state") or because an orchestration is already in
-// progress (a restart the daemon keeps retrying), recovers the way OpenSVC advises: abort
-// (clears the warn and the pending orchestration) then restart (atomic). A start from the
-// GUI on pg1.curepipe was refused for hours after a 5 s pause-container timeout at boot
-// (2026-10-08); clear alone does not lift the warn.
-func (cluster *Cluster) openSVCStartOrRecoverV3(svc opensvc.Collector, service string) error {
-	err := svc.StartServiceV3(cluster.Name, service)
-	if err == nil || !(isWarnObjectRefusal(err) || isOrchestrationInProgress(err)) {
-		return err
-	}
-	// A warn-state object, or an orchestration the daemon keeps retrying on a start that
-	// fails every time (a "restarted" global expect stuck on a 5 s pause timeout kept
-	// mattermost2 and erpnext-backend refusing every action, 2026-10-08): abort it, then
-	// restart once the abort has settled.
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Start of %s refused (%s): abort then restart", service, strings.TrimSpace(err.Error()))
-	if abortErr := svc.AbortServiceV3(cluster.Name, service); abortErr != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Abort of %s before restart failed: %s (proceeding)", service, abortErr)
-	}
-	if restartErr := cluster.openSVCRestartWhenIdleV3(svc, service); restartErr != nil {
-		return fmt.Errorf("start refused (%w), restart after abort failed: %w", err, restartErr)
-	}
-	return nil
-}
-
-// openSVCRestartWhenIdleV3 restarts a service by orchestration, retrying while the
-// orchestrator answers that another orchestration (the abort just sent) is still in
-// progress: the abort is asynchronous, a restart sent right behind it is refused with
-// 409 "orchestration ... already in progress" (pg1.curepipe, 2026-10-08).
-func (cluster *Cluster) openSVCRestartWhenIdleV3(svc opensvc.Collector, service string) error {
-	var err error
-	deadline := time.Now().Add(orchestrationSettleTimeout)
-	for {
-		err = svc.RestartServiceV3(cluster.Name, service)
-		if err == nil || !isOrchestrationInProgress(err) || time.Now().After(deadline) {
-			return err
-		}
-		time.Sleep(2 * time.Second)
-	}
-}
-
-// openSVCActionWhenIdleV3 runs an object action (purge, create) and, when the orchestrator
-// answers that an orchestration is already in progress (a restart the daemon keeps
-// retrying), aborts it and retries the action until it settles (orchestrationSettleTimeout).
-// erpnext-frontend could be neither unprovisioned nor provisioned behind a stuck restart
-// (2026-10-08).
-func (cluster *Cluster) openSVCActionWhenIdleV3(svc opensvc.Collector, service string, action func() error) error {
-	return retryWhenIdle(func() error { return svc.AbortServiceV3(cluster.Name, service) }, action, orchestrationSettleTimeout)
-}
-
-// retryWhenIdle: run the action; on "already in progress" abort once, then retry every 2 s
-// until the action is accepted or the deadline passes. Any other error is returned as is.
-func retryWhenIdle(abort func() error, action func() error, settle time.Duration) error {
-	err := action()
-	if err == nil || !isOrchestrationInProgress(err) {
-		return err
-	}
-	_ = abort()
-	deadline := time.Now().Add(settle)
-	for {
-		time.Sleep(2 * time.Second)
-		err = action()
-		if err == nil || !isOrchestrationInProgress(err) || time.Now().After(deadline) {
-			return err
-		}
-	}
-}
-
-// orchestrationSettleTimeout bounds the wait for a previous orchestration to end.
-const orchestrationSettleTimeout = 45 * time.Second
-
-// isOrchestrationInProgress: the orchestrator's 409 while a previous orchestration runs.
-func isOrchestrationInProgress(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "already in progress")
-}
-
-// isWarnObjectRefusal: the orchestrator's 409 on a start of an object in warn state.
-func isWarnObjectRefusal(err error) bool {
-	if err == nil {
-		return false
-	}
-	return strings.Contains(strings.ToLower(err.Error()), "warn state")
+	return cluster.openSVCBackend().Start(cluster.describeOpenSVCApp(app), cluster.openSVCAppHandle(app), node)
 }
 
 // OpenSVCUpdateAppTemplate regenerates the service definition of an app and pushes it to
@@ -408,13 +99,10 @@ func (cluster *Cluster) OpenSVCUpdateAppTemplate(app *App) error {
 	return nil
 }
 
-// AppRestartAllNodes: no node, ALL or * restarts every instance.
-func AppRestartAllNodes(node string) bool {
-	return node == "" || strings.ToUpper(node) == "ALL" || node == "*"
-}
 
-// OpenSVCRestartAppService restarts an app: on OpenSVC v3, the instance on node when one is
-// given (#2223), else every instance, which the orchestrator restarts one at a time.
+// OpenSVCRestartAppService restarts an app: on OpenSVC v3, its definition refreshed first (like
+// the database rolling restart), then the instance on node when one is given (#2223), else every
+// instance, which the orchestrator restarts one at a time.
 func (cluster *Cluster) OpenSVCRestartAppService(app *App, node string, rid string) error {
 	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
 		return err
@@ -423,104 +111,27 @@ func (cluster *Cluster) OpenSVCRestartAppService(app *App, node string, rid stri
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "App restart validation failed: %s", err)
 		return err
 	}
-
-	svc := cluster.OpenSVCConnect()
-	if svc.IsV3() {
-		// like the database rolling restart: the definition first, then the restart
+	b := cluster.openSVCBackend()
+	if b.Svc.IsV3() {
 		if err := cluster.OpenSVCUpdateAppTemplate(app); err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "App %s restarts on its current definition, the refresh failed: %s", app.Name, err)
 		}
-		if rid != "" {
-			scope := "every instance"
-			if !AppRestartAllNodes(node) {
-				scope = "the instance on " + node
-			}
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "RID restart is not supported in OpenSVC v3, restarting %s of app %s", scope, app.Name)
-		}
-		if !AppRestartAllNodes(node) {
-			// a node given: that instance only (#2223)
-			if err := svc.RestartInstanceV3(node, app.GetServiceName()); err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not restart app %s on %s: %s", app.Name, node, err)
-				return err
-			}
-			app.ArmOpenSVCPGCap()
-			return nil
-		}
-		// every instance: the orchestrator restarts them one at a time, each after the
-		// prior instance is back up
-		err := svc.RestartServiceV3(cluster.Name, app.GetServiceName())
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not restart app:  %s ", err)
-			return err
-		}
-		app.ArmOpenSVCPGCap()
-		return nil
 	}
-	agent := app.GetAgent()
-	// not AppRestartAllNodes: on v2 no node means the default agent, not every node
-	if strings.ToUpper(node) == "ALL" || node == "*" {
-		err := svc.RestartServiceV2(cluster.Name, app.GetServiceName(), "*", rid)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not restart app:  %s ", err)
-			return err
-		}
-	} else {
-		if node != "" {
-			agent = node
-		}
-		err := svc.RestartServiceV2(cluster.Name, app.GetServiceName(), agent, rid)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not restart app:  %s ", err)
-			return err
-		}
-		return nil
-	}
-	return nil
+	return b.Restart(cluster.describeOpenSVCApp(app), cluster.openSVCAppHandle(app), node, rid)
 }
 
 func (cluster *Cluster) OpenSVCAbortAppService(app *App) error {
 	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
 		return err
 	}
-	svc := cluster.OpenSVCConnect()
-	if cluster.Conf.ProvOpensvcUseCollectorAPI || !svc.IsV3() {
-		err := ErrOpenSVCAbortNotSupported
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not abort app: %s", err)
-		return err
-	}
-
-	err := svc.AbortServiceV3(cluster.Name, app.GetServiceName())
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not abort app: %s", err)
-		return err
-	}
-
-	return nil
+	return cluster.openSVCBackend().Abort(cluster.describeOpenSVCApp(app))
 }
 
 func (cluster *Cluster) OpenSVCClearAppInstanceState(app *App, node string) error {
 	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
 		return err
 	}
-	svc := cluster.OpenSVCConnect()
-	if cluster.Conf.ProvOpensvcUseCollectorAPI || !svc.IsV3() {
-		err := ErrOpenSVCClearNotSupported
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not clear app instance state: %s", err)
-		return err
-	}
-
-	agent := app.GetAgent()
-	if node != "" {
-		agent = node
-	}
-
-	err := svc.ClearInstanceV3(agent, app.GetServiceName())
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not clear app instance state: %s", err)
-		return err
-	}
-
-	return nil
+	return cluster.openSVCBackend().ClearInstanceState(cluster.describeOpenSVCApp(app), node)
 }
 
 // validateAppVolumeSizes checks that every non-blank volume Size in the app's
@@ -577,7 +188,7 @@ func (cluster *Cluster) OpenSVCProvisionAppV3(app *App, svc opensvc.Collector, a
 	app.TemplateMD5 = app.TemplateMD5Prov
 
 	var body []byte
-	err = cluster.openSVCActionWhenIdleV3(svc, app.ServiceName, func() error {
+	err = cluster.openSVCBackendWith(svc).ActionWhenIdle(cluster.Name, app.ServiceName, func() error {
 		var cerr error
 		body, cerr = svc.CreateTemplateV3(cluster.Name, app.ServiceName, app.Agent, res)
 		return cerr

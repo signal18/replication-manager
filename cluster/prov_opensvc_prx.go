@@ -22,131 +22,23 @@ import (
 )
 
 func (cluster *Cluster) OpenSVCUnprovisionProxyService(prx DatabaseProxy) error {
-	svc := cluster.OpenSVCConnect()
-	var opErr error
-	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		node, err := cluster.FoundProxyAgent(prx)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't find proxy agent %s, %s", prx.GetId(), err)
-			opErr = errors.Join(opErr, err)
-		} else {
-			for _, service := range node.Svc {
-				if prx.GetServiceName() == service.Svc_name {
-					idaction, err := svc.UnprovisionService(node.Node_id, service.Svc_id)
-					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't queue unprovision proxy %s, %s", prx.GetId(), err)
-						opErr = errors.Join(opErr, err)
-						continue
-					}
-
-					err = cluster.OpenSVCWaitDequeue(svc, idaction)
-					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't unprovision proxy %s, %s", prx.GetId(), err)
-						opErr = errors.Join(opErr, err)
-					}
-				}
-			}
-		}
-	} else if err := cluster.openSVCPurgeObjects(svc, prx.GetAgent(), cluster.openSVCServiceObjects(prx.GetServiceName(), prx.GetName())...); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision proxy:  %s ", err)
-		opErr = err
-	}
-	return opErr
+	return cluster.openSVCBackend().Unprovision(cluster.describeOpenSVCProxy(prx), cluster.openSVCProxyHandle(prx))
 }
 
 func (cluster *Cluster) OpenSVCStopProxyService(server DatabaseProxy) error {
-	svc := cluster.OpenSVCConnect()
-	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		service, err := svc.GetServiceFromName(cluster.Name + "/svc/" + server.GetName())
-		if err != nil {
-			return err
-		}
-		agent, err := cluster.FoundProxyAgent(server)
-		if err != nil {
-			return err
-		}
-		svc.StopService(agent.Node_id, service.Svc_id)
-	} else if svc.IsV3() {
-		err := svc.StopServiceV3(cluster.Name, server.GetServiceName())
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop proxy:  %s ", err)
-			return err
-		}
-	} else {
-		err := svc.StopServiceV2(cluster.Name, server.GetServiceName(), server.GetAgent())
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop proxy:  %s ", err)
-			return err
-		}
-	}
-	return nil
+	return cluster.openSVCBackend().Stop(cluster.describeOpenSVCProxy(server), cluster.openSVCProxyHandle(server), "")
 }
 
 func (cluster *Cluster) OpenSVCStartProxyService(server DatabaseProxy) error {
-	svc := cluster.OpenSVCConnect()
-	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		service, err := svc.GetServiceFromName(cluster.Name + "/svc/" + server.GetName())
-		if err != nil {
-			return err
-		}
-		agent, err := cluster.FoundProxyAgent(server)
-		if err != nil {
-			return err
-		}
-		svc.StartService(agent.Node_id, service.Svc_id)
-	} else if svc.IsV3() {
-		err := cluster.openSVCStartOrRecoverV3(svc, server.GetServiceName())
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not start proxy:  %s ", err)
-			return err
-		}
-	} else {
-		err := svc.StartServiceV2(cluster.Name, server.GetServiceName(), server.GetAgent())
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not start proxy:  %s ", err)
-			return err
-		}
-	}
-	return nil
+	return cluster.openSVCBackend().Start(cluster.describeOpenSVCProxy(server), cluster.openSVCProxyHandle(server), "")
 }
 
 func (cluster *Cluster) OpenSVCAbortProxyService(server DatabaseProxy) error {
-	svc := cluster.OpenSVCConnect()
-	if cluster.Conf.ProvOpensvcUseCollectorAPI || !svc.IsV3() {
-		err := ErrOpenSVCAbortNotSupported
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not abort proxy: %s", err)
-		return err
-	}
-
-	err := svc.AbortServiceV3(cluster.Name, server.GetServiceName())
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not abort proxy: %s", err)
-		return err
-	}
-
-	return nil
+	return cluster.openSVCBackend().Abort(cluster.describeOpenSVCProxy(server))
 }
 
 func (cluster *Cluster) OpenSVCClearProxyInstanceState(server DatabaseProxy, node string) error {
-	svc := cluster.OpenSVCConnect()
-	if cluster.Conf.ProvOpensvcUseCollectorAPI || !svc.IsV3() {
-		err := ErrOpenSVCClearNotSupported
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not clear proxy instance state: %s", err)
-		return err
-	}
-
-	agent := server.GetAgent()
-	if node != "" {
-		agent = node
-	}
-
-	err := svc.ClearInstanceV3(agent, server.GetServiceName())
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not clear proxy instance state: %s", err)
-		return err
-	}
-
-	return nil
+	return cluster.openSVCBackend().ClearInstanceState(cluster.describeOpenSVCProxy(server), node)
 }
 
 func (cluster *Cluster) OpenSVCProvisionProxyV3(pri DatabaseProxy, svc opensvc.Collector, agent opensvc.Host) error {
@@ -306,7 +198,7 @@ func (cluster *Cluster) openSVCProvisionTemplatedProxy(pri DatabaseProxy, svc op
 		return err
 	}
 	idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, pri.GetServiceName())
-	cluster.OpenSVCWaitDequeue(svc, idaction)
+	cluster.openSVCBackendWith(svc).WaitDequeue(idaction)
 	task := svc.GetAction(strconv.Itoa(idaction))
 	if task != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s", task.Stderr)

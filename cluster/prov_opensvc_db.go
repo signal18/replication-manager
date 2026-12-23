@@ -7,7 +7,6 @@
 package cluster
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"strconv"
@@ -18,7 +17,6 @@ import (
 	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/utils/state"
-	ini "gopkg.in/ini.v1"
 )
 
 func (cluster *Cluster) GetDatabaseServiceConfig(s *ServerMonitor) []byte {
@@ -83,7 +81,7 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseV1(s *ServerMonitor, svc opensvc
 	}
 	idtemplate, _ := svc.CreateTemplate(s.ServiceName, string(res))
 	idaction, _ := svc.ProvisionTemplate(idtemplate, agent.Node_id, s.ServiceName)
-	err = cluster.OpenSVCWaitDequeue(svc, idaction)
+	err = cluster.openSVCBackendWith(svc).WaitDequeue(idaction)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
 		return err
@@ -156,7 +154,7 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseV3(s *ServerMonitor, svc opensvc
 		// start it while the instance with the volume is in warn (the DRBD peer still
 		// syncing): started here, as an app's after its provision (pg-dwh, RapidSpace
 		// 2026-12-02: provisioned, stopped, "Timeout waiting for database to be connected")
-		return cluster.openSVCStartOrRecoverV3(svc, s.ServiceName)
+		return cluster.openSVCBackendWith(svc).StartOrRecover(cluster.Name, s.ServiceName)
 	}
 	return nil
 }
@@ -276,433 +274,60 @@ func (cluster *Cluster) OpenSVCProvisionDatabaseService(s *ServerMonitor) error 
 	return nil
 }
 
-// OpenSVCUpdateDatabaseServiceConfig patches image_pull_policy in the live service config on
-// OpenSVC without touching any other keys, cfg objects, or secret objects.
+// OpenSVCUpdateDatabaseServiceConfig is the pull phase of an upgrade on the live definition (the
+// backend's SetPullPolicy), once the service's agent is found.
 func (cluster *Cluster) OpenSVCUpdateDatabaseServiceConfig(s *ServerMonitor, forcePull bool) error {
-	svc := cluster.OpenSVCConnect()
-	_, err := cluster.OpenSVCFoundDatabaseAgent(s)
-	if err != nil {
+	b := cluster.openSVCBackend()
+	if _, err := cluster.OpenSVCFoundDatabaseAgent(s); err != nil {
 		return err
 	}
-
-	if !svc.IsV3() {
-		const dbSection = "container#db"
-		const jobsSection = "container#jobs"
-		const key = "image_pull_policy"
-		if forcePull {
-			return svc.SetServiceConfigKeysV2(s.ServiceName, s.Agent, []string{
-				"env.docker_image=" + cluster.deployImage(), // the release the upgrade pins (#1862)
-				dbSection + "." + key + "=always",
-				jobsSection + "." + key + "=always",
-			})
-		}
-		return svc.UnsetServiceConfigKeysV2(s.ServiceName, s.Agent, []string{
-			dbSection + "." + key,
-			jobsSection + "." + key,
-		})
-	}
-
-	svcparts := strings.SplitN(s.ServiceName, "/", 3)
-	if len(svcparts) != 3 {
-		return fmt.Errorf("invalid service name format %q, expected namespace/kind/name", s.ServiceName)
-	}
-	ns, kind, svcname := svcparts[0], svcparts[1], svcparts[2]
-
-	raw, err := svc.GetObjectConfigFileV3(ns, kind, svcname)
-	if err != nil {
-		return err
-	}
-
-	cfg, err := ini.LoadSources(ini.LoadOptions{IgnoreInlineComment: true}, bytes.NewReader(raw))
-	if err != nil {
-		return fmt.Errorf("failed to parse service config for %s: %w", s.ServiceName, err)
-	}
-
-	for _, section := range cfg.Sections() {
-		name := section.Name()
-		if name == "env" && forcePull {
-			// The pull phase of the upgrade pins the release the declared image resolved
-			// to (#1862); the file keeps every other key as it is.
-			section.Key("docker_image").SetValue(cluster.deployImage())
-			continue
-		}
-		if name != "container#db" && name != "container#jobs" {
-			continue
-		}
-		if forcePull {
-			section.Key("image_pull_policy").SetValue("always")
-		} else {
-			section.DeleteKey("image_pull_policy")
-		}
-	}
-
-	var buf bytes.Buffer
-	if _, err = cfg.WriteTo(&buf); err != nil {
-		return fmt.Errorf("failed to serialize patched service config for %s: %w", s.ServiceName, err)
-	}
-
-	_, err = svc.UpdateObjectV3(ns, kind, svcname, buf.Bytes())
-	return err
+	d := cluster.describeServiceIdentity(s)
+	d.Delivery.Image = cluster.deployImage()
+	return b.SetPullPolicy(d, forcePull)
 }
 
 func (cluster *Cluster) OpenSVCStopDatabaseService(server *ServerMonitor) error {
-	svc := cluster.OpenSVCConnect()
-	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		service, err := svc.GetServiceFromName(server.ServiceName)
-		if err != nil {
-			return err
-		}
-		agent, err := cluster.OpenSVCFoundDatabaseAgent(server)
-		if err != nil {
-			return err
-		}
-		svc.StopService(agent.Node_id, service.Svc_id)
-	} else if svc.IsV3() {
-		if len(cluster.GetDatabaseAgentNames(server)) > 1 {
-			// a service placed on several agents (its prov-db-agents) is stopped by the
-			// orchestration, which holds it down on every node, frozen or not (verified on
-			// om3, 2026-10-06): an instance stop is undone by om3, which re-places the
-			// service on another node (pg1 of pg-logical moved from s18-fr-4 to s18-fr-5,
-			// then back, instead of stopping)
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-				"OpenSVC V3 orchestrated stop for %s (placed on several nodes)", server.URL)
-			if err := svc.StopServiceV3(cluster.Name, server.ServiceName); err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop database: %s", err)
-				return err
-			}
-			return nil
-		}
-		// the instance to stop is where the service RUNS: not necessarily the agent the
-		// round robin assigned (pg2 of pg-stream: the stop went to an idle node and
-		// nothing stopped, 2026-10-06)
-		agent := server.placementNode()
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-			"OpenSVC V3 instance stop for %s on node %s", server.URL, agent)
-		err := svc.StopInstanceV3(agent, server.ServiceName)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop database: %s", err)
-			return err
-		}
-	} else {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-			"OpenSVC V2 stop for %s", server.URL)
-		err := svc.StopServiceV2(cluster.Name, server.ServiceName, server.Agent)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not stop database: %s", err)
-			return err
-		}
-	}
-	return nil
-}
-
-// galeraCommandPatch says what a Galera node's container#db.command must become for this start
-// (#2350): the bootstrap option on the bootstrap node of a cluster entirely down
-// (isGaleraBootstrapNode), nothing on any other start. The provision wrote the option on the node
-// it bootstrapped and nothing removed it: every later start of that node bootstrapped a new
-// cluster. A command other than the bootstrap option is the operator's and is left alone.
-// changed is false when the section already says it.
-func galeraCommandPatch(section *ini.Section, bootstrap bool) (changed bool) {
-	current := strings.TrimSpace(section.Key("command").String())
-	switch {
-	case bootstrap && current == "":
-		section.Key("command").SetValue(galeraBootstrapCommand)
-		return true
-	case !bootstrap && current == galeraBootstrapCommand:
-		section.DeleteKey("command")
-		return true
-	}
-	return false
-}
-
-// openSVCSyncGaleraBootstrapCommandV3 brings the live service config of a Galera node in line
-// with the start about to run (OpenSVC v3): galeraCommandPatch for that start, and the wait for
-// its own name (galeraNameWaitPatch). Not a Galera cluster, nothing to change: no write.
-func (cluster *Cluster) openSVCSyncGaleraBootstrapCommandV3(svc opensvc.Collector, server *ServerMonitor) error {
-	var bootstrap, commandChanged, waitChanged bool
-	err := cluster.openSVCPatchGaleraDBContainerV3(svc, server, func(section *ini.Section) bool {
-		bootstrap = cluster.isGaleraBootstrapNode(server)
-		commandChanged = galeraCommandPatch(section, bootstrap)
-		waitChanged = galeraNameWaitPatch(section, server.Host, server.ServiceName)
-		return commandChanged || waitChanged
-	})
-	if err != nil {
-		return err
-	}
-	if waitChanged {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-			"Galera: %s waits for its own name before its database starts (blocking_pre_start set on its container#db)", server.URL)
-	}
-	if commandChanged {
-		cluster.logGaleraBootstrapCommand(server, bootstrap)
-	}
-	return nil
+	return cluster.openSVCBackend().Stop(cluster.describeOpenSVCDatabase(server), openSVCDatabaseHandle(server), "")
 }
 
 // openSVCRemoveGaleraBootstrapCommandV3 removes the bootstrap option from the live service config
-// of a Galera node that runs in its cluster (OpenSVC v3, #2636): galeraCommandPatch for a start
-// that joins, applied now rather than at the next start by replication-manager. Nothing restarts.
-// An operator's own command is left alone; no option, no write.
+// of a Galera node that runs in its cluster (OpenSVC v3, #2636): the backend's
+// RemoveGaleraBootstrapCommand. Nothing restarts.
 func (cluster *Cluster) openSVCRemoveGaleraBootstrapCommandV3(svc opensvc.Collector, server *ServerMonitor) error {
-	removed := false
-	err := cluster.openSVCPatchGaleraDBContainerV3(svc, server, func(section *ini.Section) bool {
-		removed = galeraCommandPatch(section, false)
-		return removed
-	})
-	if err == nil && removed {
-		cluster.logGaleraBootstrapCommand(server, false)
-	}
-	return err
-}
-
-// openSVCPatchGaleraDBContainerV3 reads the live service config of a Galera node (OpenSVC v3),
-// lets patch change its container#db section and writes the config back when patch says it
-// changed it. Not a Galera cluster, or a service without container#db: nothing is written.
-func (cluster *Cluster) openSVCPatchGaleraDBContainerV3(svc opensvc.Collector, server *ServerMonitor, patch func(section *ini.Section) (changed bool)) error {
-	if cluster.GetTopologyTarget() != config.TopoMultiMasterWsrep {
-		return nil
-	}
-	parts := strings.SplitN(server.ServiceName, "/", 3)
-	if len(parts) != 3 {
-		return fmt.Errorf("invalid service name format %q, expected namespace/kind/name", server.ServiceName)
-	}
-	raw, err := svc.GetObjectConfigFileV3(parts[0], parts[1], parts[2])
-	if err != nil {
-		return err
-	}
-	cfg, err := ini.LoadSources(ini.LoadOptions{IgnoreInlineComment: true}, bytes.NewReader(raw))
-	if err != nil {
-		return fmt.Errorf("failed to parse service config for %s: %w", server.ServiceName, err)
-	}
-	section, err := cfg.GetSection("container#db")
-	if err != nil {
-		return nil // not a database container service: nothing to do
-	}
-	if !patch(section) {
-		return nil
-	}
-	var buf bytes.Buffer
-	if _, err := cfg.WriteTo(&buf); err != nil {
-		return fmt.Errorf("failed to serialize patched service config for %s: %w", server.ServiceName, err)
-	}
-	_, err = svc.UpdateObjectV3(parts[0], parts[1], parts[2], buf.Bytes())
-	return err
-}
-
-// logGaleraBootstrapCommand says in the orchestrator's log what the change of a node's bootstrap
-// option (container#db.command) means for its next start.
-func (cluster *Cluster) logGaleraBootstrapCommand(server *ServerMonitor, bootstrap bool) {
-	if bootstrap {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-			"Galera: %s bootstraps the cluster (entirely down): %s set on its container#db", server.URL, galeraBootstrapCommand)
-		return
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"Galera: %s joins the cluster at its next start: %s removed from its container#db (left by its bootstrap, #2350)", server.URL, galeraBootstrapCommand)
+	d := cluster.describeServiceIdentity(server)
+	d.Database.Galera = cluster.GetTopologyTarget() == config.TopoMultiMasterWsrep
+	return cluster.openSVCBackendWith(svc).RemoveGaleraBootstrapCommand(d)
 }
 
 func (cluster *Cluster) OpenSVCStartDatabaseService(server *ServerMonitor) error {
-	svc := cluster.OpenSVCConnect()
-	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		service, err := svc.GetServiceFromName(server.ServiceName)
-		if err != nil {
-			return err
-		}
-		agent, err := cluster.OpenSVCFoundDatabaseAgent(server)
-		if err != nil {
-			return err
-		}
-		svc.StartService(agent.Node_id, service.Svc_id)
-	} else if svc.IsV3() {
-		if err := cluster.openSVCSyncGaleraBootstrapCommandV3(svc, server); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
-				"Galera bootstrap option of %s not checked before its start: %s", server.URL, err)
-		}
-		if cluster.Conf.ProvOpensvcUseOrchestratedStart {
-			// HA-safe path: abort (clears warn + cancels pending orchestration)
-			// then restart (atomic stop+start, avoids race with repman detecting
-			// the service as down between stop and start).
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-				"OpenSVC V3 orchestrated start: abort + restart for %s", server.URL)
-			if abortErr := svc.AbortServiceV3(cluster.Name, server.ServiceName); abortErr != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
-					"OpenSVC V3 abort before start failed for %s: %s (proceeding)", server.URL, abortErr)
-			}
-			err := cluster.openSVCRestartWhenIdleV3(svc, server.ServiceName)
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr,
-					"OpenSVC V3 orchestrated restart failed for %s: %s", server.URL, err)
-				return err
-			}
-		} else {
-			// Default: instance-level start (om start --local). Bypasses the
-			// orchestrator's global monitor state check so it works even when the
-			// service is in warn state. Does not coordinate failover volumes.
-			if len(cluster.GetDatabaseAgentNames(server)) > 1 {
-				// a service placed on several agents (its prov-db-agents): the orchestrator
-				// picks the node, an instance start on one node would fight its placement
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-					"OpenSVC V3 orchestrated start for %s (failover placement)", server.URL)
-				err := startOrRecoverWarn(
-					func() error { return svc.StartServiceV3(cluster.Name, server.ServiceName) },
-					func(refusal error) error {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-							"Start of %s refused (%s): abort then restart", server.URL, strings.TrimSpace(refusal.Error()))
-						if abortErr := svc.AbortServiceV3(cluster.Name, server.ServiceName); abortErr != nil {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
-								"Abort of %s before restart failed: %s (proceeding)", server.URL, abortErr)
-						}
-						return cluster.openSVCRestartWhenIdleV3(svc, server.ServiceName)
-					},
-					3*time.Minute, 5*time.Second)
-				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr,
-						"OpenSVC V3 start failed for %s: %s", server.URL, err)
-				}
-				return err
-			}
-			agent := server.placementNode()
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-				"OpenSVC V3 instance start for %s on node %s", server.URL, agent)
-			err := svc.StartInstanceV3(agent, server.ServiceName)
-			if err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr,
-					"OpenSVC V3 instance start failed for %s: %s", server.URL, err)
-				return err
-			}
-		}
-	} else {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-			"OpenSVC V2 start for %s", server.URL)
-		err := svc.StartServiceV2(cluster.Name, server.ServiceName, server.Agent)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not start database: %s", err)
-			return err
-		}
-	}
-
-	return nil
+	return cluster.openSVCBackend().Start(cluster.describeOpenSVCDatabase(server), openSVCDatabaseHandle(server), "")
 }
 
 func (cluster *Cluster) OpenSVCRestartDatabaseService(server *ServerMonitor, node string, rid string) error {
-	svc := cluster.OpenSVCConnect()
-	agent := server.Agent
-	if node != "" {
-		agent = node
-	}
-
+	b := cluster.openSVCBackend()
 	if err := validateRestartRid(rid); err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Database restart validation failed: %s", err)
 		return err
 	}
-
-	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Restart with collector API not supported, use V2 API")
-		return errors.New("Restart with collector API not supported")
-	}
-
-	if svc.IsV3() {
-		if rid != "" {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "RID restart is not supported in OpenSVC v3, falling back to full service restart")
-		}
-		// Optimistic clear before restart
-		cluster.OpenSVCClearDatabaseInstanceState(server, agent)
-
-		err := svc.RestartServiceV3(cluster.Name, server.ServiceName)
-		if err != nil {
-			return err
-		}
-		return nil
-	}
-
-	err := svc.RestartServiceV2(cluster.Name, server.ServiceName, agent, rid)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not restart database:  %s ", err)
-		return err
-	}
-
-	return nil
+	return b.Restart(cluster.describeServiceIdentity(server), openSVCDatabaseHandle(server), node, rid)
 }
 
 func (cluster *Cluster) OpenSVCAbortDatabaseService(server *ServerMonitor) error {
-	svc := cluster.OpenSVCConnect()
-	if cluster.Conf.ProvOpensvcUseCollectorAPI || !svc.IsV3() {
-		err := ErrOpenSVCAbortNotSupported
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not abort database: %s", err)
-		return err
-	}
-
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"Aborting orchestration for %s", server.ServiceName)
-	err := svc.AbortServiceV3(cluster.Name, server.ServiceName)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not abort database: %s", err)
-		return err
-	}
-
-	return nil
+	return cluster.openSVCBackend().Abort(cluster.describeServiceIdentity(server))
 }
 
 func (cluster *Cluster) OpenSVCClearDatabaseInstanceState(server *ServerMonitor, node string) error {
-	svc := cluster.OpenSVCConnect()
-	if cluster.Conf.ProvOpensvcUseCollectorAPI || !svc.IsV3() {
-		err := ErrOpenSVCClearNotSupported
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not clear database instance state: %s", err)
-		return err
-	}
-
-	agent := server.Agent
-	if node != "" {
-		agent = node
-	}
-
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"Clearing instance state for %s on node %s", server.ServiceName, agent)
-	err := svc.ClearInstanceV3(agent, server.ServiceName)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not clear database instance state: %s", err)
-		return err
-	}
-
-	return nil
+	return cluster.openSVCBackend().ClearInstanceState(cluster.describeServiceIdentity(server), node)
 }
 
 func (cluster *Cluster) OpenSVCUnprovisionDatabaseService(server *ServerMonitor) error {
 	if app := cluster.engineAppOfServer(server); app != nil {
 		// An engine server: the app unprovision purges its service and the volume objects
 		// of its template (pg1-drbd, not a database volume named pg1 that answers 404 and
-		// leaves the member's DRBD volumes provisioned on every node, pg-logical 2026-10-08).
+		// leaves the member's DRBD volumes provisioned on every node, 2026-10-08).
 		return cluster.OpenSVCUnprovisionAppService(app)
 	}
-	svc := cluster.OpenSVCConnect()
-	var opErr error
-	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		node, err := cluster.OpenSVCFoundDatabaseAgent(server)
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't find database agent %s, %s", server.ServiceName, err)
-			opErr = errors.Join(opErr, err)
-		} else {
-			for _, service := range node.Svc {
-				if server.ServiceName == service.Svc_name {
-					idaction, err := svc.UnprovisionService(node.Node_id, service.Svc_id)
-					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't queue unprovision database %s, %s", server.ServiceName, err)
-						opErr = errors.Join(opErr, err)
-						continue
-					}
-
-					err = cluster.OpenSVCWaitDequeue(svc, idaction)
-					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can't unprovision database %s, %s", server.ServiceName, err)
-						opErr = errors.Join(opErr, err)
-					}
-				}
-			}
-		}
-	} else if err := cluster.openSVCPurgeObjects(svc, server.Agent, cluster.openSVCDBServiceObjects(server.ServiceName, server.Name)...); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision database:  %s ", err)
-		opErr = err
-	}
-	return opErr
+	return cluster.openSVCBackend().Unprovision(cluster.describeOpenSVCUnprovision(server), openSVCDatabaseHandle(server))
 }
 
 func (cluster *Cluster) OpenSVCFoundDatabaseAgent(server *ServerMonitor) (opensvc.Host, error) {
@@ -988,109 +613,19 @@ func (cluster *Cluster) proxyStartTimeout() string {
 // that starts with an option, so it is right whatever the image's binary is called.
 const galeraBootstrapCommand = orchestrators.GaleraBootstrapCommand
 
-// openSVCAlreadyStarted reports the orchestrator's 409 "already started": the start asked
-// for is the state the service is already in, a success. Any other 409 (an action still
-// in progress) is not (#1981).
-// startOrRecoverWarn starts a database service by orchestration: "already started" is a
-// success; a 409, an orchestration in progress or a 408 "is stopping" (the stop that
-// preceded still running: a restart of a database already failed does not wait for it, the
-// failed state is there before the stop ends) is retried every pause until the deadline; a warn-state object (the database exited, e.g. on
-// a full data disk) is recovered once by abort then restart, the recovery OpenSVC advises,
-// since a start alone is refused as long as the warn stands (dev3, 2026-10-21: the start of
-// the three crashed databases was refused for 3 minutes each).
-func startOrRecoverWarn(start func() error, recoverWarn func(refusal error) error, deadline, pause time.Duration) error {
-	until := time.Now().Add(deadline)
-	for {
-		err := start()
-		if err == nil || openSVCAlreadyStarted(err) {
-			return nil
-		}
-		if isWarnObjectRefusal(err) {
-			if rerr := recoverWarn(err); rerr != nil {
-				return fmt.Errorf("start refused (%w), restart after abort failed: %w", err, rerr)
-			}
-			return nil
-		}
-		if !(strings.Contains(err.Error(), "409") || strings.Contains(err.Error(), "in progress") || isStopStillRunning(err)) || time.Now().After(until) {
-			return err
-		}
-		time.Sleep(pause)
-	}
-}
-
-// isStopStillRunning: the orchestrator's answer to a start sent while the instance stops
-// (408 "<svc> is stopping on <node>: the instance monitor reads the request when the action
-// ends, and may refuse it").
-func isStopStillRunning(err error) bool {
-	return err != nil && strings.Contains(err.Error(), " is stopping on ")
-}
-
-func openSVCAlreadyStarted(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "409") && strings.Contains(err.Error(), "already started")
-}
-
 // openSVCCurrentDatabaseImage reads env.docker_image from the service's current
 // configuration on the orchestrator: the image the service runs today.
 func (cluster *Cluster) openSVCCurrentDatabaseImage(server *ServerMonitor) string {
-	svc := cluster.OpenSVCConnect()
-	parts := strings.SplitN(server.ServiceName, "/", 3)
-	if len(parts) != 3 {
-		return ""
-	}
-	raw, err := svc.GetObjectConfigFileV3(parts[0], parts[1], parts[2])
-	if err != nil {
-		return ""
-	}
-	return openSVCConfigValue(string(raw), "env", "docker_image")
-}
-
-// openSVCConfigValue reads key under [section] of an om3 config file (INI, "key = value").
-// The keys above the first section header are DEFAULT's: om3 writes its DEFAULT section
-// without a header once it rewrote the file (a pg keyword set, a config update), so
-// "DEFAULT" matches both that leading block and an explicit [DEFAULT].
-func openSVCConfigValue(raw, section, key string) string {
-	in := section == "DEFAULT"
-	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			in = line == "["+section+"]"
-			continue
-		}
-		if !in || strings.HasPrefix(line, "#") {
-			continue
-		}
-		kv := strings.SplitN(line, "=", 2)
-		if len(kv) == 2 && strings.TrimSpace(kv[0]) == key {
-			return strings.TrimSpace(kv[1])
-		}
-	}
-	return ""
+	return cluster.openSVCBackend().CurrentImage(cluster.describeServiceIdentity(server))
 }
 
 // openSVCFreezeDatabaseService holds the orchestrator off a database instance for the duration of
-// a rolling stop/start. On om3 rc40 a status refresh racing an instance stop clears the
-// stopped flag and the HA orchestration restarts the instance ~8 s later (opensvc/om3#1142,
-// curepipe 2026-10-01); a frozen instance stays down whatever the refresh sees (proven on
-// dev3). No-op on OpenSVC v2.
+// a rolling stop/start (the backend's Freeze).
 func (cluster *Cluster) openSVCFreezeDatabaseService(server *ServerMonitor) error {
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
 		return nil
 	}
-	svc := cluster.OpenSVCConnect()
-	if !svc.IsV3() {
-		return nil
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"OpenSVC V3 instance freeze for %s on node %s (rolling operation)", server.URL, server.placementNode())
-	if err := svc.FreezeInstanceV3(server.placementNode(), server.ServiceName); err != nil {
-		return err
-	}
-	// The freeze is an asynchronous daemon action: a stop posted right behind it races it
-	// (om3 logs "progress instance monitor for wrong session_id", the stop lands while the
-	// instance is still "freezing", the daemon then sees the instance up and idle and
-	// restarts the resources, opensvc/om3#1142). Let the freeze settle before the stop.
-	time.Sleep(5 * time.Second)
-	return nil
+	return cluster.openSVCBackend().Freeze(cluster.describeServiceIdentity(server), openSVCDatabaseHandle(server))
 }
 
 // openSVCUnfreezeDatabaseService gives the instance back to the orchestration after the start.
@@ -1098,11 +633,5 @@ func (cluster *Cluster) openSVCUnfreezeDatabaseService(server *ServerMonitor) er
 	if cluster.Conf.ProvOpensvcUseCollectorAPI {
 		return nil
 	}
-	svc := cluster.OpenSVCConnect()
-	if !svc.IsV3() {
-		return nil
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"OpenSVC V3 instance unfreeze for %s on node %s", server.URL, server.placementNode())
-	return svc.UnfreezeInstanceV3(server.placementNode(), server.ServiceName)
+	return cluster.openSVCBackend().Unfreeze(cluster.describeServiceIdentity(server), openSVCDatabaseHandle(server))
 }
