@@ -171,7 +171,7 @@ func TestProxmoxImageSettings(t *testing.T) {
 // refused.
 func TestProxyHostScope(t *testing.T) {
 	cl, _ := hostContractCluster(t, config.ConstOrchestratorScript)
-	if !proxyGetsHost(testHostProxy(cl)) || proxyGetsHost(&HaproxyProxy{}) || proxyGetsHost(&MaxscaleProxy{}) || proxyGetsHost(&MariadbShardProxy{}) {
+	if !proxyGetsHost(testHostProxy(cl)) || proxyGetsHost(&HaproxyProxy{}) || proxyGetsHost(&MariadbShardProxy{}) {
 		t.Fatal("proxyGetsHost")
 	}
 	cl.Conf.ProvDbHostVmids = "10.0.0.8=pve1/101"

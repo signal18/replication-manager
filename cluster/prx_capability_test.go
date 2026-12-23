@@ -1,18 +1,23 @@
-package cluster
+package cluster_test
 
 import (
 	"sort"
 	"strings"
 	"testing"
+
+	. "github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/plugins/proxies/maxscale"
+	"github.com/signal18/replication-manager/plugins/proxies/sphinx"
 )
 
+// An external test (package cluster_test): it builds the proxies moved under plugins/proxies.
 // Each capability reaches exactly the proxies the type assertion it replaced reached (#2688):
 // the common code asked *ProxySQLProxy, *MariadbShardProxy, *HaproxyProxy or *MyProxyProxy, and
 // now asks the capability; no other proxy may answer it, or it would run code it never ran.
 func TestProxyCapabilitiesMatchTheKindsTheyReplace(t *testing.T) {
 	proxies := map[string]DatabaseProxy{
-		"proxysql": &ProxySQLProxy{}, "haproxy": &HaproxyProxy{}, "maxscale": &MaxscaleProxy{},
-		"shardproxy": &MariadbShardProxy{}, "sphinx": &SphinxProxy{}, "myproxy": &MyProxyProxy{},
+		"proxysql": &ProxySQLProxy{}, "haproxy": &HaproxyProxy{}, "maxscale": &maxscale.MaxscaleProxy{},
+		"shardproxy": &MariadbShardProxy{}, "sphinx": &sphinx.SphinxProxy{}, "myproxy": &MyProxyProxy{},
 		"consul": &ConsulProxy{}, "external": &ExternalProxy{},
 	}
 	want := map[string]string{
@@ -20,6 +25,7 @@ func TestProxyCapabilitiesMatchTheKindsTheyReplace(t *testing.T) {
 		"shardproxy": "DatabaseUsersHolder,TableSharder",
 		"haproxy":    "ProvisionedSettingsHolder",
 		"myproxy":    "MonitorReleaser",
+		"maxscale":   "FailoverFalsePositiveChecker,ReadOnMasterPusher",
 	}
 	for kind, p := range proxies {
 		var got []string
@@ -47,6 +53,12 @@ func TestProxyCapabilitiesMatchTheKindsTheyReplace(t *testing.T) {
 		if _, ok := p.(MonitorReleaser); ok {
 			got = append(got, "MonitorReleaser")
 		}
+		if _, ok := p.(ReadOnMasterPusher); ok {
+			got = append(got, "ReadOnMasterPusher")
+		}
+		if _, ok := p.(FailoverFalsePositiveChecker); ok {
+			got = append(got, "FailoverFalsePositiveChecker")
+		}
 		sort.Strings(got)
 		if g := strings.Join(got, ","); g != want[kind] {
 			t.Errorf("%s: capabilities %q, want %q", kind, g, want[kind])
@@ -65,10 +77,10 @@ func TestTemplateProvisioningMatchesThePerKindBlocks(t *testing.T) {
 		want ProxyTemplateProvisioning
 	}{
 		{&HaproxyProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/h"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/h", Placement: PlaceOnProxyAgents, ServerSeparator: " "}},
-		{&MaxscaleProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/m"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/m", Placement: PlaceOnProxyAgents, ServerSeparator: " "}},
+		{&maxscale.MaxscaleProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/m"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/m", Placement: PlaceOnProxyAgents, ServerSeparator: " "}},
 		{&ProxySQLProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/p"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/p", Placement: PlaceOnDatabaseAgents, ServerSeparator: ","}},
 		{&MariadbShardProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/s"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/s", Placement: PlaceOnProxyAgents, ServerSeparator: " ", PlacementGatesDefinition: true}},
-		{&SphinxProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/x"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/x", Placement: PlaceOnSphinxAgents, ServerSeparator: " ", DefinitionWithTemplate: true}},
+		{&sphinx.SphinxProxy{Proxy: Proxy{ClusterGroup: c, ServiceName: "c1/svc/x"}}, ProxyTemplateProvisioning{ServiceName: "c1/svc/x", Placement: PlaceOnSphinxAgents, ServerSeparator: " ", DefinitionWithTemplate: true}},
 	}
 	for _, tc := range cases {
 		if got := tc.p.TemplateProvisioning(); got != tc.want {
@@ -78,6 +90,16 @@ func TestTemplateProvisioningMatchesThePerKindBlocks(t *testing.T) {
 	for _, p := range []DatabaseProxy{&MyProxyProxy{}, &ConsulProxy{}, &ExternalProxy{}} {
 		if _, ok := p.(TemplatedProxy); ok {
 			t.Errorf("%T has no template of its own: the old blocks never provisioned it", p)
+		}
+	}
+}
+
+// The proxies moved under plugins/proxies have no on-premise installation: their provisioning
+// creates no VM (TestProxyHostScope covers the kinds of this package).
+func TestMovedProxiesGetNoHost(t *testing.T) {
+	for _, p := range []DatabaseProxy{&maxscale.MaxscaleProxy{}, &sphinx.SphinxProxy{}} {
+		if ProxyGetsHost(p) {
+			t.Errorf("%T gets a VM", p)
 		}
 	}
 }

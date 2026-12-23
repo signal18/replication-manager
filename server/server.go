@@ -62,6 +62,8 @@ import (
 	repmanmcp "github.com/signal18/replication-manager/mcp"
 	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/peer"
+	// the proxy implementations under plugins/proxies register their kind at init
+	_ "github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/regtest"
 	"github.com/signal18/replication-manager/repmanv3"
 	"github.com/signal18/replication-manager/share"
@@ -1038,8 +1040,8 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	externalprx := new(cluster.ExternalProxy)
 	externalprx.AddFlags(flags, conf)
 
-	maxscaleprx := new(cluster.MaxscaleProxy)
-	maxscaleprx.AddFlags(flags, conf)
+	// the proxies under plugins/proxies, linked by the import of plugins/proxies
+	cluster.AddProxyKindFlags(config.ConstProxyMaxscale, flags, conf)
 
 	proxyjanitorprx := new(cluster.ProxyJanitor)
 	proxyjanitorprx.AddFlags(flags, conf)
@@ -1057,8 +1059,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	haprx.AddFlags(flags, conf)
 	proxysqlprx := new(cluster.ProxySQLProxy)
 	proxysqlprx.AddFlags(flags, conf)
-	sphinxprx := new(cluster.SphinxProxy)
-	sphinxprx.AddFlags(flags, conf)
+	cluster.AddProxyKindFlags(config.ConstProxySphinx, flags, conf)
 
 	myproxyprx := new(cluster.MyProxyProxy)
 	myproxyprx.AddFlags(flags, conf)

@@ -249,7 +249,7 @@ func k8sProxyPortSpecs(prx DatabaseProxy) ([]k8sProxyPortSpec, error) {
 			{Name: "rw-split", Protocol: apiv1.ProtocolTCP, Port: int32(prx.GetReadWritePort())},
 			{Name: "binlog", Protocol: apiv1.ProtocolTCP, Port: int32(cluster.Conf.MxsBinlogPort)},
 		}
-		// Side-effect-free equivalent of MaxscaleProxy.MaxscaleUsesMaxinfo:
+		// Side-effect-free equivalent of MaxScale's MaxscaleUsesMaxinfo (plugins/proxies/maxscale):
 		// that method also raises WARN0211, which this pure port-spec
 		// builder must not do. Pinloki dropped the maxinfo HTTP plugin
 		// entirely (MaxscaleUsesPinloki), so the port is simply omitted --

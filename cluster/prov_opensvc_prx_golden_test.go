@@ -1,4 +1,4 @@
-package cluster
+package cluster_test
 
 import (
 	"encoding/json"
@@ -8,7 +8,10 @@ import (
 	"sort"
 	"testing"
 
+	. "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies/maxscale"
+	"github.com/signal18/replication-manager/plugins/proxies/sphinx"
 )
 
 var updateProxyGolden = flag.Bool("update-proxy-golden", false, "rewrite testdata/opensvc_proxy_sections.golden.json")
@@ -16,7 +19,9 @@ var updateProxyGolden = flag.Bool("update-proxy-golden", false, "rewrite testdat
 // The OpenSVC sections each proxy kind renders (container#prx, the sharding proxy's engines
 // bundle, the Sphinx reindex task), over every container type, storage layout, HAProxy mode,
 // MaxScale mode and Sphinx image, recorded from develop before the proxies described themselves
-// (#2691). The generic rendering must give the same bytes: the golden file never changes.
+// (#2691). The generic rendering must give the same bytes: the golden file never changes. An
+// external test (package cluster_test): it builds the proxies moved under plugins/proxies, which
+// import the cluster package.
 func openSVCProxySectionCases() map[string]func() (*Cluster, DatabaseProxy) {
 	cases := map[string]func() (*Cluster, DatabaseProxy){}
 	for _, provType := range []string{"docker", "podman", "oci", "package"} {
@@ -41,7 +46,7 @@ func openSVCProxySectionCases() map[string]func() (*Cluster, DatabaseProxy) {
 				cases[fmt.Sprintf("maxscale/%s/%s/%s", provType, disk, mode)] = func() (*Cluster, DatabaseProxy) {
 					c := base()
 					c.Conf.MxsMode = mode
-					return c, &MaxscaleProxy{Proxy: Proxy{ClusterGroup: c, Type: config.ConstProxyMaxscale}}
+					return c, &maxscale.MaxscaleProxy{Proxy: Proxy{ClusterGroup: c, Type: config.ConstProxyMaxscale}}
 				}
 			}
 			for _, bundle := range []bool{false, true} {
@@ -56,7 +61,7 @@ func openSVCProxySectionCases() map[string]func() (*Cluster, DatabaseProxy) {
 				cases[fmt.Sprintf("sphinx/%s/%s/%s", provType, disk, img)] = func() (*Cluster, DatabaseProxy) {
 					c := base()
 					c.Conf.ProvSphinxImg = img
-					return c, &SphinxProxy{Proxy: Proxy{ClusterGroup: c, Type: config.ConstProxySphinx}}
+					return c, &sphinx.SphinxProxy{Proxy: Proxy{ClusterGroup: c, Type: config.ConstProxySphinx}}
 				}
 			}
 		}
@@ -69,7 +74,7 @@ func openSVCProxySectionCases() map[string]func() (*Cluster, DatabaseProxy) {
 // engines bundle extends).
 func openSVCProxyKindSections(cluster *Cluster, pri DatabaseProxy) map[string]map[string]string {
 	svcsection := map[string]map[string]string{"volume#01": {"directories": "etc data"}}
-	cluster.openSVCAddProxyKindSections(svcsection, pri)
+	cluster.OpenSVCAddProxyKindSections(svcsection, pri)
 	return svcsection
 }
 
