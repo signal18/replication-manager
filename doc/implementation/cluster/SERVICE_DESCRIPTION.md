@@ -149,3 +149,91 @@ Size, honestly: OpenSVC (about 8 700 lines) and Kubernetes (about 14 000) are re
 change the orchestrators have had. The HA paths (failover, switchover, rejoin) and the config
 keys and API are not touched; the risk is in the rendered definitions, which is why the goldens
 gate every commit.
+
+## 8. The interface: service + namespace
+
+Rule (the maintainer, 2026-12-23): **a service is exactly what the orchestrator interface
+defines**: provision, unprovision, start, stop (restart and the other lifecycle actions), and its
+jobs, the same for a database, a proxy or an app. **A cluster is operations over several services,
+plus a namespace and its access** (the OpenSVC namespace, the Kubernetes namespace: secrets,
+access rules). So the orchestrator interface has two levels, and nothing per kind:
+
+```go
+// One service, whatever its kind: every method takes the plain-data description (section 2).
+// A kind-specific need is a field of the description, never a method per kind.
+type Service interface {
+    Provision(d ServiceDescription) error
+    Unprovision(d ServiceDescription) error
+    Start(d ServiceDescription, node string) error            // node "": where it runs
+    Stop(d ServiceDescription, node string) error
+    Restart(d ServiceDescription, node, rid string) error     // rid "": the whole service
+    Freeze(d ServiceDescription) error
+    Unfreeze(d ServiceDescription) error
+    Abort(d ServiceDescription) error
+    ClearInstanceState(d ServiceDescription, node string) error
+    Refresh(d ServiceDescription, how Refresh) error          // push the definition (live, inert until restart, force pull)
+    Definition(d ServiceDescription) (live []byte, rendered []byte, err error)
+    Instances(d ServiceDescription) ([]ServiceInstance, error) // nodes, avail, frozen, stopped, image
+    Resize(d ServiceDescription) error                       // the description's Resources, applied live
+    Reload(d ServiceDescription) error
+    ConfigKey(d ServiceDescription, key string) ([]byte, error)
+    SetConfigKey(d ServiceDescription, key, value string) error
+}
+
+// The cluster's namespace: created once, holds the secrets the services read, and the access.
+type Namespace interface {
+    CreateNamespace(n NamespaceDescription) error  // namespace, its maps, its access rules
+    RemoveNamespace(n NamespaceDescription) error
+    Secrets(n NamespaceDescription) (credstore.StoreWriter, error) // read, write, rotate, _OLD kept
+    FreePort(n NamespaceDescription) (string, error)
+    Domain(n NamespaceDescription) (string, error)
+}
+```
+
+The jobs of a service are in its description, not in a method: the jobs container (role `jobs`,
+the dbjobs script that logs in to repman at each run) and the scheduled tasks (`Tasks`: the
+Sphinx reindex). A backend that cannot run them answers not supported at Provision.
+
+Today's methods (cluster/orchestrator.go, develop f1ba6faf0), mapped:
+
+| Today | Becomes | Level |
+|---|---|---|
+| `Provision{Database,Proxy,App}Service` | `Provision(d)` | service |
+| `Unprovision{Database,Proxy,App}Service`, `WithdrawDroppedApp` | `Unprovision(d)` (the dropped app's description, built from its last `AppConfig`) | service |
+| `Start{Database,Proxy,App}Service`, `Stop...` | `Start(d, node)`, `Stop(d, node)` | service |
+| `RestartDatabaseService`, `RestartAppService` | `Restart(d, node, rid)`; a proxy gets it too (not supported where it is not today) | service |
+| `FreezeDatabaseService`, `UnfreezeDatabaseService` | `Freeze(d)`, `Unfreeze(d)` | service |
+| `Abort{Database,Proxy,App}Service`, `Clear{Database,Proxy,App}InstanceState` | `Abort(d)`, `ClearInstanceState(d, node)` | service |
+| `RefreshDatabaseServiceDefinition(keepImage)`, `RefreshProxyServiceDefinition`, `RefreshAppServiceDefinition`, `UpdateDatabaseServiceConfig(forcePull)`, `PushDatabaseServiceDefinition` | `Refresh(d, how)`: the kept image is the description's image (the common code resolves it), force pull and "inert until restart" are the `how` | service |
+| `RemoveDatabaseBootstrapOption` | `Refresh(d, live)` with a description whose main container has no bootstrap option | service |
+| `DatabaseServiceDefinition`, `RenderDatabaseServiceDefinition` | `Definition(d)`: the live one and the rendered one | service |
+| `ServiceInstances`, `AppInstanceNodes`, `AppServiceStopped`, `DatabaseWorkingNode`, `ProxyWorkingNode`, `DatabaseServiceImage` | `Instances(d)`; the working node, "stopped on node" and the running image are read from the instances by the common code | service |
+| `ArmDatabaseResourceCap`, `ApplyDatabaseResourceCap`, `ResizeDatabaseCPU`, `ApplyAppResourceCap`, `AppResourceCap` | `Resize(d)` (the description's `Resources`); the arm flag and the periodic reconciliation are common code; the read of the applied cap is part of `Definition` | service |
+| `ReloadAppService` | `Reload(d)` | service |
+| `AppConfigKey`, `SetAppConfigKey`, `UpdateAppConfig`, `AppConfigCurrent` | `ConfigKey`, `SetConfigKey`; the variable maps and their digest are the description's `Config` | service |
+| `SecretStore`, `ServerSecretStore`, `InitCredentials`, `RotateDatabasePassword`, `FollowAdminPassword`, `WriteClusterConfigKey`, `CheckDatabaseSecret`, `UnprovisionSecret` | `Secrets(n)` (one store writer) and `RemoveNamespace(n)`; the rotation, the follow and the check are common code over the store | namespace |
+| the namespace creation inside the provisions (`OpenSVCCreateMaps`, `k8sEnsureNamespace`, the headless Service) | `CreateNamespace(n)` | namespace |
+| `FreeServicePort`, `ServiceDomain` | `FreePort(n)`, `Domain(n)` | namespace |
+| `DatabaseResizer`, `ApplyDatabaseTagDefaults`, `UpgradeDatabaseService` on container backends (refresh with the new image, then restart), the provisioning of a whole cluster (prov.go), the rolling restarts and upgrades | loops of the common code over `Service` | common code |
+| `RefreshProxyWorkingAgent` | common code over `Instances(d)` | common code |
+| `RunsJobsContainer` | a trait (the description carries the jobs container where the backend runs one) | backend |
+| `Name`, `Type`, `Traits`, `Check`, `Layout`, `ProxyLayout` (one `Layout(d)`), `Nodes`, `Storages`, `NodeStats`, `ScrapeResourceSensors` | the backend itself, not a service nor a namespace | backend |
+
+Leftovers, named, not forced into the model:
+
+- `UpgradeDatabaseService` on the script backends (on-premise: the upgrade script on the host)
+  is a service action with no container equivalent: kept as `Upgrade(d)`, not supported on
+  container backends, where the common code loops (refresh, restart).
+- `PrepareTestDatabase` (the jobs table of the test bootstrap): a test-mode step, kept beside the
+  interface until the test bootstrap reads it from the description.
+- `ProvisionAppRoutes`, `WithdrawAppRoutes`: they write into another service (the gateway's HAProxy
+  fragments and DNS), so they are common code over that service's `SetConfigKey`; until then a
+  leftover of the OpenSVC backend.
+- `HostOrchestrator` (stop, start, reboot, status, provision, unprovision of a host) and
+  `TerminalOrchestrator`: a host is not a service of the cluster; they stay their own interfaces
+  (Proxmox, OpenStack, on-premise).
+
+This PR moves the backends behind the description first (sections 5 and 7), keeping today's
+methods as thin adapters in cluster/orchestrator_<name>.go that build the description and call
+the backend; the per-kind method families collapse into `Service` once every backend takes the
+description, in the same PR when the goldens allow it, else as the next step.
