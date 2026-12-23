@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/signal18/replication-manager/share"
 
@@ -1495,5 +1496,50 @@ func (server *ServerMonitor) GenerateDBTemplate(collector opensvc.Collector, ser
 func (cluster *Cluster) OpenSVCProvisionDatabaseV1(s *ServerMonitor, svc opensvc.Collector, agent opensvc.Host) error {
 	return cluster.openSVCBackendWith(svc).ProvisionDatabaseV1(s.ServiceName, agent.Node_id, func() (string, error) {
 		return s.GenerateDBTemplate(svc, []string{s.Host}, []string{s.Port}, []opensvc.Host{agent}, s.ServiceName, agent.Node_name)
+	})
+}
+
+// openSVCScrapeComputeSensors measures every app and proxy of the cluster from the om3 pg
+// metrics of their agents (the backend's ScrapeComputeSensors) and records the reading through
+// IngestAppConsumedAPU (the same path the sidecar sensor pushed to). Runs every 10 ticks. Off
+// switch: monitoring-system-resources.
+func (cluster *Cluster) openSVCScrapeComputeSensors() {
+	if cluster.resources == nil || !cluster.Conf.MonitoringSystemResources {
+		return
+	}
+	if cluster.Conf.ProvOpensvcUseCollectorAPI {
+		return
+	}
+	type measured struct {
+		kind ComputeKind
+		name string
+	}
+	var of []measured
+	units := make([]osvcbackend.ComputeUnit, 0, len(cluster.Apps)+len(cluster.Proxies))
+	for _, app := range cluster.Apps {
+		if app == nil || app.ServiceName == "" || app.IsDown() {
+			continue
+		}
+		agents := make([]string, 0, 3)
+		for _, a := range strings.Split(cluster.GetAppAgents(app.AppConfig), ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				agents = append(agents, a)
+			}
+		}
+		units = append(units, osvcbackend.ComputeUnit{ID: len(of), Path: app.ServiceName, Agents: agents})
+		of = append(of, measured{KindApp, app.Name})
+	}
+	for _, prx := range cluster.Proxies {
+		if prx == nil || prx.IsDown() || prx.GetAgent() == "" {
+			continue
+		}
+		units = append(units, osvcbackend.ComputeUnit{ID: len(of), Path: cluster.Name + "/svc/" + prx.GetName(), Agents: []string{prx.GetAgent()}})
+		of = append(of, measured{KindProxy, prx.GetName()})
+	}
+	if len(units) == 0 {
+		return
+	}
+	cluster.openSVCBackend().ScrapeComputeSensors(units, cluster.Conf.ProvHost, func(u osvcbackend.ComputeUnit, start, end time.Time, memBytes int64, cores float64) {
+		cluster.IngestAppConsumedAPU(of[u.ID].kind, of[u.ID].name, start, end, memBytes, cores, 0)
 	})
 }

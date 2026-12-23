@@ -1,7 +1,7 @@
 // replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
 // Copyright 2017-2026 SIGNAL18 CLOUD SAS
 // This source code is licensed under the GNU General Public License, version 3.
-package cluster
+package opensvc
 
 import (
 	"bufio"
@@ -137,8 +137,7 @@ func coresBetween(prev, cur pgPoint) float64 {
 
 // agentAddress is the host to reach an agent's daemon: the agent name as configured when it
 // carries a domain, else the short name with the domain of the configured opensvc-host
-// (preprod: agents are "s18-fr-4" and only "s18-fr-4.signal18.io" resolves from the repman
-// container, opensvc-host being "s18-fr-6.signal18.io:1215").
+// (agents named by their short name that only resolve with that domain from the monitor).
 func agentAddress(agent, collectorHost string) string {
 	agent = strings.TrimSpace(agent)
 	if strings.Contains(agent, ".") || agent == "" {
@@ -158,14 +157,14 @@ func agentAddress(agent, collectorHost string) string {
 }
 
 // fetchPgMetrics returns the agent's parsed metrics, from the cache when fresh.
-func (cluster *Cluster) fetchPgMetrics(client *http.Client, agent, port string) (pgScrape, error) {
+func fetchPgMetrics(client *http.Client, agent, port, collectorHost string) (pgScrape, error) {
 	pgCacheMu.Lock()
 	if s, ok := pgCache[agent]; ok && time.Since(s.at) < pgCacheTTL {
 		pgCacheMu.Unlock()
 		return s, nil
 	}
 	pgCacheMu.Unlock()
-	req, err := http.NewRequest("GET", "https://"+agentAddress(agent, cluster.Conf.ProvHost)+":"+port+"/metrics/pg", nil)
+	req, err := http.NewRequest("GET", "https://"+agentAddress(agent, collectorHost)+":"+port+"/metrics/pg", nil)
 	if err != nil {
 		return pgScrape{}, err
 	}
@@ -185,67 +184,38 @@ func (cluster *Cluster) fetchPgMetrics(client *http.Client, agent, port string) 
 	return s, nil
 }
 
-// computeSensorUnit is one app or proxy to measure: its service path and the agents it runs on.
-type computeSensorUnit struct {
-	kind   ComputeKind
-	name   string
-	path   string
-	agents []string
+// ComputeUnit is one app or proxy to measure: its service path and the agents it runs on; ID is
+// the caller's, handed back with its reading.
+type ComputeUnit struct {
+	ID     int
+	Path   string
+	Agents []string
 }
 
-// openSVCScrapeComputeSensors measures every app and proxy of the cluster from the om3 pg metrics
-// of their agents and records the reading through IngestAppConsumedAPU (the same path the
-// sidecar sensor pushed to). Runs every 10 ticks. The first scrape of a slice only seeds the
-// cpu delta; the reading comes with the next one.
-func (cluster *Cluster) openSVCScrapeComputeSensors() {
-	if cluster.resources == nil || !cluster.Conf.MonitoringSystemResources {
-		return
-	}
-	if cluster.Conf.ProvOpensvcUseCollectorAPI {
-		return
-	}
-	units := make([]computeSensorUnit, 0, len(cluster.Apps)+len(cluster.Proxies))
-	for _, app := range cluster.Apps {
-		if app == nil || app.ServiceName == "" || app.IsDown() {
-			continue
-		}
-		agents := make([]string, 0, 3)
-		for _, a := range strings.Split(cluster.GetAppAgents(app.AppConfig), ",") {
-			if a = strings.TrimSpace(a); a != "" {
-				agents = append(agents, a)
-			}
-		}
-		units = append(units, computeSensorUnit{kind: KindApp, name: app.Name, path: app.ServiceName, agents: agents})
-	}
-	for _, prx := range cluster.Proxies {
-		if prx == nil || prx.IsDown() || prx.GetAgent() == "" {
-			continue
-		}
-		units = append(units, computeSensorUnit{kind: KindProxy, name: prx.GetName(), path: cluster.Name + "/svc/" + prx.GetName(), agents: []string{prx.GetAgent()}})
-	}
-	if len(units) == 0 {
-		return
-	}
-	svc := cluster.OpenSVCConnect()
+// ScrapeComputeSensors measures units from the om3 pg metrics of their agents (the daemon's
+// port, the agents' domain taken from collectorHost) and hands each reading to ingest. The first
+// scrape of a slice only seeds the cpu delta; the reading comes with the next one.
+func (b *Backend) ScrapeComputeSensors(units []ComputeUnit, collectorHost string, ingest func(u ComputeUnit, start, end time.Time, memBytes int64, cores float64)) {
+	svc := b.Svc
 	client := pgClient()
 	scrapes := map[string]pgScrape{}
 	for _, u := range units {
-		for _, agent := range u.agents {
+		for _, agent := range u.Agents {
 			if _, done := scrapes[agent]; done {
 				continue
 			}
-			s, err := cluster.fetchPgMetrics(client, agent, svc.Port)
+			s, err := fetchPgMetrics(client, agent, svc.Port, collectorHost)
 			pgCacheMu.Lock()
 			was, known := pgReachable[agent]
 			pgReachable[agent] = err == nil
 			pgCacheMu.Unlock()
 			if err != nil {
 				if !known || was {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "Compute sensor: agent %s (%s:%s) pg metrics unreachable: %s", agent, agentAddress(agent, cluster.Conf.ProvHost), svc.Port, err)
+					b.LogModule(config.ConstLogModApp, config.LvlWarn, "Compute sensor: agent %s (%s:%s) pg metrics unreachable: %s", agent, agentAddress(agent, collectorHost), svc.Port, err)
 				}
 				s = pgScrape{}
 			} else if !known || !was {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlInfo, "Compute sensor: agent %s pg metrics reachable, %d cgroup slices", agent, len(s.points))
+				b.LogModule(config.ConstLogModApp, config.LvlInfo, "Compute sensor: agent %s pg metrics reachable, %d cgroup slices", agent, len(s.points))
 			}
 			scrapes[agent] = s
 		}
@@ -255,12 +225,12 @@ func (cluster *Cluster) openSVCScrapeComputeSensors() {
 		var mem int64
 		var start, end time.Time
 		measured := false
-		for _, agent := range u.agents {
-			cur, ok := scrapes[agent].points[u.path]
+		for _, agent := range u.Agents {
+			cur, ok := scrapes[agent].points[u.Path]
 			if !ok {
 				continue // no slice on this agent: a failover instance that is not running here
 			}
-			key := agent + "|" + u.path
+			key := agent + "|" + u.Path
 			pgCacheMu.Lock()
 			prev, had := pgLast[key]
 			if had && samePgSnapshot(prev, cur) {
@@ -284,6 +254,6 @@ func (cluster *Cluster) openSVCScrapeComputeSensors() {
 		if !measured {
 			continue
 		}
-		cluster.IngestAppConsumedAPU(u.kind, u.name, start, end, mem, cores, 0)
+		ingest(u, start, end, mem, cores)
 	}
 }

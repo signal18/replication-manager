@@ -55,7 +55,6 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/cluster.go":                       1,
 	"cluster/cluster_app.go":                   1,
 	"cluster/cluster_chk.go":                   8,
-	"cluster/prov_opensvc_compute_sensor.go":   1,
 	"cluster/cluster_get.go":                   1,
 	"cluster/cluster_sec_galera_sst.go":        1,
 	"cluster/cluster_set.go":                   1,
