@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/cluster/assistantplugin"
-	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
+	"github.com/signal18/replication-manager/plugins/assistant"
+	assistantwire "github.com/signal18/replication-manager/plugins/assistant/wire"
 )
 
 // TestAssistantRouteText: a routing word misspelt by one edit is read as it, two edits never, a

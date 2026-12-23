@@ -2,7 +2,7 @@
 // replication-manager plugins (every family: log, replication, archive, snapshot).
 //
 // It depends on the standard library and the small, standard-library-only packages of the
-// plugin contract (cluster/pluginsig and the wire packages it reads the wire versions from),
+// plugin contract (plugins/signature and the wire packages it reads the wire versions from),
 // so it builds fast and before any repman server binary.
 //
 // Commands:
@@ -15,7 +15,7 @@
 //	The private key stays on the build/CI machine only.
 //	The public key is deployed on every repman server and referenced via
 //	'plugin-signing-public-key' in config.toml.
-//	sign embeds the signature in the binary itself (cluster/pluginsig): the signed
+//	sign embeds the signature in the binary itself (plugins/signature): the signed
 //	binary is the only artifact, delivered as it is; no .sig file beside it.
 package main
 
@@ -27,7 +27,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/signal18/replication-manager/cluster/pluginsig"
+	"github.com/signal18/replication-manager/plugins/signature"
 )
 
 const usage = `plugin-signer — Ed25519 plugin signing tool for replication-manager

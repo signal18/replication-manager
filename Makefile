@@ -102,8 +102,8 @@ PLUGIN_COMMON_SRCS := $(wildcard plugins/logs/*.go) $(wildcard plugins/logs/wire
 PLUGIN_BINDIR   := build/plugins
 
 # Replication plugins (#2015): long-running, supervised by replication-manager; each one a Go
-# module of its own under cluster/replplugin/plugins/<name>/, built as replplugin-<name>.
-REPLPLUGIN_SRC_DIRS := $(shell find cluster/replplugin/plugins -mindepth 2 -maxdepth 2 -name "go.mod" -exec dirname {} \; 2>/dev/null)
+# module of its own under plugins/replication/<name>/, built as replplugin-<name>.
+REPLPLUGIN_SRC_DIRS := $(shell find plugins/replication -mindepth 2 -maxdepth 2 -name "go.mod" ! -path "plugins/replication/cdc/*" -exec dirname {} \; 2>/dev/null)
 REPLPLUGIN_NAMES    := $(addprefix replplugin-,$(notdir $(REPLPLUGIN_SRC_DIRS)))
 
 # Archive plugins (#2091): an archive engine embedded (archiveplugin-plakar: plakar's kloset),
@@ -121,7 +121,7 @@ PLUGIN_SIGNED_NAMES := $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES)
 # Wire protocol version — read directly from source so it never drifts.
 # Bump WireVersion in wire.go only when the stdin/stdout JSON protocol changes.
 WIRE_VERSION := $(shell grep -m1 'WireVersion = ' plugins/logs/wire/wire.go | awk '{print $$NF}')
-# The orchestrator executables' contract version (OrchestratorWireVersion, cluster/pluginsig), read
+# The orchestrator executables' contract version (OrchestratorWireVersion, plugins/signature), read
 # from source the same way. Every release of a line and log wire shares one set directory, replaced
 # at each publish, and an instance refuses an orchestrator executable of another wire: so a set holds
 # one orchestrator wire, and above 1 it names the set, wire-v<N>-orchestrator<M>/. The releases of an
@@ -131,17 +131,17 @@ WIRE_VERSION := $(shell grep -m1 'WireVersion = ' plugins/logs/wire/wire.go | aw
 # the orchestrator family): the log wire alone, as before. Only the number is read (a comment after
 # it is fine); a source that declares the constant and gives no number here stops every target that
 # names the set (PLUGIN_SET_WIRE_GUARD), never the plain wire-v<N> of the older orchestrator wire.
-ORCHESTRATOR_WIRE_VERSION := $(shell sed -n 's/^const OrchestratorWireVersion = \([0-9][0-9]*\).*/\1/p' cluster/pluginsig/pluginsig.go 2>/dev/null)
+ORCHESTRATOR_WIRE_VERSION := $(shell sed -n 's/^const OrchestratorWireVersion = \([0-9][0-9]*\).*/\1/p' plugins/signature/pluginsig.go 2>/dev/null)
 PLUGIN_SET_WIRE := wire-v$(WIRE_VERSION)$(if $(filter-out 1,$(ORCHESTRATOR_WIRE_VERSION)),-orchestrator$(ORCHESTRATOR_WIRE_VERSION))
-PLUGIN_SET_WIRE_GUARD = if grep -q 'OrchestratorWireVersion' cluster/pluginsig/pluginsig.go 2>/dev/null && ! printf '%s\n' "$(ORCHESTRATOR_WIRE_VERSION)" | grep -qx '[0-9][0-9]*'; then \
-	echo "ERROR: no orchestrator wire read from cluster/pluginsig/pluginsig.go (const OrchestratorWireVersion = N): the plugin set has no name" >&2; exit 1; fi
+PLUGIN_SET_WIRE_GUARD = if grep -q 'OrchestratorWireVersion' plugins/signature/pluginsig.go 2>/dev/null && ! printf '%s\n' "$(ORCHESTRATOR_WIRE_VERSION)" | grep -qx '[0-9][0-9]*'; then \
+	echo "ERROR: no orchestrator wire read from plugins/signature/pluginsig.go (const OrchestratorWireVersion = N): the plugin set has no name" >&2; exit 1; fi
 
 # Standalone plugin signing tool — no repman-server dependency.
 PLUGIN_SIGNER_BIN := build/tools/plugin-signer
 
 # Every plugin build is reproducible (#2519): no absolute build path, no VCS stamp and no Go build ID
 # (-ldflags -buildid=, it hashes build-environment inputs) in the binary. Each plugin carries its
-# own signature (embedded by plugin-sigs, cluster/pluginsig), so an instance runs a plugin of any
+# own signature (embedded by plugin-sigs, plugins/signature), so an instance runs a plugin of any
 # build of the same wire; reproducible builds still let anyone check a binary against its source.
 PLUGIN_BUILD_FLAGS := -trimpath -buildvcs=false
 # ... and the same Go toolchain: the exact version of go.mod's go line, whatever Go the builder
@@ -386,7 +386,7 @@ plugin-keys: $(PLUGIN_SIGNER_BIN)
 	fi
 
 # Sign all built plugin binaries using the key resolved by plugin-keys: the signature, the
-# plugin's name and its family's wire version are embedded in each binary (cluster/pluginsig,
+# plugin's name and its family's wire version are embedded in each binary (plugins/signature,
 # doc/implementation/cluster/PLUGIN_EMBEDDED_SIGNATURE.md); no .sig file is written.
 # The public key is copied into share/plugins/ so it is included in every
 # package/Docker image and can be used for runtime signature verification.

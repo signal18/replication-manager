@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/signal18/replication-manager/cluster/pluginsig"
+	"github.com/signal18/replication-manager/plugins/signature"
 )
 
 // check-key: 3 and the banner for a local key, 1 for an unreadable or missing one (the Makefile

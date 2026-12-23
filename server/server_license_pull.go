@@ -16,7 +16,7 @@ import (
 
 	"github.com/signal18/replication-manager/plugins/logs"
 	"github.com/signal18/replication-manager/plugins/logs/wire"
-	"github.com/signal18/replication-manager/cluster/pluginsig"
+	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
 )

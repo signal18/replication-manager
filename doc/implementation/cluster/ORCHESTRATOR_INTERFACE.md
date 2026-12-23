@@ -2324,11 +2324,11 @@ plugins/
   orchestrators/   the interface; onpremise/ opensvc/ script/ k8s/ slapos/ localhost/ (Proxmox: the enterprise plugin, 17.6)
   proxies/         the interface and its capability interfaces; proxysql/ haproxy/ maxscale/ shardproxy/ ...
   monitors/        the interface; rdbms/ valkey/ manticore/ elasticsearch/ ...
-  replication/     the contract (wire); binlog/ postgresql/ cdc/ ...   (today cluster/replplugin)
+  replication/     the contract (wire); binlog/ postgresql/ cdc/ ...   (today plugins/replication)
   archives/        the contract; restic/ plakar/ pbs/                  (today plugins/archives)
   snapshots/
   logs/            the contract; errorlog/ slowlog/ ...                (today plugins/logs)
-  assistant/                                                            (today cluster/assistantplugin)
+  assistant/                                                            (today plugins/assistant)
 ```
 
 - The family directory holds the interface or the contract; each subdirectory is one

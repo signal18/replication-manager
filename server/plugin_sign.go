@@ -11,7 +11,7 @@
 //	'plugin-signing-public-key' in config.toml.
 //
 //	plugin-sign embeds the signature in the plugin binary itself, with the
-//	plugin's name and wire version (cluster/pluginsig): the signed binary is
+//	plugin's name and wire version (plugins/signature): the signed binary is
 //	the only artifact. An attacker who can write to .pull cannot forge it
 //	without the private key, and a signature cannot be moved to another plugin.
 //
@@ -44,7 +44,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/signal18/replication-manager/cluster/pluginsig"
+	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/spf13/cobra"
 )
 
@@ -105,7 +105,7 @@ var pluginSignCmd = &cobra.Command{
 	Use:   "plugin-sign <binary> [<binary2> ...]",
 	Short: "Sign plugin binaries in place — the signature is embedded in each binary",
 	Long: `Signs one or more plugin binaries in place: the signature, the plugin's name
-and the wire version of its family are appended to the binary (cluster/pluginsig).
+and the wire version of its family are appended to the binary (plugins/signature).
 The signed binary is the only artifact: deliver it as it is, no .sig beside it.`,
 	Args: cobra.MinimumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {

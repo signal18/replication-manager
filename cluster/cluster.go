@@ -29,7 +29,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	replwire "github.com/signal18/replication-manager/cluster/replplugin/wire"
+	replwire "github.com/signal18/replication-manager/plugins/replication/wire"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 
 	"github.com/bluele/logrus_slack"
@@ -38,7 +38,7 @@ import (
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/plugins/logs"
 	"github.com/signal18/replication-manager/cluster/nbc"
-	"github.com/signal18/replication-manager/cluster/pluginsig"
+	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"

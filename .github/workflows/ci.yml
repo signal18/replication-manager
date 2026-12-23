@@ -64,7 +64,7 @@ jobs:
           go test -count=1 -timeout 45m $(go list ./... | grep -vE '/graphite/(carbon|expr|logging|persister|receiver)$')
 
       - name: CDC core module tests
-        working-directory: cluster/replplugin/cdc
+        working-directory: plugins/replication/cdc
         run: go test -count=1 ./...
 
   dashboard:

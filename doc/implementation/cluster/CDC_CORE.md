@@ -11,11 +11,11 @@ replication interface (`REPLICATION_INTERFACE.md`, step 4), named `repl-<source>
 and the short names the settings and TOMLs hold (`duckdb`, `columnstore`, `innodb`,
 `postgresql`) stay valid as aliases.
 
-- The core is the Go module `github.com/signal18/replication-manager/cluster/replplugin/cdc`
+- The core is the Go module `github.com/signal18/replication-manager/plugins/replication/cdc`
   (its own `go.mod`), so a plugin kept in another repository imports it at a tag
-  (`cluster/replplugin/cdc/vX.Y.Z`, with the root module at the matching tag).
-- `cluster/replplugin/plugins/columnstore` is the ColumnStore destination on it, public.
-- `cluster/replplugin/plugins/innodb` is `repl-mariadb-mariadb-cdc` (binary also
+  (`plugins/replication/cdc/vX.Y.Z`, with the root module at the matching tag).
+- `plugins/replication/columnstore` is the ColumnStore destination on it, public.
+- `plugins/replication/innodb` is `repl-mariadb-mariadb-cdc` (binary also
   `replplugin-innodb`), the MariaDB destination on it, public: `target_engine` InnoDB, the copies
   and the denormalized tables plain InnoDB tables, partitioned when the index says so, applied
   directly in transactions that keep their position.
@@ -726,7 +726,7 @@ user picks an engine, never a plugin: the plugin that writes it is chosen behind
 | Aria, packed | designed, not built | in the delta's transaction | no: whole table only | not available yet |
 
 **The apply of each engine** is a property of its storage, one table in the MariaDB destination
-(`cdc.EngineApplyOf`, `cluster/replplugin/cdc/innodb.go`):
+(`cdc.EngineApplyOf`, `plugins/replication/cdc/innodb.go`):
 
 - **row**: InnoDB, Aria, RocksDB, TidesDB: the events applied as they come (`ApplyDeleteThenInsert`,
   multi-row INSERTs: the target's local_infile may be off);
@@ -937,7 +937,7 @@ repository, signed, tier enterprise; the public `plugins/valkey` stays until the
 where the live indexes run, then goes). Memcached is free and stays public. Both on the key-value
 destination below (kv.go, public, also Elasticsearch's, the SQL key-value shape's and the mirror's).
 
-Two plugins on the CDC core, one implementation (`cluster/replplugin/cdc/kv.go`, the `KeyValue`
+Two plugins on the CDC core, one implementation (`plugins/replication/cdc/kv.go`, the `KeyValue`
 destination over a `kvStore`, T7): `repl-mariadb-valkey-cdc` (binary `plugins/valkey`, the store
 `valkey.go` over RESP, `utils/resp`, shared with the Valkey product monitor, T2) and
 `repl-mariadb-memcached-cdc` (`plugins/memcached`, `memcached.go`, the text protocol). Public and free.
@@ -1070,7 +1070,7 @@ index stored before has its value implicitly.
   document id as decimal text (a 64-bit unsigned number, past what a JSON reader's double holds), `gtid`
   and `ts` the checkpoint's (`cdc.CheckpointTeller`), `row` null on a delete. A delete stays a delete:
   a tombstone on Kafka (after the delete event with `event`), a key, document or row deleted elsewhere.
-- **The encoder** (`cluster/replplugin/cdc/encoding.go`, `RowCodec`): one interface, `Encode(RowEvent)` and
+- **The encoder** (`plugins/replication/cdc/encoding.go`, `RowCodec`): one interface, `Encode(RowEvent)` and
   `Decode`, built from the index's columns and their MariaDB types (`NewCodecColumns`). **json is the
   public format**, built in: an object of the columns in order, numbers for the numeric columns, null for
   NULL, byte for byte the value the Valkey and Memcached destinations wrote since 03/12. **msgpack and avro
@@ -1248,7 +1248,7 @@ live table, not partitioned, its table made by this process); the live stream ke
 
 **The flow** (no file: the request and the result go over the plugin's wire):
 
-1. Plugin (`cluster/replplugin/cdc/cpimport.go`): at the first part with rows, it opens a TCP
+1. Plugin (`plugins/replication/cdc/cpimport.go`): at the first part with rows, it opens a TCP
    receiver for the version's table (the first free port of `cpimport_ports`) and adds a
    `wire.CpimportRequest{ID, Schema, Table, Addr, Token}` to every status line until answered. The
    parts of the init are streamed **in order**, in the order the apply reaches them, into the one
@@ -1340,7 +1340,7 @@ Count and checksum (`SUM(CRC32(CONCAT_WS(...)))` of every column) equal to the s
 
 **Where it sorts: in the plugin, per part, never on the source.** `runInit`'s `send` sorts each part
 (each destination partition of it) before it is mapped and handed to its upload
-(`sortKey.sortCut`, `cluster/replplugin/cdc/sortkey.go`): both the parallel readers and the one
+(`sortKey.sortCut`, `plugins/replication/cdc/sortkey.go`): both the parallel readers and the one
 streamed SELECT go through it. No ORDER BY is sent to the source: a sort of a non-indexed column on
 the client's production server is the load F1 and F2 forbid. Within a part (1 GB by default, about
 7M sales rows) each item comes back about 50 times, so the dictionary shrinks by about that factor;
@@ -1387,7 +1387,7 @@ key's order, the sort lost.
 ### Elasticsearch destination (coded 04/12)
 
 `repl-mariadb-elasticsearch-cdc` (binary `plugins/elasticsearch`), the **KeyValue destination** (kv.go)
-over an `esStore` (`cluster/replplugin/cdc/elasticsearch.go`): the same deletes by source key, collision
+over an `esStore` (`plugins/replication/cdc/elasticsearch.go`): the same deletes by source key, collision
 checks, init and restart as Valkey (T2), only the store differs.
 
 - **Set up**: an app from the `elasticsearch` template, then an index with `target-engine =
@@ -1460,7 +1460,7 @@ public Kafka monitor's client).
 ### RabbitMQ destination (coded 04/12)
 
 `repl-mariadb-rabbitmq-cdc` (binary `plugins/rabbitmq`, free), a `StreamPublisher` on the stream
-destination above (`cluster/replplugin/cdc/rabbitmq.go`), on the official AMQP 0-9-1 client
+destination above (`plugins/replication/cdc/rabbitmq.go`), on the official AMQP 0-9-1 client
 `github.com/rabbitmq/amqp091-go` v1.16.0 (pure Go, maintained by the RabbitMQ team, no dependency).
 
 - **Set up**: an app from the `rabbitmq` template, then an index with `target-engine = "rabbitmq"`,
@@ -1560,7 +1560,7 @@ publisher still splits each part's rows by destination partition; and **the vers
 
 **Coded (02/12)**: the document id (above), the product monitor plugin
 (`cluster/monitor_app_manticore.go`), the `manticore` app template (cloud18-templates), the
-destination (`cluster/replplugin/cdc/manticore.go`, binary `cluster/replplugin/plugins/manticore`).
+destination (`plugins/replication/cdc/manticore.go`, binary `plugins/replication/manticore`).
 How it is set up: an app `manticore1` of the analytic child from the `manticore` template, then an
 index of the child with `target-engine = "manticore"` and `target-app = "manticore1"`: its plugin
 TOML targets the app's SphinxQL endpoint, with no merge (no InnoDB on that target). The Manticore
@@ -1660,7 +1660,7 @@ made for the init (`fresh`), Manticore skips them: each row is a `REPLACE` by it
 key's), so a row already there is replaced. Deleted by key, they cost one `DELETE` per row (grouped by
 every key column but the last): the first load window of a 214M-row reload took hours (RapidSpace).
 
-A destination plugin on the CDC core (`cluster/replplugin/plugins/manticore`), its target the
+A destination plugin on the CDC core (`plugins/replication/manticore`), its target the
 Manticore app's endpoint (`app.GetHost()`:`GetPort()`, the getters the product plugins use; a
 password, if the client sets one, read at connect time from the app's secret, never stored or
 logged), its connection SphinxQL.
@@ -2220,32 +2220,32 @@ The ColumnStore destination stays open source, maintained as a community destina
 
 ## Files
 
-- `cluster/replplugin/cdc/`: the core (capture `capture.go`, checkpoints `checkpoint.go`, apply
+- `plugins/replication/cdc/`: the core (capture `capture.go`, checkpoints `checkpoint.go`, apply
   `apply.go`, staging `staging.go`, destination interface `destination.go`, create `create.go`).
-- `cluster/replplugin/cdc/transport.go`: the transport and the local-disk queue;
+- `plugins/replication/cdc/transport.go`: the transport and the local-disk queue;
   `transport_s3.go`: the S3 transport.
-- `cluster/replplugin/cdc/initstream.go`, `copy.go`, `apply_init.go`: the init stream and its
+- `plugins/replication/cdc/initstream.go`, `copy.go`, `apply_init.go`: the init stream and its
   sources, the table mode, the apply of the `-schema`, init and DDL elements.
-- `cluster/replplugin/cdc/partition.go`, `pool.go`: the partitioning and the pool.
+- `plugins/replication/cdc/partition.go`, `pool.go`: the partitioning and the pool.
 - `utils/dbhelper/schema_cdc_partition.go`, `schema_cdc_init.go`: their SQL (MariaDB and MySQL; a
   PostgreSQL server never reaches it, T23).
-- `cluster/replplugin/cdc/denormalize.go`: the denormalize mode (indexes, pack, unpack).
-- `cluster/replplugin/cdc/pkonly.go`: the PK-only target (its plan and refusal, the unpack resolved on the source).
-- `cluster/replplugin/cdc/source.go`, `innodb.go`: the capture sources of other engines and the
+- `plugins/replication/cdc/denormalize.go`: the denormalize mode (indexes, pack, unpack).
+- `plugins/replication/cdc/pkonly.go`: the PK-only target (its plan and refusal, the unpack resolved on the source).
+- `plugins/replication/cdc/source.go`, `innodb.go`: the capture sources of other engines and the
   InnoDB destination they reuse (`CDC_SOURCES.md`).
-- `cluster/replplugin/plugins/columnstore/main.go`: the ColumnStore destination.
-- `cluster/replplugin/cdc/cpimport.go`, `cluster/cluster_replplugin_cpimport.go`: the cpimport loader
+- `plugins/replication/columnstore/main.go`: the ColumnStore destination.
+- `plugins/replication/cdc/cpimport.go`, `cluster/cluster_replplugin_cpimport.go`: the cpimport loader
   of ColumnStore versions (the plugin's receiver, repman's task), `run_cpimport` in
   `share/scripts/dbjobs_new.sh`.
-- `cluster/replplugin/cdc/sortkey.go`: the sort key of a version (each init part sorted, bounded,
+- `plugins/replication/cdc/sortkey.go`: the sort key of a version (each init part sorted, bounded,
   WARN0385); `wire.SortKeyRefusal` the engines that take it.
-- `cluster/replplugin/plugins/innodb/main.go`: the InnoDB destination.
+- `plugins/replication/innodb/main.go`: the InnoDB destination.
 - `config/replplugin_index.go`, `cluster/cluster_replplugin_index.go`,
   `server/api_replplugin_index.go`: the index list, its save, its API.
 - `utils/dbhelper/schema_denormalize.go`: the denormalize SQL and the destination position
   (MariaDB and MySQL; a PostgreSQL server never reaches it, T23).
-- `cluster/replplugin/wire/wire.go`: the contract (wire 2, status, create results, manifest).
-- `cluster/replplugin/wire/merge_period.go`: the self-tuned merge period (shared by the plugin and
+- `plugins/replication/wire/wire.go`: the contract (wire 2, status, create results, manifest).
+- `plugins/replication/wire/merge_period.go`: the self-tuned merge period (shared by the plugin and
   repman).
 - `cluster/cluster_replplugin.go`: the supervisor, the states, the manifest and the plan gate.
 - `cluster/cluster_repl_source.go`: the source and its checks.

@@ -15,7 +15,7 @@ import (
 	"sort"
 
 	"github.com/signal18/replication-manager/cluster"
-	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
+	assistantwire "github.com/signal18/replication-manager/plugins/assistant/wire"
 	repmanmcp "github.com/signal18/replication-manager/mcp"
 )
 

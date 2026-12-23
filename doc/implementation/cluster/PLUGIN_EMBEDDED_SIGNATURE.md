@@ -38,7 +38,7 @@ Mach-O load what their headers map), so the signed binary runs unchanged
 - Signing again a signed binary signs its unsigned bytes: the same key gives the same bytes
   (Ed25519 is deterministic), so a reproducible plugin build stays reproducible once signed.
 
-Code: `cluster/pluginsig` (`Sign`, `SignFile`, `Split`, `Verify`, `VerifyFile`, `FamilyOf`).
+Code: `plugins/signature` (`Sign`, `SignFile`, `Split`, `Verify`, `VerifyFile`, `FamilyOf`).
 
 ## Families and wire versions
 
@@ -47,7 +47,7 @@ The family comes from the binary name; the wire version is the one this checkout
 | prefix | family | wire constant |
 |---|---|---|
 | `plugin-` | log | `plugins/logs/wire.WireVersion` |
-| `replplugin-`, `repl-` | replication | `cluster/replplugin/wire.WireVersion` |
+| `replplugin-`, `repl-` | replication | `plugins/replication/wire.WireVersion` |
 | `archiveplugin-` | archive | `plugins/archives/wire.WireVersion` |
 | `snapshotplugin-` | snapshot | `pluginsig.SnapshotWireVersion` (the volume_snapshot.sh contract) |
 
