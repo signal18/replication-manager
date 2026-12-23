@@ -112,7 +112,7 @@ The maintainer's rule: the failover, the switchover and the rejoin never use the
 connection. They need the information to connect (host, port, user, credential, TLS, timeouts)
 and open their own connection from it. So there are two layers, never one:
 
-- **The monitoring interface**: `Engine.Observe` and `Engine.Checks`, read only (F1). It owns the
+- **The monitoring interface**: `Engine.Collect` and `Engine.Checks`, read only (F1). It owns the
   monitor's connection pool. Nothing in it writes, and the Observation holds no action.
 - **The HA actions**: a distinct engine actions layer (fence writes, end sessions, flush,
   positions, promote, subscriptions...), opened by the failover, switchover and rejoin with their
