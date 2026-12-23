@@ -1,0 +1,97 @@
+{
+  "empty": {
+    "kind": "",
+    "product": "",
+    "flavor": "kafka",
+    "version": "4.0",
+    "role": "standalone",
+    "values": {
+      "brokers": "1",
+      "controller": "1",
+      "end_offsets": "0",
+      "flavor": "kafka",
+      "offline_partitions": "0",
+      "partitions": "0",
+      "topics": "0",
+      "under_replicated_partitions": "0",
+      "version": "4.0"
+    },
+    "counters": {
+      "end_offsets": 0
+    },
+    "links": null,
+    "findings": null,
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "offline": {
+    "kind": "",
+    "product": "",
+    "flavor": "kafka",
+    "version": "",
+    "role": "primary",
+    "values": {
+      "brokers": "3",
+      "cluster_id": "abc",
+      "controller": "2",
+      "end_offsets": "0",
+      "flavor": "kafka",
+      "offline_partitions": "1",
+      "partitions": "4",
+      "topics": "2",
+      "under_replicated_partitions": "1"
+    },
+    "counters": {
+      "end_offsets": 0
+    },
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR021",
+        "severity": "ERROR",
+        "text": "1 partition(s) without a leader (topics orders): their messages cannot be read or written"
+      }
+    ],
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "under_replicated": {
+    "kind": "",
+    "product": "",
+    "flavor": "kafka",
+    "version": "3.9",
+    "role": "standalone",
+    "values": {
+      "brokers": "1",
+      "cluster_id": "abc",
+      "controller": "1",
+      "end_offsets": "127",
+      "flavor": "kafka",
+      "offline_partitions": "0",
+      "partitions": "4",
+      "topic_lines_end_offset": "7",
+      "topic_lines_partitions": "1",
+      "topic_orders_end_offset": "120",
+      "topic_orders_partitions": "3",
+      "topics": "2",
+      "under_replicated_partitions": "1",
+      "version": "3.9"
+    },
+    "counters": {
+      "end_offsets": 127
+    },
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR021",
+        "severity": "WARN",
+        "text": "1 partition(s) under-replicated (topics lines)"
+      }
+    ],
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  }
+}

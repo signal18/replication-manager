@@ -1,0 +1,212 @@
+{
+  "check": {
+    "kind": "",
+    "product": "",
+    "flavor": "elasticsearch",
+    "version": "8.17.4",
+    "role": "standalone",
+    "values": {
+      "active_shards": "3",
+      "cluster_name": "c",
+      "data_nodes": "1",
+      "documents": "12",
+      "flavor": "elasticsearch",
+      "health": "yellow",
+      "index_orders_documents": "12",
+      "index_orders_health": "yellow",
+      "index_orders_store_bytes": "2048",
+      "indices": "1",
+      "nodes": "1",
+      "store_bytes": "2048",
+      "unassigned_shards": "1",
+      "version": "8.17.4"
+    },
+    "counters": {
+      "documents": 12
+    },
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR021",
+        "severity": "WARN",
+        "text": "cluster yellow: 1 replica shard(s) unassigned (no copy if this node is lost)"
+      }
+    ],
+    "error": "",
+    "status": "YELLOW",
+    "statusLevel": ""
+  },
+  "graphs_full": {
+    "kind": "",
+    "product": "",
+    "flavor": "elasticsearch",
+    "version": "",
+    "role": "standalone",
+    "values": {
+      "active_shards": "1",
+      "data_nodes": "1",
+      "documents": "10",
+      "flavor": "elasticsearch",
+      "health": "green",
+      "index_i_documents": "10",
+      "index_i_health": "green",
+      "index_i_store_bytes": "100",
+      "indices": "1",
+      "nodes": "1",
+      "store_bytes": "100",
+      "unassigned_shards": "0"
+    },
+    "counters": {
+      "documents": 10
+    },
+    "links": null,
+    "findings": null,
+    "error": "",
+    "status": "GREEN",
+    "statusLevel": ""
+  },
+  "green": {
+    "kind": "",
+    "product": "",
+    "flavor": "elasticsearch",
+    "version": "8.17.4",
+    "role": "standalone",
+    "values": {
+      "active_shards": "20",
+      "cluster_name": "c",
+      "data_nodes": "1",
+      "documents": "1900",
+      "flavor": "elasticsearch",
+      "health": "green",
+      "index_i04_documents": "40",
+      "index_i04_health": "green",
+      "index_i04_store_bytes": "100",
+      "index_i05_documents": "50",
+      "index_i05_health": "green",
+      "index_i05_store_bytes": "100",
+      "index_i06_documents": "60",
+      "index_i06_health": "green",
+      "index_i06_store_bytes": "100",
+      "index_i07_documents": "70",
+      "index_i07_health": "green",
+      "index_i07_store_bytes": "100",
+      "index_i08_documents": "80",
+      "index_i08_health": "green",
+      "index_i08_store_bytes": "100",
+      "index_i09_documents": "90",
+      "index_i09_health": "green",
+      "index_i09_store_bytes": "100",
+      "index_i10_documents": "100",
+      "index_i10_health": "green",
+      "index_i10_store_bytes": "100",
+      "index_i11_documents": "110",
+      "index_i11_health": "green",
+      "index_i11_store_bytes": "100",
+      "index_i12_documents": "120",
+      "index_i12_health": "green",
+      "index_i12_store_bytes": "100",
+      "index_i13_documents": "130",
+      "index_i13_health": "green",
+      "index_i13_store_bytes": "100",
+      "index_i14_documents": "140",
+      "index_i14_health": "green",
+      "index_i14_store_bytes": "100",
+      "index_i15_documents": "150",
+      "index_i15_health": "green",
+      "index_i15_store_bytes": "100",
+      "index_i16_documents": "160",
+      "index_i16_health": "green",
+      "index_i16_store_bytes": "100",
+      "index_i17_documents": "170",
+      "index_i17_health": "green",
+      "index_i17_store_bytes": "100",
+      "index_i18_documents": "180",
+      "index_i18_health": "green",
+      "index_i18_store_bytes": "100",
+      "index_i19_documents": "190",
+      "index_i19_health": "green",
+      "index_i19_store_bytes": "100",
+      "indices": "20",
+      "nodes": "1",
+      "store_bytes": "2000",
+      "unassigned_shards": "0",
+      "version": "8.17.4"
+    },
+    "counters": {
+      "documents": 1900
+    },
+    "links": null,
+    "findings": null,
+    "error": "",
+    "status": "GREEN",
+    "statusLevel": ""
+  },
+  "red": {
+    "kind": "",
+    "product": "",
+    "flavor": "elasticsearch",
+    "version": "8.17.4",
+    "role": "standalone",
+    "values": {
+      "active_shards": "0",
+      "cluster_name": "c",
+      "data_nodes": "0",
+      "documents": "0",
+      "flavor": "elasticsearch",
+      "health": "red",
+      "indices": "0",
+      "nodes": "0",
+      "store_bytes": "0",
+      "unassigned_shards": "0",
+      "version": "8.17.4"
+    },
+    "counters": {
+      "documents": 0
+    },
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR021",
+        "severity": "ERROR",
+        "text": "cluster red: 0 shard(s) unassigned, a primary among them (some documents cannot be read or written)"
+      }
+    ],
+    "error": "",
+    "status": "RED",
+    "statusLevel": ""
+  },
+  "yellow": {
+    "kind": "",
+    "product": "",
+    "flavor": "elasticsearch",
+    "version": "8.17.4",
+    "role": "standalone",
+    "values": {
+      "active_shards": "0",
+      "cluster_name": "c",
+      "data_nodes": "0",
+      "documents": "0",
+      "flavor": "elasticsearch",
+      "health": "yellow",
+      "indices": "0",
+      "nodes": "0",
+      "store_bytes": "0",
+      "unassigned_shards": "2",
+      "version": "8.17.4"
+    },
+    "counters": {
+      "documents": 0
+    },
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR021",
+        "severity": "WARN",
+        "text": "cluster yellow: 2 replica shard(s) unassigned (no copy if this node is lost)"
+      }
+    ],
+    "error": "",
+    "status": "YELLOW",
+    "statusLevel": ""
+  }
+}

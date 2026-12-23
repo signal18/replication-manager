@@ -1,0 +1,94 @@
+{
+  "first": {
+    "kind": "",
+    "product": "",
+    "flavor": "manticore",
+    "version": "13.2.3 bd8f8a5c@25100822",
+    "role": "standalone",
+    "values": {
+      "connections": "7",
+      "disk_bytes": "1000",
+      "documents": "211985593",
+      "flavor": "manticore",
+      "queries": "1000",
+      "ram_bytes": "10",
+      "table_sales_disk_bytes": "1000",
+      "table_sales_documents": "211985593",
+      "table_sales_ram_bytes": "10",
+      "tables": "3",
+      "uptime": "100",
+      "version": "13.2.3 bd8f8a5c@25100822"
+    },
+    "counters": {
+      "queries": 1000,
+      "uptime": 100
+    },
+    "links": null,
+    "findings": null,
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "graphs_full": {
+    "kind": "",
+    "product": "",
+    "flavor": "manticore",
+    "version": "13",
+    "role": "standalone",
+    "values": {
+      "connections": "7",
+      "disk_bytes": "2",
+      "documents": "1",
+      "flavor": "manticore",
+      "queries": "1000",
+      "queries_per_sec": "50",
+      "ram_bytes": "3",
+      "table_s_disk_bytes": "2",
+      "table_s_documents": "1",
+      "table_s_ram_bytes": "3",
+      "tables": "1",
+      "uptime": "100",
+      "version": "13"
+    },
+    "counters": {
+      "queries": 1000,
+      "uptime": 100
+    },
+    "links": null,
+    "findings": null,
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "with_prev": {
+    "kind": "",
+    "product": "",
+    "flavor": "manticore",
+    "version": "13.2.3 bd8f8a5c@25100822",
+    "role": "standalone",
+    "values": {
+      "connections": "7",
+      "disk_bytes": "1000",
+      "documents": "211985593",
+      "flavor": "manticore",
+      "queries": "1000",
+      "queries_per_sec": "50",
+      "ram_bytes": "10",
+      "table_sales_disk_bytes": "1000",
+      "table_sales_documents": "211985593",
+      "table_sales_ram_bytes": "10",
+      "tables": "1",
+      "uptime": "100",
+      "version": "13.2.3 bd8f8a5c@25100822"
+    },
+    "counters": {
+      "queries": 1000,
+      "uptime": 100
+    },
+    "links": null,
+    "findings": null,
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  }
+}

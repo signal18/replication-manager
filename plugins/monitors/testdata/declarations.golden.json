@@ -1,0 +1,565 @@
+{
+  "monitors": {
+    "clickhouse": {
+      "product": "clickhouse",
+      "configuratorType": "clickhouse",
+      "graphs": [
+        {
+          "key": "used_memory",
+          "label": "Tracked memory",
+          "chart": "Memory",
+          "unit": "bytes",
+          "counter": false
+        },
+        {
+          "key": "maxmemory",
+          "label": "Server limit",
+          "chart": "Memory",
+          "unit": "bytes",
+          "counter": false
+        },
+        {
+          "key": "queries",
+          "label": "Queries running",
+          "chart": "Queries and merges",
+          "unit": "running",
+          "counter": false
+        },
+        {
+          "key": "merges",
+          "label": "Merges running",
+          "chart": "Queries and merges",
+          "unit": "running",
+          "counter": false
+        },
+        {
+          "key": "parts",
+          "label": "Active parts",
+          "chart": "Parts",
+          "unit": "parts",
+          "counter": false
+        },
+        {
+          "key": "max_parts",
+          "label": "Max per partition",
+          "chart": "Parts",
+          "unit": "parts",
+          "counter": false
+        },
+        {
+          "key": "rows",
+          "label": "Rows",
+          "chart": "Rows",
+          "unit": "rows",
+          "counter": false
+        },
+        {
+          "key": "store_bytes",
+          "label": "On disk",
+          "chart": "Data size",
+          "unit": "bytes",
+          "counter": false
+        },
+        {
+          "key": "replication_queue",
+          "label": "Replication queue",
+          "chart": "Replication queue",
+          "unit": "tasks",
+          "counter": false
+        }
+      ],
+      "configuratorTags": null,
+      "isApplication": false
+    },
+    "elasticsearch": {
+      "product": "elasticsearch",
+      "configuratorType": "elasticsearch",
+      "graphs": [
+        {
+          "key": "documents",
+          "label": "Documents",
+          "chart": "Documents",
+          "unit": "documents",
+          "counter": false
+        },
+        {
+          "key": "store_bytes",
+          "label": "Store",
+          "chart": "Store size",
+          "unit": "bytes",
+          "counter": false
+        },
+        {
+          "key": "active_shards",
+          "label": "Active",
+          "chart": "Shards",
+          "unit": "shards",
+          "counter": false
+        },
+        {
+          "key": "unassigned_shards",
+          "label": "Unassigned",
+          "chart": "Shards",
+          "unit": "shards",
+          "counter": false
+        },
+        {
+          "key": "indices",
+          "label": "Indices",
+          "chart": "Indices",
+          "unit": "indices",
+          "counter": false
+        },
+        {
+          "key": "nodes",
+          "label": "Nodes",
+          "chart": "Nodes",
+          "unit": "nodes",
+          "counter": false
+        },
+        {
+          "key": "data_nodes",
+          "label": "Data nodes",
+          "chart": "Nodes",
+          "unit": "nodes",
+          "counter": false
+        }
+      ],
+      "configuratorTags": null,
+      "isApplication": false
+    },
+    "kafka": {
+      "product": "kafka",
+      "configuratorType": "kafka",
+      "graphs": [
+        {
+          "key": "end_offsets",
+          "label": "Messages",
+          "chart": "Messages produced",
+          "unit": "messages",
+          "counter": true
+        },
+        {
+          "key": "brokers",
+          "label": "Brokers",
+          "chart": "Brokers",
+          "unit": "brokers",
+          "counter": false
+        },
+        {
+          "key": "topics",
+          "label": "Topics",
+          "chart": "Topics and partitions",
+          "unit": "count",
+          "counter": false
+        },
+        {
+          "key": "partitions",
+          "label": "Partitions",
+          "chart": "Topics and partitions",
+          "unit": "count",
+          "counter": false
+        },
+        {
+          "key": "offline_partitions",
+          "label": "Offline",
+          "chart": "Partitions at risk",
+          "unit": "partitions",
+          "counter": false
+        },
+        {
+          "key": "under_replicated_partitions",
+          "label": "Under-replicated",
+          "chart": "Partitions at risk",
+          "unit": "partitions",
+          "counter": false
+        }
+      ],
+      "configuratorTags": null,
+      "isApplication": false
+    },
+    "manticore": {
+      "product": "manticore",
+      "configuratorType": "manticore",
+      "graphs": [
+        {
+          "key": "queries",
+          "label": "Queries",
+          "chart": "Queries",
+          "unit": "queries",
+          "counter": true
+        },
+        {
+          "key": "connections",
+          "label": "Connections",
+          "chart": "Connections",
+          "unit": "connections",
+          "counter": true
+        },
+        {
+          "key": "documents",
+          "label": "Documents",
+          "chart": "Documents",
+          "unit": "documents",
+          "counter": false
+        },
+        {
+          "key": "disk_bytes",
+          "label": "On disk",
+          "chart": "Index size",
+          "unit": "bytes",
+          "counter": false
+        },
+        {
+          "key": "ram_bytes",
+          "label": "In memory",
+          "chart": "Index size",
+          "unit": "bytes",
+          "counter": false
+        }
+      ],
+      "configuratorTags": null,
+      "isApplication": false
+    },
+    "memcached": {
+      "product": "memcached",
+      "configuratorType": "memcached",
+      "graphs": [
+        {
+          "key": "used_memory",
+          "label": "Used",
+          "chart": "Memory",
+          "unit": "bytes",
+          "counter": false
+        },
+        {
+          "key": "maxmemory",
+          "label": "Limit",
+          "chart": "Memory",
+          "unit": "bytes",
+          "counter": false
+        },
+        {
+          "key": "ops_per_sec",
+          "label": "Commands",
+          "chart": "Commands",
+          "unit": "commands/s",
+          "counter": false
+        },
+        {
+          "key": "get_hits",
+          "label": "Hits",
+          "chart": "Gets",
+          "unit": "gets",
+          "counter": true
+        },
+        {
+          "key": "get_misses",
+          "label": "Misses",
+          "chart": "Gets",
+          "unit": "gets",
+          "counter": true
+        },
+        {
+          "key": "hit_ratio",
+          "label": "Hit ratio",
+          "chart": "Hit ratio",
+          "unit": "percent",
+          "counter": false
+        },
+        {
+          "key": "curr_items",
+          "label": "Items",
+          "chart": "Items",
+          "unit": "items",
+          "counter": false
+        },
+        {
+          "key": "evicted_keys",
+          "label": "Evicted",
+          "chart": "Evictions",
+          "unit": "items",
+          "counter": true
+        },
+        {
+          "key": "connected_clients",
+          "label": "Connections",
+          "chart": "Connections",
+          "unit": "connections",
+          "counter": false
+        }
+      ],
+      "configuratorTags": null,
+      "isApplication": false
+    },
+    "php": {
+      "product": "php",
+      "configuratorType": "php",
+      "graphs": [
+        {
+          "key": "accepted_conn",
+          "label": "Requests",
+          "chart": "Requests",
+          "unit": "requests",
+          "counter": true
+        },
+        {
+          "key": "slow_requests",
+          "label": "Slow requests",
+          "chart": "Slow requests",
+          "unit": "requests",
+          "counter": true
+        },
+        {
+          "key": "active_processes",
+          "label": "Active",
+          "chart": "Processes",
+          "unit": "processes",
+          "counter": false
+        },
+        {
+          "key": "idle_processes",
+          "label": "Idle",
+          "chart": "Processes",
+          "unit": "processes",
+          "counter": false
+        },
+        {
+          "key": "listen_queue",
+          "label": "Listen queue",
+          "chart": "Listen queue",
+          "unit": "requests",
+          "counter": false
+        },
+        {
+          "key": "max_children_reached",
+          "label": "Pool full",
+          "chart": "Pool full (max children reached)",
+          "unit": "times",
+          "counter": true
+        }
+      ],
+      "configuratorTags": [
+        "status"
+      ],
+      "isApplication": true
+    },
+    "rabbitmq": {
+      "product": "rabbitmq",
+      "configuratorType": "rabbitmq",
+      "graphs": [
+        {
+          "key": "publish_per_sec",
+          "label": "Published",
+          "chart": "Message rates",
+          "unit": "messages/s",
+          "counter": false
+        },
+        {
+          "key": "deliver_per_sec",
+          "label": "Delivered",
+          "chart": "Message rates",
+          "unit": "messages/s",
+          "counter": false
+        },
+        {
+          "key": "messages_ready",
+          "label": "Ready",
+          "chart": "Messages queued",
+          "unit": "messages",
+          "counter": false
+        },
+        {
+          "key": "messages_unacknowledged",
+          "label": "Unacknowledged",
+          "chart": "Messages queued",
+          "unit": "messages",
+          "counter": false
+        },
+        {
+          "key": "connections",
+          "label": "Connections",
+          "chart": "Connections and consumers",
+          "unit": "count",
+          "counter": false
+        },
+        {
+          "key": "consumers",
+          "label": "Consumers",
+          "chart": "Connections and consumers",
+          "unit": "count",
+          "counter": false
+        },
+        {
+          "key": "mem_used",
+          "label": "Used",
+          "chart": "Memory",
+          "unit": "bytes",
+          "counter": false
+        },
+        {
+          "key": "mem_limit",
+          "label": "Limit",
+          "chart": "Memory",
+          "unit": "bytes",
+          "counter": false
+        },
+        {
+          "key": "disk_free",
+          "label": "Disk free",
+          "chart": "Disk free",
+          "unit": "bytes",
+          "counter": false
+        }
+      ],
+      "configuratorTags": null,
+      "isApplication": false
+    },
+    "redis": {
+      "product": "redis",
+      "configuratorType": "valkey",
+      "graphs": [
+        {
+          "key": "used_memory",
+          "label": "Used",
+          "chart": "Memory",
+          "unit": "bytes",
+          "counter": false
+        },
+        {
+          "key": "maxmemory",
+          "label": "Limit",
+          "chart": "Memory",
+          "unit": "bytes",
+          "counter": false
+        },
+        {
+          "key": "ops_per_sec",
+          "label": "Commands",
+          "chart": "Commands",
+          "unit": "commands/s",
+          "counter": false
+        },
+        {
+          "key": "keyspace_hits",
+          "label": "Hits",
+          "chart": "Key lookups",
+          "unit": "lookups",
+          "counter": true
+        },
+        {
+          "key": "keyspace_misses",
+          "label": "Misses",
+          "chart": "Key lookups",
+          "unit": "lookups",
+          "counter": true
+        },
+        {
+          "key": "hit_ratio",
+          "label": "Hit ratio",
+          "chart": "Hit ratio",
+          "unit": "percent",
+          "counter": false
+        },
+        {
+          "key": "keys",
+          "label": "Keys",
+          "chart": "Keys",
+          "unit": "keys",
+          "counter": false
+        },
+        {
+          "key": "evicted_keys",
+          "label": "Evicted",
+          "chart": "Evicted and expired",
+          "unit": "keys",
+          "counter": true
+        },
+        {
+          "key": "expired_keys",
+          "label": "Expired",
+          "chart": "Evicted and expired",
+          "unit": "keys",
+          "counter": true
+        },
+        {
+          "key": "connected_clients",
+          "label": "Connected",
+          "chart": "Clients",
+          "unit": "clients",
+          "counter": false
+        },
+        {
+          "key": "blocked_clients",
+          "label": "Blocked",
+          "chart": "Clients",
+          "unit": "clients",
+          "counter": false
+        },
+        {
+          "key": "replication_offset_lag",
+          "label": "Replica lag",
+          "chart": "Replication lag",
+          "unit": "bytes",
+          "counter": false
+        }
+      ],
+      "configuratorTags": null,
+      "isApplication": false
+    },
+    "rustfs": {
+      "product": "rustfs",
+      "configuratorType": "",
+      "graphs": [
+        {
+          "key": "ready",
+          "label": "Ready",
+          "chart": "Ready and quorum (1 = yes)",
+          "unit": "bool",
+          "counter": false
+        },
+        {
+          "key": "read_quorum",
+          "label": "Read quorum",
+          "chart": "Ready and quorum (1 = yes)",
+          "unit": "bool",
+          "counter": false
+        },
+        {
+          "key": "write_quorum",
+          "label": "Write quorum",
+          "chart": "Ready and quorum (1 = yes)",
+          "unit": "bool",
+          "counter": false
+        },
+        {
+          "key": "missing_drives",
+          "label": "Missing",
+          "chart": "Drives",
+          "unit": "drives",
+          "counter": false
+        },
+        {
+          "key": "unavailable_drives",
+          "label": "Unavailable",
+          "chart": "Drives",
+          "unit": "drives",
+          "counter": false
+        }
+      ],
+      "configuratorTags": null,
+      "isApplication": false
+    }
+  },
+  "names": [
+    "clickhouse",
+    "elasticsearch",
+    "kafka",
+    "manticore",
+    "memcached",
+    "php",
+    "rabbitmq",
+    "redis",
+    "rustfs"
+  ]
+}
