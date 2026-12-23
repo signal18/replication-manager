@@ -11,39 +11,22 @@ import (
 	"fmt"
 
 	"github.com/helloyi/go-sshclient"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 )
 
+// OnPremiseProvisionBootsrapProxy runs the on-premise bootstrap of a proxy on its host
+// (onPremiseBootstrapPath of its type: proxysql, haproxy), the way a database server's runs
+// (onPremiseRunBootstrap): the proxy's environment (GetSshEnv: the API URL and login the database
+// servers get, the DR URLs, the proxy's host and port) and the command go to one shell on its
+// input, so the API password never shows in the host's process list; the output is logged with the
+// secrets masked (F10). It replaces a command line that carried the password in clear and the
+// public API URL (api-public-url) instead of the one the database hosts already reach.
 func (cluster *Cluster) OnPremiseProvisionBootsrapProxy(server DatabaseProxy, client *sshclient.Client) error {
-	adminuser := "admin"
-	adminpassword := "repman"
-	if user, ok := cluster.GetAPIUsers()[adminuser]; ok {
-		adminpassword = user.Password
+	path := cluster.onPremiseBootstrapPath(server.GetType())
+	redact := func(out string) string { return cluster.redactGuestSecrets(out, server.GetPass()) }
+	if err := cluster.onPremiseRunBootstrap(client, server.GetURL(), server.GetSshEnv(), path, redact); err != nil {
+		return fmt.Errorf("OnPremise bootstrap of %s via SSH (%s): %w", server.GetURL(), path, err)
 	}
-	envs := "export REPLICATION_MANAGER_URL=\"" + cluster.Conf.APIPublicURL + "\""
-	envs += " REPLICATION_MANAGER_USER=\"" + adminuser + "\""
-	envs += " REPLICATION_MANAGER_PASSWORD=\"" + adminpassword + "\""
-	envs += " REPLICATION_MANAGER_HOST_NAME=\"" + server.GetHost() + "\""
-	envs += " REPLICATION_MANAGER_HOST_PORT=\"" + server.GetPort() + "\""
-	envs += " REPLICATION_MANAGER_CLUSTER_NAME=\"" + cluster.Name + "\""
-	envs += " REPLICATION_MANAGER_URL_DR=\"" + cluster.bootstrapDRURLs() + "\""
-	// One script path: the rpm and package variants used to be appended to the
-	// debian command instead of replacing it.
-	path := "repository/debian/" + server.GetType()
-	if cluster.Configurator.HaveTag(configurator.TypeDB, "rpm") {
-		path = "repository/redhat/" + server.GetType()
-	}
-	if cluster.Configurator.HaveTag(configurator.TypeDB, "package") {
-		path = "package/linux/" + server.GetType()
-	}
-	cmd := envs + " && " + onPremiseBootstrapCommand(path) // main URL, then the DR ones (bootstrap_dr.go)
-
-	out, err := client.Cmd(cmd).SmartOutput()
-	if err != nil {
-		return errors.New("OnPremise Bootsrap via SSH %s" + err.Error())
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Bootsrap  : %s", string(out))
 	return nil
 }
 
@@ -51,7 +34,7 @@ func (cluster *Cluster) OnPremiseProvisionBootsrapProxy(server DatabaseProxy, cl
 // through. Without OnPremiseConnectProxy's failover check: the cluster's provisioning holds the
 // failover state for its whole run (ProvisionServices), proxies included, so that check refused
 // every on-premise proxy of a cluster provisioning ("cancel during connect", seen on the lab); the
-// database path dropped the same check before (OnPremiseConnect, host_session.go).
+// database path dropped the same check before (OnPremiseConnect).
 func (cluster *Cluster) onPremiseConnectProxyToProvision(prx DatabaseProxy) (*sshclient.Client, error) {
 	return cluster.onPremiseDial(prx.GetHost())
 }
@@ -65,9 +48,9 @@ func (cluster *Cluster) OnPremiseConnectProxy(server DatabaseProxy) (*sshclient.
 }
 
 // OnPremiseProvisionProxyService provisions a proxy over SSH. On a backend that drives the hosts
-// with prov-proxy-host-template set, the VM of a ProxySQL proxy is created first
-// (provisionHostFirst, as for a database server; proxyGetsHost); a sharding proxy's database
-// server takes the database path below.
+// with prov-proxy-host-template set, the VM of a proxy the on-premise path installs (ProxySQL,
+// HAProxy: proxyGetsHost) is created first (provisionHostFirst, as for a database server); a
+// sharding proxy's database server takes the database path below.
 func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error {
 	if proxyGetsHost(pri) {
 		if err := cluster.provisionHostFirst(ProxyHost(pri)); err != nil {

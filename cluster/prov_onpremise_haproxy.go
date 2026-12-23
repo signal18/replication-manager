@@ -9,23 +9,23 @@ import (
 	"github.com/signal18/replication-manager/config"
 )
 
-// OnPremiseProvisionHaProxyService: returns its result to its one caller (design 2.2).
+// OnPremiseProvisionHaProxyService installs, on the proxy's host, the configuration
+// replication-manager generates for an HAProxy: its on-premise bootstrap
+// (repository/<distribution>/haproxy) writes it where the distribution's service reads it
+// (/etc/haproxy/haproxy.cfg: the runtime API configuration, or the external-check one and its
+// checks with haproxy-mode = externalcheck, from REPLICATION_MANAGER_HAPROXY_MODE), after haproxy
+// -c accepted it, then enables and restarts the service and fails unless it runs. The haproxy
+// package is the host's (a VM replication-manager creates gets it, guestPackagesScript). It
+// replaces a sequence that removed /etc/haproxy/haproxy.cfg and copied /bootstrap/etc/haproxy.cfg,
+// a file no bootstrap wrote (there was no HAProxy bootstrap): every on-premise HAProxy provisioning
+// failed. Returns its result to its one caller (design 2.2).
 func (cluster *Cluster) OnPremiseProvisionHaProxyService(prx *HaproxyProxy) error {
 	client, err := cluster.onPremiseConnectProxyToProvision(prx)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	err = cluster.OnPremiseProvisionBootsrapProxy(prx, client)
-	if err != nil {
-		return err
-	}
-	out, err := client.Cmd("rm -f /etc/haproxy/haproxy.cfg").Cmd("cp -rp /bootstrap/etc/haproxy.cfg /etc/haproxy/").Cmd("systemctl start haproxy ").SmartOutput()
-	if err != nil {
-		return err
-	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning  : %s", string(out))
-	return nil
+	return cluster.OnPremiseProvisionBootsrapProxy(prx, client)
 }
 
 // OnPremiseUnprovisionHaProxyService: returns its result to its one caller (design 2.2).

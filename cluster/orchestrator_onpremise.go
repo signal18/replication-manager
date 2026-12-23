@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/helloyi/go-sshclient"
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/cluster/hostsession"
 	"github.com/signal18/replication-manager/config"
@@ -171,18 +172,36 @@ func (h onPremiseHost) RedactGuestOutput(db orchestrators.Database, out string) 
 	return h.cluster.redactGuestOutput(server, out)
 }
 
+// onPremiseBootstrapPath is the on-premise bootstrap of a service type (onpremise.BootstrapPath),
+// under the cluster's database tags.
+func (cluster *Cluster) onPremiseBootstrapPath(typ string) string {
+	return onpremise.BootstrapPath(typ, func(tag string) bool { return cluster.Configurator.HaveTag(configurator.TypeDB, tag) })
+}
+
+// onPremiseRunBootstrap runs the on-premise bootstrap of path on the host client is connected
+// to (onpremise.RunBootstrap, the one way for a database server and a proxy).
+func (cluster *Cluster) onPremiseRunBootstrap(client *sshclient.Client, url string, env string, path string, redact func(string) string) error {
+	return onpremise.RunBootstrap(onPremiseHost{cluster: cluster}, client, url, env, path, onPremiseBootstrapCommand, redact)
+}
+
 // guestBearer is an API token a guest script traced (the bootstrap's set -x prints its calls).
 var guestBearer = regexp.MustCompile(`Bearer [^\s'"]+`)
 
 // redactGuestOutput masks, in what a guest script printed, the secrets GetSshEnv gave it: the
 // database password, the API password, the jobs key, and the API tokens it got with them (F10).
 func (cluster *Cluster) redactGuestOutput(server *ServerMonitor, out string) string {
-	out = guestBearer.ReplaceAllString(out, "Bearer ****")
-	var secrets []string
-	if server != nil {
-		secrets = append(secrets, server.Pass)
+	if server == nil {
+		return cluster.redactGuestSecrets(out)
 	}
-	secrets = append(secrets, cluster.GetJobsKey())
+	return cluster.redactGuestSecrets(out, server.Pass)
+}
+
+// redactGuestSecrets masks, in what a guest script printed, the service's own secrets (a database
+// server's password, a proxy's admin password), the API password and the jobs key GetSshEnv gives
+// the scripts, and the API tokens they got with them (F10).
+func (cluster *Cluster) redactGuestSecrets(out string, own ...string) string {
+	out = guestBearer.ReplaceAllString(out, "Bearer ****")
+	secrets := append(append([]string{}, own...), cluster.GetJobsKey())
 	if user, ok := cluster.GetAPIUsers()["admin"]; ok {
 		secrets = append(secrets, user.Password)
 	}

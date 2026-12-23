@@ -89,29 +89,44 @@ func (b *Backend) ProvisionDatabase(db orchestrators.Database) error {
 		return err
 	}
 	defer client.Close()
-	dbtype := "mariadb"
-	path := "repository/debian/" + dbtype
-	if b.host.HaveDBTag("rpm") {
-		path = "repository/redhat/" + dbtype
-	}
-	if b.host.HaveDBTag("package") {
-		path = "package/linux/" + dbtype
-	}
-	cmd := b.host.BootstrapCommand(path) // main URL, then the DR ones (bootstrap_dr.go)
+	redact := func(out string) string { return b.host.RedactGuestOutput(db, out) }
+	return RunBootstrap(b.host, client, db.GetURL(), db.GetSshEnv(), BootstrapPath("mariadb", b.host.HaveDBTag), b.host.BootstrapCommand, redact)
+}
 
-	// The environment and the bootstrap go to one shell, on its input (as RunScript and the
-	// start script do): exported in a first session, it was gone in the session that ran the
-	// bootstrap, which then stopped at its check of REPLICATION_MANAGER_URL. On the input, the
-	// secrets never show in the guest's process list.
-	in := io.MultiReader(strings.NewReader(db.GetSshEnv()), strings.NewReader(cmd+"\n"))
+// BootstrapPath is the on-premise bootstrap of a service type (mariadb, proxysql, haproxy)
+// under static/configurator/onpremise: repository/debian/<type>, repository/redhat/<type>
+// with the rpm database tag, package/linux/<type> with the package tag. One path: the rpm and
+// package variants used to be appended to the debian command instead of replacing it.
+func BootstrapPath(typ string, haveDBTag func(tag string) bool) string {
+	path := "repository/debian/" + typ
+	if haveDBTag("rpm") {
+		path = "repository/redhat/" + typ
+	}
+	if haveDBTag("package") {
+		path = "package/linux/" + typ
+	}
+	return path
+}
+
+// RunBootstrap runs, on the host client is connected to, the on-premise bootstrap of path
+// (BootstrapPath), the one way for a database server and a proxy: the bootstrap is downloaded
+// from replication-manager by the command command(path) builds (the main URL, then the DR
+// ones), and run with the environment env (the service's GetSshEnv). The environment and the
+// command go to one shell, on its input (as RunScript and the start script do): exported in a
+// first session, it was gone in the session that ran the bootstrap, which then stopped at its
+// check of REPLICATION_MANAGER_URL; on the input, the secrets never show in the host's process
+// list. The output is logged through redact (F10: a bootstrap may trace its commands, the
+// credentials among them), the last lines of the error output on a failure, returned with it.
+func RunBootstrap(log orchestrators.Host, client *sshcli.Client, url string, env string, path string, command func(path string) string, redact func(string) string) error {
+	cmd := command(path)
+	in := io.MultiReader(strings.NewReader(env), strings.NewReader(cmd+"\n"))
 	var stdout, stderr bytes.Buffer
 	if err := client.Shell().SetStdio(in, &stdout, &stderr).Start(); err != nil {
-		// the bootstrap traces its commands (set -x), the credentials among them: masked (F10)
-		b.host.Log(config.LvlErr, "OnPremise provisioning of %s failed: %s, last output: %s",
-			db.GetURL(), err, b.host.RedactGuestOutput(db, misc.LastLines(stderr.String(), 15)))
-		return err
+		last := redact(misc.LastLines(stderr.String(), 15))
+		log.Log(config.LvlErr, "OnPremise provisioning of %s failed: %s, last output: %s", url, err, last)
+		return fmt.Errorf("%w, last output: %s", err, last)
 	}
-	b.host.Log(config.LvlInfo, "OnPremise Provisioning of %s done: %s", db.GetURL(), b.host.RedactGuestOutput(db, misc.LastLines(stdout.String(), 5)))
+	log.Log(config.LvlInfo, "OnPremise Provisioning of %s done: %s", url, redact(misc.LastLines(stdout.String(), 5)))
 	return nil
 }
 

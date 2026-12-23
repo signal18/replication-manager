@@ -60,12 +60,6 @@ func (server *ServerMonitor) GetSshEnv() string {
 		adminpassword = user.Password
 	}
 
-	// Build shell exports using single-quoted values to prevent injection from
-	// passwords containing double quotes, backslashes, or dollar signs.
-	shellExport := func(name, value string) string {
-		return "export " + name + "=" + shellSingleQuote(value)
-	}
-
 	env := shellExport("REPLICATION_MANAGER_HOST_USER", server.User) +
 		";" + shellExport("REPLICATION_MANAGER_HOST_PASSWORD", server.Pass) +
 		";" + shellExport("MYSQL_ROOT_PASSWORD", server.Pass) +
@@ -1961,4 +1955,11 @@ func (server *ServerMonitor) ApplyPFSJoinLinksToSchema(tablemap map[string]*dbhe
 // escaped and reopened. Nothing in it is expanded (dollar signs, backslashes, double quotes).
 func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
+}
+
+// shellExport is one export of an on-premise script's environment (GetSshEnv of the database
+// servers and the proxies), its value single-quoted: a password holding a double quote, a
+// backslash or a dollar sign is passed as it is, never interpreted.
+func shellExport(name, value string) string {
+	return "export " + name + "=" + shellSingleQuote(value)
 }
