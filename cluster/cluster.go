@@ -264,6 +264,7 @@ type Cluster struct {
 	vsnap          volumeSnapshots            // the last volume snapshot action of each server (#2443)
 	binlogGapMu    sync.Mutex                 // guards binlogGaps and binlogInSnapshotFile
 	binlogGaps     map[string]*BinlogGap      // server URL -> its lost binlog continuity in the archive (#2091), nil until read
+	catalogueSave  sync.Mutex                 // one save of the catalogue at a time (the tick's and a verification's): an older read of the records never overwrites a newer write
 	catalogueMu    sync.Mutex                 // guards catalogueSaved
 	catalogueSaved map[string][]byte          // global backup catalogue file -> its content last written (#2091)
 	catalogueRun   catalogueRebuildState      // the catalogue's rebuild from the archives (#2091), guarded by catalogueMu

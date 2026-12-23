@@ -96,7 +96,15 @@ func (cluster *Cluster) verifyBackupByIDRunThen(backupID int64, level string, th
 	if err != nil {
 		return BackupVerificationStart{}, err
 	}
-	if err := cluster.verifiableLogicalBackup(meta); err != nil {
+	// a backup kept only in its archive is verified from the copy fetched from its snapshot
+	// (backup_verification_archive.go); any other from its file
+	archived := meta.OriginalRemoved
+	var snapshot string
+	if archived {
+		if snapshot, err = cluster.verifiableArchivedBackup(meta); err != nil {
+			return BackupVerificationStart{}, err
+		}
+	} else if err := cluster.verifiableLogicalBackup(meta); err != nil {
 		return BackupVerificationStart{}, err
 	}
 	server := cluster.GetServerFromURL(meta.Source)
@@ -117,7 +125,8 @@ func (cluster *Cluster) verifyBackupByIDRunThen(backupID int64, level string, th
 		cluster.backupVerifying.Delete(backupID)
 		return BackupVerificationStart{}, err
 	}
-	seq, err := server.startVerificationRun(meta, level, runID)
+	acceptedArchive := archivedRunArchive(cluster, archived)
+	seq, err := server.startVerificationRunFor(meta, level, runID, acceptedArchive, snapshot)
 	if err != nil {
 		cluster.backupVerifying.Delete(backupID)
 		return BackupVerificationStart{}, err
@@ -131,20 +140,38 @@ func (cluster *Cluster) verifyBackupByIDRunThen(backupID int64, level string, th
 		// every exit before the run ends this run's record as skipped: its caller (CLI
 		// --wait) waits for this run's outcome, not another run's
 		if !cluster.waitForBackupSlot() {
-			server.recordBackupVerificationSkipped(meta, level, runID, seq, "not run: replication-manager is stopping")
+			server.recordVerificationSkipped(meta, archived, level, runID, seq, "not run: replication-manager is stopping")
 			return
 		}
 		defer cluster.releaseBackupSlot()
 		if err := cluster.claimBackupVerificationRead(meta); err != nil {
 			// not run: shown in the backup list as skipped, not a failure (no ERR00117);
 			// a result the backup already has is kept
-			server.recordBackupVerificationSkipped(meta, level, runID, seq, "not run: "+err.Error())
+			server.recordVerificationSkipped(meta, archived, level, runID, seq, "not run: "+err.Error())
 			return
 		}
 		defer cluster.backupVerificationReads.Delete(meta.Id)
+		if archived {
+			// its snapshot or its archive may have changed while it waited: the run, named in its
+			// history for the archive and snapshot it was accepted for, reads those or nothing
+			server.backupMetaMutex.Lock()
+			now, err := cluster.verifiableArchivedBackup(meta)
+			server.backupMetaMutex.Unlock()
+			if err == nil && (now != snapshot || cluster.Conf.AttachedArchive() != acceptedArchive) {
+				err = fmt.Errorf("%w: it was accepted for snapshot %s of archive %s, the catalogue now records %s of archive %s", errArchiveRefChanged,
+					resticLogSnapshotID(cluster, snapshot), acceptedArchive, resticLogSnapshotID(cluster, now), cluster.Conf.AttachedArchive())
+			}
+			if err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModBackupStream, config.LvlWarn, "Backup verification of backup %d not run: %s", meta.Id, err)
+				server.recordVerificationSkipped(meta, archived, level, runID, seq, "not run: "+err.Error())
+				return
+			}
+			server.verifyArchivedBackupRunPinned(meta, level, runID, seq, acceptedArchive, snapshot)
+			return
+		}
 		if err := cluster.verifiableLogicalBackup(meta); err != nil { // its original archived meanwhile
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModBackupStream, config.LvlWarn, "Backup verification of backup %d not run: %s", meta.Id, err)
-			server.recordBackupVerificationSkipped(meta, level, runID, seq, "not run: "+err.Error())
+			server.recordVerificationSkipped(meta, archived, level, runID, seq, "not run: "+err.Error())
 			return
 		}
 		server.verifyBackupRun(meta, level, runID, seq)
@@ -176,7 +203,7 @@ func (server *ServerMonitor) recordBackupVerificationSkipped(meta *backupmgr.Bac
 	if meta.Verification == nil || meta.Verification.Status == backupmgr.BackupVerificationRunning {
 		meta.Verification = v
 	}
-	if err := server.writeBackupMetaFileLocked(meta); err != nil {
+	if err := server.writeVerificationMetaLocked(meta); err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModBackupStream, config.LvlWarn, "Backup verification run %s of backup %d not recorded in its meta file on %s: %s", runID, meta.Id, server.URL, err)
 	}
 }
@@ -186,20 +213,51 @@ func (server *ServerMonitor) recordBackupVerificationSkipped(meta *backupmgr.Bac
 // sequence. The history keeps backup-verification-run-history runs, the oldest finished
 // dropped first.
 func (server *ServerMonitor) startVerificationRun(meta *backupmgr.BackupMetadata, level, runID string) (uint64, error) {
+	return server.startVerificationRunFor(meta, level, runID, "", "")
+}
+
+// startVerificationRunFor is startVerificationRun naming the archive and snapshot of a run on the
+// copy in the archive ("" for a run on the file).
+func (server *ServerMonitor) startVerificationRunFor(meta *backupmgr.BackupMetadata, level, runID, archive, snapshot string) (uint64, error) {
 	server.backupMetaMutex.Lock()
-	defer server.backupMetaMutex.Unlock()
 	prevRuns, prevSeq := meta.VerificationRuns, meta.VerificationRunSequence
-	seq := prevSeq + 1
-	// a new slice: the history kept on a failed write is the previous one, untouched
-	runs := append(append([]backupmgr.BackupVerificationRun(nil), prevRuns...), backupmgr.BackupVerificationRun{Sequence: seq, RunID: runID, Level: level, Status: backupmgr.BackupVerificationRunning, StartTime: time.Now()})
-	meta.VerificationRuns = boundVerificationRuns(runs, server.ClusterGroup.verificationRunHistory())
-	meta.VerificationRunSequence = seq
-	if err := server.writeBackupMetaFileLocked(meta); err != nil {
-		// not accepted: the run is not left running in memory
-		meta.VerificationRuns, meta.VerificationRunSequence = prevRuns, prevSeq
-		return 0, fmt.Errorf("verification run not recorded in the meta file of backup %d: %w", meta.Id, err)
+	seq, own, err := server.startVerificationRunLocked(meta, level, runID, archive, snapshot)
+	server.backupMetaMutex.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	if !own {
+		// a record with no meta file of its own (an older backup, kept only in its archive, whose
+		// path is a newer backup's) is persisted by the catalogue file: the run is accepted once that
+		// file holds it, not at the next tick
+		if err := server.saveVerificationCatalogue(); err != nil {
+			server.backupMetaMutex.Lock()
+			if meta.VerificationRunSequence == seq {
+				meta.VerificationRuns, meta.VerificationRunSequence = prevRuns, prevSeq
+			}
+			server.backupMetaMutex.Unlock()
+			return 0, fmt.Errorf("verification run not recorded in the backup catalogue for backup %d: %w", meta.Id, err)
+		}
 	}
 	return seq, nil
+}
+
+// startVerificationRunLocked records the run in meta and in its meta file when it has one; own says
+// whether it has. The caller holds backupMetaMutex.
+func (server *ServerMonitor) startVerificationRunLocked(meta *backupmgr.BackupMetadata, level, runID, archive, snapshot string) (seq uint64, own bool, err error) {
+	prevRuns, prevSeq := meta.VerificationRuns, meta.VerificationRunSequence
+	seq = prevSeq + 1
+	own = server.verificationHasMetaFileLocked(meta)
+	// a new slice: the history kept on a failed write is the previous one, untouched
+	runs := append(append([]backupmgr.BackupVerificationRun(nil), prevRuns...), backupmgr.BackupVerificationRun{Sequence: seq, RunID: runID, Level: level, Status: backupmgr.BackupVerificationRunning, StartTime: time.Now(), Archive: archive, Snapshot: snapshot})
+	meta.VerificationRuns = boundVerificationRuns(runs, server.ClusterGroup.verificationRunHistory())
+	meta.VerificationRunSequence = seq
+	if err := server.writeVerificationMetaLocked(meta); err != nil {
+		// not accepted: the run is not left running in memory
+		meta.VerificationRuns, meta.VerificationRunSequence = prevRuns, prevSeq
+		return 0, own, fmt.Errorf("verification run not recorded in the meta file of backup %d: %w", meta.Id, err)
+	}
+	return seq, own, nil
 }
 
 // verificationRunHistory is backup-verification-run-history, its default when unset.
@@ -307,7 +365,7 @@ func (cluster *Cluster) claimBackupVerificationRead(meta *backupmgr.BackupMetada
 	for {
 		cluster.backupVerificationMu.Lock()
 		if !cluster.InLogicalBackup && !cluster.IsInResticBackupForMethod(backupmgr.BackupMethodLogical) {
-			cluster.backupVerificationReads.Store(meta.Id, backupVerificationRead{source: meta.Source, reused: !meta.Discovered})
+			cluster.backupVerificationReads.Store(meta.Id, backupVerificationRead{source: meta.Source, reused: !meta.Discovered && !meta.OriginalRemoved})
 			cluster.backupVerificationMu.Unlock()
 			return nil
 		}
@@ -408,6 +466,7 @@ func (cluster *Cluster) waitBackupVerificationRead(id int64) {
 // scheduler off when it was on: logged for the operator.
 func (server *ServerMonitor) closeInterruptedVerification(meta *backupmgr.BackupMetadata) {
 	cluster := server.ClusterGroup
+	server.closeInterruptedArchiveVerification(meta)
 	server.closeInterruptedVerificationRuns(meta)
 	if meta == nil || meta.Verification == nil || meta.Verification.Status != backupmgr.BackupVerificationRunning {
 		return
@@ -598,7 +657,7 @@ func (server *ServerMonitor) recordBackupVerification(meta *backupmgr.BackupMeta
 	if v != nil && v.Status != backupmgr.BackupVerificationRunning {
 		endVerificationRunLocked(meta, v)
 	}
-	if err := server.writeBackupMetaFileLocked(meta); err != nil {
+	if err := server.writeVerificationMetaLocked(meta); err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModBackupStream, config.LvlWarn, "Backup verification result of backup %d not written to its meta file on %s: %s", meta.Id, server.URL, err)
 	}
 }
