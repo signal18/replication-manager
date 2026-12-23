@@ -148,6 +148,14 @@ type HostProcessProxy interface {
 	StopProcess() error
 }
 
+// OwnHostProxy is installed on a host of its own (its own VM) on a backend that creates hosts:
+// the proxies the on-premise path installs over SSH, whose bootstrap under
+// static/configurator/onpremise writes the generated configuration. OwnHost says whether this
+// proxy, as configured, gets that VM. ProxySQLProxy, HaproxyProxy.
+type OwnHostProxy interface {
+	OwnHost() bool
+}
+
 // ReadOnMasterPusher applies proxy-servers-read-on-master live, when the setting changes
 // (PushMaxscaleReadOnMaster), never on the monitoring tick. MaxScale (master_accept_reads).
 type ReadOnMasterPusher interface {
@@ -184,4 +192,16 @@ var (
 	_ HostProcessProxy          = (*HaproxyProxy)(nil)
 	_ HostProcessProxy          = (*ProxySQLProxy)(nil)
 	_ HostProcessProxy          = (*MariadbShardProxy)(nil)
+	_ OwnHostProxy              = (*ProxySQLProxy)(nil)
+	_ OwnHostProxy              = (*HaproxyProxy)(nil)
 )
+
+// OwnHost: a ProxySQL always gets its VM.
+func (proxy *ProxySQLProxy) OwnHost() bool { return true }
+
+// OwnHost: an HAProxy gets its VM, except in haproxy-mode = standby, where it runs on the
+// monitor's own host (proxyRunsOnMonitor). The constructor asks before the proxy joins its
+// cluster: it has already left haproxy-mode = standby out.
+func (proxy *HaproxyProxy) OwnHost() bool {
+	return proxy.ClusterGroup == nil || !proxy.ClusterGroup.proxyRunsOnMonitor(proxy)
+}

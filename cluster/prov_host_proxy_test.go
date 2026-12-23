@@ -43,7 +43,8 @@ exit 0`)
 	for _, want := range []string{"REPLICATION_MANAGER_HOST_TEMPLATE=pve1/9100", "REPLICATION_MANAGER_HOST_CORES=1",
 		"REPLICATION_MANAGER_HOST_MEMORY_MB=512", "REPLICATION_MANAGER_HOST_DISK_GB=6", "REPLICATION_MANAGER_HOST_NAME=prx1.",
 		"REPLICATION_MANAGER_HOST_IMAGE_URL=https://example.test/img.qcow2",
-		"REPLICATION_MANAGER_HOST_IMAGE_CHECKSUM=" + strings.Repeat("ab", 64), "REPLICATION_MANAGER_KIND=proxy"} {
+		"REPLICATION_MANAGER_HOST_IMAGE_CHECKSUM=" + strings.Repeat("ab", 64), "REPLICATION_MANAGER_KIND=proxy",
+		"REPLICATION_MANAGER_HOST_PORTS=6032\n", "REPLICATION_MANAGER_ORCHESTRATOR_WIRE_VERSION=2\n"} {
 		if !strings.Contains(string(env), want) {
 			t.Errorf("no %s in the environment", want)
 		}
@@ -166,12 +167,12 @@ func TestProxmoxImageSettings(t *testing.T) {
 	}
 }
 
-// Only the proxies the on-premise path installs get a VM; a proxy's VM is looked up by its
-// host:port only, never by a bare host a database server's entry may use; an empty target is
-// refused.
+// Only the proxies the on-premise path installs get a VM (TestProxyGetsHost has the table); a
+// proxy's VM is looked up by its host:port only, never by a bare host a database server's entry
+// may use; an empty target is refused.
 func TestProxyHostScope(t *testing.T) {
 	cl, _ := hostContractCluster(t, config.ConstOrchestratorScript)
-	if !proxyGetsHost(testHostProxy(cl)) || proxyGetsHost(&HaproxyProxy{}) || proxyGetsHost(&MariadbShardProxy{}) {
+	if !proxyGetsHost(testHostProxy(cl)) || proxyGetsHost(&MariadbShardProxy{}) {
 		t.Fatal("proxyGetsHost")
 	}
 	cl.Conf.ProvDbHostVmids = "10.0.0.8=pve1/101"
