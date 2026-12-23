@@ -153,6 +153,23 @@ staged request: the other reseeds (a default reseed, a local backup chosen by id
 including the same interval, which is not closed here. An orphan waiting entry still makes a request for the same task refuse with
 "task ... is already in progress"; nothing in this change clears it.
 
+The look at the mark in `launchLogicalReseed` is not atomic with the job: the job starts in a goroutine of its own and
+finds the replica armed for its task name, as it expects. A cancel of the reservation and a request that reserves the same
+task can both come in between (the dispatcher read the task and passed the gate, the earlier reservation is cancelled, the
+request reserves and has not stored its job, the dispatcher goes on). Without a second check the job reads the entry of the
+earlier request, runs its restore on the replica (the statements of a reseed reach it), and releases the reservation of the
+request when it ends. `ProcessReseedLogical` therefore reads its task entry through `reseedJobPayload`, under `reseedMutex`, the lock the
+mark is kept under: while the mark is set for the armed task the entry is not read, the job returns `errReseedNotPublished`
+before it touches the replica, and the dispatch goroutine returns without marking the entry failed or releasing the
+reservation (the reservation, the entry and the jobs row are the request's). The request stores its entry before it clears
+the mark, so an entry read while the mark is down is the one of the reservation that is armed. If the request has stored its
+job when the job reads, the job runs that job (the staged copy of the request), never the earlier one
+(`srv_job_backup_archive_dispatch_barrier_test.go`, barriers by channels, real dispatcher, cancel and request).
+
+What this does not do: a job that has already read its entry and is still running when its reservation is cancelled keeps
+running and, when it ends, releases the task by name, which is what it did before (the same name-keyed release, a
+generation per reservation, is the general fix and is not part of this change).
+
 ## Verification of the same artifact (on demand)
 
 `doc/backup_verification.md` ("A backup kept only in its archive") describes the user side. The code:

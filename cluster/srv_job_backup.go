@@ -1566,6 +1566,10 @@ func (server *ServerMonitor) JobReseedLogicalBackupProcess(ctx context.Context, 
 		return errors.New("Logical reseed task is empty")
 	}
 	err := server.ProcessReseedLogical(plan.task)
+	if errors.Is(err, errReseedNotPublished) {
+		// the job ran nothing: the row, if any, is not this run's to close
+		return err
+	}
 	// the jobs-table row the prepare inserted (SQL jobs mode) is closed with this outcome
 	server.closeLogicalReseedJobRow(plan.task, err)
 	return err
@@ -8007,9 +8011,11 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	// checks of removeJobStagedWork, is removed. A payload that can not be read names no staged backup
 	// and is reported here, so an early refusal does not hide it; a job with no payload (an unstaged job)
 	// has nothing to report.
-	jobPayload := ""
-	if taskInfo := server.JobResults.Get(task); taskInfo != nil {
-		jobPayload = taskInfo.Payload
+	jobPayload, published := server.reseedJobPayload(task)
+	if !published {
+		// a request for an archived backup armed the task after the dispatcher looked at its gate and has not
+		// stored its job: the entry is not this job's to run, and nothing of the replica is touched
+		return errReseedNotPublished
 	}
 	payload, payloadErr := parseJobPayload(jobPayload)
 	if payloadErr != nil {

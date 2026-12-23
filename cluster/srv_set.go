@@ -791,6 +791,31 @@ func (server *ServerMonitor) reseedIsPublishing() bool {
 	return server.IsReseeding != "" && server.reseedPublishing
 }
 
+// errReseedNotPublished: the request that armed the task has not stored its job, so there is no entry of its own to
+// run. Nothing was done; the dispatch is made at a later tick, once the request has stored its job.
+var errReseedNotPublished = errors.New("the request that armed the reseed has not stored its job yet")
+
+// reseedJobPayload is the payload of the task entry a logical reseed job runs ("" when there is none or it has
+// none), read under reseedMutex, the lock the publication mark is kept under: published is false while the
+// request that armed task has not stored its job, and the entry is then not read, because it is an earlier
+// request's or none.
+//
+// The look at the mark in launchLogicalReseed is not enough. The job starts in a goroutine of its own, after that look,
+// and finds the replica armed for its task name, as it expects: a cancel of the reservation and a request for an
+// archived backup that reserves the same task can both come in between. The request stores its entry before it
+// clears the mark, so an entry read while the mark is down is the entry of the reservation that is armed (or of none).
+func (server *ServerMonitor) reseedJobPayload(task string) (payload string, published bool) {
+	server.reseedMutex.Lock()
+	defer server.reseedMutex.Unlock()
+	if server.IsReseeding == task && server.reseedPublishing {
+		return "", false
+	}
+	if e := server.JobResults.Get(task); e != nil {
+		return e.Payload, true
+	}
+	return "", true
+}
+
 func (server *ServerMonitor) SetNeedRefreshJobs(value bool) {
 	server.jobRefreshStateMutex.Lock()
 	server.NeedRefreshJobs = value

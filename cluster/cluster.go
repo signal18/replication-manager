@@ -2024,6 +2024,10 @@ func (cluster *Cluster) dispatchPhysicalJob(server *ServerMonitor, task string, 
 	})
 }
 
+// reseedDispatchHook is called by launchLogicalReseed between the check of the publication gate and the claim
+// of the dispatch. It exists for the tests that run a cancel and a request in that interval; it is nil in production.
+var reseedDispatchHook func(server *ServerMonitor, task string)
+
 // launchLogicalReseed starts the async logical reseed for a server that has
 // WARN0075 open, if it isn't already running one. Two guards make repeated
 // calls (StateProcessing checks every open WARN0075 on every tick, see the
@@ -2065,6 +2069,11 @@ func (cluster *Cluster) launchLogicalReseed(servertoreseed *ServerMonitor) {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlDbg, "Logical reseed of %s not launched: the request that armed %q has not stored its job yet", servertoreseed.URL, task)
 		return
 	}
+	// test seam: nil in production. The dispatcher has read the armed task and passed the publication gate, and
+	// has not claimed the dispatch yet.
+	if hook := reseedDispatchHook; hook != nil {
+		hook(servertoreseed, task)
+	}
 	if !servertoreseed.logicalReseedDispatching.CompareAndSwap(false, true) {
 		return
 	}
@@ -2074,6 +2083,12 @@ func (cluster *Cluster) launchLogicalReseed(servertoreseed *ServerMonitor) {
 	cluster.trackTickGoroutine(func() {
 		defer srvReseed.logicalReseedDispatching.Store(false)
 		err := srvReseed.ProcessReseedLogical(reseedTask)
+		if errors.Is(err, errReseedNotPublished) {
+			// the job read nothing and did nothing: it is no failure of the entry, the replica or the reservation, which
+			// are the request's. The next tick launches the job once the request has stored it.
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlDbg, "Logical reseed of %s not started: the request that armed %q has not stored its job yet", srvReseed.URL, reseedTask)
+			return
+		}
 		// the jobs-table row the reseed's prepare inserted (SQL jobs mode) is closed
 		// with this outcome: nothing else closes it (closeLogicalReseedJobRow)
 		defer srvReseed.closeLogicalReseedJobRow(reseedTask, err)
