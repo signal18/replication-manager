@@ -534,20 +534,20 @@ func TestK8SAdminGrantWarning_NoneWhenTheGrantIsThereOrSecureConfigIsOff(t *test
 
 // The provisioning gives the warning only through the Deployment that stands: the unconditional check at its start is gone.
 func TestK8SAdminGrantWarning_ProvisioningUsesTheDeploymentInEffect(t *testing.T) {
-	b, err := os.ReadFile("prov_k8s_db.go")
+	b, err := os.ReadFile("../plugins/orchestrators/kubernetes/actions.go")
 	if err != nil {
 		t.Skip("source not readable")
 	}
 	src := string(b)
-	i := strings.Index(src, "func (cluster *Cluster) K8SProvisionDatabaseService(")
+	i := strings.Index(src, "func (b *Backend) ProvisionDatabase(")
 	if i < 0 {
-		t.Fatal("K8SProvisionDatabaseService not found")
+		t.Fatal("ProvisionDatabase not found")
 	}
 	body := src[i:]
 	if strings.Contains(body, "lacks the db-config-flag grant") {
 		t.Fatal("the message is built by k8sAdminGrantWarning, not inline at the start of the provisioning")
 	}
-	if !strings.Contains(body, "k8sAdminGrantWarning(s, cluster.k8sDeploymentInEffect(") {
+	if !strings.Contains(body, "b.AdminGrantWarning(d.Name, b.DeploymentInEffect(") {
 		t.Fatal("the provisioning warns through the Deployment in effect")
 	}
 }

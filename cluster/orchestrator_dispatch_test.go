@@ -31,17 +31,14 @@ import (
 // calls from server/ and mcp/, and the backends calling each other).
 var orchestratorDispatchAllowed = map[string]int{
 	// the interface, its registry and its adapters: the one place that may name a type
-	"cluster/orchestrator_k8s.go":       68,
-	"cluster/orchestrator_localhost.go": 1,  // the database stop no longer calls the on-premise one (plugins/orchestrators/onpremise); #2696: the backend in plugins/orchestrators/localhost
-	"cluster/orchestrator_onpremise.go": 5,  // the database services moved to plugins/orchestrators/onpremise (section 17); the proxy services and onPremiseServices remain
-	"cluster/orchestrator_opensvc.go":   50, // +3: the agent connection and the backend of the lifecycle actions (#2696, moved from prov_opensvc.go); +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped; +1: AppConfigCurrent; +1: RemoveDatabaseBootstrapOption (#2636); +1: ServiceInstances (Vigie's state of a cluster); +4: the pool lists and the backend wrappers of the proxy and app renders (#2696, the render functions moved out of prov_opensvc_*.go)
-	"cluster/orchestrator_proxmox.go":   2,  // step 3b: its Type(); the delivered orchestrator-proxmox of the VM creation
-	"cluster/orchestrator_registry.go":  12, // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
-	"cluster/orchestrator_script.go":    1,  // the script contract: the client's executable for type script, a delivered one otherwise
+	"cluster/orchestrator_k8s.go":       132, // #2696: the backend moved to plugins/orchestrators/kubernetes; what is left is the thin wrappers keeping the K8S*/k8s* names the API, the server package and the tests call
+	"cluster/orchestrator_localhost.go": 1,   // the database stop no longer calls the on-premise one (plugins/orchestrators/onpremise); #2696: the backend in plugins/orchestrators/localhost
+	"cluster/orchestrator_onpremise.go": 5,   // the database services moved to plugins/orchestrators/onpremise (section 17); the proxy services and onPremiseServices remain
+	"cluster/orchestrator_opensvc.go":   50,  // +3: the agent connection and the backend of the lifecycle actions (#2696, moved from prov_opensvc.go); +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped; +1: AppConfigCurrent; +1: RemoveDatabaseBootstrapOption (#2636); +1: ServiceInstances (Vigie's state of a cluster); +4: the pool lists and the backend wrappers of the proxy and app renders (#2696, the render functions moved out of prov_opensvc_*.go)
+	"cluster/orchestrator_proxmox.go":   2,   // step 3b: its Type(); the delivered orchestrator-proxmox of the VM creation
+	"cluster/orchestrator_registry.go":  12,  // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
+	"cluster/orchestrator_script.go":    1,   // the script contract: the client's executable for type script, a delivered one otherwise
 	// the backends themselves, until they move behind the adapters
-	"cluster/prov_k8s_resize.go":         10,
-	"cluster/prov_k8s_db.go":             54, // develop at the 2026-11-23 merge (Kubernetes work landed after step 1); +1 the engines bundle's Kubernetes counterpart, called by the deployment builder itself (no switch on the type)
-	"cluster/prov_k8s_jobs_key.go":       1,  // develop at the 2026-11-23 merge
 	"cluster/prov_onpremise_prx.go":      4,  // #2628: the shard proxy paths call the database functions that send nothing; section 17: through onPremiseServices
 	"cluster/host_session.go":            2,  // section 17: the SSH session of every backend (OnPremiseGetSSHKey, OnPremiseConnect), cluster/hostsession
 	"cluster/prov_host_guest.go":         4,  // #2624: a created VM's guest is reached with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun); #2641: proxyHostSuffix, the one formula of the proxies' names (moved here from three proxy constructors)
@@ -50,7 +47,6 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/prov_opensvc_db.go":         16, // #2696: the database lifecycle moved to plugins/orchestrators/opensvc
 	"cluster/prov_opensvc_haproxy.go":    1,
 	"cluster/prov_opensvc_prx.go":        7, // #2696: the proxy lifecycle moved to plugins/orchestrators/opensvc; #2691: the collector-API templates moved to the proxies (prx_<kind>_template.go)
-	"cluster/prov_k8s_store.go":          3,
 	"cluster/prov_opensvc_app_resize.go": 7, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
 	"cluster/prov_opensvc_db_node.go":    3, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)
 	"cluster/prov_opensvc_prx_node.go":   1, // moved out of the common code (ORCHESTRATOR_INTERFACE.md 15)

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	k8sbackend "github.com/signal18/replication-manager/plugins/orchestrators/kubernetes"
+
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -561,9 +563,9 @@ func deadlineServer(t *testing.T) (kubernetes.Interface, func() []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := k8sDeploymentReadTimeout
-	k8sDeploymentReadTimeout = 150 * time.Millisecond
-	t.Cleanup(func() { k8sDeploymentReadTimeout = old })
+	old := k8sbackend.DeploymentReadTimeout
+	k8sbackend.DeploymentReadTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { k8sbackend.DeploymentReadTimeout = old })
 	return client, func() []string {
 		mu.Lock()
 		defer mu.Unlock()

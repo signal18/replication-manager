@@ -127,7 +127,7 @@ func TestServerKubernetesStoreWritesItsSecretOnly(t *testing.T) {
 	}
 	client := fake.NewSimpleClientset()
 	items := []credstore.StoreItem{{Entry: "k", Path: "acme_host_paris", Key: "api-credentials", Version: credstore.Version{Value: "admin:x"}}}
-	if failed, err := w.(*k8sStore).writeWith(context.Background(), client, items, credstore.Timeout(5*time.Second)); err != nil || len(failed) != 0 {
+	if failed, err := w.(*k8sStore).WriteWith(context.Background(), client, items, credstore.Timeout(5*time.Second)); err != nil || len(failed) != 0 {
 		t.Fatalf("write: %v %v", failed, err)
 	}
 	sec, err := client.CoreV1().Secrets("infra").Get(context.Background(), "repman-system", metav1.GetOptions{})

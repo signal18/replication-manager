@@ -125,22 +125,25 @@ func TestK8SParity_StartAndEventTimeoutsAreNotInventedOnKubernetes(t *testing.T)
 // the provisioning of a server ends as OpenSVC's does: objects created, then WaitDatabaseStart, whose result
 // is not the provisioning's, then the result; the only gate is WaitDatabaseCanConn in ProvisionServices
 func TestK8SParity_ProvisioningEndsLikeOpenSVC(t *testing.T) {
-	k8s := readSource(t, "prov_k8s_db.go")
-	start := strings.Index(k8s, "func (cluster *Cluster) K8SProvisionDatabaseService(")
-	end := strings.Index(k8s, "// k8sStopDatabaseServiceWithClient scales")
+	k8s := readSource(t, "../plugins/orchestrators/kubernetes/actions.go")
+	start := strings.Index(k8s, "func (b *Backend) ProvisionDatabase(")
+	end := strings.Index(k8s, "// PatchNamedSecret creates")
 	if start < 0 || end < start {
-		t.Fatal("K8SProvisionDatabaseService not found")
+		t.Fatal("ProvisionDatabase not found")
+	}
+	if !strings.Contains(readSource(t, "orchestrator_k8s.go"), "func (h k8sDatabaseHandle) WaitStarted() { h.cluster.WaitDatabaseStart(h.server) }") {
+		t.Error("the provisioning's start wait is no longer WaitDatabaseStart, unchecked")
 	}
 	body := k8s[start:end]
 	pos := 0
-	for _, step := range []string{"servicesClient.Create(", "\tcluster.WaitDatabaseStart(s)\n", "return nil"} {
+	for _, step := range []string{"servicesClient.Create(", "\th.WaitStarted()\n", "return nil"} {
 		i := strings.Index(body[pos:], step)
 		if i < 0 {
 			t.Fatalf("%q missing or out of order", strings.TrimSpace(step))
 		}
 		pos += i + len(step)
 	}
-	if strings.Contains(body, "= cluster.WaitDatabaseStart(s)") || strings.Contains(body, "if err := cluster.WaitDatabaseStart(s)") {
+	if strings.Contains(body, "= h.WaitStarted()") || strings.Contains(body, "if err := h.WaitStarted()") {
 		t.Error("OpenSVC ignores the result of WaitDatabaseStart: so must Kubernetes")
 	}
 	osvc := readSource(t, "prov_opensvc_db.go")
@@ -161,11 +164,11 @@ func TestK8SParity_GuardKeepsItsBound(t *testing.T) {
 	if k8sLifecycleWaitTimeout != 90*time.Second {
 		t.Errorf("guard bound %s, want the 90s of #2390", k8sLifecycleWaitTimeout)
 	}
-	k8s := readSource(t, "prov_k8s_db.go")
-	if n := strings.Count(k8s, "k8sLifecycleWaitTimeout, k8sRolloutPollInterval"); n != 3 {
+	k8s := k8sBackendSource(t)
+	if n := strings.Count(k8s, "LifecycleWaitTimeout, RolloutPollInterval"); n != 3 {
 		t.Errorf("start, creation over a retained PVC and unprovision must use the guard bound, found %d", n)
 	}
-	if strings.Contains(k8s, "k8sLifecycleTimeout") || strings.Contains(k8s, "k8sStopGraceMargin") {
+	if strings.Contains(k8s, "LifecycleTimeout") || strings.Contains(k8s, "StopGraceMargin") {
 		t.Error("the guard's deadline is derived from something: no such policy is in the OpenSVC contract")
 	}
 }

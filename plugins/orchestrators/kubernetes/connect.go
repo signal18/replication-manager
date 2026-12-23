@@ -46,6 +46,19 @@ func (b *Backend) Connect() (kclient.Interface, error) {
 	return client, nil
 }
 
+// clientOrConnect is the injected client, else the one built from the settings (one log line
+// on failure, the one ConnectAPI writes).
+func (b *Backend) clientOrConnect() (kclient.Interface, error) {
+	if b.Client != nil {
+		return b.Client, nil
+	}
+	client, err := b.ConnectAPI()
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
+}
+
 // AgentFromNode: Agent.HostName must stay the Kubernetes node name: GetAgentInOrchetrator
 // matches operator-supplied prov-db-agents entries against it. hostnameLabel is the node's
 // "kubernetes.io/hostname" label value, which is not guaranteed to equal n.Name and is what
