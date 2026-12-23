@@ -91,3 +91,48 @@ stay in one place), every action (event scheduler, files, jobs), the cluster-lev
 ```sh
 go list -deps ./plugins/monitors/... | grep -x github.com/signal18/replication-manager/cluster   # empty
 ```
+
+## 6. The connection in the HA code: what the engine would own (for the maintainer)
+
+The HA files (`cluster_fail*.go`, `cluster_topo*.go`, `cluster_chk.go`, `cluster_split*.go`,
+`srv_rejoin*.go`) hold the raw connection: about 50 `dbhelper.X(server.Conn, ...)` calls and 8
+hand-written PostgreSQL statements on `server.Conn`, and they branch on the engine to choose them.
+The target: the rdbms engine owns the connection and exposes named actions; the HA code calls an
+action and never touches `Conn` or `dbhelper`. Nothing of this is coded before the maintainer's
+choice (section 4, step 4). Inventory on develop, 2026-12-23, grouped into the actions they would
+become (file:line):
+
+| Action (engine verb) | MariaDB / MySQL today | PostgreSQL today |
+|---|---|---|
+| **Fence writes** (read-only on/off) | `SetReadOnly` srv_rejoin.go:1140; `SetMaxConnections` cluster_fail.go:393, 1758 | default_transaction_read_only through `server.SetReadOnly` (already a server method) |
+| **End client sessions** | `KillThreads` cluster_fail.go:294 | `PostgresTerminateClientBackends` cluster_fail_postgres_logical.go:138 |
+| **Flush / freeze** | `FlushTables` cluster_fail.go:281; `FlushTablesNoLog` cluster_fail.go:95, 1581; `MariaDBFlushTablesNoLogTimeout` cluster_fail.go:88 | none (no equivalent) |
+| **Long-running writes guard** | `CheckLongRunningWrites` cluster_fail.go:616, 642; `GetLongRunningWrites` cluster_fail.go:664 | none (a gap: no guard) |
+| **Write position** (where the source is) | `GetMasterStatus` cluster_fail.go:233, srv_rejoin.go:1427 | `pg_current_wal_lsn()` raw, cluster_fail_postgres.go:395 |
+| **Received / applied position** (where a replica is) | read from the slave status (Replication.Row) | `PostgresReceivedLSN` cluster_fail_postgres.go:131, 205; `pg_last_wal_replay_lsn()` raw, cluster_fail_postgres.go:403; `PostgresDDLLogMaxID` cluster_fail_postgres_logical.go:352 |
+| **Binary log reset / rotate** | `ResetMaster` cluster_fail.go:224; `FlushBinaryLogsLocal` cluster_fail.go:229 | none (WAL) |
+| **GTID state** | `SetGTIDBinlogState` srv_rejoin.go:659; `GetVariableByName` (GTID variables) srv_rejoin.go:636, srv_rejoin_flashback_drop.go:162 | none |
+| **Replicas attached** | `GetBinlogDumpThreads` srv_rejoin_flashback_drop.go:176 | `pg_stat_wal_receiver` raw, cluster_fail_postgres.go:290 |
+| **Consistency checks** | `HaveErrantTransactions` cluster_chk.go:1321-1322; `HaveExtraEvents` srv_rejoin.go:1297; `GetTableChecksumResult` cluster_chk.go:924, 928; `CheckSlavePrerequisites` cluster_fail.go:1427 | `PostgresSubscriberCaughtUp` cluster_fail_postgres.go:407, cluster_fail_postgres_logical.go:143 |
+| **Role read** (is it a standby) | the slave status / read_only (Observation) | `pg_is_in_recovery()` raw, cluster_fail_postgres.go:310, 336, 354, 400 |
+| **Promote** | `Replication.Promote` (RESET SLAVE ALL on the channel) + fence off | `PostgresSetPrimary` cluster_fail_postgres.go:151 (pg_promote) |
+| **Event scheduler** | `SetEventStatus` cluster_fail.go:694, 1728 | none |
+| **Logical subscriptions** | n/a | `PostgresEnsurePublication` cluster_fail_postgres_logical.go:67; `PostgresDropSubscription` :72, :244; `PostgresSubscriptionName` cluster_fail_postgres.go:406, cluster_fail_postgres_logical.go:240, 267; `PostgresDropReplicationSlot` :288; `PostgresSubscriptionNeedsRefresh` :362; `PostgresRefreshSubscription` :366 |
+
+What the replication plugin interface (`cluster/replication.go`, `Replication` and
+`ReplicationPlugin`: one interface, a link type is a plugin) already covers:
+
+- the link verbs: `Start/Stop`, `Start/StopCopyEvents`, `Start/StopApplyEvents`, `ResetPositions`,
+  `SetPosition`, `SkipEvent`, `ChangeSource`, `Promote`, `Remove`, `Rejoin`, `Configure`,
+  `RotateCredential`, `Status`, `WaitCaughtUp`. The HA code already calls them for the native
+  MariaDB/MySQL channels;
+- not yet: the PostgreSQL logical subscription calls above are link verbs too (`Create` on the
+  source side = `PostgresEnsurePublication`; `Remove` = `PostgresDropSubscription` +
+  `PostgresDropReplicationSlot`; `Rejoin`/refresh = `PostgresRefreshSubscription`; `WaitCaughtUp`
+  = `PostgresSubscriberCaughtUp`; `Promote` = `PostgresSetPrimary` for streaming). They belong on
+  the PostgreSQL replication plugin, not on the engine;
+- what is the server's and not a link's (fence, sessions, flush, write position, binary log reset,
+  GTID state, consistency checks, event scheduler, the role read) is the engine's: the actions of
+  the table above, on the rdbms engine, MariaDB/MySQL and PostgreSQL behind one verb each.
+
+`dbhelper.SendQuote` (cluster_chk.go:846) is a pure quoting helper, no connection.
