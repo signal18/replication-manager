@@ -182,3 +182,32 @@ What the replication plugin interface (`cluster/replication.go`, `Replication` a
   verb each for MariaDB/MySQL and PostgreSQL, never the monitor's.
 
 `dbhelper.SendQuote` (cluster_chk.go:846) is a pure quoting helper, no connection.
+
+## 7. The app monitors adopt the interface (done, #2702)
+
+The product monitors of the apps (ClickHouse, Elasticsearch, Kafka, Manticore, Memcached, PHP,
+RabbitMQ, Redis/Valkey, RustFS) moved from `cluster/monitor_app_<product>.go` to
+`plugins/monitors/<product>`, one package each, none importing the cluster. Their interface,
+`monitors.Monitor` in `plugins/monitors`, is the database monitor's for a product:
+
+```go
+type Monitor interface {
+    Product() string; ConfiguratorType() string; Graphs() []Graph
+    Refresh(ctx context.Context, t Target) (*Status, error) // the reads, under ctx's deadline (F1, F2)
+    Checks(st *Status, prev *Status) []Finding             // the findings of what Refresh read
+}
+```
+
+`Refresh` builds the status of what it read and keeps what its checks need and the status does
+not show in `Status.Observed` (never published); `Checks` returns the findings; `monitors.Check`
+runs both and drops the observation; the cluster (`probeProduct`) publishes the status and opens
+each finding as the app's state, debounced (`recordProductFindings`), in its domain
+(`appProductStateDomain`), as before. The former `AppProductMonitor.Check` returned the status with
+its findings already in it; each product's status builder was split in two (status, checks) with
+the same values, the same findings in the same order. `AppProductStatus`, `AppProductTarget`,
+`AppProductMonitor`... stay the cluster's names (aliases) of the `monitors` types. The binary links
+the monitors through `plugins/monitors/builtin` (the server package, and the cluster tests).
+Proof: the status goldens (`plugins/monitors/<product>/testdata`), the declarations golden
+(`plugins/monitors/testdata`) and the cluster's states golden
+(`cluster/testdata/monitor_app_states.golden.json`) byte-identical.
+

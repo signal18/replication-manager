@@ -5,12 +5,15 @@
 package cluster
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	mt "github.com/signal18/replication-manager/plugins/monitors/monitortest"
 )
 
 // Every product monitor declares its graphs, bounded (F4), each key once, a key fit for a graphite
@@ -48,24 +51,18 @@ func TestProductMonitorGraphsDeclared(t *testing.T) {
 }
 
 // The declared keys are keys the product's status really has (a typo would graph nothing): read
-// from each plugin's own status builder on a full answer.
+// from each product's status golden on a full answer (its graphs_full scenario).
 func TestProductMonitorGraphsKeysExist(t *testing.T) {
-	prev := &AppProductStatus{CheckedAt: time.Now(), Counters: map[string]int64{"uptime": 90, "queries": 500, "cmds": 10}}
-	statuses := map[string]*AppProductStatus{
-		"clickhouse": clickhouseStatusFrom(map[string]string{"version": "26.8", "uptime": "10", "memory_used": "100", "memory_limit": "1000", "merges": "1", "queries": "2",
-			"parts": "3", "rows": "4", "bytes": "5", "max_parts": "3", "readonly_replicas": "0", "replication_queue": "0"}),
-		"memcached": memcachedStatusFromStats(map[string]string{"version": "1.6", "uptime": "100", "curr_items": "1", "curr_connections": "2", "evictions": "0",
-			"get_hits": "5", "get_misses": "1", "bytes": "10", "limit_maxbytes": "100", "cmd_get": "20", "cmd_set": "10"}, prev),
-		"redis": redisStatusFromInfo(map[string]string{"redis_version": "8.0", "used_memory": "10", "maxmemory": "100", "instantaneous_ops_per_sec": "3",
-			"keyspace_hits": "5", "keyspace_misses": "1", "evicted_keys": "0", "expired_keys": "0", "connected_clients": "1", "blocked_clients": "0",
-			"role": "master", "connected_slaves": "1", "master_repl_offset": "100", "slave0": "ip=10.0.0.2,port=6379,state=online,offset=90,lag=0", "db0": "keys=4,expires=0"}, nil),
-		"manticore": manticoreStatusFrom(map[string]string{"version": "13", "uptime": "100", "connections": "7", "queries": "1000"}, 1, []string{"s"},
-			map[string]map[string]string{"s": {"indexed_documents": "1", "disk_bytes": "2", "ram_bytes": "3"}}, prev),
-		"elasticsearch": elasticsearchStatusFrom(esRoot{}, esHealth{Status: "green", NumberOfNodes: 1, NumberOfDataNodes: 1, ActiveShards: 1},
-			[]esCatIndex{{Index: "i", Health: "green", Docs: "10", Store: "100"}}),
-		"rustfs": rustfsStatusFrom(rustfsReady{Ready: true, Status: "ok", Version: "1"}),
-	}
-	for name, st := range statuses {
+	for _, name := range []string{"clickhouse", "memcached", "redis", "manticore", "elasticsearch", "rustfs"} {
+		b, err := os.ReadFile(monitorStatusGoldenPath(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var scenarios map[string]mt.GoldenStatus
+		if err := json.Unmarshal(b, &scenarios); err != nil {
+			t.Fatal(err)
+		}
+		st := scenarios["graphs_full"].ToStatus()
 		m, ok := appProductMonitorByName(name)
 		if !ok {
 			t.Fatalf("%s not registered", name)

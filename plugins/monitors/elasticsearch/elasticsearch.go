@@ -2,40 +2,42 @@
 // Copyright 2017-2026 SIGNAL18 CLOUD SAS
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+// Package elasticsearch is the product monitor of Elasticsearch (app-monitor-mode =
+// elasticsearch), over its HTTP API on the app's port (9200): GET / (version), _cluster/health (the
+// health colour, nodes, shards) and _cat/indices (documents and store size per index), each under
+// the check's deadline, authenticated as elastic with the app's ELASTIC_PASSWORD (never logged).
+// The health colour is a state of the app (APPERR021, HA view): yellow a WARNING (a replica shard
+// not allocated), red an ERROR (a primary shard not allocated: some documents unreadable).
+package elasticsearch
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"io"
 	"net"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/plugins/monitors"
 )
 
-// monitor_elasticsearch: the product monitor plugin of Elasticsearch (app-monitor-mode =
-// elasticsearch), over its HTTP API on the app's port (9200): GET / (version), _cluster/health (the
-// health colour, nodes, shards) and _cat/indices (documents and store size per index), each under
-// the check's deadline, authenticated as elastic with the app's ELASTIC_PASSWORD (never logged).
-// The health colour is a state of the app (APPERR021, HA view): yellow a WARNING (a replica shard
-// not allocated), red an ERROR (a primary shard not allocated: some documents unreadable).
+func init() { monitors.Register(Monitor{}) }
 
-func init() { registerAppProductMonitor(elasticsearchProductMonitor{}) }
+// Monitor is the elasticsearch product monitor.
+type Monitor struct{}
 
-type elasticsearchProductMonitor struct{}
+func (Monitor) Product() string          { return "elasticsearch" }
+func (Monitor) ConfiguratorType() string { return configurator.TypeElasticsearch }
 
-func (elasticsearchProductMonitor) Product() string          { return "elasticsearch" }
-func (elasticsearchProductMonitor) ConfiguratorType() string { return configurator.TypeElasticsearch }
-
-// Graphs: what the Graphs page draws of a elasticsearch app (monitor_graphs.go).
-func (elasticsearchProductMonitor) Graphs() []MonitorGraph {
-	return []MonitorGraph{
+// Graphs: what the Graphs page draws of a elasticsearch app.
+func (Monitor) Graphs() []monitors.Graph {
+	return []monitors.Graph{
 		{Key: "documents", Label: "Documents", Chart: "Documents", Unit: "documents"},
-		{Key: "store_bytes", Label: "Store", Chart: "Store size", Unit: GraphUnitBytes},
+		{Key: "store_bytes", Label: "Store", Chart: "Store size", Unit: monitors.GraphUnitBytes},
 		{Key: "active_shards", Label: "Active", Chart: "Shards", Unit: "shards"},
 		{Key: "unassigned_shards", Label: "Unassigned", Chart: "Shards", Unit: "shards"},
 		{Key: "indices", Label: "Indices", Chart: "Indices", Unit: "indices"},
@@ -50,7 +52,7 @@ const (
 	maxElasticsearchBody    = 4 << 20
 )
 
-func (elasticsearchProductMonitor) Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error) {
+func (Monitor) Refresh(ctx context.Context, t monitors.Target) (*monitors.Status, error) {
 	base := "http://" + net.JoinHostPort(t.Host, t.Port)
 	get := func(path string, v interface{}) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
@@ -60,7 +62,7 @@ func (elasticsearchProductMonitor) Check(ctx context.Context, t AppProductTarget
 		if t.Password != "" {
 			req.SetBasicAuth("elastic", t.Password)
 		}
-		resp, err := appProductHTTP.Do(req)
+		resp, err := monitors.HTTP.Do(req)
 		if err != nil {
 			return err
 		}
@@ -119,9 +121,10 @@ type esCatIndex struct {
 
 // elasticsearchStatusFrom builds the status: the version, the health and its shards, the totals of
 // the indices (hidden ones, starting with '.', left out), and per index (the largest
-// maxElasticsearchIndices by documents) its documents, store bytes and health. Pure, for tests.
-func elasticsearchStatusFrom(root esRoot, h esHealth, indices []esCatIndex) *AppProductStatus {
-	st := &AppProductStatus{Flavor: "elasticsearch", Version: root.Version.Number, Role: MonitorRoleStandalone, Values: map[string]string{}, Counters: map[string]int64{}}
+// maxElasticsearchIndices by documents) its documents, store bytes and health; its findings are
+// the Checks'. Pure, for tests.
+func elasticsearchStatusFrom(root esRoot, h esHealth, indices []esCatIndex) *monitors.Status {
+	st := &monitors.Status{Flavor: "elasticsearch", Version: root.Version.Number, Role: monitors.RoleStandalone, Values: map[string]string{}, Counters: map[string]int64{}, Observed: h}
 	put := func(k, v string) {
 		if v != "" {
 			st.Values[k] = v
@@ -136,7 +139,7 @@ func elasticsearchStatusFrom(root esRoot, h esHealth, indices []esCatIndex) *App
 	put("active_shards", strconv.FormatInt(h.ActiveShards, 10))
 	put("unassigned_shards", strconv.FormatInt(h.UnassignedShards, 10))
 	if h.NumberOfNodes > 1 {
-		st.Role = MonitorRolePrimary
+		st.Role = monitors.RolePrimary
 	}
 	var visible []esCatIndex
 	var docs, store int64
@@ -170,15 +173,22 @@ func elasticsearchStatusFrom(root esRoot, h esHealth, indices []esCatIndex) *App
 		put("index_"+i.Index+"_health", i.Health)
 	}
 	st.Counters["documents"] = docs
-	switch h.Status {
-	case "red":
-		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductHealth, Severity: "ERROR",
-			Text: fmt.Sprintf("cluster red: %d shard(s) unassigned, a primary among them (some documents cannot be read or written)", h.UnassignedShards)})
-	case "yellow":
-		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductHealth, Severity: "WARN",
-			Text: fmt.Sprintf("cluster yellow: %d replica shard(s) unassigned (no copy if this node is lost)", h.UnassignedShards)})
-	}
 	// its one-word status: the cluster health (GREEN, YELLOW, RED), its level from the findings
 	st.Status = strings.ToUpper(h.Status)
 	return st
+}
+
+// Checks: the cluster health, red (ERROR: a primary shard unassigned) or yellow (WARN: a replica
+// shard unassigned).
+func (Monitor) Checks(st *monitors.Status, prev *monitors.Status) []monitors.Finding {
+	h, _ := st.Observed.(esHealth)
+	switch h.Status {
+	case "red":
+		return []monitors.Finding{{Key: monitors.ErrHealth, Severity: "ERROR",
+			Text: fmt.Sprintf("cluster red: %d shard(s) unassigned, a primary among them (some documents cannot be read or written)", h.UnassignedShards)}}
+	case "yellow":
+		return []monitors.Finding{{Key: monitors.ErrHealth, Severity: "WARN",
+			Text: fmt.Sprintf("cluster yellow: %d replica shard(s) unassigned (no copy if this node is lost)", h.UnassignedShards)}}
+	}
+	return nil
 }

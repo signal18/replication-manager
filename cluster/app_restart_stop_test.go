@@ -16,6 +16,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/monitors"
 	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 )
 
@@ -182,7 +183,7 @@ func TestAppMemberStopWaitsForTheOrchestrator(t *testing.T) {
 // The product checks never go through an HTTP proxy, and a stopped app (its port refuses) is a
 // failure, never a slow check: the Elasticsearch check of a refused address says so.
 func TestAppProductCheckBypassesProxyAndRefusedIsGone(t *testing.T) {
-	tr, ok := appProductHTTP.Transport.(*http.Transport)
+	tr, ok := monitors.HTTP.Transport.(*http.Transport)
 	if !ok || tr.Proxy != nil {
 		t.Fatal("the product check transport must have no proxy, whatever HTTP_PROXY says")
 	}
@@ -190,7 +191,7 @@ func TestAppProductCheckBypassesProxyAndRefusedIsGone(t *testing.T) {
 	if http.DefaultTransport.(*http.Transport).Proxy == nil {
 		t.Fatal("expected Go's default transport to read the proxy from the environment")
 	}
-	if appProductHTTPNoRedirect.Transport != appProductHTTP.Transport {
+	if monitors.HTTPNoRedirect.Transport != monitors.HTTP.Transport {
 		t.Fatal("the PHP check shares the proxy-less transport")
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -201,7 +202,8 @@ func TestAppProductCheckBypassesProxyAndRefusedIsGone(t *testing.T) {
 	l.Close() // nothing listens there any more: refused
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err = elasticsearchProductMonitor{}.Check(ctx, AppProductTarget{Host: host, Port: port})
+	es, _ := appProductMonitorByName("elasticsearch")
+	_, err = monitors.Check(ctx, es, AppProductTarget{Host: host, Port: port})
 	if err == nil || !appProductGone(err) {
 		t.Fatalf("a refused Elasticsearch is gone, never slow: %v", err)
 	}

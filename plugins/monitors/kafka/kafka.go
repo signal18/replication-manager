@@ -2,24 +2,7 @@
 // Copyright 2017-2026 SIGNAL18 CLOUD SAS
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
-
-import (
-	"context"
-	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
-	"net"
-	"sort"
-	"strconv"
-	"strings"
-
-	"github.com/twmb/franz-go/pkg/kerr"
-	"github.com/twmb/franz-go/pkg/kgo"
-	"github.com/twmb/franz-go/pkg/kmsg"
-	"github.com/twmb/franz-go/pkg/kversion"
-)
-
-// monitor_kafka: the product monitor plugin of Apache Kafka (app-monitor-mode = kafka), over the
+// Package kafka is the product monitor of Apache Kafka (app-monitor-mode = kafka), over the
 // Kafka protocol with franz-go (pure Go; the same client as the Kafka CDC destination, T2): a
 // Metadata request (the brokers, the controller, every topic and its partitions, their leader and
 // in-sync replicas) and a ListOffsets of the latest offsets, summed per topic (the messages written
@@ -28,17 +11,36 @@ import (
 // listener on the cluster network. A partition without a leader is an ERROR of the app
 // (APPERR021: its messages cannot be read or written), one whose in-sync replicas are fewer than
 // its replicas a WARNING.
+package kafka
 
-func init() { registerAppProductMonitor(kafkaProductMonitor{}) }
+import (
+	"context"
+	"fmt"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
 
-type kafkaProductMonitor struct{}
+	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/plugins/monitors"
 
-func (kafkaProductMonitor) Product() string          { return "kafka" }
-func (kafkaProductMonitor) ConfiguratorType() string { return configurator.TypeKafka }
+	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/kmsg"
+	"github.com/twmb/franz-go/pkg/kversion"
+)
 
-// Graphs: what the Graphs page draws of a kafka app (monitor_graphs.go).
-func (kafkaProductMonitor) Graphs() []MonitorGraph {
-	return []MonitorGraph{
+func init() { monitors.Register(Monitor{}) }
+
+// Monitor is the kafka product monitor.
+type Monitor struct{}
+
+func (Monitor) Product() string          { return "kafka" }
+func (Monitor) ConfiguratorType() string { return configurator.TypeKafka }
+
+// Graphs: what the Graphs page draws of a kafka app.
+func (Monitor) Graphs() []monitors.Graph {
+	return []monitors.Graph{
 		{Key: "end_offsets", Label: "Messages", Chart: "Messages produced", Unit: "messages", Counter: true},
 		{Key: "brokers", Label: "Brokers", Chart: "Brokers", Unit: "brokers"},
 		{Key: "topics", Label: "Topics", Chart: "Topics and partitions", Unit: "count"},
@@ -60,7 +62,7 @@ type kafkaTopicInfo struct {
 	endOffsets               int64
 }
 
-func (kafkaProductMonitor) Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error) {
+func (Monitor) Refresh(ctx context.Context, t monitors.Target) (*monitors.Status, error) {
 	cl, err := kgo.NewClient(kgo.SeedBrokers(net.JoinHostPort(t.Host, t.Port)), kgo.DialTimeout(t.Timeout))
 	if err != nil {
 		return nil, err
@@ -146,9 +148,9 @@ func kafkaVersionGuess(av *kmsg.ApiVersionsResponse) string {
 }
 
 // kafkaStatusFrom builds the status: brokers, controller, topics and partitions, the end offsets of
-// the topics read (names), and the findings. Pure, for tests.
-func kafkaStatusFrom(brokers int, controller int32, clusterID *string, version string, topics map[string]*kafkaTopicInfo, names []string) *AppProductStatus {
-	st := &AppProductStatus{Flavor: "kafka", Version: version, Role: MonitorRoleStandalone, Values: map[string]string{}, Counters: map[string]int64{}}
+// the topics read (names); its findings are the Checks'. Pure, for tests.
+func kafkaStatusFrom(brokers int, controller int32, clusterID *string, version string, topics map[string]*kafkaTopicInfo, names []string) *monitors.Status {
+	st := &monitors.Status{Flavor: "kafka", Version: version, Role: monitors.RoleStandalone, Values: map[string]string{}, Counters: map[string]int64{}, Observed: topics}
 	put := func(k, v string) {
 		if v != "" {
 			st.Values[k] = v
@@ -162,26 +164,18 @@ func kafkaStatusFrom(brokers int, controller int32, clusterID *string, version s
 	put("brokers", strconv.Itoa(brokers))
 	put("controller", strconv.Itoa(int(controller)))
 	if brokers > 1 {
-		st.Role = MonitorRolePrimary
+		st.Role = monitors.RolePrimary
 	}
-	var user, partitions, offline, under int
+	var user, partitions int
 	var ends int64
-	var offlineTopics, underTopics []string
 	for _, ti := range topics {
 		if ti.internal {
 			continue
 		}
 		user++
 		partitions += ti.partitions
-		offline += ti.offline
-		under += ti.underReplicated
-		if ti.offline > 0 {
-			offlineTopics = append(offlineTopics, ti.name)
-		}
-		if ti.underReplicated > 0 {
-			underTopics = append(underTopics, ti.name)
-		}
 	}
+	offline, under, _, _ := partitionsAtRisk(topics)
 	for _, n := range names {
 		ti := topics[n]
 		ends += ti.endOffsets
@@ -194,22 +188,42 @@ func kafkaStatusFrom(brokers int, controller int32, clusterID *string, version s
 	put("under_replicated_partitions", strconv.Itoa(under))
 	put("end_offsets", strconv.FormatInt(ends, 10))
 	st.Counters["end_offsets"] = ends
-	sort.Strings(offlineTopics)
-	sort.Strings(underTopics)
-	switch {
-	case offline > 0:
-		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductHealth, Severity: "ERROR",
-			Text: fmt.Sprintf("%d partition(s) without a leader (topics %s): their messages cannot be read or written", offline, strings.Join(firstN(offlineTopics, 5), ", "))})
-	case under > 0:
-		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductHealth, Severity: "WARN",
-			Text: fmt.Sprintf("%d partition(s) under-replicated (topics %s)", under, strings.Join(firstN(underTopics, 5), ", "))})
-	}
 	return st
 }
 
-func firstN(s []string, n int) []string {
-	if len(s) > n {
-		return s[:n]
+// partitionsAtRisk: the partitions without a leader and under-replicated of the user topics, and
+// their topics by name.
+func partitionsAtRisk(topics map[string]*kafkaTopicInfo) (offline, under int, offlineTopics, underTopics []string) {
+	for _, ti := range topics {
+		if ti.internal {
+			continue
+		}
+		offline += ti.offline
+		under += ti.underReplicated
+		if ti.offline > 0 {
+			offlineTopics = append(offlineTopics, ti.name)
+		}
+		if ti.underReplicated > 0 {
+			underTopics = append(underTopics, ti.name)
+		}
 	}
-	return s
+	sort.Strings(offlineTopics)
+	sort.Strings(underTopics)
+	return offline, under, offlineTopics, underTopics
+}
+
+// Checks: a partition without a leader (ERROR: its messages cannot be read or written), else an
+// under-replicated one (WARN).
+func (Monitor) Checks(st *monitors.Status, prev *monitors.Status) []monitors.Finding {
+	topics, _ := st.Observed.(map[string]*kafkaTopicInfo)
+	offline, under, offlineTopics, underTopics := partitionsAtRisk(topics)
+	switch {
+	case offline > 0:
+		return []monitors.Finding{{Key: monitors.ErrHealth, Severity: "ERROR",
+			Text: fmt.Sprintf("%d partition(s) without a leader (topics %s): their messages cannot be read or written", offline, strings.Join(monitors.FirstN(offlineTopics, 5), ", "))}}
+	case under > 0:
+		return []monitors.Finding{{Key: monitors.ErrHealth, Severity: "WARN",
+			Text: fmt.Sprintf("%d partition(s) under-replicated (topics %s)", under, strings.Join(monitors.FirstN(underTopics, 5), ", "))}}
+	}
+	return nil
 }

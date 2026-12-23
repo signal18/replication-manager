@@ -2,7 +2,22 @@
 // Copyright 2017-2026 SIGNAL18 CLOUD SAS
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+// Package php is the product monitor of a PHP-FPM app (app-monitor-mode = php), the
+// signal18/php-fpm image (nginx in front of PHP-FPM). Two reads under the check's deadline:
+//   - the site: GET / on the app's port, any answer below 500 (a 502 or 504 is nginx without its
+//     PHP-FPM): the app's check, a failure is the app's (APPERR013);
+//   - the pool: GET /fpm-status?json on FPMStatusPort, a server the php configurator writes with
+//     the php tag status (ensured by this monitor, ConfiguratorTags)
+//     (an nginx conf.d server on that port, not routed, passing to the pool's pm.status_listen, so
+//     a pool busy with long requests still answers). Its values: the pool's processes (active,
+//     idle, total, the most active), the connections accepted, the listen queue, how many times
+//     the pool hit pm.max_children, the slow requests. A status not served (an app whose
+//     configuration files predate the php configurator's status server) is a config state of the
+//     app (APPERR024), never its failure.
+//
+// Findings: the pool at pm.max_children since the last check, or requests waiting in its listen
+// queue (workload, WARN: the plan is too small for the traffic, or a request is slow).
+package php
 
 import (
 	"context"
@@ -14,34 +29,20 @@ import (
 	"strconv"
 
 	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/plugins/monitors"
 )
 
-// monitor_php: the product monitor plugin of a PHP-FPM app (app-monitor-mode = php), the
-// signal18/php-fpm image (nginx in front of PHP-FPM). Two reads under the check's deadline:
-//   - the site: GET / on the app's port, any answer below 500 (a 502 or 504 is nginx without its
-//     PHP-FPM): the app's check, a failure is the app's (APPERR013);
-//   - the pool: GET /fpm-status?json on phpFPMStatusPort, a server the php configurator writes with
-//     the php tag status (ensured by this monitor, ConfiguratorTags)
-//     (an nginx conf.d server on that port, not routed, passing to the pool's pm.status_listen, so
-//     a pool busy with long requests still answers). Its values: the pool's processes (active,
-//     idle, total, the most active), the connections accepted, the listen queue, how many times
-//     the pool hit pm.max_children, the slow requests. A status not served (an app whose
-//     configuration files predate the php configurator's status server) is a config state of the
-//     app (APPERR024), never its failure.
-//
-// Findings: the pool at pm.max_children since the last check, or requests waiting in its listen
-// queue (workload, WARN: the plan is too small for the traffic, or a request is slow).
+func init() { monitors.Register(Monitor{}) }
 
-func init() { registerAppProductMonitor(phpProductMonitor{}) }
+// Monitor is the php product monitor.
+type Monitor struct{}
 
-type phpProductMonitor struct{}
+func (Monitor) Product() string          { return "php" }
+func (Monitor) ConfiguratorType() string { return configurator.TypePHP }
 
-func (phpProductMonitor) Product() string          { return "php" }
-func (phpProductMonitor) ConfiguratorType() string { return configurator.TypePHP }
-
-// Graphs: what the Graphs page draws of a php app (monitor_graphs.go).
-func (phpProductMonitor) Graphs() []MonitorGraph {
-	return []MonitorGraph{
+// Graphs: what the Graphs page draws of a php app.
+func (Monitor) Graphs() []monitors.Graph {
+	return []monitors.Graph{
 		{Key: "accepted_conn", Label: "Requests", Chart: "Requests", Unit: "requests", Counter: true},
 		{Key: "slow_requests", Label: "Slow requests", Chart: "Slow requests", Unit: "requests", Counter: true},
 		{Key: "active_processes", Label: "Active", Chart: "Processes", Unit: "processes"},
@@ -53,16 +54,16 @@ func (phpProductMonitor) Graphs() []MonitorGraph {
 
 // ConfiguratorTags: the php tag status renders the pool status this monitor reads (collector ruleset
 // php.svc.mrm.db.cnf.monitorstatus, filterset php.monitor.status).
-func (phpProductMonitor) ConfiguratorTags() []string { return []string{phpStatusTag} }
+func (Monitor) ConfiguratorTags() []string { return []string{StatusTag} }
 
 // IsApplication: a php app is an application, never a row of the database servers table.
-func (phpProductMonitor) IsApplication() bool { return true }
+func (Monitor) IsApplication() bool { return true }
 
-// phpStatusTag is the php configurator tag of the pool status.
-const phpStatusTag = "status"
+// StatusTag is the php configurator tag of the pool status.
+const StatusTag = "status"
 
-// phpFPMStatusPort: the port of the pool status server the php configurator writes (nginx conf.d).
-const phpFPMStatusPort = "9180"
+// FPMStatusPort: the port of the pool status server the php configurator writes (nginx conf.d).
+const FPMStatusPort = "9180"
 
 // maxPHPBody bounds the bytes read of one answer (F4).
 const maxPHPBody = 64 << 10
@@ -84,14 +85,14 @@ type phpFPMStatus struct {
 	SlowRequests       int64  `json:"slow requests"`
 }
 
-func (phpProductMonitor) Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error) {
+func (Monitor) Refresh(ctx context.Context, t monitors.Target) (*monitors.Status, error) {
 	get := func(port, path string) (int, []byte, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(t.Host, port)+path, nil)
 		if err != nil {
 			return 0, nil, err
 		}
 		// the site's own redirects (to https, to a login) are answers: never followed
-		resp, err := appProductHTTPNoRedirect.Do(req)
+		resp, err := monitors.HTTPNoRedirect.Do(req)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -106,7 +107,7 @@ func (phpProductMonitor) Check(ctx context.Context, t AppProductTarget) (*AppPro
 	if code >= 500 {
 		return nil, fmt.Errorf("GET / answers %d (nginx without its PHP-FPM)", code)
 	}
-	code, body, err := get(phpFPMStatusPort, "/fpm-status?json")
+	code, body, err := get(FPMStatusPort, "/fpm-status?json")
 	var fpm *phpFPMStatus
 	why := ""
 	switch {
@@ -123,14 +124,18 @@ func (phpProductMonitor) Check(ctx context.Context, t AppProductTarget) (*AppPro
 	return phpStatusFrom(fpm, why, t.Prev), nil
 }
 
-// phpStatusFrom builds the status and its findings: the site's answer, the pool's status when it
-// was read, else why it was not (a config state). Pure, for tests.
-func phpStatusFrom(fpm *phpFPMStatus, why string, prev *AppProductStatus) *AppProductStatus {
-	st := &AppProductStatus{Flavor: "php-fpm", Role: MonitorRoleStandalone, Values: map[string]string{}, Counters: map[string]int64{}}
+// phpObserved: the pool status read, or why it was not.
+type phpObserved struct {
+	fpm *phpFPMStatus
+	why string
+}
+
+// phpStatusFrom builds the status: the site's answer, the pool's status when it was read; its
+// findings (why the pool status was not read: a config state) are the Checks'. Pure, for tests.
+func phpStatusFrom(fpm *phpFPMStatus, why string, prev *monitors.Status) *monitors.Status {
+	st := &monitors.Status{Flavor: "php-fpm", Role: monitors.RoleStandalone, Values: map[string]string{}, Counters: map[string]int64{}, Observed: phpObserved{fpm: fpm, why: why}}
 	st.Values["flavor"] = st.Flavor
 	if fpm == nil {
-		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductStatus, Severity: "WARN",
-			Text: fmt.Sprintf("the php-fpm pool status is not served on port %s (%s): the php configurator writes it, a restart of the app renders it", phpFPMStatusPort, why)})
 		return st
 	}
 	i := func(v int64) string { return strconv.FormatInt(v, 10) }
@@ -152,12 +157,25 @@ func phpStatusFrom(fpm *phpFPMStatus, why string, prev *AppProductStatus) *AppPr
 			st.Values["ops_per_sec"] = i((fpm.AcceptedConn - prev.Counters["accepted"]) / (up - pup))
 		}
 	}
-	if d := productDelta(prev, "max_children_reached", fpm.MaxChildrenReached); d > 0 {
-		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductConnections, Severity: "WARN",
+	return st
+}
+
+// Checks: the pool status not served (a config state), the pool at pm.max_children, requests
+// waiting for a process.
+func (Monitor) Checks(st *monitors.Status, prev *monitors.Status) []monitors.Finding {
+	o, _ := st.Observed.(phpObserved)
+	fpm := o.fpm
+	if fpm == nil {
+		return []monitors.Finding{{Key: monitors.ErrStatus, Severity: "WARN",
+			Text: fmt.Sprintf("the php-fpm pool status is not served on port %s (%s): the php configurator writes it, a restart of the app renders it", FPMStatusPort, o.why)}}
+	}
+	var out []monitors.Finding
+	if d := monitors.Delta(prev, "max_children_reached", fpm.MaxChildrenReached); d > 0 {
+		out = append(out, monitors.Finding{Key: monitors.ErrConnections, Severity: "WARN",
 			Text: fmt.Sprintf("the pool hit pm.max_children %d times since the last check (%d of %d processes active)", d, fpm.ActiveProcesses, fpm.TotalProcesses)})
 	} else if fpm.ListenQueue > 0 {
-		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductConnections, Severity: "WARN",
+		out = append(out, monitors.Finding{Key: monitors.ErrConnections, Severity: "WARN",
 			Text: fmt.Sprintf("%d requests waiting for a PHP process (%d of %d active)", fpm.ListenQueue, fpm.ActiveProcesses, fpm.TotalProcesses)})
 	}
-	return st
+	return out
 }

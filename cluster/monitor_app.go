@@ -8,16 +8,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/signal18/replication-manager/plugins/replication/wire"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/utils/releases"
+	"github.com/signal18/replication-manager/plugins/monitors"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -33,16 +31,16 @@ const MonitorKindApp = "monitor_app"
 // The states a product monitor plugin opens (config.ClusterError), all at server level (the app
 // host). appProductStateDomain says the domain of each (T3).
 const (
-	ErrAppProductCheck       = "APPERR013" // the product check failed (connect, AUTH, protocol): the app's failure
-	ErrAppProductPersistence = "APPERR014" // the dataset is not saved (background save or AOF write failing)
-	ErrAppProductReplication = "APPERR015" // a replica's link to its master is down
-	ErrAppProductMemory      = "APPERR016" // memory near its limit while evicting (or refusing writes)
-	ErrAppProductNoMaxMemory = "APPERR017" // no memory limit: the cache can grow to the node's memory
-	ErrAppProductConnections = "APPERR018" // connections refused or at their limit
-	ErrAppProductHealth      = "APPERR021" // the product's own health (an Elasticsearch cluster yellow or red, a Kafka partition offline or under-replicated)
-	ErrAppCheckSlow          = "APPERR022" // the check timed out or outlived its tick while the product answered within appProductGraceChecks: busy, not down (a warning)
-	ErrAppProductStatus      = "APPERR024" // the product answers but does not serve the status its monitor reads (a PHP-FPM pool status): a configuration to render
-	ErrAppRouteNotPublished  = "APPERR025" // a route named in the instance's Cloud18 DNS zone on an instance without a gateway domain: its record cannot be created
+	ErrAppProductCheck       = monitors.ErrCheck       // the product check failed (connect, AUTH, protocol): the app's failure
+	ErrAppProductPersistence = monitors.ErrPersistence // the dataset is not saved (background save or AOF write failing)
+	ErrAppProductReplication = monitors.ErrReplication // a replica's link to its master is down
+	ErrAppProductMemory      = monitors.ErrMemory      // memory near its limit while evicting (or refusing writes)
+	ErrAppProductNoMaxMemory = monitors.ErrNoMaxMemory // no memory limit: the cache can grow to the node's memory
+	ErrAppProductConnections = monitors.ErrConnections // connections refused or at their limit
+	ErrAppProductHealth      = monitors.ErrHealth      // the product's own health (an Elasticsearch cluster yellow or red, a Kafka partition offline or under-replicated)
+	ErrAppCheckSlow          = "APPERR022"             // the check timed out or outlived its tick while the product answered within appProductGraceChecks: busy, not down (a warning)
+	ErrAppProductStatus      = monitors.ErrStatus      // the product answers but does not serve the status its monitor reads (a PHP-FPM pool status): a configuration to render
+	ErrAppRouteNotPublished  = "APPERR025"             // a route named in the instance's Cloud18 DNS zone on an instance without a gateway domain: its record cannot be created
 )
 
 // appProductGraceChecks: a check that fails within this many check intervals of the product's last
@@ -72,149 +70,27 @@ func appProductStateDomain(key string) string {
 	return AppProductDomainHA
 }
 
-// AppProductTarget is what a product plugin connects to. Password is read from the app's secrets
-// at check time and never kept on the status nor written in a log or an error (F10). Prev is the
-// previous status of the same app (nil the first time), for the counters read as deltas.
-type AppProductTarget struct {
-	Host     string
-	Port     string
-	User     string // the product's user when it has one (appProductUser), "" its default
-	Password string
-	Timeout  time.Duration
-	Prev     *AppProductStatus
-}
-
-// appProductHTTP is the HTTP client of the product checks (Elasticsearch, ClickHouse, RabbitMQ,
-// PHP): never through an HTTP proxy. A product check reads the app at its cluster-internal
-// address; http.DefaultClient takes HTTP_PROXY / HTTPS_PROXY from repman's environment, and a
-// proxy answers for an app that is gone (a 503 of the proxy while Elasticsearch restarted): the
-// stopped app read as a product error instead of a refused port (appProductGone), and the
-// restart gave up at its stop step. One shared transport: the checks run every interval.
-var appProductHTTP = &http.Client{Transport: appProductTransport()}
-
-// appProductHTTPNoRedirect is appProductHTTP returning a redirect as the answer (the PHP check:
-// the site's own redirects, to https or a login, are answers, never followed).
-var appProductHTTPNoRedirect = &http.Client{
-	Transport:     appProductHTTP.Transport,
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
-
-// appProductTransport is Go's default transport without its proxy.
-func appProductTransport() *http.Transport {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.Proxy = nil
-	return t
-}
-
-// AppProductLink is a replication link the product reports (a Redis replica and its master),
-// read only: repman shows it, it does not repoint it.
-type AppProductLink struct {
-	Role       string `json:"role"` // "master": the link to this app's master; "replica": a replica of this app
-	Host       string `json:"host"`
-	Port       string `json:"port"`
-	Status     string `json:"status"`     // up, down, online, wait_bgsave...
-	OffsetLag  int64  `json:"offsetLag"`  // bytes behind the master, -1 when unknown
-	LagSeconds int64  `json:"lagSeconds"` // seconds since the last interaction, -1 when unknown
-}
-
-// AppProductFinding becomes a state of the app (Key one of appProductFindingKeys).
-type AppProductFinding struct {
-	Key      string `json:"key"`
-	Severity string `json:"severity"` // ERROR or WARN
-	Text     string `json:"text"`
-}
-
-// AppProductStatus is the result of one product check. It is replaced whole at each check, never
-// mutated after it is published: readers take the pointer under the app lock.
-type AppProductStatus struct {
-	Kind      string              `json:"kind"`
-	Product   string              `json:"product"` // the plugin: redis, memcached...
-	Flavor    string              `json:"flavor"`  // what answered: valkey, redis, memcached
-	Version   string              `json:"version"`
-	Role      string              `json:"role"`   // primary, replica, standalone
-	Values    map[string]string   `json:"values"` // a fixed list of keys per product (bounded, F4)
-	Counters  map[string]int64    `json:"-"`      // the raw counters, for the next check's deltas
-	Links     []AppProductLink    `json:"links,omitempty"`
-	Findings  []AppProductFinding `json:"findings,omitempty"`
-	Error     string              `json:"error,omitempty"`
-	// Status, StatusLevel: the product's own status in one word and its level (StatusSummary),
-	// set by the plugin when its product has a word of its own (an Elasticsearch health, a Valkey
-	// loading its dataset, a ClickHouse read only), else derived from the findings (appStatusWord)
-	// Internal: the GUI shows the app's state and its states (APPERR0xx with their message, where
-	// the product's own term may appear); the word stays in Values["status"] (the raw key/values)
-	Status      string    `json:"-"`
-	StatusLevel string    `json:"-"`
-	// Support: the release support of the version read (monitor_support.go), nil when unknown
-	Support *releases.Support `json:"support,omitempty"`
-	CheckedAt   time.Time `json:"checkedAt"`
-	// LastOK: the last check that read the product, carried over by a failed one
-	LastOK time.Time `json:"lastOk,omitempty"`
-}
-
-// AppProductMonitor is a product monitor plugin. Check connects to the target, reads what the
-// product reports and returns it; it must return within the context's deadline.
-type AppProductMonitor interface {
-	Product() string
-	// ConfiguratorType: the configurator type (moduleset) the product declares (the redis monitor:
-	// valkey), "" none
-	ConfiguratorType() string
-	Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error)
-	// Graphs: the keys of its status drawn on the Graphs page, with unit and counter or level
-	// (monitor_graphs.go), a fixed list (F4)
-	Graphs() []MonitorGraph
-}
-
-// AppProductMonitorTags is a product monitor that relies on tags of its configurator type: the
-// cluster ensures them, claimed by "monitor:<product>", when an app of the monitor appears (the php
-// monitor reads the pool status the php tag status renders). CONFIGURATOR_TYPES.md section 4.
-type AppProductMonitorTags interface {
-	ConfiguratorTags() []string
-}
-
-// AppProductMonitorApplication is a product monitor of an application (a site and its runtime: the
-// php monitor), not of a data product (Redis/Valkey, Memcached, Manticore, Elasticsearch...): its
-// app holds no data, is the target of no replication link (CanReplicate) and is no row of the
-// database servers table; it keeps its place among the cluster's apps. A product monitor without
-// this method is a data product's.
-type AppProductMonitorApplication interface {
-	IsApplication() bool
-}
-
-// maxAppProductLinks bounds the links of one status (F4).
-const maxAppProductLinks = 32
-
-var (
-	appProductMonitorsMu sync.RWMutex
-	appProductMonitors   = map[string]AppProductMonitor{}
+// The product monitors live in plugins/monitors/<product> behind the interface derived from the
+// database monitor's (plugins/monitors: Refresh, Checks, the findings; RDBMS_SEAM.md): the cluster
+// runs a whole check (monitors.Check), publishes the status and opens each finding as the app's
+// state (recordProductFindings). The binary links the monitors through plugins/monitors/builtin,
+// which the server package imports; the cluster never imports a product. These are the cluster's
+// names for the interface's types.
+type (
+	AppProductTarget             = monitors.Target
+	AppProductLink               = monitors.Link
+	AppProductFinding            = monitors.Finding
+	AppProductStatus             = monitors.Status
+	AppProductMonitor            = monitors.Monitor
+	AppProductMonitorTags        = monitors.Tags
+	AppProductMonitorApplication = monitors.Application
 )
 
-// registerAppProductMonitor adds a plugin under its product name (the app-monitor-mode value);
-// each plugin file registers itself in its init.
-func registerAppProductMonitor(m AppProductMonitor) {
-	appProductMonitorsMu.Lock()
-	defer appProductMonitorsMu.Unlock()
-	appProductMonitors[strings.ToLower(m.Product())] = m
-}
-
-// appProductMonitorByName: the plugin for an app-monitor-mode value, if one exists.
-func appProductMonitorByName(name string) (AppProductMonitor, bool) {
-	appProductMonitorsMu.RLock()
-	defer appProductMonitorsMu.RUnlock()
-	m, ok := appProductMonitors[strings.ToLower(strings.TrimSpace(name))]
-	return m, ok
-}
+// appProductMonitorByName: the product monitor of an app-monitor-mode value, if one is registered.
+func appProductMonitorByName(name string) (AppProductMonitor, bool) { return monitors.ByName(name) }
 
 // AppProductMonitorNames: the registered products, sorted (the app-monitor-mode values they add).
-func AppProductMonitorNames() []string {
-	appProductMonitorsMu.RLock()
-	defer appProductMonitorsMu.RUnlock()
-	out := make([]string, 0, len(appProductMonitors))
-	for n := range appProductMonitors {
-		out = append(out, n)
-	}
-	sort.Strings(out)
-	return out
-}
+func AppProductMonitorNames() []string { return monitors.Names() }
 
 // appProductMonitorFor: the plugin of the app, when its app-monitor-mode names one and the
 // cluster has not switched product monitoring off (monitor-app-product, T14).
@@ -300,7 +176,7 @@ func (app *App) probeProduct(m AppProductMonitor, timeout time.Duration) error {
 	password := app.appProductPassword()
 	prev := app.GetProductStatus()
 	t := AppProductTarget{Host: app.productHost(), Port: app.AppConfig.AppPort, User: app.appProductUser(), Password: password, Timeout: timeout, Prev: prev}
-	st, err := m.Check(ctx, t)
+	st, err := monitors.Check(ctx, m, t)
 	now := time.Now()
 	if err != nil {
 		msg := maskSecret(err.Error(), password)
@@ -315,8 +191,8 @@ func (app *App) probeProduct(m AppProductMonitor, timeout time.Duration) error {
 		st = &AppProductStatus{}
 	}
 	st.Kind, st.Product, st.CheckedAt, st.LastOK = MonitorKindApp, m.Product(), now, now
-	if len(st.Links) > maxAppProductLinks {
-		st.Links = append([]AppProductLink(nil), st.Links[:maxAppProductLinks]...)
+	if len(st.Links) > monitors.MaxLinks {
+		st.Links = append([]AppProductLink(nil), st.Links[:monitors.MaxLinks]...)
 	}
 	for i := range st.Findings {
 		st.Findings[i].Text = maskSecret(st.Findings[i].Text, password)
@@ -683,38 +559,3 @@ func (app *App) VariableValues() map[string]string {
 // ProvisionSections: an app's service is rendered from its template (OpenSVCProvisionAppV3), not
 // from a section map yet.
 func (app *App) ProvisionSections() map[string]map[string]string { return nil }
-
-// productPct: part of total in percent, "" when total is unknown or zero.
-func productPct(part, total int64) string {
-	if total <= 0 {
-		return ""
-	}
-	return strconv.FormatFloat(float64(part)*100/float64(total), 'f', 1, 64)
-}
-
-// productDelta: the growth of a counter since the previous check, 0 the first time or after a
-// restart (the counter went back).
-func productDelta(prev *AppProductStatus, key string, cur int64) int64 {
-	if prev == nil || prev.Counters == nil {
-		return 0
-	}
-	p, ok := prev.Counters[key]
-	if !ok || cur < p {
-		return 0
-	}
-	return cur - p
-}
-
-// productHumanBytes renders a byte count for a state's text.
-func productHumanBytes(b int64) string {
-	const unit = 1024
-	if b < unit {
-		return fmt.Sprintf("%d B", b)
-	}
-	div, exp := int64(unit), 0
-	for n := b / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
-}

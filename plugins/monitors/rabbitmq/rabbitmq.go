@@ -2,22 +2,7 @@
 // Copyright 2017-2026 SIGNAL18 CLOUD SAS
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
-
-import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
-	"io"
-	"net"
-	"net/http"
-	"sort"
-	"strconv"
-	"strings"
-)
-
-// monitor_rabbitmq: the product monitor plugin of RabbitMQ (app-monitor-mode = rabbitmq), over its
+// Package rabbitmq is the product monitor of RabbitMQ (app-monitor-mode = rabbitmq), over its
 // management HTTP API on the app's port (15672, the rabbitmq template's): /api/overview (version,
 // totals of queues, messages, connections, the publish and deliver rates), /api/nodes (each node
 // running, its memory and disk alarms, file descriptors) and /api/queues (messages ready and
@@ -26,26 +11,43 @@ import (
 // deadline (F2). A node not running or with a memory or disk alarm (publishers blocked) is an
 // ERROR of the app (APPERR021), a queue's unacknowledged messages over its ready ones nothing: a
 // consumer's business.
+package rabbitmq
 
-func init() { registerAppProductMonitor(rabbitmqProductMonitor{}) }
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
 
-type rabbitmqProductMonitor struct{}
+	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/plugins/monitors"
+)
 
-func (rabbitmqProductMonitor) Product() string          { return "rabbitmq" }
-func (rabbitmqProductMonitor) ConfiguratorType() string { return configurator.TypeRabbitMQ }
+func init() { monitors.Register(Monitor{}) }
 
-// Graphs: what the Graphs page draws of a rabbitmq app (monitor_graphs.go).
-func (rabbitmqProductMonitor) Graphs() []MonitorGraph {
-	return []MonitorGraph{
+// Monitor is the rabbitmq product monitor.
+type Monitor struct{}
+
+func (Monitor) Product() string          { return "rabbitmq" }
+func (Monitor) ConfiguratorType() string { return configurator.TypeRabbitMQ }
+
+// Graphs: what the Graphs page draws of a rabbitmq app.
+func (Monitor) Graphs() []monitors.Graph {
+	return []monitors.Graph{
 		{Key: "publish_per_sec", Label: "Published", Chart: "Message rates", Unit: "messages/s"},
 		{Key: "deliver_per_sec", Label: "Delivered", Chart: "Message rates", Unit: "messages/s"},
 		{Key: "messages_ready", Label: "Ready", Chart: "Messages queued", Unit: "messages"},
 		{Key: "messages_unacknowledged", Label: "Unacknowledged", Chart: "Messages queued", Unit: "messages"},
 		{Key: "connections", Label: "Connections", Chart: "Connections and consumers", Unit: "count"},
 		{Key: "consumers", Label: "Consumers", Chart: "Connections and consumers", Unit: "count"},
-		{Key: "mem_used", Label: "Used", Chart: "Memory", Unit: GraphUnitBytes},
-		{Key: "mem_limit", Label: "Limit", Chart: "Memory", Unit: GraphUnitBytes},
-		{Key: "disk_free", Label: "Disk free", Chart: "Disk free", Unit: GraphUnitBytes},
+		{Key: "mem_used", Label: "Used", Chart: "Memory", Unit: monitors.GraphUnitBytes},
+		{Key: "mem_limit", Label: "Limit", Chart: "Memory", Unit: monitors.GraphUnitBytes},
+		{Key: "disk_free", Label: "Disk free", Chart: "Disk free", Unit: monitors.GraphUnitBytes},
 	}
 }
 
@@ -105,7 +107,7 @@ type rmqQueue struct {
 	State           string `json:"state"`
 }
 
-func (rabbitmqProductMonitor) Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error) {
+func (Monitor) Refresh(ctx context.Context, t monitors.Target) (*monitors.Status, error) {
 	base := "http://" + net.JoinHostPort(t.Host, t.Port)
 	user := t.User
 	if user == "" {
@@ -117,7 +119,7 @@ func (rabbitmqProductMonitor) Check(ctx context.Context, t AppProductTarget) (*A
 			return err
 		}
 		req.SetBasicAuth(user, t.Password)
-		resp, err := appProductHTTP.Do(req)
+		resp, err := monitors.HTTP.Do(req)
 		if err != nil {
 			return err
 		}
@@ -154,9 +156,10 @@ func (rabbitmqProductMonitor) Check(ctx context.Context, t AppProductTarget) (*A
 }
 
 // rabbitmqStatusFrom builds the status: the version, the totals, the rates, each node's memory and
-// alarms, the maxRabbitMQQueues largest queues by messages, and the findings. Pure, for tests.
-func rabbitmqStatusFrom(ov rmqOverview, nodes []rmqNode, queues []rmqQueue) *AppProductStatus {
-	st := &AppProductStatus{Flavor: "rabbitmq", Version: ov.RabbitMQVersion, Role: MonitorRoleStandalone, Values: map[string]string{}, Counters: map[string]int64{}}
+// alarms, the maxRabbitMQQueues largest queues by messages; its findings are the Checks'. Pure,
+// for tests.
+func rabbitmqStatusFrom(ov rmqOverview, nodes []rmqNode, queues []rmqQueue) *monitors.Status {
+	st := &monitors.Status{Flavor: "rabbitmq", Version: ov.RabbitMQVersion, Role: monitors.RoleStandalone, Values: map[string]string{}, Counters: map[string]int64{}, Observed: nodes}
 	put := func(k, v string) {
 		if v != "" {
 			st.Values[k] = v
@@ -178,22 +181,9 @@ func rabbitmqStatusFrom(ov rmqOverview, nodes []rmqNode, queues []rmqQueue) *App
 	put("deliver_per_sec", strconv.FormatFloat(ov.MessageStats.DeliverGetDetails.Rate, 'f', 1, 64))
 	st.Counters["messages"] = ov.QueueTotals.Messages
 	if len(nodes) > 1 {
-		st.Role = MonitorRolePrimary
+		st.Role = monitors.RolePrimary
 	}
 	put("nodes", strconv.Itoa(len(nodes)))
-	var down, alarms []string
-	for _, n := range nodes {
-		if !n.Running {
-			down = append(down, n.Name)
-			continue
-		}
-		if n.MemAlarm {
-			alarms = append(alarms, n.Name+" memory")
-		}
-		if n.DiskFreeAlarm {
-			alarms = append(alarms, n.Name+" disk")
-		}
-	}
 	if len(nodes) == 1 {
 		n := nodes[0]
 		put("mem_used", i64(n.MemUsed))
@@ -218,13 +208,33 @@ func rabbitmqStatusFrom(ov rmqOverview, nodes []rmqNode, queues []rmqQueue) *App
 		put("queue_"+name+"_unacknowledged", i64(q.MessagesUnacked))
 		put("queue_"+name+"_consumers", i64(q.Consumers))
 	}
+	return st
+}
+
+// Checks: a node not running, else a resource alarm (memory or disk: publishers are blocked),
+// both ERROR.
+func (Monitor) Checks(st *monitors.Status, prev *monitors.Status) []monitors.Finding {
+	nodes, _ := st.Observed.([]rmqNode)
+	var down, alarms []string
+	for _, n := range nodes {
+		if !n.Running {
+			down = append(down, n.Name)
+			continue
+		}
+		if n.MemAlarm {
+			alarms = append(alarms, n.Name+" memory")
+		}
+		if n.DiskFreeAlarm {
+			alarms = append(alarms, n.Name+" disk")
+		}
+	}
 	switch {
 	case len(down) > 0:
-		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductHealth, Severity: "ERROR",
-			Text: fmt.Sprintf("node(s) not running: %s", strings.Join(firstN(down, 5), ", "))})
+		return []monitors.Finding{{Key: monitors.ErrHealth, Severity: "ERROR",
+			Text: fmt.Sprintf("node(s) not running: %s", strings.Join(monitors.FirstN(down, 5), ", "))}}
 	case len(alarms) > 0:
-		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductHealth, Severity: "ERROR",
-			Text: fmt.Sprintf("resource alarm (%s): publishers are blocked", strings.Join(firstN(alarms, 5), ", "))})
+		return []monitors.Finding{{Key: monitors.ErrHealth, Severity: "ERROR",
+			Text: fmt.Sprintf("resource alarm (%s): publishers are blocked", strings.Join(monitors.FirstN(alarms, 5), ", "))}}
 	}
-	return st
+	return nil
 }

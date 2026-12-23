@@ -6,9 +6,11 @@ package cluster
 
 import (
 	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"sync"
 	"time"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/plugins/monitors"
 
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
@@ -67,16 +69,16 @@ type Monitor interface {
 
 // The levels of a monitor's status summary (StatusSummary).
 const (
-	MonitorStatusOK    = "ok"
-	MonitorStatusWarn  = "warn"
-	MonitorStatusError = "error"
+	MonitorStatusOK    = monitors.StatusOK
+	MonitorStatusWarn  = monitors.StatusWarn
+	MonitorStatusError = monitors.StatusError
 )
 
 // The roles of a monitored object.
 const (
-	MonitorRolePrimary    = "primary"
-	MonitorRoleReplica    = "replica"
-	MonitorRoleStandalone = "standalone"
+	MonitorRolePrimary    = monitors.RolePrimary
+	MonitorRoleReplica    = monitors.RoleReplica
+	MonitorRoleStandalone = monitors.RoleStandalone
 )
 
 // Replicator: the object's replication links, in the replication interface (replication.go).

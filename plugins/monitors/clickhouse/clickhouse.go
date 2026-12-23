@@ -2,7 +2,19 @@
 // Copyright 2017-2026 SIGNAL18 CLOUD SAS
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+// Package clickhouse is the product monitor of ClickHouse (app-monitor-mode = clickhouse), over
+// its HTTP interface on the app's port (8123, the clickhouse template's): GET /ping, then read-only
+// queries of the system tables (a GET query is readonly on the server side): the version and uptime,
+// the memory the server tracks against its max_server_memory_usage, the merges running, the active
+// parts, rows and bytes of the user tables, and the partition with the most active parts. Basic
+// authentication with the app's CLICKHOUSE_USER (default "default") and CLICKHOUSE_PASSWORD (never
+// logged); every call under the check's deadline (F2), every answer bounded (F4).
+//
+// Findings: the tracked memory at 90% of the server's limit (workload, WARN: queries refused past
+// it); a partition at parts_to_delay_insert (1000 parts: inserts slowed, WARN) or at
+// parts_to_throw_insert (3000: inserts refused, ERROR), in the HA view (APPERR021): the merges do
+// not keep up with the inserts.
+package clickhouse
 
 import (
 	"bufio"
@@ -16,39 +28,28 @@ import (
 	"strings"
 
 	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/plugins/monitors"
 )
 
-// monitor_clickhouse: the product monitor plugin of ClickHouse (app-monitor-mode = clickhouse), over
-// its HTTP interface on the app's port (8123, the clickhouse template's): GET /ping, then read-only
-// queries of the system tables (a GET query is readonly on the server side): the version and uptime,
-// the memory the server tracks against its max_server_memory_usage, the merges running, the active
-// parts, rows and bytes of the user tables, and the partition with the most active parts. Basic
-// authentication with the app's CLICKHOUSE_USER (default "default") and CLICKHOUSE_PASSWORD (never
-// logged); every call under the check's deadline (F2), every answer bounded (F4).
-//
-// Findings: the tracked memory at 90% of the server's limit (workload, WARN: queries refused past
-// it); a partition at parts_to_delay_insert (1000 parts: inserts slowed, WARN) or at
-// parts_to_throw_insert (3000: inserts refused, ERROR), in the HA view (APPERR021): the merges do
-// not keep up with the inserts.
+func init() { monitors.Register(Monitor{}) }
 
-func init() { registerAppProductMonitor(clickhouseProductMonitor{}) }
+// Monitor is the clickhouse product monitor.
+type Monitor struct{}
 
-type clickhouseProductMonitor struct{}
+func (Monitor) Product() string          { return "clickhouse" }
+func (Monitor) ConfiguratorType() string { return configurator.TypeClickHouse }
 
-func (clickhouseProductMonitor) Product() string          { return "clickhouse" }
-func (clickhouseProductMonitor) ConfiguratorType() string { return configurator.TypeClickHouse }
-
-// Graphs: what the Graphs page draws of a clickhouse app (monitor_graphs.go).
-func (clickhouseProductMonitor) Graphs() []MonitorGraph {
-	return []MonitorGraph{
-		{Key: "used_memory", Label: "Tracked memory", Chart: "Memory", Unit: GraphUnitBytes},
-		{Key: "maxmemory", Label: "Server limit", Chart: "Memory", Unit: GraphUnitBytes},
+// Graphs: what the Graphs page draws of a clickhouse app.
+func (Monitor) Graphs() []monitors.Graph {
+	return []monitors.Graph{
+		{Key: "used_memory", Label: "Tracked memory", Chart: "Memory", Unit: monitors.GraphUnitBytes},
+		{Key: "maxmemory", Label: "Server limit", Chart: "Memory", Unit: monitors.GraphUnitBytes},
 		{Key: "queries", Label: "Queries running", Chart: "Queries and merges", Unit: "running"},
 		{Key: "merges", Label: "Merges running", Chart: "Queries and merges", Unit: "running"},
 		{Key: "parts", Label: "Active parts", Chart: "Parts", Unit: "parts"},
 		{Key: "max_parts", Label: "Max per partition", Chart: "Parts", Unit: "parts"},
 		{Key: "rows", Label: "Rows", Chart: "Rows", Unit: "rows"},
-		{Key: "store_bytes", Label: "On disk", Chart: "Data size", Unit: GraphUnitBytes},
+		{Key: "store_bytes", Label: "On disk", Chart: "Data size", Unit: monitors.GraphUnitBytes},
 		{Key: "replication_queue", Label: "Replication queue", Chart: "Replication queue", Unit: "tasks"},
 	}
 }
@@ -74,7 +75,7 @@ var clickhouseCheckQueries = []string{
 // is recent: an older server answers the rest).
 const clickhouseMemoryLimitQuery = "SELECT value AS memory_limit FROM system.server_settings WHERE name = 'max_server_memory_usage'"
 
-func (clickhouseProductMonitor) Check(ctx context.Context, t AppProductTarget) (*AppProductStatus, error) {
+func (Monitor) Refresh(ctx context.Context, t monitors.Target) (*monitors.Status, error) {
 	user := t.User
 	if user == "" {
 		user = clickhouseDefaultUser
@@ -86,7 +87,7 @@ func (clickhouseProductMonitor) Check(ctx context.Context, t AppProductTarget) (
 			return "", err
 		}
 		req.SetBasicAuth(user, t.Password)
-		resp, err := appProductHTTP.Do(req)
+		resp, err := monitors.HTTP.Do(req)
 		if err != nil {
 			return "", err
 		}
@@ -149,18 +150,16 @@ func clickhouseFirstRow(body string) map[string]string {
 	return out
 }
 
-// clickhouseStatusFrom builds the status and its findings from the values read. Pure, for tests.
-func clickhouseStatusFrom(row map[string]string) *AppProductStatus {
-	st := &AppProductStatus{Flavor: "clickhouse", Version: row["version"], Role: MonitorRoleStandalone, Values: map[string]string{}, Counters: map[string]int64{}}
+// clickhouseStatusFrom builds the status from the values read (its findings are the Checks').
+// Pure, for tests.
+func clickhouseStatusFrom(row map[string]string) *monitors.Status {
+	st := &monitors.Status{Flavor: "clickhouse", Version: row["version"], Role: monitors.RoleStandalone, Values: map[string]string{}, Counters: map[string]int64{}, Observed: row}
 	put := func(k, v string) {
 		if v != "" && v != `\N` {
 			st.Values[k] = v
 		}
 	}
-	num := func(k string) int64 {
-		v, _ := strconv.ParseInt(strings.TrimSpace(row[k]), 10, 64)
-		return v
-	}
+	num := func(k string) int64 { return monitors.InfoInt(row, k) }
 	put("version", st.Version)
 	put("flavor", st.Flavor)
 	for _, k := range []string{"uptime", "merges", "queries", "parts", "rows", "tables", "max_parts", "max_parts_table", "max_parts_partition", "readonly_replicas", "replication_queue"} {
@@ -170,27 +169,39 @@ func clickhouseStatusFrom(row map[string]string) *AppProductStatus {
 	put("used_memory", row["memory_used"])
 	if limit > 0 {
 		put("maxmemory", strconv.FormatInt(limit, 10))
-		put("memory_pct", productPct(used, limit))
+		put("memory_pct", monitors.Pct(used, limit))
 	}
 	put("store_bytes", row["bytes"])
+	if monitors.InfoInt(row, "readonly_replicas") > 0 {
+		// a replicated table read only (its coordination lost): its inserts are refused
+		st.Status = "READONLY"
+	}
+	return st
+}
+
+// Checks: memory near its limit, too many active parts in a partition (inserts slowed, then
+// refused), a replicated table read only. One finding per key: the read only one, last, is the
+// graver.
+func (Monitor) Checks(st *monitors.Status, prev *monitors.Status) []monitors.Finding {
+	row, _ := st.Observed.(map[string]string)
+	num := func(k string) int64 { return monitors.InfoInt(row, k) }
+	used, limit := num("memory_used"), num("memory_limit")
+	var out []monitors.Finding
 	if limit > 0 && used*10 >= limit*9 {
-		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductMemory, Severity: "WARN",
-			Text: fmt.Sprintf("memory %s of %s (%s%%): the server refuses the queries that pass its limit", productHumanBytes(used), productHumanBytes(limit), productPct(used, limit))})
+		out = append(out, monitors.Finding{Key: monitors.ErrMemory, Severity: "WARN",
+			Text: fmt.Sprintf("memory %s of %s (%s%%): the server refuses the queries that pass its limit", monitors.HumanBytes(used), monitors.HumanBytes(limit), monitors.Pct(used, limit))})
 	}
 	if parts := num("max_parts"); parts >= clickhousePartsDelay {
 		sev, what := "WARN", "inserts slowed (parts_to_delay_insert)"
 		if parts >= clickhousePartsThrow {
 			sev, what = "ERROR", "inserts refused (parts_to_throw_insert)"
 		}
-		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductHealth, Severity: sev,
+		out = append(out, monitors.Finding{Key: monitors.ErrHealth, Severity: sev,
 			Text: fmt.Sprintf("%d active parts in partition %s of %s, %d merges running: %s", parts, row["max_parts_partition"], row["max_parts_table"], num("merges"), what)})
 	}
-	// last: one finding per key, the read only one is the graver
 	if ro := num("readonly_replicas"); ro > 0 {
-		// a replicated table read only (its coordination lost): its inserts are refused
-		st.Status = "READONLY"
-		st.Findings = append(st.Findings, AppProductFinding{Key: ErrAppProductHealth, Severity: "ERROR",
+		out = append(out, monitors.Finding{Key: monitors.ErrHealth, Severity: "ERROR",
 			Text: fmt.Sprintf("%d replicated table(s) read only (Keeper unreachable or metadata lost): their inserts are refused", ro)})
 	}
-	return st
+	return out
 }
