@@ -1565,13 +1565,14 @@ func (server *ServerMonitor) JobReseedLogicalBackupProcess(ctx context.Context, 
 	if plan.task == "" {
 		return errors.New("Logical reseed task is empty")
 	}
-	err := server.ProcessReseedLogical(plan.task)
+	gen, err := server.processReseedLogical(plan.task)
 	if errors.Is(err, errReseedNotPublished) {
 		// the job ran nothing: the row, if any, is not this run's to close
 		return err
 	}
-	// the jobs-table row the prepare inserted (SQL jobs mode) is closed with this outcome
-	server.closeLogicalReseedJobRow(plan.task, err)
+	// the jobs-table row the prepare inserted (SQL jobs mode) is closed with this outcome, unless the task was
+	// reserved again by a request while the job ran: the row, if any, is that request's
+	server.whileOwningReservation(gen, plan.task, "jobs row", func() { server.closeLogicalReseedJobRow(plan.task, err) })
 	return err
 }
 
@@ -1805,7 +1806,7 @@ func (server *ServerMonitor) JobReseedLogicalBackupFromPathPrepare(ctx context.C
 		return nil, err
 	}
 
-	_, err = server.JobInsertTaskWithPayload(task, "0", cluster.Conf.MonitorAddress, payload)
+	_, err = server.storeReseedEntry(task, "0", cluster.Conf.MonitorAddress, payload)
 	if err != nil {
 		resetReseed()
 		return nil, err
@@ -3214,7 +3215,7 @@ func (server *ServerMonitor) restoreSplitdumpWithMysql(ctx context.Context, back
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo,
 		"Splitdump restore sets sql_log_bin=%d for %s", sqlLogBin, server.URL)
 
-	defer server.SetInReseedBackup("")
+	defer server.releaseReseedForJob(ctx)
 
 	// Reseed progress (WARN0189): stamp the in-flight restore and its total size so
 	// a long splitdump reload shows live "<streamed> out of <total>" per tick.
@@ -3796,7 +3797,7 @@ func myLoaderGtidSet(set string) string {
 }
 
 func (server *ServerMonitor) JobReseedMyLoader(backupdir string, restoreUser bool) error {
-	return server.jobReseedMyLoader(backupdir, restoreUser, false, false)
+	return server.jobReseedMyLoader(context.Background(), backupdir, restoreUser, false, false)
 }
 
 // JobReseedMyLoaderReplica is the myloader restore of the shared logical replica reseed (ProcessReseedLogical,
@@ -3804,7 +3805,7 @@ func (server *ServerMonitor) JobReseedMyLoader(backupdir string, restoreUser boo
 // the myloader release (#2433). JobReseedMyLoader, used by the rejoin by logical backup, and the excluded
 // reseeds keep the arguments as they are.
 func (server *ServerMonitor) JobReseedMyLoaderReplica(backupdir string, restoreUser bool) error {
-	return server.jobReseedMyLoader(backupdir, restoreUser, false, true)
+	return server.jobReseedMyLoader(context.Background(), backupdir, restoreUser, false, true)
 }
 
 // JobReseedMyLoaderFromParent loads another cluster's backup (a staging cluster seeded
@@ -3812,10 +3813,11 @@ func (server *ServerMonitor) JobReseedMyLoaderReplica(backupdir string, restoreU
 // loaded and no account is replayed, so the node keeps its own root, replication and
 // monitoring accounts and the system tables of its own release, whatever the parent's.
 func (server *ServerMonitor) JobReseedMyLoaderFromParent(backupdir string) error {
-	return server.jobReseedMyLoader(backupdir, false, true, false)
+	return server.jobReseedMyLoader(context.Background(), backupdir, false, true, false)
 }
 
-func (server *ServerMonitor) jobReseedMyLoader(backupdir string, restoreUser bool, fromParent bool, replicaReseed bool) error {
+// ctx only tells which reservation the restore ends (releaseReseedForJob); the restore is not cancelled through it.
+func (server *ServerMonitor) jobReseedMyLoader(ctx context.Context, backupdir string, restoreUser bool, fromParent bool, replicaReseed bool) error {
 	cluster := server.ClusterGroup
 	if err := server.refuseColumnstoreReplicaDump(); err != nil {
 		return err
@@ -3854,7 +3856,7 @@ func (server *ServerMonitor) jobReseedMyLoader(backupdir string, restoreUser boo
 		}
 	}
 
-	defer server.SetInReseedBackup("")
+	defer server.releaseReseedForJob(ctx)
 
 	master := cluster.GetMaster()
 	if master == nil {
@@ -3940,7 +3942,7 @@ func (server *ServerMonitor) JobReseedMysqldump(ctx context.Context, backupfile 
 	}
 	cluster := server.ClusterGroup
 	var err error
-	defer server.SetInReseedBackup("")
+	defer server.releaseReseedForJob(ctx)
 	if err := cluster.checkLogicalRestoreArtifact(backupfile); err != nil {
 		return err
 	}
@@ -8001,22 +8003,45 @@ func logicalReseedPosition(restored *splitdump.Metadata, meta *backupmgr.BackupM
 	return "", "", 0
 }
 
+// ProcessReseedLogical runs the logical reseed job of the task the replica is armed for.
 func (server *ServerMonitor) ProcessReseedLogical(task string) error {
+	_, err := server.processReseedLogical(task)
+	return err
+}
+
+// processReseedLogical is ProcessReseedLogical, and says the generation of the reservation the job ran under, for the
+// caller's own end-of-job writes (whileOwningReservation).
+func (server *ServerMonitor) processReseedLogical(task string) (uint64, error) {
+	// The payload is read first, with the generation, under the lock of the publication mark (reseedJobPayload).
+	jobPayload, gen, published := server.reseedJobPayload(task)
+	if !published {
+		// a request for an archived backup armed the task after the dispatcher looked at its gate and has not
+		// stored its job: the entry is not this job's to run, and nothing of the replica is touched
+		return gen, errReseedNotPublished
+	}
+	return gen, server.runLogicalReseedJob(task, gen, jobPayload)
+}
+
+func (server *ServerMonitor) runLogicalReseedJob(task string, gen uint64, jobPayload string) error {
 	cluster := server.ClusterGroup
 	master := cluster.GetMaster()
 
+	// The reservation this job runs under is the one of generation gen. A cancel releases it while the job still runs and
+	// a request can reserve the task again, and store its own job entry: the job then does not release the armed state,
+	// write the task entry or mark the reseed failed, which are that request's. Its writes are made while it owns the
+	// reservation (whileOwningReservation, which excludes the publication of a request's entry).
+	entryUpdate := func(result string, state, done int) {
+		server.whileOwningReservation(gen, task, fmt.Sprintf("entry state=%d done=%d", state, done), func() { server.JobsUpdateStateRuntimeOnly(task, result, state, done) })
+	}
+	markFailed := func(err error) {
+		server.whileOwningReservation(gen, task, "failure mark", func() { server.MarkReseedFailed(err) })
+	}
 	// The payload is read and parsed once, first: an archived backup the request fetched and staged is
 	// this job's to remove whichever way the job ends, an early refusal below included (the primary is
 	// gone, the replica is no longer armed). Only the directory the payload names, once it passes the
 	// checks of removeJobStagedWork, is removed. A payload that can not be read names no staged backup
 	// and is reported here, so an early refusal does not hide it; a job with no payload (an unstaged job)
 	// has nothing to report.
-	jobPayload, published := server.reseedJobPayload(task)
-	if !published {
-		// a request for an archived backup armed the task after the dispatcher looked at its gate and has not
-		// stored its job: the entry is not this job's to run, and nothing of the replica is touched
-		return errReseedNotPublished
-	}
 	payload, payloadErr := parseJobPayload(jobPayload)
 	if payloadErr != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Invalid payload for %s on %s: %s; no staged backup can be identified from it", task, server.URL, payloadErr)
@@ -8036,7 +8061,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	}
 
 	//Prevent multiple reseed
-	if !server.HasReseedingState(task) {
+	if !server.reseedHeldBy(task, gen) {
 		return fmt.Errorf("Server is not in %s state", task)
 	}
 
@@ -8097,9 +8122,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	defer func() {
 		// the staged copy goes first: the replica is released once it is removed, as it was
 		releaseStaged()
-		if server.HasReseedingState(task) {
-			server.SetInReseedBackup("")
-		}
+		server.releaseReseedOf(gen)
 	}()
 
 	// An archived backup the request chose by id and staged: restored from its copy, with its
@@ -8148,7 +8171,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		// (StopSlave, pointSlaveToMaster, the restore itself). No JobInsertTask
 		// call anywhere in this function, in any scheduler state, so there is
 		// never a DB row for a logical reseed task run.
-		server.JobsUpdateStateRuntimeOnly(task, "processing", 1, 0)
+		entryUpdate("processing", 1, 0)
 
 		if !isPITR {
 			logs, err := server.ReplicationLink().Stop(LinkByReseed)
@@ -8171,11 +8194,11 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Using script from backup-load-script on %s", server.URL)
 		if err := server.JobReseedBackupScript(); err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Error reseed %s on %s: %s", backupType, server.URL, err.Error())
-			server.MarkReseedFailed(err)
-			server.JobsUpdateStateRuntimeOnly(task, err.Error(), 5, 1)
+			markFailed(err)
+			entryUpdate(err.Error(), 5, 1)
 			return err
 		}
-		server.JobsUpdateStateRuntimeOnly(task, "Reseed completed", 3, 1)
+		entryUpdate("Reseed completed", 3, 1)
 		return nil
 	}
 
@@ -8193,7 +8216,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	// (StopSlave, pointSlaveToMaster, the restore itself). No JobInsertTask
 	// call anywhere in this function, in any scheduler state, so there is
 	// never a DB row for a logical reseed task run.
-	server.JobsUpdateStateRuntimeOnly(task, "processing", 1, 0)
+	entryUpdate("processing", 1, 0)
 
 	useMaster := true
 	source := master
@@ -8391,8 +8414,8 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 			if server.DBVersion.IsMySQLOrPercona() && isReplicaMultipleChannelsError(pointErr) {
 				err := fmt.Errorf("reseed %s cancelled before the restore: positioning on the primary failed: %w", server.URL, pointErr)
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Error reseed %s on %s: %s", backupType, server.URL, err.Error())
-				server.MarkReseedFailed(err)
-				server.JobsUpdateStateRuntimeOnly(task, err.Error(), 5, 1)
+				markFailed(err)
+				entryUpdate(err.Error(), 5, 1)
 				return err
 			}
 		}
@@ -8401,7 +8424,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	// cancellable through job-cancel/<task>: a started logical restore ran on a background
 	// context, job-cancel found nothing to cancel ("task already started") and the restore
 	// went to its end
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(withReseedGen(context.Background(), gen))
 	defer cancel()
 	server.registerJobCancel(task, cancel)
 	defer server.clearJobCancel(task)
@@ -8438,8 +8461,8 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		}
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Error reseed %s on %s: %s", backupType, server.URL, err.Error())
-			server.MarkReseedFailed(err)
-			server.JobsUpdateStateRuntimeOnly(task, err.Error(), 5, 1)
+			markFailed(err)
+			entryUpdate(err.Error(), 5, 1)
 			return err
 		}
 
@@ -8448,7 +8471,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 			server.ReplicationLink().Start(LinkByReseed)
 		}
 
-		server.JobsUpdateStateRuntimeOnly(task, "Reseed completed", 3, 1)
+		entryUpdate("Reseed completed", 3, 1)
 		return nil
 	}
 
@@ -8456,9 +8479,9 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		// the managed default options are adapted on this shared replica reseed path (#2433), except a PITR and the
 		// staging refresh, whose reload also comes here
 		if isOrdinaryMyLoaderReseed(isPITR, cluster.IsRefreshStaging, cluster.IsActiveStagingServer(server)) {
-			err = server.JobReseedMyLoaderReplica(backupfile, cluster.Conf.BackupRestoreMysqlUser)
+			err = server.jobReseedMyLoader(ctx, backupfile, cluster.Conf.BackupRestoreMysqlUser, false, true)
 		} else {
-			err = server.JobReseedMyLoader(backupfile, cluster.Conf.BackupRestoreMysqlUser)
+			err = server.jobReseedMyLoader(ctx, backupfile, cluster.Conf.BackupRestoreMysqlUser, false, false)
 		}
 		// the primary's position applies to a link pointing to the primary only (law T27)
 		if err == nil && server.IsSlave && !isPITR && linkOnSource {
@@ -8478,12 +8501,12 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Error reseed %s on %s: %s", backupType, server.URL, err.Error())
-			server.MarkReseedFailed(err)
-			server.JobsUpdateStateRuntimeOnly(task, err.Error(), 5, 1)
+			markFailed(err)
+			entryUpdate(err.Error(), 5, 1)
 			return err
 		}
 
-		server.JobsUpdateStateRuntimeOnly(task, "Reseed completed", 3, 1)
+		entryUpdate("Reseed completed", 3, 1)
 		return nil
 	}
 

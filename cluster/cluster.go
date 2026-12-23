@@ -2082,23 +2082,29 @@ func (cluster *Cluster) launchLogicalReseed(servertoreseed *ServerMonitor) {
 	reseedTask := task
 	cluster.trackTickGoroutine(func() {
 		defer srvReseed.logicalReseedDispatching.Store(false)
-		err := srvReseed.ProcessReseedLogical(reseedTask)
+		gen, err := srvReseed.processReseedLogical(reseedTask)
 		if errors.Is(err, errReseedNotPublished) {
 			// the job read nothing and did nothing: it is no failure of the entry, the replica or the reservation, which
 			// are the request's. The next tick launches the job once the request has stored it.
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlDbg, "Logical reseed of %s not started: the request that armed %q has not stored its job yet", srvReseed.URL, reseedTask)
 			return
 		}
-		// the jobs-table row the reseed's prepare inserted (SQL jobs mode) is closed
-		// with this outcome: nothing else closes it (closeLogicalReseedJobRow)
-		defer srvReseed.closeLogicalReseedJobRow(reseedTask, err)
-		if err != nil {
-			srvReseed.JobsUpdateStateRuntimeOnly(reseedTask, err.Error(), JobStateErrorExec, 1)
-			if srvReseed.HasReseedingState(reseedTask) {
-				srvReseed.SetInReseedBackup("")
+		// What the job's end writes (the entry, the armed state, the failure mark, the jobs-table row) is the job's
+		// while its reservation is the current one. A cancel can release it while the job runs and a request reserve
+		// the task again: those are then that request's, and nothing of them is touched.
+		owned := srvReseed.whileOwningReservation(gen, reseedTask, "end of job", func() {
+			// the jobs-table row the reseed's prepare inserted (SQL jobs mode) is closed
+			// with this outcome: nothing else closes it (closeLogicalReseedJobRow)
+			defer srvReseed.closeLogicalReseedJobRow(reseedTask, err)
+			if err != nil {
+				srvReseed.JobsUpdateStateRuntimeOnly(reseedTask, err.Error(), JobStateErrorExec, 1)
+				srvReseed.releaseReseedOf(gen)
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Fail of processing logical reseed for %s: %s", srvReseed.URL, err)
+				srvReseed.MarkReseedFailed(err)
 			}
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Fail of processing logical reseed for %s: %s", srvReseed.URL, err)
-			srvReseed.MarkReseedFailed(err)
+		})
+		if !owned {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed job of %s ended after its reservation was released and the task reserved again; the entry, the armed state and the failure mark of the new request are left as they are (job result: %v)", srvReseed.URL, err)
 		}
 		// Rejoin-armed reseed outcome is reconciled uniformly at true
 		// completion (IsReseeding clear) by reconcileDeferredRejoinReseeds,

@@ -403,11 +403,15 @@ type ServerMonitor struct {
 	// Lock ordering (to prevent deadlocks):
 	// 1. Cluster.stateMutex (highest)
 	// 2. ServerMonitor.stateMutex
-	// 3. ServerMonitor.reseedMutex (lowest - leaf lock)
+	// 3. ServerMonitor.reseedEntryMu (taken only by the publication of a reseed request's task entry and by the end-of-job
+	//    writes of a reseed job; nothing above holds it, and it holds reseedMutex only inside it)
+	// 4. ServerMonitor.reseedMutex (lowest - leaf lock)
 	//
 	// NEVER hold reseedMutex while calling external functions; copy values under lock then release.
 	reseedMutex              sync.Mutex // protects IsReseeding state from concurrent reseed operations
 	reseedPublishing         bool       // reseedMutex: the request that armed IsReseeding has not stored its job yet (see TrySetInReseedBackupPublishing)
+	reseedGen                uint64     // reseedMutex: the number of reservations made on this server; a job is bound to the one it runs under
+	reseedEntryMu            sync.Mutex // excludes the publication of a request's task entry from the end-of-job writes of a job (whileOwningReservation)
 	resticReseedMutex        sync.Mutex // protects pendingResticReseed
 	pendingResticReseed      *ResticReseedRequest
 	resticReseedCleanupMutex sync.Mutex // protects resticReseedCleanup
