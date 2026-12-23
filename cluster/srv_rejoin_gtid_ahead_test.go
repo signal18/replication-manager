@@ -9,6 +9,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/sirupsen/logrus"
@@ -57,8 +58,8 @@ func rjServer(flavor string, major, minor int, uuid string, current *gtid.List) 
 	logger.SetOutput(io.Discard)
 	cl := &Cluster{Name: "rejoin", Conf: &config.Config{}, StateMachine: &state.StateMachine{}, Logrus: logger, crcTable: gtidTestCrc}
 	cl.StateMachine.Init()
-	s := &ServerMonitor{URL: "a:3306", Host: "a", Port: "3306", ServerID: 1, ClusterGroup: cl, SourceClusterName: cl.Name,
-		DBVersion: electionVersion(flavor, major, minor), Variables: config.NewStringsMap(), CurrentGtid: current}
+	s := &ServerMonitor{Observation: rdbms.Observation{DBVersion: electionVersion(flavor, major, minor), Variables: config.NewStringsMap()}, URL: "a:3306", Host: "a", Port: "3306", ServerID: 1, ClusterGroup: cl, SourceClusterName: cl.Name,
+		CurrentGtid: current}
 	s.Variables.Set("SERVER_UUID", uuid)
 	return s
 }

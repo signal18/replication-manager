@@ -14,6 +14,7 @@ import (
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
@@ -27,8 +28,8 @@ func heartbeatTestCluster(t *testing.T) (*Cluster, *ServerMonitor, *ServerMonito
 	}}
 	cl.StateMachine.Init()
 	mariadb := &version.Version{Flavor: "MariaDB", Major: 11, Minor: 8, Release: 9}
-	master := &ServerMonitor{URL: "db1:3306", Host: "db1", Port: "3306", ServerID: 1, State: stateMaster, ClusterGroup: cl, DBVersion: mariadb}
-	slave := &ServerMonitor{URL: "db2:3306", Host: "db2", Port: "3306", ServerID: 2, State: stateSlave, ClusterGroup: cl, DBVersion: mariadb, ReplicationSourceName: "bench"}
+	master := &ServerMonitor{Observation: rdbms.Observation{DBVersion: mariadb}, URL: "db1:3306", Host: "db1", Port: "3306", ServerID: 1, State: stateMaster, ClusterGroup: cl}
+	slave := &ServerMonitor{Observation: rdbms.Observation{DBVersion: mariadb}, URL: "db2:3306", Host: "db2", Port: "3306", ServerID: 2, State: stateSlave, ClusterGroup: cl, ReplicationSourceName: "bench"}
 	cl.Servers = serverList{master, slave}
 	cl.master = master
 	cl.slaves = serverList{slave}

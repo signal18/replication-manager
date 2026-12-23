@@ -7,6 +7,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/version"
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
@@ -37,12 +38,12 @@ func k8sResizeTestServer(t *testing.T, clusterName, serverName string) (*Cluster
 	// cluster.Conf, so it must be seeded separately).
 	cluster.Conf.ProvMemThreadedPct = "tmp:70,join:20,sort:10"
 	cluster.Configurator.ClusterConfig = *cluster.Conf
-	s := &ServerMonitor{
+	s := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11}},
 		Name:         serverName,
 		URL:          serverName + ":3306",
 		ClusterGroup: cluster,
 		Conn:         sqlx.NewDb(db, "sqlmock"),
-		DBVersion:    &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11},
+
 		// SetRestartCookie/HasRestartCookie are real file-backed cookies
 		// (server.Datadir + "/@cookie_restart") -- a real temp dir so the
 		// fallback path in cluster_resize_k8s.go is actually observable.

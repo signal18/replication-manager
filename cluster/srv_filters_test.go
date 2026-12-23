@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -18,8 +19,8 @@ import (
 func TestCheckFilters(t *testing.T) {
 	cl := &Cluster{Name: "c", Conf: &config.Config{CheckBinFilter: true, CheckReplFilter: true}, StateMachine: &state.StateMachine{}}
 	cl.StateMachine.Init()
-	m := &ServerMonitor{URL: "db1:3306", ClusterGroup: cl, DBVersion: &version.Version{Flavor: "MariaDB"}}
-	s := &ServerMonitor{URL: "db2:3306", ClusterGroup: cl, IsSlave: true, DBVersion: &version.Version{Flavor: "MariaDB"}}
+	m := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB"}}, URL: "db1:3306", ClusterGroup: cl}
+	s := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB"}}, URL: "db2:3306", ClusterGroup: cl, IsSlave: true}
 	m.MasterStatus.Binlog_Do_DB, s.MasterStatus.Binlog_Do_DB = "app", ""
 	m.Variables, s.Variables = config.NewStringsMap(), config.NewStringsMap()
 	cl.master = m

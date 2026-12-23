@@ -5,6 +5,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -18,7 +19,7 @@ func TestNoBinlogConnNotReturnedToPool(t *testing.T) {
 	}
 	defer db.Close()
 	v, _ := version.NewVersionFromString("MariaDB", "12.3.3-MariaDB")
-	s := &ServerMonitor{URL: "db1:3306", DBVersion: v}
+	s := &ServerMonitor{Observation: rdbms.Observation{DBVersion: v}, URL: "db1:3306"}
 	pool := sqlx.NewDb(db, "sqlmock")
 
 	mock.ExpectExec("set session sql_log_bin=0").WillReturnResult(sqlmock.NewResult(0, 0))

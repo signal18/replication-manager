@@ -1,8 +1,10 @@
 package cluster
 
 import (
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"testing"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/state"
@@ -19,7 +21,7 @@ func TestGaleraUnsupportedMariaDBVersion(t *testing.T) {
 		c.SecurityStateMachine.Init()
 		for i, v := range versions {
 			ver, _ := version.NewVersionFromString("MariaDB", v)
-			c.Servers = append(c.Servers, &ServerMonitor{URL: "db" + string(rune('1'+i)) + ":3306", DBVersion: ver, ClusterGroup: c})
+			c.Servers = append(c.Servers, &ServerMonitor{Observation: rdbms.Observation{DBVersion: ver}, URL: "db" + string(rune('1'+i)) + ":3306", ClusterGroup: c})
 		}
 		return c
 	}

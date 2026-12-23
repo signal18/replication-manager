@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 )
 
 func semiSyncVariables(kv map[string]string) *config.StringsMap {
@@ -35,13 +36,13 @@ func TestIsSemiSyncReplicaEnabled(t *testing.T) {
 		{"unrelated value", semiSyncVariables(map[string]string{"RPL_SEMI_SYNC_SLAVE_ENABLED": ""}), false},
 	}
 	for _, c := range cases {
-		s := &ServerMonitor{Variables: c.vars}
+		s := &ServerMonitor{Observation: rdbms.Observation{Variables: c.vars}}
 		if got := s.IsSemiSyncReplicaEnabled(); got != c.want {
 			t.Errorf("%s: IsSemiSyncReplicaEnabled=%v want %v", c.name, got, c.want)
 		}
 	}
 	// A zero-value map (no sync.Map) must not panic either.
-	if (&ServerMonitor{Variables: &config.StringsMap{}}).IsSemiSyncReplicaEnabled() {
+	if (&ServerMonitor{Observation: rdbms.Observation{Variables: &config.StringsMap{}}}).IsSemiSyncReplicaEnabled() {
 		t.Error("zero StringsMap must read as not enabled")
 	}
 }
@@ -72,7 +73,7 @@ func TestIsSemiSyncReplicaOutOfSync(t *testing.T) {
 		{"disabled, status ON (operating without the variable): not blocked", disabled, true, true, false},
 	}
 	for _, c := range cases {
-		s := &ServerMonitor{Variables: c.vars, HaveSemiSync: c.haveSemi, SemiSyncSlaveStatus: c.statusOn}
+		s := &ServerMonitor{Observation: rdbms.Observation{Variables: c.vars}, HaveSemiSync: c.haveSemi, SemiSyncSlaveStatus: c.statusOn}
 		if got := s.IsSemiSyncReplicaOutOfSync(); got != c.wantBlocked {
 			t.Errorf("%s: IsSemiSyncReplicaOutOfSync=%v want %v", c.name, got, c.wantBlocked)
 		}
@@ -92,7 +93,7 @@ func TestIsSemiSyncReplicaOutOfSyncKeepsFormerBlocks(t *testing.T) {
 	for vi, vars := range varSets {
 		for _, have := range []bool{false, true} {
 			for _, status := range []bool{false, true} {
-				s := &ServerMonitor{Variables: vars, HaveSemiSync: have, SemiSyncSlaveStatus: status}
+				s := &ServerMonitor{Observation: rdbms.Observation{Variables: vars}, HaveSemiSync: have, SemiSyncSlaveStatus: status}
 				if oldSemiSyncBlock(s) && !s.IsSemiSyncReplicaOutOfSync() {
 					t.Errorf("variables #%d have=%v status=%v: refused before, accepted now", vi, have, status)
 				}
@@ -104,10 +105,10 @@ func TestIsSemiSyncReplicaOutOfSyncKeepsFormerBlocks(t *testing.T) {
 func TestIsSlaveBlockedBySemiSyncFlags(t *testing.T) {
 	enabled := semiSyncVariables(map[string]string{"RPL_SEMI_SYNC_SLAVE_ENABLED": "ON"})
 	outOfSync := func() *ServerMonitor {
-		return &ServerMonitor{Variables: enabled, HaveSemiSync: false, SemiSyncSlaveStatus: false}
+		return &ServerMonitor{Observation: rdbms.Observation{Variables: enabled}, HaveSemiSync: false, SemiSyncSlaveStatus: false}
 	}
 	inSync := func() *ServerMonitor {
-		return &ServerMonitor{Variables: enabled, HaveSemiSync: true, SemiSyncSlaveStatus: true}
+		return &ServerMonitor{Observation: rdbms.Observation{Variables: enabled}, HaveSemiSync: true, SemiSyncSlaveStatus: true}
 	}
 	for _, c := range []struct {
 		name               string

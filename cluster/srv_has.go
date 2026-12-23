@@ -22,10 +22,6 @@ import (
 	"github.com/signal18/replication-manager/utils/hostmatch"
 )
 
-func (server *ServerMonitor) IsSemiSyncMaster() bool {
-	return server.Status.Get("RPL_SEMI_SYNC_MASTER_STATUS") == "ON" || server.Status.Get("RPL_SEMI_SYNC_SOURCE_STATUS") == "ON"
-}
-
 func (server *ServerMonitor) IsLoadingJobListActive() bool {
 	server.jobRefreshStateMutex.RLock()
 	defer server.jobRefreshStateMutex.RUnlock()
@@ -76,40 +72,6 @@ func (server *ServerMonitor) HasTerminalJobsReconcileTTLExpired(ttl time.Duratio
 	return time.Since(lastAttempt) >= ttl
 }
 
-func (server *ServerMonitor) IsSemiSyncReplica() bool {
-	// If MySQL or Percona 8.0 or greater
-	if server.DBVersion.IsMySQLOrPercona() && server.DBVersion.GreaterEqual("8.0") {
-		return server.Status.Get("RPL_SEMI_SYNC_SLAVE_STATUS") == "ON" || server.Status.Get("RPL_SEMI_SYNC_REPLICA_STATUS") == "ON"
-	}
-	if server.DBVersion.IsMariaDB() || (server.DBVersion.IsMySQLOrPercona() && server.DBVersion.Lower("8.0")) {
-		return server.Status.Get("RPL_SEMI_SYNC_SLAVE_STATUS") == "ON"
-	}
-
-	return false
-}
-
-func (server *ServerMonitor) HasSemiSync() bool {
-	return server.IsSemiSyncReplica() || server.IsSemiSyncMaster()
-}
-
-// IsSemiSyncReplicaEnabled reports whether semi-sync is enabled on the replica side of this server as
-// configured (SHOW VARIABLES: rpl_semi_sync_slave_enabled on MariaDB and MySQL / Percona before 8.0.26,
-// rpl_semi_sync_replica_enabled from 8.0.26), not as operating: it stays true while the replica status
-// (IsSemiSyncReplica) turns OFF, which is the difference the election check relies on.
-// Either name set to ON counts (a contradiction reads as enabled); a variable that is absent (plugin not
-// loaded, variables not read yet, PostgreSQL) reads as not enabled.
-func (server *ServerMonitor) IsSemiSyncReplicaEnabled() bool {
-	if server.Variables == nil || server.Variables.Map == nil {
-		return false
-	}
-	for _, name := range []string{"RPL_SEMI_SYNC_SLAVE_ENABLED", "RPL_SEMI_SYNC_REPLICA_ENABLED"} {
-		if v := server.Variables.Get(name); strings.EqualFold(v, "ON") || v == "1" {
-			return true
-		}
-	}
-	return false
-}
-
 // IsSemiSyncReplicaOutOfSync is the election test of failover-at-sync (ERR00043): semi-sync is expected on
 // this replica and its operating replica status is not ON. Expected means the replica side is enabled, or
 // HaveSemiSync (replica or master status ON) as before: the enabled variable is added to the condition, none
@@ -117,27 +79,6 @@ func (server *ServerMonitor) IsSemiSyncReplicaEnabled() bool {
 // WARN0048 / WARN0060, API); it is a live status, so it is false on a replica whose IO thread stopped.
 func (server *ServerMonitor) IsSemiSyncReplicaOutOfSync() bool {
 	return (server.HaveSemiSync || server.IsSemiSyncReplicaEnabled()) && !server.SemiSyncSlaveStatus
-}
-
-func (server *ServerMonitor) HasWsrepSync() bool {
-	if server.Status.Get("WSREP_LOCAL_STATE") == "4" {
-		return true
-	}
-	return false
-}
-
-func (server *ServerMonitor) HasWsrepDonor() bool {
-	if server.Status.Get("WSREP_LOCAL_STATE") == "2" {
-		return true
-	}
-	return false
-}
-
-func (server *ServerMonitor) HasWsrepPrimary() bool {
-	if server.Status.Get("WSREP_CLUSTER_STATUS") == "PRIMARY" {
-		return true
-	}
-	return false
 }
 
 func (server *ServerMonitor) IsInDelayedHost() bool {
@@ -148,34 +89,6 @@ func (server *ServerMonitor) IsInDelayedHost() bool {
 		}
 	}
 	return false
-}
-
-func (server *ServerMonitor) IsMysqlDumpUValidOption(option string) bool {
-	if strings.Contains(strings.ToLower(option), "system") && strings.Contains(strings.ToLower(option), "all") {
-		if server.IsMySQL() {
-			return false
-		}
-		if server.IsMariaDB() {
-			if server.DBVersion.Major == 10 && server.DBVersion.Minor == 2 && server.DBVersion.Release >= 36 {
-				return true
-			}
-			if server.DBVersion.Major == 10 && server.DBVersion.Minor == 3 && server.DBVersion.Release >= 27 {
-				return true
-			}
-			if server.DBVersion.Major == 10 && server.DBVersion.Minor == 4 && server.DBVersion.Release >= 17 {
-				return true
-			}
-			if server.DBVersion.Major == 10 && server.DBVersion.Minor == 5 && server.DBVersion.Release >= 8 {
-				return true
-			}
-			if server.DBVersion.Major > 10 || (server.DBVersion.Major == 10 && server.DBVersion.Minor > 5) {
-				return true
-			}
-		}
-		return false
-	}
-	return true
-	//BackupMysqldumpOptions
 }
 
 func (server *ServerMonitor) IsSlaveOfReplicationSource(name string) bool {
@@ -370,101 +283,6 @@ func (server *ServerMonitor) HasReadOnly() bool {
 	return server.Variables.Get("READ_ONLY") == "ON"
 }
 
-func (server *ServerMonitor) HasGtidStrictMode() bool {
-	return server.Variables.Get("GTID_STRICT_MODE") == "ON"
-}
-
-func (server *ServerMonitor) HasBinlog() bool {
-	return server.Variables.Get("LOG_BIN") == "ON"
-}
-
-func (server *ServerMonitor) HasBinlogCompress() bool {
-	return server.Variables.Get("LOG_BIN_COMPRESS") == "ON"
-}
-
-func (server *ServerMonitor) HasBinlogSlaveUpdates() bool {
-	return server.Variables.Get("LOG_SLAVE_UPDATES") == "ON"
-}
-
-func (server *ServerMonitor) HasBinlogRow() bool {
-	return server.Variables.Get("BINLOG_FORMAT") == "ROW"
-}
-
-func (server *ServerMonitor) HasBinlogStatement() bool {
-	return server.Variables.Get("BINLOG_FORMAT") == "STATEMENT"
-}
-
-func (server *ServerMonitor) HasBinlogMixed() bool {
-	return server.Variables.Get("BINLOG_FORMAT") == "MIXED"
-}
-
-func (server *ServerMonitor) HasBinlogRowAnnotate() bool {
-	return server.Variables.Get("BINLOG_ANNOTATE_ROW_EVENTS") == "ON"
-}
-
-func (server *ServerMonitor) HasSlaveIndempotent() bool {
-	return server.Variables.Get("SLAVE_EXEC_MODE") == "IDEMPOTENT"
-}
-
-func (server *ServerMonitor) HasSlaveParallelOptimistic() bool {
-	return server.Variables.Get("SLAVE_PARALLEL_MODE") == "OPTIMISTIC"
-}
-
-func (server *ServerMonitor) HasSSL() bool {
-	if server.DBVersion.IsMySQLOrPerconaGreater84() {
-		return server.Variables.Get("SSL_CA") != "" && server.Variables.Get("SSL_CERT") != "" && server.Variables.Get("SSL_KEY") != ""
-	}
-	return server.Variables.Get("HAVE_SSL") == "YES"
-}
-
-func (server *ServerMonitor) HasSlaveParallelConservative() bool {
-	return server.Variables.Get("SLAVE_PARALLEL_MODE") == "CONSERVATIVE"
-}
-
-func (server *ServerMonitor) HasSlaveParallelSerialized() bool {
-	return server.Variables.Get("SLAVE_PARALLEL_MODE") == "NONE"
-}
-
-func (server *ServerMonitor) HasSlaveParallelAggressive() bool {
-	return server.Variables.Get("SLAVE_PARALLEL_MODE") == "AGGRESSIVE"
-}
-
-func (server *ServerMonitor) HasSlaveParallelMinimal() bool {
-	return server.Variables.Get("SLAVE_PARALLEL_MODE") == "MINIMAL"
-}
-
-func (server *ServerMonitor) HasBinlogSlowSlaveQueries() bool {
-	return server.Variables.Get("LOG_SLOW_SLAVE_STATEMENTS") == "ON"
-}
-
-func (server *ServerMonitor) HasInnoDBRedoLogDurable() bool {
-	return server.Variables.Get("INNODB_FLUSH_LOG_AT_TRX_COMMIT") == "1"
-}
-
-func (server *ServerMonitor) HasBinlogDurable() bool {
-	return server.Variables.Get("SYNC_BINLOG") == "1"
-}
-
-func (server *ServerMonitor) HasInnoDBChecksum() bool {
-	return server.Variables.Get("INNODB_CHECKSUM") != "NONE"
-}
-
-func (server *ServerMonitor) HasWsrep() bool {
-	return server.Variables.Get("WSREP_ON") == "ON"
-}
-
-func (server *ServerMonitor) HasEventScheduler() bool {
-	return server.Variables.Get("EVENT_SCHEDULER") == "ON"
-}
-
-func (server *ServerMonitor) HasLogSlowQuery() bool {
-	return server.Variables.Get("SLOW_QUERY_LOG") == "ON"
-}
-
-func (server *ServerMonitor) HasLogPFS() bool {
-	return server.Variables.Get("PERFORMANCE_SCHEMA") == "ON"
-}
-
 func (server *ServerMonitor) HasLogMutex() bool {
 	if !server.HasLogPFS() {
 		return false
@@ -507,22 +325,10 @@ func (server *ServerMonitor) HasLogPFSMemory() bool {
 	return false
 }
 
-func (server *ServerMonitor) HasLogsInSystemTables() bool {
-	return server.Variables.Get("LOG_OUTPUT") == "TABLE"
-}
-
 func (server *ServerMonitor) HasLogPFSSlowQuery() bool {
 	ConsumerVariables, logs, err := dbhelper.GetPFSVariablesConsumer(server.Conn)
 	server.ClusterGroup.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get PFS consumer %s %s", server.URL, err)
 	return ConsumerVariables["SLOW_QUERY_PFS"] == "ON"
-}
-
-func (server *ServerMonitor) HasLogGeneral() bool {
-	return server.Variables.Get("GENERAL_LOG") == "ON"
-}
-
-func (server *ServerMonitor) HasUserStats() bool {
-	return server.Variables.Get("USERSTAT") == "ON"
 }
 
 func (server *ServerMonitor) HasMySQLGTID() bool {
@@ -622,21 +428,6 @@ func (sl serverList) HasAllSlavesRunning() bool {
 }
 
 /* Check Consistency parameters on server */
-func (server *ServerMonitor) IsAcid() bool {
-	if server.DBVersion.IsPostgreSQL() {
-		if server.Variables.Get("FSYNC") == "ON" && server.Variables.Get("SYNCHRONOUS_COMMIT") == "ON" {
-			return true
-		}
-	} else {
-		syncBin := server.Variables.Get("SYNC_BINLOG")
-		logFlush := server.Variables.Get("INNODB_FLUSH_LOG_AT_TRX_COMMIT")
-		if syncBin == "1" && logFlush == "1" {
-			return true
-		}
-	}
-
-	return false
-}
 
 func (server *ServerMonitor) HasSlaves(sib []*ServerMonitor) bool {
 	for _, sl := range sib {
@@ -936,21 +727,6 @@ func (server *ServerMonitor) IsPostgreSQLHost() bool {
 		return false
 	}
 	return server.ClusterGroup.Conf.MasterSlavePgStream || server.ClusterGroup.Conf.MasterSlavePgLogical
-}
-
-func (server *ServerMonitor) IsMySQL() bool {
-	return server.DBVersion.IsMySQL()
-}
-
-func (server *ServerMonitor) IsMariaDB() bool {
-	if server.DBVersion == nil {
-		return true
-	}
-	return server.DBVersion.IsMariaDB()
-}
-
-func (server *ServerMonitor) HasSuperReadOnlyCapability() bool {
-	return server.DBVersion.IsMySQLOrPerconaGreater57()
 }
 
 func (server *ServerMonitor) IsLeader() bool {

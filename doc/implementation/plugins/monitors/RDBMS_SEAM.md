@@ -1,6 +1,6 @@
 # The database monitor (monitor_rdbms) in plugins/monitors/rdbms: its seam
 
-Issue #2702. Status: design; the first step (section 4) has its golden on develop. The maintainer's priority: the
+Issue #2702. Status: design; step 1 (section 4) done. The maintainer's priority: the
 database monitor first, the app monitors after.
 
 ## 1. What it is today
@@ -73,7 +73,7 @@ stay in one place), every action (event scheduler, files, jobs), the cluster-lev
 
 ## 4. The steps, each a commit on develop with its golden
 
-1. **Predicates** (golden recorded with this note, the move next): golden `cluster/testdata/rdbms_predicates.golden.json`
+1. **Predicates** (done): golden `cluster/testdata/rdbms_predicates.golden.json`
    (44 engine predicates, 7 engine versions, every variable and status they read and every value
    they compare with), then `rdbms.Observation` embedded in `ServerMonitor` with the pure
    predicates moved onto it. No call site changes (promotion), no JSON change.

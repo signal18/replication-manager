@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 )
 
 // #2063: the dashboard selects a server's mysql.<host>.* series by the graphiteHost it is
@@ -21,7 +22,7 @@ func TestGraphiteHostIsTheSeriesToken(t *testing.T) {
 		"LXC-MARIADB-TEST-MATHIAS-01": "LXC-MARIADB-TEST-MATHIAS-01",
 		"MY HOST (A)":                 "MY_HOST_-A-",
 	} {
-		srv := &ServerMonitor{Variables: config.NewStringsMap()}
+		srv := &ServerMonitor{Observation: rdbms.Observation{Variables: config.NewStringsMap()}}
 		srv.Variables.Set("HOSTNAME", hostname)
 		if got := srv.graphiteHostname(); got != want {
 			t.Errorf("%q: %q, want %q", hostname, got, want)

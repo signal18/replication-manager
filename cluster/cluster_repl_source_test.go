@@ -10,8 +10,9 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
-	"github.com/signal18/replication-manager/plugins/replication/wire"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -69,7 +70,7 @@ func TestIndexTargetDiskFollowsApp(t *testing.T) {
 // reported refuses it (a half-refilled map read log_bin as absent and stopped an analytic child's
 // plugins on a false ERR00130, 11/12).
 func TestReplSourceRefusalMissingVariableIsUnknown(t *testing.T) {
-	srv := &ServerMonitor{Variables: config.NewStringsMap(), DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 8}, ClusterGroup: &Cluster{Conf: &config.Config{}}}
+	srv := &ServerMonitor{Observation: rdbms.Observation{Variables: config.NewStringsMap(), DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 8}}, ClusterGroup: &Cluster{Conf: &config.Config{}}}
 	if why := replSourceRefusal(srv, true); why != "" {
 		t.Fatalf("no variable read yet: refused %q", why)
 	}

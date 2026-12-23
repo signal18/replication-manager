@@ -13,6 +13,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/version"
 	"github.com/sirupsen/logrus"
@@ -63,8 +64,8 @@ func TestSchemaEventsLeaveFailoverEventHandlingAlone(t *testing.T) {
 			defer db.Close()
 			cl := &Cluster{Conf: &config.Config{MonitorSchemaEvents: tc.on, MonitorSchemaOnReplicas: false, FailEventScheduler: true, FailEventStatus: true},
 				SqlErrorLog: logrus.New(), SqlGeneralLog: logrus.New()}
-			master := &ServerMonitor{Id: "m", URL: "db1:3306", ClusterGroup: cl, Conn: sqlx.NewDb(db, "sqlmock"),
-				DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11}, State: stateMaster,
+			master := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11}}, Id: "m", URL: "db1:3306", ClusterGroup: cl, Conn: sqlx.NewDb(db, "sqlmock"),
+				State:       stateMaster,
 				EventStatus: append([]dbhelper.Event(nil), rawStatus...)}
 			replica := &ServerMonitor{Id: "r", URL: "db2:3306", ClusterGroup: cl}
 			replica.eventSchema.Store(drifting)

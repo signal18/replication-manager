@@ -20,6 +20,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -84,8 +85,7 @@ func newReseedPositioningEnv(t *testing.T, flavor string, major, minor int) *res
 	server.DBVersion = &version.Version{Flavor: flavor, Major: major, Minor: minor}
 	// a replication password, as in a running cluster (an empty one makes the log masking garble every line)
 	cl.Conf.Secrets = config.NewSecrets(map[string]config.Secret{"replication-credential": {Value: "repl:s3cr3t"}})
-	cl.master = &ServerMonitor{Id: "primary", Host: "primary", Port: "3306", URL: "primary:3306", ClusterGroup: cl,
-		DBVersion: &version.Version{Flavor: flavor, Major: major, Minor: minor}}
+	cl.master = &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: flavor, Major: major, Minor: minor}}, Id: "primary", Host: "primary", Port: "3306", URL: "primary:3306", ClusterGroup: cl}
 	server.Variables.Set("GTID_MODE", "ON")
 	cl.Conf.BackupLogicalType = config.ConstBackupLogicalTypeMydumper
 

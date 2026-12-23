@@ -10,6 +10,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/s18log"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
@@ -50,7 +51,7 @@ func freshTestServer(t *testing.T, install, up int64, selectPriv string, schemas
 			mock.ExpectQuery("SCHEMATA").WillReturnRows(rows)
 		}
 	}
-	return &ServerMonitor{URL: "db2:3306", ClusterGroup: c, Conn: sqlx.NewDb(db, "sqlmock"), DBVersion: v}, mock
+	return &ServerMonitor{Observation: rdbms.Observation{DBVersion: v}, URL: "db2:3306", ClusterGroup: c, Conn: sqlx.NewDb(db, "sqlmock")}, mock
 }
 
 // Fresh is proven: installed with this start AND the monitoring account sees every schema

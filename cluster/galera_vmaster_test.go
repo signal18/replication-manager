@@ -12,13 +12,14 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/state"
 	ini "gopkg.in/ini.v1"
 )
 
 // galeraNode is a Galera node as the monitor reads it: in the Primary component and synced, or not.
 func galeraNode(cl *Cluster, url string, st string, primary, synced bool) *ServerMonitor {
-	s := &ServerMonitor{URL: url, State: st, ClusterGroup: cl, SourceClusterName: cl.Name, Status: config.NewStringsMap()}
+	s := &ServerMonitor{Observation: rdbms.Observation{Status: config.NewStringsMap()}, URL: url, State: st, ClusterGroup: cl, SourceClusterName: cl.Name}
 	if primary {
 		s.Status.Set("WSREP_CLUSTER_STATUS", "PRIMARY")
 	} else {

@@ -77,7 +77,7 @@ var rdbmsPredicates = map[string]func(s *ServerMonitor) string{
 // The engines and versions, the variables and status the predicates read, and the values they
 // compare with (a number for the counters).
 var (
-	rdbmsGoldenVersions = [][2]string{{"MariaDB", "11.4.4"}, {"MariaDB", "10.3.39"}, {"MySQL", "8.4.3"}, {"MySQL", "8.0.40"}, {"MySQL", "5.7.44"}, {"Percona", "8.0.36"}, {"PostgreSQL", "16.4"}}
+	rdbmsGoldenVersions  = [][2]string{{"MariaDB", "11.4.4"}, {"MariaDB", "10.3.39"}, {"MySQL", "8.4.3"}, {"MySQL", "8.0.40"}, {"MySQL", "5.7.44"}, {"Percona", "8.0.36"}, {"PostgreSQL", "16.4"}}
 	rdbmsGoldenVariables = []string{"BINLOG_ANNOTATE_ROW_EVENTS", "BINLOG_FORMAT", "EVENT_SCHEDULER", "FSYNC", "GENERAL_LOG", "GTID_STRICT_MODE", "HAVE_SSL", "INNODB_CHECKSUM",
 		"INNODB_FLUSH_LOG_AT_TRX_COMMIT", "LOG_BIN", "LOG_BIN_COMPRESS", "LOG_OUTPUT", "LOG_SLAVE_UPDATES", "LOG_SLOW_SLAVE_STATEMENTS", "PERFORMANCE_SCHEMA", "SLAVE_EXEC_MODE",
 		"SLAVE_PARALLEL_MODE", "SLOW_QUERY_LOG", "SSL_CA", "SSL_CERT", "SSL_KEY", "SYNCHRONOUS_COMMIT", "SYNC_BINLOG", "USERSTAT", "WSREP_ON",

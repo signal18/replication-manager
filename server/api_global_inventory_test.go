@@ -10,6 +10,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	proxysqlprx "github.com/signal18/replication-manager/plugins/proxies/proxysql"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -24,8 +25,7 @@ func TestGlobalInventory(t *testing.T) {
 	cl.Topology = "master-slave"
 	cl.Conf.ProvCores, cl.Conf.ProvMem, cl.Conf.ProvDisk, cl.Conf.ProvTags = "4", "8G", "1T", "innodb, ,ssd"
 	cl.Conf.ProvProxCores, cl.Conf.ProvProxMem, cl.Conf.ProvProxDisk = "1", "512", "1"
-	srv := &cluster.ServerMonitor{Id: "db1", Name: "db1:3306", Host: "db1", Port: "3306", State: "Master", Agent: "node1",
-		DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4, Release: 2}}
+	srv := &cluster.ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4, Release: 2}}, Id: "db1", Name: "db1:3306", Host: "db1", Port: "3306", State: "Master", Agent: "node1"}
 	cl.Servers = append(cl.Servers, srv)
 	prx := &proxysqlprx.ProxySQLProxy{}
 	prx.Id, prx.Name, prx.Host, prx.Port, prx.Type, prx.State = "px1", "px1", "px1", "6032", config.ConstProxySqlproxy, "ProxyRunning"

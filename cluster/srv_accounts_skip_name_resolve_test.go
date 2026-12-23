@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
@@ -13,7 +14,7 @@ import (
 // the accounts named, so WARN0366 shows why.
 func TestLogicalBackupAccountsBlocker(t *testing.T) {
 	c := &Cluster{Name: "curepipe", Conf: &config.Config{BackupMysqldumpOptions: "--single-transaction --all-databases --system=all"}}
-	db2 := &ServerMonitor{URL: "db2.curepipe.svc.cloud18:3306", ClusterGroup: c, Variables: config.NewStringsMap(), Users: dbhelper.NewGrantsMap()}
+	db2 := &ServerMonitor{Observation: rdbms.Observation{Variables: config.NewStringsMap()}, URL: "db2.curepipe.svc.cloud18:3306", ClusterGroup: c, Users: dbhelper.NewGrantsMap()}
 	c.Servers = []*ServerMonitor{db2}
 	c.master = db2
 	db2.Users.Set("a", &dbhelper.Grant{User: "forgejo1", Host: "repman.s18.svc.cloud18"})

@@ -32,7 +32,6 @@ import (
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/s18log"
 	"github.com/signal18/replication-manager/utils/state"
-	"github.com/signal18/replication-manager/utils/version"
 )
 
 func (server *ServerMonitor) GetProcessList() []dbhelper.Processlist {
@@ -147,19 +146,6 @@ func (server *ServerMonitor) GetReplicationServerID() uint64 {
 	return ss.MasterServerID
 }
 
-// GetDatabaseUptime returns the database server's uptime in seconds, read from
-// the already-collected status snapshot (dbhelper.GetStatus normalises the
-// per-vendor uptime to the UPTIME key), so it costs no extra query. A
-// reprovisioned or restarted server reports a freshly reset (low) uptime, which
-// is what lets a test confirm the servers were actually cycled.
-func (server *ServerMonitor) GetDatabaseUptime() int64 {
-	if server.Status == nil {
-		return 0
-	}
-	uptime, _ := strconv.ParseInt(server.Status.Get("UPTIME"), 10, 64)
-	return uptime
-}
-
 func (server *ServerMonitor) GetReplicationDelay() int64 {
 	ss, sserr := server.GetSlaveStatus(server.ReplicationSourceName)
 	if sserr != nil {
@@ -250,18 +236,6 @@ func (server *ServerMonitor) RuntimeAPIAddr(resolverBacked bool) string {
 		return server.IP
 	}
 	return server.Host
-}
-
-func (server *ServerMonitor) IsReplicationUsingGtidStrict() bool {
-	if server.IsMariaDB() {
-		if server.Variables.Get("GTID_STRICT_MODE") == "ON" {
-			return true
-		} else {
-			return false
-		}
-	} else {
-		return true
-	}
 }
 
 func (server *ServerMonitor) GetReplicationMasterHost() string {
@@ -501,11 +475,6 @@ func (server *ServerMonitor) GetStatus() []dbhelper.Variable {
 	server.Status.Callback(statf)
 	misc.SortByKey(status, func(v dbhelper.Variable) string { return v.Variable_name })
 	return status
-}
-
-func (server *ServerMonitor) GetServerConnections() int {
-	res, _ := strconv.Atoi(server.Status.Get("THREADS_RUNNING"))
-	return res
 }
 
 func (server *ServerMonitor) GetStatusDelta() []dbhelper.Variable {
@@ -1581,10 +1550,6 @@ func (server *ServerMonitor) GetTableColumDef(schema string, table string, colum
 	return ""
 }
 
-func (server *ServerMonitor) GetVersion() *version.Version {
-	return server.DBVersion
-}
-
 func (server *ServerMonitor) GetCluster() *Cluster {
 	return server.ClusterGroup
 }
@@ -1862,15 +1827,6 @@ func (server *ServerMonitor) TopHeader() config.TopHeader {
 	graph.Data = data
 	topheader.Graphs = append(topheader.Graphs, graph)
 	return topheader
-}
-
-func (server *ServerMonitor) GetStatusDeltaValue(name string) int {
-	cur, err := strconv.Atoi(server.Status.Get(name))
-	prev, err2 := strconv.Atoi(server.PrevStatus.Get(name))
-	if err != nil || err2 != nil {
-		return 0
-	}
-	return cur - prev
 }
 
 func (server *ServerMonitor) GetWorkingAgent() string {

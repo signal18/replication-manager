@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/state"
@@ -339,7 +340,7 @@ func gAttributionCluster() (*Cluster, *ServerMonitor, *ServerMonitor, *ServerMon
 	cl := &Cluster{Name: "attr", Conf: &config.Config{}, StateMachine: &state.StateMachine{}, Logrus: logger, crcTable: gtidTestCrc}
 	cl.StateMachine.Init()
 	mk := func(host string, id uint64) *ServerMonitor {
-		return &ServerMonitor{URL: host + ":3306", Host: host, Port: "3306", ServerID: id, ClusterGroup: cl, SourceClusterName: cl.Name, DBVersion: electionVersion("MySQL", 8, 4), HaveMySQLGTID: true, Variables: config.NewStringsMap()}
+		return &ServerMonitor{Observation: rdbms.Observation{DBVersion: electionVersion("MySQL", 8, 4), Variables: config.NewStringsMap()}, URL: host + ":3306", Host: host, Port: "3306", ServerID: id, ClusterGroup: cl, SourceClusterName: cl.Name, HaveMySQLGTID: true}
 	}
 	m, a, relay := mk("m", 1), mk("a", 2), mk("relay", 3)
 	m.State = stateFailed

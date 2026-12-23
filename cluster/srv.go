@@ -35,6 +35,7 @@ import (
 	"github.com/hpcloud/tail"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/gtid"
@@ -205,16 +206,18 @@ type ServerMonitor struct {
 	CrossClusterLink         bool              `json:"crossClusterLink"`
 	// ParentLinkStopped: the WARN0368 of this server (its link from its parent cluster stopped),
 	// set by its cluster's check, so a parent's table shows the stopped link of its child's master
-	ParentLinkStopped          string                `json:"parentLinkStopped,omitempty"` // a replication link between two clusters (parent and child), whatever its plugin (cluster_external_replica.go)
-	MasterStatus               dbhelper.MasterStatus `json:"masterStatus"`
-	SlaveStatus                *dbhelper.SlaveStatus `json:"-"`
-	ReplicationSourceName      string                `json:"replicationSourceName"`
-	DBVersion                  *version.Version      `json:"dbVersion"`
-	Version                    int                   `json:"-"`
-	QPS                        int64                 `json:"qps"`
-	ReplicationGroupCommitSize float64               `json:"replicationGroupCommitSize"` // avg binlog group commit size over the last tick (Binlog_commits / Binlog_group_commits deltas): the commit concurrency a slave can apply in parallel; 0 when no commit in the tick
-	ReplicationParallelThreads int64                 `json:"replicationParallelThreads"` // slave_parallel_threads (MariaDB) / slave_parallel_workers (MySQL) as the server runs it -- the workers, to compare with the group commit size
-	lastParallelModeEnforce    time.Time             `json:"-"`                          // last STOP/SET/START of slave_parallel_mode by CheckSlaveSettings (rate limit)
+	ParentLinkStopped     string                `json:"parentLinkStopped,omitempty"` // a replication link between two clusters (parent and child), whatever its plugin (cluster_external_replica.go)
+	MasterStatus          dbhelper.MasterStatus `json:"masterStatus"`
+	SlaveStatus           *dbhelper.SlaveStatus `json:"-"`
+	ReplicationSourceName string                `json:"replicationSourceName"`
+	// rdbms.Observation: what the database monitor read (DBVersion, Variables, Status, PrevStatus) and
+	// its engine predicates (plugins/monitors/rdbms), promoted
+	rdbms.Observation
+	Version                    int       `json:"-"`
+	QPS                        int64     `json:"qps"`
+	ReplicationGroupCommitSize float64   `json:"replicationGroupCommitSize"` // avg binlog group commit size over the last tick (Binlog_commits / Binlog_group_commits deltas): the commit concurrency a slave can apply in parallel; 0 when no commit in the tick
+	ReplicationParallelThreads int64     `json:"replicationParallelThreads"` // slave_parallel_threads (MariaDB) / slave_parallel_workers (MySQL) as the server runs it -- the workers, to compare with the group commit size
+	lastParallelModeEnforce    time.Time `json:"-"`                          // last STOP/SET/START of slave_parallel_mode by CheckSlaveSettings (rate limit)
 
 	// when the managed channel last received from its source and its heartbeat period, for
 	// the false-positive heartbeat check (#2208, srv_heartbeat.go)
@@ -233,7 +236,6 @@ type ServerMonitor struct {
 	ReplicationHealth  string                  `json:"replicationHealth"`
 	EventStatus        []dbhelper.Event        `json:"eventStatus"`
 	FullProcessList    []dbhelper.Processlist  `json:"-"`
-	Variables          *config.StringsMap      `json:"-"`
 	GraphiteHost       published[string]       `json:"graphiteHost"` // this server's <host> in its mysql.<host>.* graphite series (graphiteHostname), for the dashboard graphs (#2063)
 	PrevVariables      *config.StringsMap      `json:"-"`
 	SensitiveVariables *config.StringsMap      `json:"-"`
@@ -243,8 +245,6 @@ type ServerMonitor struct {
 	SqlErrorLog        s18log.HttpLog          `json:"-"`
 	AuditLog           s18log.HttpLog          `json:"-"`
 	SlowLog            s18log.SlowLog          `json:"-"`
-	Status             *config.StringsMap      `json:"-"`
-	PrevStatus         *config.StringsMap      `json:"-"`
 	PFSQueries         *dbhelper.PFSQueriesMap `json:"-"` //PFS queries
 	PFSInstruments     *config.StringsMap      `json:"pfsInstruments"`
 	SlowPFSQueries     *dbhelper.PFSQueriesMap `json:"-"` //PFS queries from slow

@@ -5,13 +5,14 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
 func pgReplica(connection string) *ServerMonitor {
-	return &ServerMonitor{
-		DBVersion:    &version.Version{Flavor: "PostgreSQL", Major: 17},
+	return &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "PostgreSQL", Major: 17}},
+
 		Replications: nativeRows([]dbhelper.SlaveStatus{{ConnectionName: sql.NullString{String: connection, Valid: true}}}...),
 	}
 }
@@ -29,7 +30,7 @@ func TestPostgresReplicationTopology(t *testing.T) {
 	if got := cl.postgresReplicationTopology(); got != config.TopoMasterSlavePgStream {
 		t.Fatalf("no replica, PostgreSQL servers: got %q", got)
 	}
-	cl.Servers = serverList{pgReplica(""), {DBVersion: &version.Version{Flavor: "MariaDB", Major: 11}}}
+	cl.Servers = serverList{pgReplica(""), {Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 11}}}}
 	if got := cl.postgresReplicationTopology(); got != "" {
 		t.Fatalf("no replica, mixed servers: got %q", got)
 	}
@@ -42,7 +43,7 @@ func TestPostgresReplicationTopology(t *testing.T) {
 	if got := cl.postgresReplicationTopology(); got != config.TopoMasterSlavePgLog {
 		t.Fatalf("subscriber: got %q", got)
 	}
-	cl.slaves = serverList{{DBVersion: &version.Version{Flavor: "MariaDB", Major: 11}}}
+	cl.slaves = serverList{{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 11}}}}
 	if got := cl.postgresReplicationTopology(); got != "" {
 		t.Fatalf("MariaDB replica: got %q", got)
 	}

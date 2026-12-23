@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/releases"
 	"github.com/signal18/replication-manager/utils/version"
@@ -14,7 +15,7 @@ import (
 func readinessCluster(t *testing.T) (*Cluster, *ServerMonitor) {
 	t.Helper()
 	cl := &Cluster{Name: "t", Conf: &config.Config{ProvDbImg: "mariadb:11.8", ProvOrchestrator: config.ConstOrchestratorOpenSVC, BackupBinlogs: true, AutorejoinLogicalBackup: true}}
-	m := &ServerMonitor{URL: "db1:3306", HaveBinlog: true, Variables: config.NewStringsMap(), ClusterGroup: cl}
+	m := &ServerMonitor{Observation: rdbms.Observation{Variables: config.NewStringsMap()}, URL: "db1:3306", HaveBinlog: true, ClusterGroup: cl}
 	m.Variables.Set("BINLOG_EXPIRE_LOGS_SECONDS", "604800") // 7 days
 	cl.master = m
 	cl.Servers = []*ServerMonitor{m}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
@@ -149,7 +150,7 @@ func newChecksumWaitCluster(t *testing.T) (*Cluster, *ServerMonitor, *ServerMoni
 	}
 	t.Cleanup(func() { db.Close() })
 	status := runningReplicaStatus("binlog.000010", "692538834")
-	replica := &ServerMonitor{Host: "db2", Port: "3306", URL: "db2:3306", ClusterGroup: c, DBVersion: mariadb,
+	replica := &ServerMonitor{Observation: rdbms.Observation{DBVersion: mariadb}, Host: "db2", Port: "3306", URL: "db2:3306", ClusterGroup: c,
 		Conn: sqlx.NewDb(db, "sqlmock"), State: stateSlave, SlaveStatus: status}
 	replica.Replications = replica.replicationsOfRows(*status)
 	c.Servers = []*ServerMonitor{master, replica}

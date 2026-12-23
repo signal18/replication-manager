@@ -10,6 +10,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
 	"github.com/sirupsen/logrus"
@@ -39,8 +40,8 @@ func TestCheckPrivilegesLooksUpReplicationUser(t *testing.T) {
 	}
 	cl.StateMachine.Init()
 	ver := &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4}
-	s1 := &ServerMonitor{URL: "10.1.1.2:3306", Host: "10.1.1.2", ClusterGroup: cl, State: stateSlave, DBVersion: ver, Conn: sqlx.NewDb(db, "mysql")}
-	s2 := &ServerMonitor{URL: "10.2.2.2:3306", Host: "10.2.2.2", ClusterGroup: cl, State: stateSlave, DBVersion: ver}
+	s1 := &ServerMonitor{Observation: rdbms.Observation{DBVersion: ver}, URL: "10.1.1.2:3306", Host: "10.1.1.2", ClusterGroup: cl, State: stateSlave, Conn: sqlx.NewDb(db, "mysql")}
+	s2 := &ServerMonitor{Observation: rdbms.Observation{DBVersion: ver}, URL: "10.2.2.2:3306", Host: "10.2.2.2", ClusterGroup: cl, State: stateSlave}
 	cl.Servers = serverList{s1, s2}
 
 	cols := []string{"Host", "Select_priv", "Process_priv", "Super_priv", "Repl_slave_priv", "Repl_client_priv", "Reload_priv"}

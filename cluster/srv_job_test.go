@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
@@ -379,14 +380,13 @@ func newTestRuntimeOnlyClusterServer(t *testing.T, clusterName, host, port strin
 // like an empty map.
 func newTestRuntimeOnlyServer(t *testing.T, cluster *Cluster, host, port string) *ServerMonitor {
 	t.Helper()
-	server := &ServerMonitor{
+	server := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 5}},
 		Id:           host,
 		ClusterGroup: cluster,
 		Datadir:      cluster.Conf.WorkingDir + "/" + host + "_" + port,
 		Host:         host,
 		Port:         port,
 		URL:          host + ":" + port,
-		DBVersion:    &version.Version{Flavor: "MariaDB", Major: 10, Minor: 5},
 	}
 	server.JobResults = config.NewTasksMap()
 	server.Variables = config.NewStringsMap()
@@ -2032,7 +2032,7 @@ func TestBackupRegexPatternsMySQL84AcceptsLegacyAndNewDumpHeader(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			server := &ServerMonitor{DBVersion: tc.v}
+			server := &ServerMonitor{Observation: rdbms.Observation{DBVersion: tc.v}}
 			binlogRegex, _ := server.getBackupRegexPatterns()
 			m := binlogRegex.FindStringSubmatch(tc.header)
 			if len(m) != 3 || m[1] != "binlog.000007" || m[2] != "997979" {

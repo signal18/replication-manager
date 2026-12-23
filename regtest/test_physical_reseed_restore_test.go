@@ -12,6 +12,7 @@ import (
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	clusterpkg "github.com/signal18/replication-manager/cluster"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -22,7 +23,7 @@ func physReseedMockServer(t *testing.T) (*clusterpkg.ServerMonitor, sqlmock.Sqlm
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { raw.Close() })
-	return &clusterpkg.ServerMonitor{URL: "db1:3306", Conn: sqlx.NewDb(raw, "mysql"), DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4}}, mock
+	return &clusterpkg.ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4}}, URL: "db1:3306", Conn: sqlx.NewDb(raw, "mysql")}, mock
 }
 
 // The marker is looked up by its primary key, the key bound as a parameter; an error is not "absent".

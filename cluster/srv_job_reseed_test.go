@@ -14,21 +14,21 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/splitdump"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
 func newArtifactTestServer(t *testing.T, workingDir string) *ServerMonitor {
 	t.Helper()
-	return &ServerMonitor{
+	return &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11}},
 		ClusterGroup: &Cluster{
 			Name: "testcluster",
 			Conf: &config.Config{WorkingDir: workingDir},
 		},
-		Host:      "10.0.0.1",
-		Port:      "3306",
-		URL:       "10.0.0.1:3306",
-		DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11},
+		Host: "10.0.0.1",
+		Port: "3306",
+		URL:  "10.0.0.1:3306",
 	}
 }
 
@@ -684,8 +684,8 @@ func TestCheckDirectReseedSourceDestVersion(t *testing.T) {
 		t.Fatal("expected an error for a nil destination")
 	}
 
-	source := &ServerMonitor{URL: "source:3306", DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11}}
-	dest := &ServerMonitor{URL: "dest:3306", DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11}}
+	source := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11}}, URL: "source:3306"}
+	dest := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11}}, URL: "dest:3306"}
 	if err := cluster.CheckDirectReseedSourceDestVersion(source, dest); err != nil {
 		t.Fatalf("expected no error for matching source/dest family+major.minor, got: %v", err)
 	}

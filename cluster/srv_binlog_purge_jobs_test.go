@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
@@ -16,7 +17,7 @@ func TestBinlogPurgeJobs(t *testing.T) {
 	c := &Cluster{Name: "t", StateMachine: new(state.StateMachine), Conf: &config.Config{ForceBinlogPurgeReplicas: true}}
 	c.StateMachine.Init()
 	newServer := func(major, minor int) *ServerMonitor {
-		return &ServerMonitor{ClusterGroup: c, DBVersion: &version.Version{Flavor: "MariaDB", Major: major, Minor: minor},
+		return &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: major, Minor: minor}}, ClusterGroup: c,
 			BinaryLogFilesCount: 3, HaveBinlogSlaveUpdates: true}
 	}
 	cases := []struct {

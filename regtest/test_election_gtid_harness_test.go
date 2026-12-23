@@ -17,6 +17,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
@@ -290,7 +291,7 @@ func TestElectionRequireTarget(t *testing.T) {
 		cl := harnessCluster()
 		cl.Conf.TopologyTarget = target
 		for i, v := range versions {
-			cl.Servers = append(cl.Servers, &cluster.ServerMonitor{URL: fmt.Sprintf("s%d", i), DBVersion: v})
+			cl.Servers = append(cl.Servers, &cluster.ServerMonitor{Observation: rdbms.Observation{DBVersion: v}, URL: fmt.Sprintf("s%d", i)})
 		}
 		return newElectionRun(cl, &cluster.Test{}, "unit")
 	}

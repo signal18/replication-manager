@@ -10,9 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/signal18/replication-manager/plugins/logs"
-	"github.com/signal18/replication-manager/plugins/replication/wire"
 	"github.com/signal18/replication-manager/config"
+	logplugin "github.com/signal18/replication-manager/plugins/logs"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -34,7 +35,7 @@ func TestAnalyticRules(t *testing.T) {
 
 // The CDC source: refused when its binlog cannot carry a full copy, each reason said.
 func TestReplSourceRefusal(t *testing.T) {
-	srv := &ServerMonitor{Variables: config.NewStringsMap(), DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 8}, ClusterGroup: &Cluster{Conf: &config.Config{}}}
+	srv := &ServerMonitor{Observation: rdbms.Observation{Variables: config.NewStringsMap(), DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 8}}, ClusterGroup: &Cluster{Conf: &config.Config{}}}
 	set := func(kv ...string) {
 		for i := 0; i+1 < len(kv); i += 2 {
 			srv.Variables.Set(kv[i], kv[i+1])
