@@ -363,6 +363,15 @@ master as plain data, still read at each use; only the type of that closure chan
 Consul asks `ServerHasReplicationIssue(url)` (the check sets the server's state, so it is no
 plain data); MyProxy `GetElectedMasterDSN()`. A server is compared with `Server.Is(ref)`.
 
+### Step 4b, done: ProxyJanitor and the external proxy
+
+ProxyJanitor reads the other proxies through `GetProxies()` (now `[]DatabaseProxy`), the
+master's users through `GetServerUsers(url)`, and creates its domain users on the master with
+the named operation `DuplicateServerUserPassword(url, user, host, newUser)`; `LogSQL` and
+`GetUniqueId` are on the view. The external proxy's probe of its VIP is a `ServerHandle` built by
+`NewProxyDatabaseServer` (the cluster's `newServerMonitor`, a nil handle when it cannot be built);
+the handle gives `Ping`, `Refresh`, `GetVersion`, `GetVariableValue` and `GetStatusValue`.
+
 ### Order, and what stays the same
 
 1. This section. 2. The base, the interface, the capabilities and the registry move, with the

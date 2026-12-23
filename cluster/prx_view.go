@@ -5,10 +5,12 @@
 package cluster
 
 import (
+	"fmt"
+
 	"github.com/signal18/replication-manager/cluster/configurator"
-	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/plugins/proxies"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 )
 
 // The cluster as a proxy sees it (proxies.Cluster, PACKAGE_SPLIT.md "The cluster view"): the
@@ -163,3 +165,29 @@ func (cluster *Cluster) GetElectedMasterDSN() string {
 	}
 	return cluster.master.DSN
 }
+
+func (cluster *Cluster) GetProxyElectedMaster() *proxies.Server { return proxyServer(cluster.master) }
+
+func (cluster *Cluster) DuplicateServerUserPassword(url string, user string, host string, newUser string) (string, error) {
+	server := cluster.serverOfURL(url)
+	if server == nil {
+		return "", fmt.Errorf("no server %s", url)
+	}
+	return dbhelper.DuplicateUserPassword(server.Conn, server.DBVersion, user, host, newUser)
+}
+
+// NewProxyDatabaseServer: newServerMonitor, the source named as the cluster; a monitor that could
+// not be built is none (a nil handle, never a handle holding a nil monitor).
+func (cluster *Cluster) NewProxyDatabaseServer(url string, user string, pass string, domain string) (proxies.ServerHandle, error) {
+	server, err := cluster.newServerMonitor(url, user, pass, true, domain, cluster.Name)
+	if server == nil {
+		return nil, err
+	}
+	return server, err
+}
+
+// GetVariableValue is a global variable of the server as its monitor last read it.
+func (server *ServerMonitor) GetVariableValue(name string) string { return server.Variables.Get(name) }
+
+// GetStatusValue is a status value of the server as its monitor last read it.
+func (server *ServerMonitor) GetStatusValue(name string) string { return server.Status.Get(name) }

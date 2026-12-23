@@ -6,12 +6,16 @@ package proxies
 
 import (
 	"encoding/json"
+	"sync"
+
+	"github.com/signal18/replication-manager/utils/version"
+
+	"hash/crc64"
+	"time"
 
 	"github.com/helloyi/go-sshclient"
 	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/utils/dbhelper"
-	"hash/crc64"
-	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/cluster/configurator"
@@ -61,6 +65,8 @@ type ClusterLog interface {
 	// GetStateMachine: AddState (unfiltered), CopyOldStateFromUnknowServer.
 	GetStateMachine() *state.StateMachine
 	AddMetrics(metrics []graphite.Metric)
+	// LogSQL logs what a statement sent to a database did (the SQL module).
+	LogSQL(logs string, err error, url string, from string, level string, format string, args ...interface{})
 }
 
 // ClusterStatus: what a proxy reads of the cluster's state.
@@ -78,6 +84,8 @@ type ClusterStatus interface {
 	IsPostgresCluster() bool
 	// MaxscaleUsesPinloki: maxscale-mode selects the pinloki configuration.
 	MaxscaleUsesPinloki() bool
+	// GetUniqueId is the cluster's unique id (ProxyJanitor routes its users by it).
+	GetUniqueId() uint64
 }
 
 // ClusterCredentials: the cluster's credentials a proxy uses, never logged (F10).
@@ -115,6 +123,10 @@ type ClusterServers interface {
 	ServerHasReplicationIssue(url string) bool
 	// GetElectedMasterDSN is the elected master's DSN (MyProxy connects with it), "" when none.
 	GetElectedMasterDSN() string
+	// GetProxyElectedMaster is the elected master only (no virtual master), nil when none.
+	GetProxyElectedMaster() *Server
+	// GetProxies are the cluster's proxies (ProxyJanitor routes to the others).
+	GetProxies() []DatabaseProxy
 }
 
 // ClusterOperations: what a proxy asks the cluster to do.
@@ -135,6 +147,12 @@ type ClusterOperations interface {
 	SetServerProxyStatus(url string, name string, status string)
 	// SetServerProxySQLHostgroup records the ProxySQL host group the server at url is in.
 	SetServerProxySQLHostgroup(url string, hostgroup string)
+	// DuplicateServerUserPassword creates on the server at url the user newUser with the
+	// password of user@host (dbhelper.DuplicateUserPassword, ProxyJanitor's domain users).
+	DuplicateServerUserPassword(url string, user string, host string, newUser string) (string, error)
+	// NewProxyDatabaseServer is the monitor of a database server the proxy owns (its own server,
+	// the external proxy's probe of its VIP), named in this cluster; domain is its DNS suffix.
+	NewProxyDatabaseServer(url string, user string, pass string, domain string) (ServerHandle, error)
 }
 
 // ClusterProvisioning: the provisioning helpers a proxy's own provisioning code calls.
@@ -240,6 +258,13 @@ func (s Server) RuntimeAPIAddr(resolverBacked bool) string {
 // proxy's probe of its VIP): the cluster's monitor of it.
 type ServerHandle interface {
 	GetURL() string
+	Ping(wg *sync.WaitGroup)
+	Refresh() error
+	GetVersion() *version.Version
+	// GetVariableValue and GetStatusValue are a global variable and a status value as the
+	// monitor last read them.
+	GetVariableValue(name string) string
+	GetStatusValue(name string) string
 }
 
 // OwnServer holds the proxy's own database server; its JSON is the server's (null when none).

@@ -553,7 +553,7 @@ func (cluster *Cluster) GetSlaveByIndex(idx int) *ServerMonitor {
 	return nil
 }
 
-func (cluster *Cluster) GetProxies() proxyList {
+func (cluster *Cluster) GetProxies() []DatabaseProxy {
 	return cluster.Proxies
 }
 
