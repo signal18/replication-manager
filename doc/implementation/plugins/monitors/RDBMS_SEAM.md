@@ -92,17 +92,38 @@ stay in one place), every action (event scheduler, files, jobs), the cluster-lev
 go list -deps ./plugins/monitors/... | grep -x github.com/signal18/replication-manager/cluster   # empty
 ```
 
-## 6. The connection in the HA code: what the engine would own (for the maintainer)
+## 6. Two layers: the monitor observes, the HA actions have their own connection (for the maintainer)
 
-The HA files (`cluster_fail*.go`, `cluster_topo*.go`, `cluster_chk.go`, `cluster_split*.go`,
-`srv_rejoin*.go`) hold the raw connection: about 50 `dbhelper.X(server.Conn, ...)` calls and 8
-hand-written PostgreSQL statements on `server.Conn`, and they branch on the engine to choose them.
-The target: the rdbms engine owns the connection and exposes named actions; the HA code calls an
-action and never touches `Conn` or `dbhelper`. Nothing of this is coded before the maintainer's
-choice (section 4, step 4). Inventory on develop, 2026-12-23, grouped into the actions they would
-become (file:line):
+The maintainer's rule: the failover, the switchover and the rejoin never use the monitor's
+connection. They need the information to connect (host, port, user, credential, TLS, timeouts)
+and open their own connection from it. So there are two layers, never one:
 
-| Action (engine verb) | MariaDB / MySQL today | PostgreSQL today |
+- **The monitoring interface**: `Engine.Observe` and `Engine.Checks`, read only (F1). It owns the
+  monitor's connection pool. Nothing in it writes, and the Observation holds no action.
+- **The HA actions**: a distinct engine actions layer (fence writes, end sessions, flush,
+  positions, promote, subscriptions...), opened by the failover, switchover and rejoin with their
+  own connection, built from the server's connection information. It is not part of the
+  monitoring interface nor of the Observation.
+
+### The gap today
+
+The HA code reuses the monitor's connection: `cluster_fail.go` calls `server.Conn`, the
+monitor's pool, 18 times (`cluster.master.Conn` 8, `cluster.oldMaster.Conn` 3,
+`cluster.vmaster.Conn` 3, `server.Conn` 3, `sl.Conn` 1). Only a few checks open a fresh
+connection with `GetNewDBConn` (cluster_chk.go:779 and :1122). Across the HA files
+(`cluster_fail*.go`, `cluster_topo*.go`, `cluster_chk.go`, `cluster_split*.go`, `srv_rejoin*.go`)
+there are about 50 `dbhelper.X(server.Conn, ...)` calls and 8 hand-written PostgreSQL statements on
+`server.Conn`, and the HA code branches on the engine to choose them. The maintainer calls this
+very dangerous: a failover then shares the pool, the deadlines and the state of the monitor it
+must not depend on (F2). Nothing of the target is coded; the HA paths are not touched until his
+choice (section 4, step 4).
+
+### The HA actions the calls would become
+
+Inventory on develop, 2026-12-23 (file:line), grouped into the actions of the HA layer, MariaDB /
+MySQL and PostgreSQL side by side. Each would run on the HA layer's own connection.
+
+| HA action | MariaDB / MySQL today | PostgreSQL today |
 |---|---|---|
 | **Fence writes** (read-only on/off) | `SetReadOnly` srv_rejoin.go:1140; `SetMaxConnections` cluster_fail.go:393, 1758 | default_transaction_read_only through `server.SetReadOnly` (already a server method) |
 | **End client sessions** | `KillThreads` cluster_fail.go:294 | `PostgresTerminateClientBackends` cluster_fail_postgres_logical.go:138 |
@@ -125,14 +146,15 @@ What the replication plugin interface (`cluster/replication.go`, `Replication` a
 - the link verbs: `Start/Stop`, `Start/StopCopyEvents`, `Start/StopApplyEvents`, `ResetPositions`,
   `SetPosition`, `SkipEvent`, `ChangeSource`, `Promote`, `Remove`, `Rejoin`, `Configure`,
   `RotateCredential`, `Status`, `WaitCaughtUp`. The HA code already calls them for the native
-  MariaDB/MySQL channels;
+  MariaDB/MySQL channels; they too run today on the target's monitor connection (`server.Conn`),
+  the same gap;
 - not yet: the PostgreSQL logical subscription calls above are link verbs too (`Create` on the
   source side = `PostgresEnsurePublication`; `Remove` = `PostgresDropSubscription` +
   `PostgresDropReplicationSlot`; `Rejoin`/refresh = `PostgresRefreshSubscription`; `WaitCaughtUp`
   = `PostgresSubscriberCaughtUp`; `Promote` = `PostgresSetPrimary` for streaming). They belong on
-  the PostgreSQL replication plugin, not on the engine;
+  the PostgreSQL replication plugin;
 - what is the server's and not a link's (fence, sessions, flush, write position, binary log reset,
-  GTID state, consistency checks, event scheduler, the role read) is the engine's: the actions of
-  the table above, on the rdbms engine, MariaDB/MySQL and PostgreSQL behind one verb each.
+  GTID state, consistency checks, event scheduler, the role read) is the HA actions layer's, one
+  verb each for MariaDB/MySQL and PostgreSQL, never the monitor's.
 
 `dbhelper.SendQuote` (cluster_chk.go:846) is a pure quoting helper, no connection.
