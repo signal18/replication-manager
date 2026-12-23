@@ -445,3 +445,25 @@ func TestProvActionNestedRestartStatus(t *testing.T) {
 		t.Fatalf("statuses %q, want %q", got, wantStatus)
 	}
 }
+
+// A reload that rebuilds the target with the same identity keeps its failure open: the state
+// closes only when the script succeeds, its key is emptied or the target leaves (F7).
+func TestProvActionFailureSurvivesRebuiltTarget(t *testing.T) {
+	e := newScriptTestEnv(t)
+	os.WriteFile(filepath.Join(e.dir, "fail-pre"), nil, 0o644)
+	e.cl.StopDatabaseService(e.server)
+	e.cl.Orchestrator().StopAppService(e.app, "")
+	e.cl.Orchestrator().StopProxyService(e.proxy)
+	e.cl.Servers = serverList{&ServerMonitor{URL: e.server.URL, Host: e.server.Host, Port: e.server.Port, ClusterGroup: e.cl}}
+	e.cl.Apps = appList{&App{Name: e.app.Name, Id: e.app.Id}}
+	e.cl.Proxies = proxyList{&scriptTestProxy{}}
+	e.cl.CheckProvScriptFailures()
+	for _, k := range []string{"db1:3306@prov-db-stop-pre-script", "app app1@prov-app-stop-pre-script", "prx1:6032@prov-proxy-stop-pre-script"} {
+		if _, open := e.cl.provScriptFailures.Load(k); !open {
+			t.Errorf("%s closed when its target was rebuilt with the same identity", k)
+		}
+		if !e.cl.StateMachine.IsInState("ERR00153@" + k) {
+			t.Errorf("ERR00153@%s not open", k)
+		}
+	}
+}

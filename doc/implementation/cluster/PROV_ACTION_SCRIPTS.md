@@ -128,7 +128,7 @@ provisioned... until someone fixes the script) or happened without the client's 
 (WARNING: a risk). Kept in `cluster.provScriptFailures` by `target@key` (bounded: one per service
 and key), opened per tick by `CheckProvScriptFailures` (next to `CheckOrchestratorFailures`),
 closed by the next successful run of the same script on the same target, when its key is emptied,
-or when the target leaves the cluster (a removed server, proxy or app: F4). An app's state carries no
+or when the target leaves the cluster (a removed server, proxy or app: F4), matched by identity (server and proxy URL, app Id), never by pointer: a reload that rebuilds the objects keeps the state open (F7). An app's state carries no
 server URL: it shows at the cluster level, its text names the app. `monitoring-ignore-errors` mutes them.
 
 | State | Text |

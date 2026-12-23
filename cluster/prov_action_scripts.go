@@ -251,25 +251,27 @@ type provScriptFailure struct {
 	st     state.State
 }
 
-// present: the action's server, proxy or app is still one of the cluster's (a removed one takes
-// its failure states with it: nothing kept forever, F4).
+// provActionTargetPresent: the action's server, proxy or app is still one of the cluster's, by
+// its stable identity (a server and a proxy by URL, as target() names them; an app by Id), never by
+// pointer: a reload that rebuilds the objects keeps the failure open (F7: a state closes for a
+// reason). A removed one takes its failure states with it: nothing kept forever (F4).
 func (cluster *Cluster) provActionTargetPresent(a provAction) bool {
 	switch {
 	case a.app != nil:
 		for _, app := range cluster.Apps {
-			if app == a.app {
+			if app != nil && app.Id == a.app.Id {
 				return true
 			}
 		}
 	case a.server != nil:
 		for _, s := range cluster.Servers {
-			if s == a.server {
+			if s != nil && s.URL == a.server.URL {
 				return true
 			}
 		}
 	case a.proxy != nil:
 		for _, p := range cluster.Proxies {
-			if p == a.proxy {
+			if p != nil && p.GetURL() == a.proxy.GetURL() {
 				return true
 			}
 		}
