@@ -67,6 +67,8 @@ func (cluster *Cluster) rollingUpgradeHostStep(server *ServerMonitor) error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
 			"Rolling upgrade: running host upgrade script %s on %s", script, server.URL)
 		out, errOut, err := cluster.runGuestScript(server, script)
+		// the script gets the server's environment, credentials included: masked in what it printed (F10)
+		out, errOut = cluster.redactGuestOutput(server, out), cluster.redactGuestOutput(server, errOut)
 		if err != nil {
 			return fmt.Errorf("host upgrade script %s on %s: %w %s", script, server.URL, err, errOut)
 		}

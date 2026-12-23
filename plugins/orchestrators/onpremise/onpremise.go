@@ -135,6 +135,8 @@ func (b *Backend) UpgradeDatabase(db orchestrators.Database) error {
 
 	cmd := b.host.UpgradeDatabaseScript()
 	out, errOut, err := b.runGuestScript(db, cmd)
+	// the script may trace its commands, the credentials of its environment among them (F10)
+	out, errOut = b.host.RedactGuestOutput(db, out), b.host.RedactGuestOutput(db, errOut)
 	if err != nil {
 		b.host.Log(config.LvlErr, "OnPremise upgrade database via ssh script %s failed: %s %s", cmd, err, errOut)
 		return err
@@ -189,12 +191,14 @@ func (b *Backend) StartDatabase(db orchestrators.Database) error {
 		stdout bytes.Buffer
 		stderr bytes.Buffer
 	)
-	if err := client.Shell().SetStdio(r, &stdout, &stderr).Start(); err != nil {
-		b.host.Log(config.LvlWarn, "OnPremise start database via ssh script %s", stderr.String())
+	// the built-in start script traces its commands (set -x), its login among them: masked (F10)
+	startErr := client.Shell().SetStdio(r, &stdout, &stderr).Start()
+	out, errOut := b.host.RedactGuestOutput(db, stdout.String()), b.host.RedactGuestOutput(db, stderr.String())
+	if startErr != nil {
+		b.host.Log(config.LvlWarn, "OnPremise start database via ssh script %s", errOut)
 	}
-	out := stdout.String()
 
-	b.host.Log(config.LvlInfo, "OnPremise start script: %s ,out: %s ,err: %s", cmd, out, stderr.String())
+	b.host.Log(config.LvlInfo, "OnPremise start script: %s ,out: %s ,err: %s", cmd, out, errOut)
 
 	return nil
 }
