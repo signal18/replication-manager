@@ -70,7 +70,7 @@ Two consequences for the builds:
 ## Why the package build is the publisher
 
 Plugins are platform-specific — one set per OS/arch, grouped by the plugin **wire protocol
-version** (`WireVersion` in `cluster/logplugin/plugins/wire/wire.go`). The publisher must
+version** (`WireVersion` in `plugins/logs/wire/wire.go`). The publisher must
 therefore cover **every architecture we ship**, and must do so without two publishers racing.
 
 The **package build** (`.github/workflows/build-packages.yml` → `package_linux.sh`) is the only

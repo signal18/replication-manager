@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/signal18/replication-manager/cluster/archiveplugin/wire"
-	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/plugins/archives/wire"
+	"github.com/signal18/replication-manager/plugins/logs"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -26,7 +26,7 @@ import (
 
 // External archive plugins (#2091): a program archiveplugin-<binary> that keeps archives with
 // its own engine embedded (archiveplugin-plakar: plakar's kloset). replication-manager loads
-// their manifests once, then runs the program once per operation (cluster/archiveplugin/wire):
+// their manifests once, then runs the program once per operation (plugins/archives/wire):
 // the request on its stdin, the archive's secrets and S3 keys in its environment only.
 
 const (

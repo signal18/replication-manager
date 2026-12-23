@@ -2325,9 +2325,9 @@ plugins/
   proxies/         the interface and its capability interfaces; proxysql/ haproxy/ maxscale/ shardproxy/ ...
   monitors/        the interface; rdbms/ valkey/ manticore/ elasticsearch/ ...
   replication/     the contract (wire); binlog/ postgresql/ cdc/ ...   (today cluster/replplugin)
-  archives/        the contract; restic/ plakar/ pbs/                  (today cluster/archiveplugin)
+  archives/        the contract; restic/ plakar/ pbs/                  (today plugins/archives)
   snapshots/
-  logs/            the contract; errorlog/ slowlog/ ...                (today cluster/logplugin)
+  logs/            the contract; errorlog/ slowlog/ ...                (today plugins/logs)
   assistant/                                                            (today cluster/assistantplugin)
 ```
 

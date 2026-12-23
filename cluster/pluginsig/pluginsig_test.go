@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing"
 
-	logwire "github.com/signal18/replication-manager/cluster/logplugin/plugins/wire"
+	logwire "github.com/signal18/replication-manager/plugins/logs/wire"
 	replwire "github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"github.com/signal18/replication-manager/config"
 )

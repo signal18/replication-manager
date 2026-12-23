@@ -41,7 +41,7 @@ type ArchivePluginManifest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Tier        string `json:"tier,omitempty"` // ConstArchiveTierEnterprise, "" for every plan
-	// External: the plugin is a program (archiveplugin-<binary>, cluster/archiveplugin/wire)
+	// External: the plugin is a program (archiveplugin-<binary>, plugins/archives/wire)
 	// that keeps its archives with its own engine; restic plugins are run by replication-manager
 	External     bool           `json:"external,omitempty"`
 	Binary       string         `json:"-"` // the external plugin's program

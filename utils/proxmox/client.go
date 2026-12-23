@@ -9,7 +9,7 @@
 // (user@realm!tokenid=secret), sent in the Authorization header and never in an error or a
 // log line (F10). Every request is bounded by the client's timeout (F2).
 //
-// The Proxmox Backup Server client of the archive plugin (cluster/archiveplugin/plugins/pbs)
+// The Proxmox Backup Server client of the archive plugin (plugins/archives/pbs)
 // talks to another product (PBS, its own API and ticket scheme) and is internal to that
 // plugin, so it is not reused here.
 package proxmox
