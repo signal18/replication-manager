@@ -180,12 +180,16 @@ job when the job reads, the job runs that job (the staged copy of the request), 
 
 ### One generation per reservation: who writes the task entry, and in which order
 
-Every reservation increments `reseedGen` under `reseedMutex` and hands the new number to the request that made it
-(`trySetInReseedBackupGen`, which every reservation goes through, `TrySetInReseedBackup` and
-`TrySetInReseedBackupPublishing` included). The job gets the
-generation of the reservation it runs under together with its payload, read under the same lock (`reseedJobPayload`),
-and its context carries it (`withReseedGen`). What a request, a job or a cancel does to the armed state and to the task
-entry of the replica is its own only while that generation is the current one:
+Every owner of the armed state takes a new generation under `reseedMutex`: a reservation (`trySetInReseedBackupGen`,
+which every reservation goes through, `TrySetInReseedBackup` and `TrySetInReseedBackupPublishing` included, and which
+hands the number to the request that made it), and a state armed by name with `SetInReseedBackup(name)` (the direct
+rejoin, the staging reseed of a parent cluster, PostgreSQL), in `setInReseedBackupLocked`: a different non-empty state
+increments `reseedGen`, a re-arm of the state that is armed and a release do not. The job gets the generation of the
+reservation it runs under together with its payload, read under the same lock (`reseedJobPayload`); a job that starts
+when the replica is not armed for its task (a cancel released the reservation after the dispatcher read it) holds no
+reservation and gets generation 0, which no reservation has. Its context carries the generation (`withReseedGen`).
+What a request, a job or a cancel does to the armed state and to the task entry of the replica is its own only while that
+generation is the current one:
 
 - Request: `storeReseedEntryHeldBy(gen, ...)` takes `reseedEntryMu`, checks that the replica is still armed for the task
   by generation `gen` (`reseedHeldBy`) and, in the same critical section, stores the entry. A request whose reservation
@@ -229,6 +233,12 @@ the jobs mode `api`. The jobs-table (`LOCK TABLES`) branch of the cancel, and th
 before that lock, were therefore not exercised by any Go test or run: they are reviewed from the source only. In the
 `api` runs (monitoring scheduler off) the cancel returned an error from its `LOCK TABLES` after `cancelledByUser` had
 released the reservation; this is not changed here.
+A cancelled job that is still unwinding when a direct rejoin arms the replica (the order was the one reproduced on the
+previous commit, where the armed state kept the generation of the cancelled job) is covered by Go tests with a mocked
+database and stub commands, the order fixed by channels and named pipes
+(`srv_job_backup_direct_gen_test.go`): the job, running or started by the dispatcher after the cancel, neither releases
+the direct state nor writes the task entry or the failure mark. They use the real request, dispatcher, job, cancel and
+`RejoinDirectDump`; no restore is made by them.
 The release by task name of the other restore callers, and the rest of the cancel and job lifecycle, are as before.
 
 ## Verification of the same artifact (on demand)

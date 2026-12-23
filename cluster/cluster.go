@@ -2104,7 +2104,7 @@ func (cluster *Cluster) launchLogicalReseed(servertoreseed *ServerMonitor) {
 			}
 		})
 		if !owned {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed job of %s ended after its reservation was released and the task reserved again; the entry, the armed state and the failure mark of the new request are left as they are (job result: %v)", srvReseed.URL, err)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed job of %s ended after its reservation was released and the replica armed again (a new reservation, or a state armed by name); the entry, the armed state and the failure mark of the new owner are left as they are (job result: %v)", srvReseed.URL, err)
 		}
 		// Rejoin-armed reseed outcome is reconciled uniformly at true
 		// completion (IsReseeding clear) by reconcileDeferredRejoinReseeds,

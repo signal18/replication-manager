@@ -718,6 +718,14 @@ func (server *ServerMonitor) setInReseedBackupLocked(value string) {
 	previous := server.IsReseeding
 	server.IsReseeding = value
 	server.reseedPublishing = false // any change of the armed state ends the publication of the request that armed it
+	if value != "" && value != previous {
+		// A state armed by name (the direct rejoin, the staging reseed of a parent cluster, PostgreSQL) is a new owner of the
+		// replica as much as a reservation is: it takes a new generation, so that a logical reseed job that was cancelled and is
+		// still unwinding no longer finds its own generation current, and neither releases this state nor writes over it
+		// (releaseReseedOf, whileOwningReservation). A re-arm of the state that is armed is the same owner and keeps it. A
+		// release (value "") keeps the generation: a job is bound to the reservation it ran under, not to its release.
+		server.reseedGen++
+	}
 	// Clear on both arm and release: a stale phase from a prior reseed must
 	// never leak into a newly-armed one, and must not linger once idle.
 	server.reseedPhase.Store("")
@@ -888,10 +896,18 @@ func (server *ServerMonitor) reseedJobPayload(task string) (payload string, gen 
 	if server.IsReseeding == task && server.reseedPublishing {
 		return "", server.reseedGen, false
 	}
-	if e := server.JobResults.Get(task); e != nil {
-		return e.Payload, server.reseedGen, true
+	// The generation a job runs under is the one of the reservation that armed task. A job that starts when the replica is
+	// not armed for task (its reservation was released by a cancel after the dispatcher read it, and nothing or another
+	// owner armed the replica since) holds no reservation: it gets generation 0, which no reservation has, so that its
+	// end neither releases nor writes over the state of whoever armed the replica since.
+	gen = server.reseedGen
+	if server.IsReseeding != task {
+		gen = 0
 	}
-	return "", server.reseedGen, true
+	if e := server.JobResults.Get(task); e != nil {
+		return e.Payload, gen, true
+	}
+	return "", gen, true
 }
 
 // A cancel releases the reservation while the job it belongs to is still running, and a request can then reserve the
