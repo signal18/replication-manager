@@ -1,0 +1,9 @@
+GET /api/object/path/c1/svc/db2/config/file
+PUT /api/object/path/c1/svc/db2/config/file [DEFAULT]
+nodes = node2
+pg_cpu_quota = 100%
+pg_mem_limit = 4294967296
+[container#db]
+type = docker
+GET /api/node/name/_/instance/path/c1/svc/db2/config/file
+GET /api/instance?node=node2&path=c1%2Fsvc%2Fdb2

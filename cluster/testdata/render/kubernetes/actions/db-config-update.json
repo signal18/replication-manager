@@ -1,0 +1,8 @@
+[
+	{
+		"verb": "get",
+		"resource": "deployments",
+		"namespace": "c1",
+		"name": "db2"
+	}
+]

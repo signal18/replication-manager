@@ -1,0 +1,140 @@
+---
+metadata:
+  annotations:
+    replication-manager.signal18.io/pvc-layout: service-dirs-v1
+  creationTimestamp: null
+  name: c1-db2-claim
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+status: {}
+---
+metadata:
+  creationTimestamp: null
+  name: db2
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: repication-manager
+      tag: db2
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        app: repication-manager
+        tag: db2
+    spec:
+      containers:
+      - env:
+        - name: MYSQL_ROOT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: MYSQL_ROOT_PASSWORD
+              name: c1-secret
+        - name: MARIADB_AUTO_UPGRADE
+          value: "1"
+        image: mariadb:11.4.4
+        imagePullPolicy: IfNotPresent
+        name: db2
+        ports:
+        - containerPort: 3306
+          name: mysql
+          protocol: TCP
+        resources:
+          limits:
+            cpu: "1"
+            memory: 4Gi
+          requests:
+            cpu: "1"
+            memory: 4Gi
+        volumeMounts:
+        - mountPath: /var/lib/mysql
+          name: db2-data
+        - mountPath: /etc/mysql/conf.d
+          name: db2-data
+          subPath: .system/conf.d
+      - command:
+        - /bin/sh
+        - -c
+        - if [ -f /docker-entrypoint-initdb.d/dbjobs_launcher_with_sigterm ]; then
+          exec /bin/bash /docker-entrypoint-initdb.d/dbjobs_launcher_with_sigterm;
+          else echo 'dbjobs_launcher_with_sigterm not found -- no config has ever
+          been successfully persisted for this server; idling until the next pod restart'
+          >&2; exec sleep infinity; fi
+        env:
+        - name: MYSQL_ROOT_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: MYSQL_ROOT_PASSWORD
+              name: c1-secret
+        image: mariadb:11.4.4
+        name: db2-dbjobs
+        resources: {}
+        volumeMounts:
+        - mountPath: /var/lib/mysql
+          name: db2-data
+        - mountPath: /docker-entrypoint-initdb.d
+          name: db2-data
+          subPath: .system/init
+      hostname: db2
+      initContainers:
+      - command:
+        - sh
+        - -c
+        - mkdir -p /tmp/cfg /docker-entrypoint-initdb.d /var/lib/mysql/.system/tmp
+          /var/lib/mysql/.system/logs /var/lib/mysql/.system/repl /var/lib/mysql/.system/innodb/undo
+          /var/lib/mysql/.system/innodb/redo /var/lib/mysql/.system/aria /var/lib/mysql/.system/jobs
+          ; MKDIR_STATUS=$? ; if wget -T 8 -qO /dev/null http://repman.example:10001/api/clusters/c1/servers/db2/3306/need-config-fetch
+          2>/dev/null; then if wget -T 8 -qO /tmp/config.tar.gz http://repman.example:10001/api/clusters/c1/servers/db2/3306/config
+          2>/dev/null; then if tar xzf /tmp/config.tar.gz -C /tmp/cfg 2>/dev/null;
+          then rm -f /etc/mysql/conf.d/*.cnf 2>/dev/null; find /docker-entrypoint-initdb.d
+          -mindepth 1 ! -name replication-manager-cli -delete 2>/dev/null; cp /tmp/cfg/etc/mysql/conf.d/*.cnf
+          /etc/mysql/conf.d/ 2>/dev/null; cp -r /tmp/cfg/init/. /docker-entrypoint-initdb.d/
+          2>/dev/null; fi; fi; fi ; wget -T 8 -qO /tmp/replication-manager-cli.new
+          http://repman.example:10001/static/configurator/bin/replication-manager-cli
+          2>/dev/null && cp /tmp/replication-manager-cli.new /docker-entrypoint-initdb.d/replication-manager-cli
+          2>/dev/null ; chmod +x /docker-entrypoint-initdb.d/replication-manager-cli
+          /docker-entrypoint-initdb.d/dbjobs_new /docker-entrypoint-initdb.d/dbjobs_launcher_with_sigterm
+          2>/dev/null ; exit "$MKDIR_STATUS"
+        image: alpine
+        name: db2-init
+        resources: {}
+        volumeMounts:
+        - mountPath: /var/lib/mysql
+          name: db2-data
+        - mountPath: /etc/mysql/conf.d
+          name: db2-data
+          subPath: .system/conf.d
+        - mountPath: /docker-entrypoint-initdb.d
+          name: db2-data
+          subPath: .system/init
+      nodeSelector:
+        kubernetes.io/hostname: node-a
+      volumes:
+      - name: db2-data
+        persistentVolumeClaim:
+          claimName: c1-db2-claim
+status: {}
+---
+metadata:
+  creationTimestamp: null
+  name: db
+  namespace: c1
+spec:
+  clusterIP: None
+  ports:
+  - name: mysql
+    port: 3306
+    protocol: TCP
+    targetPort: 0
+  selector:
+    app: repication-manager
+    role: db
+status:
+  loadBalancer: {}

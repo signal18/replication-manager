@@ -1,0 +1,41 @@
+{
+	"app": {
+		"bindAddress": "0.0.0.0",
+		"confdir": "/etc",
+		"datadir": "/var/lib/nginx"
+	},
+	"database": {
+		"basedir": "/var/lib/replication-manager/c1/db2.c1.svc.cluster_3306",
+		"binary": "/usr/sbin/mysqld",
+		"bindAddress": "0.0.0.0",
+		"clientBasedir": "/usr/bin",
+		"confdir": "/etc/mysql",
+		"datadir": "/var/lib/mysql",
+		"socket": "/var/run/mysqld/mysqld.sock"
+	},
+	"databaseLayout": {
+		"Datadir": "/var/lib/mysql",
+		"Confdir": "/etc/mysql",
+		"Basedir": "/var/lib/replication-manager/c1/db2.c1.svc.cluster_3306",
+		"ClientBasedir": "/usr/bin",
+		"Binary": "/usr/sbin/mysqld",
+		"Socket": "/var/run/mysqld/mysqld.sock",
+		"BindAddress": "0.0.0.0",
+		"Domain": ""
+	},
+	"proxy": {
+		"bindAddress": "0.0.0.0",
+		"confdir": "/etc",
+		"datadir": "/var/lib/proxysql"
+	},
+	"proxyLayout": {
+		"Datadir": "/var/lib/proxysql",
+		"Confdir": "/etc",
+		"Basedir": "",
+		"ClientBasedir": "",
+		"Binary": "",
+		"Socket": "",
+		"BindAddress": "0.0.0.0",
+		"Domain": ""
+	}
+}

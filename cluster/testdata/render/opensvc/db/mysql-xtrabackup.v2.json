@@ -1,0 +1,108 @@
+{
+	"DEFAULT": {
+		"app": "ns",
+		"docker_daemon_private": "false",
+		"nodes": "node2",
+		"orchestrate": "ha",
+		"priority": "10",
+		"rollback": "false"
+	},
+	"container#01": {
+		"hostname": "{svcname}.{namespace}.svc.{clustername}",
+		"image": "ghcr.io/opensvc/pause",
+		"pull_timeout": "2m",
+		"rm": "true",
+		"run_args": "",
+		"start_timeout": "2m",
+		"type": "docker"
+	},
+	"container#02": {
+		"command": "-c 'tried=; for u in $REPLICATION_MANAGER_URL $REPLICATION_MANAGER_URL_DR; do case \" $tried \" in *\" $u \"*) continue;; esac; tried=\"$tried $u\"; rm -f /tmp/bootstrap; wget --no-check-certificate -q -T 10 -O /tmp/bootstrap $u/static/configurator/opensvc/bootstrap \u0026\u0026 REPLICATION_MANAGER_URL=$u exec sh /tmp/bootstrap; echo \"bootstrap: $u did not answer\" \u003e\u00262; done; exit 1'",
+		"configs_environment": "env/REPLICATION_MANAGER_USER env/REPLICATION_MANAGER_URL",
+		"detach": "false",
+		"entrypoint": "/bin/sh",
+		"environment": "REPLICATION_MANAGER_CLUSTER_NAME={namespace} REPLICATION_MANAGER_HOST_NAME={fqdn} REPLICATION_MANAGER_HOST_PORT=3306",
+		"image": "alpine",
+		"netns": "container#01",
+		"optional": "true",
+		"rm": "true",
+		"secrets_environment": "env/REPLICATION_MANAGER_PASSWORD",
+		"start_timeout": "30s",
+		"type": "docker",
+		"volume_mounts": "/etc/localtime:/etc/localtime:ro {name}:/bootstrap"
+	},
+	"container#03": {
+		"command": "-c \"echo IyEvYmluL3NoCiMgQnVpbGRzIHRoZSB4dHJhYmFja3VwIGJ1bmRsZSBmb3IgdGhlIGRhdGFiYXNlIGpvYnMgY29udGFpbmVyLgojCiMgUnVucyBhcyByb290IGluc2lkZSB0aGUgb2ZmaWNpYWwgeHRyYWJhY2t1cCBpbWFnZSBjaG9zZW4gd2l0aCBwcm92LWRiLWRvY2tlci14dHJhYmFja3VwLWltZwojIChPcGVuU1ZDIGluaXQgY29udGFpbmVyLCBLdWJlcm5ldGVzIGluaXQgY29udGFpbmVyKSwgd2l0aCB0aGUgZGVzdGluYXRpb24gdm9sdW1lIG1vdW50ZWQgYXQKIyAvYnVuZGxlIGFuZCB0aGUgaW1hZ2UgcmVmZXJlbmNlIGluIFhCX0lNQUdFLiBJdCBjb3BpZXMgeHRyYWJhY2t1cCwgeGJzdHJlYW0gYW5kIHNvY2F0IHdpdGggdGhlCiMgc2hhcmVkIGxpYnJhcmllcyBhbmQgdGhlIGR5bmFtaWMgbG9hZGVyIHRoZXkgbmVlZCwgYW5kIHdyaXRlcyBvbmUgd3JhcHBlciBwZXIgdG9vbCB0aGF0IHJ1bnMgdGhlCiMgdG9vbCB0aHJvdWdoIHRoZSBidW5kbGVkIGxvYWRlcjogdGhlIGJ1bmRsZSBkb2VzIG5vdCBkZXBlbmQgb24gdGhlIGdsaWJjIG9mIHRoZSBpbWFnZSB0aGF0CiMgcnVucyB0aGUgam9icywgYW5kIExEX0xJQlJBUllfUEFUSCBpcyBuZXZlciBzZXQuIExheW91dCBvZiAvYnVuZGxlOgojICAgY3VycmVudC9iaW4vPHRvb2w+ICAgICAgd3JhcHBlcnMsIHRoZSBvbmx5IHRoaW5nIHRoZSBqb2JzIGNvbnRhaW5lciBwdXRzIG9uIGl0cyBQQVRIIChsYXN0KQojICAgY3VycmVudC9saWJleGVjLzx0b29sPiAgdGhlIHJlYWwgYmluYXJpZXMKIyAgIGN1cnJlbnQvbGliLyAgICAgICAgICAgIGxpYnJhcmllcyBhbmQgdGhlIGxvYWRlcgojICAgY3VycmVudC9tYW5pZmVzdCAgICAgICAgaW1hZ2U9PHJlZmVyZW5jZT4sIHZlcnNpb25zLCBidWlsZCBkYXRlCiMgICBzdGF0dXMgICAgICAgICAgICAgICAgICAib2sgPGltYWdlPiIgb3IgImZhaWxlZCA8cmVhc29uPiIKIyBUaGUgY29weSBpcyBib3VuZGVkIChNQVhLQik6IHRoZSBkZXN0aW5hdGlvbiBtdXN0IGhhdmUgTUFYS0IgKyBGTE9PUktCIGZyZWUsIHRoZSBydW5uaW5nIHRvdGFsIGlzIGNoZWNrZWQKIyBiZWZvcmUgZWFjaCBmaWxlLCBhbmQgdGhlIGJ1aWxkIG5ldmVyIGxlYXZlcyB0aGUgZGVzdGluYXRpb24gd2l0aCBsZXNzIHRoYW4gRkxPT1JLQiBmcmVlLiBUaGUgam9icyBjb250YWluZXIgbW91bnRzIGl0IHJlYWQtb25seSBhdCBNT1VOVC4gSXQgbmV2ZXIgZmFpbHMgdGhlIGluaXQgY29udGFpbmVyICh0aGUKIyBkYXRhYmFzZSBtdXN0IHN0YXJ0IHdpdGhvdXQgaXQpOiBhIGZhaWx1cmUgaXMgd3JpdHRlbiB0byB0aGUgbG9nIGFuZCB0byB0aGUgc3RhdHVzIGZpbGUsIGFuZCBsZWF2ZXMgbm8gYnVuZGxlICh0aGUKIyBwcmV2aW91cyBvbmUgaXMgcmVtb3ZlZDogaXQgY291bGQgYmUgdGhlIHRvb2xzIG9mIGFub3RoZXIgc2VyaWVzKS4KRFNUPS9idW5kbGUKTU9VTlQ9Ii9vcHQveHRyYWJhY2t1cCIKU1JDPSIke1hCX0lNQUdFOi11bmtub3dufSIKVE9PTFM9Inh0cmFiYWNrdXAgeGJzdHJlYW0gc29jYXQiCk1BWEtCPTI2MjE0NAojIGtlcHQgb3V0IG9mIHRoZSBjb3B5IGJ1ZGdldCBmb3Igd2hhdCBpcyB3cml0dGVuIGFmdGVyIHRoZSBjb3BpZXM6IHRoZSB0aHJlZSB3cmFwcGVycywgdGhlIG1hbmlmZXN0IGFuZCB0aGUKIyBmaWxlc3lzdGVtIGJsb2NrcyB0aGV5IHRha2UsIHNvIHRoYXQgdGhlIHdob2xlIGJ1bmRsZSBzdGF5cyB3aXRoaW4gTUFYS0IKUkVTRVJWRUtCPTEwMjQKIyB0aGUgZnJlZSBzcGFjZSB0aGUgZGVzdGluYXRpb24gbXVzdCBrZWVwIGJleW9uZCB0aGUgYnVuZGxlOiBvbiBPcGVuU1ZDIGl0IGlzIHRoZSBkYXRhYmFzZSdzIG93biBkYXRhIHZvbHVtZQpGTE9PUktCPTEzMTA3MgoKZmFpbCgpIHsKICAgIGVjaG8gInh0cmFiYWNrdXAgYnVuZGxlOiAkKiIgPiYyCiAgICBwcmludGYgJ2ZhaWxlZCAlc1xuJyAiJCoiID4iJERTVC9zdGF0dXMiIDI+L2Rldi9udWxsCiAgICAjIHRoZSBwcmV2aW91cyBidW5kbGUgZ29lcyB0b286IGl0IGlzIG9uIHRoZSBQQVRIIG9mIHRoZSBqb2JzIGNvbnRhaW5lciwgYW5kIGFmdGVyIGFuIGltYWdlIGNoYW5nZSBpdCBtYXkgYmUgdGhlCiAgICAjIHRvb2xzIG9mIGFub3RoZXIgc2VyaWVzLiBObyB0b29scyBhcmUgYmV0dGVyIHRoYW4gdGhlIHdyb25nIG9uZXM6IHRoZSBtaXNzaW5nIHRvb2wgaXMgdGhlbiByZXBvcnRlZCBhcyBtaXNzaW5nLgogICAgcm0gLXJmICIkRFNULy5zdGFnZSIgIiREU1QvY3VycmVudCIgIiREU1QvLm9sZCIgMj4vZGV2L251bGwKICAgIGV4aXQgMAp9CgpbIC1kICIkRFNUIiBdICYmIFsgLXcgIiREU1QiIF0gfHwgZmFpbCAiJERTVCBpcyBub3QgYSB3cml0YWJsZSBtb3VudCIKCiMgWEJfU0VSSUVTIGlzIHRoZSBzZXJpZXMgKG1ham9yLm1pbm9yKSBvZiB0aGUgZGF0YWJhc2Ugc2VydmVyLCBzZXQgYnkgcmVwbWFuIHdoZW4gdGhlIGRhdGFiYXNlIGltYWdlIHRhZyBuYW1lcyBvbmUuCiMgVGhlIGJ1bmRsZSBtdXN0IGJlIHRoZSB4dHJhYmFja3VwIG9mIHRoYXQgc2VyaWVzOiB4dHJhYmFja3VwIDguMCBkb2VzIG5vdCBiYWNrIHVwIGFuIDguNCBzZXJ2ZXIsIG5vciB0aGUgcmV2ZXJzZS4KIyBzZXJpZXNfbWlzbWF0Y2ggPHh0cmFiYWNrdXAgdmVyc2lvbiB0ZXh0PiBwcmludHMgdGhlIHJlYXNvbiB3aGVuIHRoZSB0ZXh0IG5hbWVzIGFub3RoZXIgc2VyaWVzOyBpdCBwcmludHMgbm90aGluZywKIyBhbmQgdGhlIGNoZWNrIHBhc3Nlcywgd2hlbiBubyBzZXJpZXMgaXMgZXhwZWN0ZWQgb3IgdGhlIHRleHQgbmFtZXMgbm9uZS4Kc2VyaWVzX21pc21hdGNoKCkgewogICAgWyAtbiAiJFhCX1NFUklFUyIgXSB8fCByZXR1cm4gMAogICAgaGF2ZT0kKHByaW50ZiAnJXMnICIkMSIgfCBzZWQgLW4gJ3MvLipiYXNlZCBvbiBNeVNRTCBzZXJ2ZXIgXChbMC05XVswLTldKlwuWzAtOV1bMC05XSpcKS4qL1wxL3AnIHwgaGVhZCAtMSkKICAgIFsgLXogIiRoYXZlIiBdIHx8IFsgIiRoYXZlIiA9ICIkWEJfU0VSSUVTIiBdIHx8IHByaW50ZiAneHRyYWJhY2t1cCBpcyBmb3IgdGhlIE15U1FMIHNlcmllcyAlcyBidXQgdGhlIGRhdGFiYXNlIGltYWdlIGlzICVzJyAiJGhhdmUiICIkWEJfU0VSSUVTIgp9CgojIGEgc3dhcCBpbnRlcnJ1cHRlZCBiZXR3ZWVuICJjdXJyZW50IC0+IC5vbGQiIGFuZCAic3RhZ2UgLT4gY3VycmVudCIgbGVhdmVzIG5vIGN1cnJlbnQgYnV0IHRoZSBwcmV2aW91cyBidW5kbGUgaW4gLm9sZDoKIyBwdXQgaXQgYmFjayBiZWZvcmUgYW55dGhpbmcgaXMgcmVtb3ZlZApbIC1kICIkRFNUL2N1cnJlbnQiIF0gfHwgeyBbIC1kICIkRFNULy5vbGQiIF0gJiYgbXYgIiREU1QvLm9sZCIgIiREU1QvY3VycmVudCI7IH0KCiMgbGl0ZXJhbCBjb21wYXJpc29uICgtRik6IGFuIGltYWdlIHJlZmVyZW5jZSBob2xkcyBkb3RzLCB3aGljaCBhIHJlZ3VsYXIgZXhwcmVzc2lvbiB3b3VsZCB0YWtlIGZvciB3aWxkY2FyZHMKaWYgWyAtZiAiJERTVC9jdXJyZW50L21hbmlmZXN0IiBdICYmIGdyZXAgLUZxeCAiaW1hZ2U9JFNSQyIgIiREU1QvY3VycmVudC9tYW5pZmVzdCI7IHRoZW4KICAgIFdIWT0kKHNlcmllc19taXNtYXRjaCAiJChzZWQgLW4gJ3MvXnh0cmFiYWNrdXA9Ly9wJyAiJERTVC9jdXJyZW50L21hbmlmZXN0IikiKQogICAgWyAteiAiJFdIWSIgXSB8fCBmYWlsICIkV0hZICgkU1JDKSIKICAgIGVjaG8gInh0cmFiYWNrdXAgYnVuZGxlOiAkU1JDIGlzIGFscmVhZHkgaW4gcGxhY2UiCiAgICBwcmludGYgJ29rICVzXG4nICIkU1JDIiA+IiREU1Qvc3RhdHVzIgogICAgZXhpdCAwCmZpCgpTVEFHRT0iJERTVC8uc3RhZ2UiCnJtIC1yZiAiJFNUQUdFIiAiJERTVC8ub2xkIgoKIyBUaGUgZGVzdGluYXRpb24gaXMgdGhlIGRhdGFiYXNlJ3Mgb3duIHZvbHVtZSBvbiBPcGVuU1ZDOiBuZXZlciBzdGFydCBhIGNvcHkgdGhlIHZvbHVtZSBjYW5ub3QgaG9sZCB3aXRoCiMgdGhlIGJvdW5kIHRvIHNwYXJlLCBhbmQgbmV2ZXIgbGV0IHRoZSBjb3B5IGdyb3cgcGFzdCB0aGUgYm91bmQgYmVmb3JlIGl0IGlzIGNoZWNrZWQuCkFWQUlMS0I9JChkZiAtUGsgIiREU1QiIDI+L2Rldi9udWxsIHwgYXdrICdOUj09MntwcmludCAkNH0nKQpjYXNlICIkQVZBSUxLQiIgaW4gJyd8KlshMC05XSopIGZhaWwgImNhbm5vdCByZWFkIHRoZSBmcmVlIHNwYWNlIG9mICREU1QiIDs7IGVzYWMKWyAiJEFWQUlMS0IiIC1nZSAkKChNQVhLQiArIEZMT09SS0IpKSBdIHx8IGZhaWwgIm9ubHkgJHtBVkFJTEtCfSBrQiBmcmVlIG9uICREU1QsICQoKE1BWEtCICsgRkxPT1JLQikpIGtCIGFyZSBuZWVkZWQgdG8gYnVpbGQgdGhlIGJ1bmRsZSBhbmQgbGVhdmUgJHtGTE9PUktCfSBrQiBmcmVlIgoKbWtkaXIgLXAgIiRTVEFHRS9iaW4iICIkU1RBR0UvbGliZXhlYyIgIiRTVEFHRS9saWIiIHx8IGZhaWwgImNhbm5vdCBjcmVhdGUgJFNUQUdFIgoKVVNFREtCPTAKIyB0YWtlIDxzb3VyY2U+IDxkZXN0aW5hdGlvbj46IGNvcGllcyBvbmUgZmlsZSBvbmNlIHRoZSBydW5uaW5nIHRvdGFsLCB3aXRoIGl0LCBpcyB3aXRoaW4gdGhlIGJvdW5kCnRha2UoKSB7CiAgICBrYj0kKGR1IC1MayAiJDEiIDI+L2Rldi9udWxsIHwgY3V0IC1mMSkKICAgIGNhc2UgIiRrYiIgaW4gJyd8KlshMC05XSopIGZhaWwgImNhbm5vdCBzaXplICQxIiA7OyBlc2FjCiAgICBVU0VES0I9JCgoVVNFREtCICsga2IpKQogICAgWyAiJFVTRURLQiIgLWxlICQoKE1BWEtCIC0gUkVTRVJWRUtCKSkgXSB8fCBmYWlsICJ0aGUgYnVuZGxlIHdvdWxkIGJlIG92ZXIgdGhlICR7TUFYS0J9IGtCIGJvdW5kIGF0ICQxIgogICAgY3AgLUwgIiQxIiAiJDIiIHx8IGZhaWwgImNhbm5vdCBjb3B5ICQxIgp9CgpMT0FERVI9IiIKZm9yIHQgaW4gJFRPT0xTOyBkbwogICAgcD0kKGNvbW1hbmQgLXYgIiR0IikgfHwgZmFpbCAiJHQgaXMgbm90IGluIHRoZSBpbWFnZSAkU1JDIgogICAgdGFrZSAiJHAiICIkU1RBR0UvbGliZXhlYy8kdCIKICAgIGRlcHM9JChsZGQgIiRwIiAyPiYxKQogICAgIyBhIGxpYnJhcnkgdGhhdCBsZGQgY2Fubm90IGZpbmQgd291bGQgb25seSBzaG93IGxhdGVyLCB3aGVuIHRoZSB0b29sIGZhaWxzIHRvIHJ1bjogc2F5IGl0IG5vdywgYW5kIHdoaWNoIG9uZQogICAgY2FzZSAiJGRlcHMiIGluCiAgICAqIm5vdCBmb3VuZCIqKSBmYWlsICIkdCBuZWVkcyBhIGxpYnJhcnkgdGhhdCBpcyBub3QgaW4gdGhlIGltYWdlICRTUkM6ICQocHJpbnRmICclc1xuJyAiJGRlcHMiIHwgZ3JlcCAnbm90IGZvdW5kJyB8IGhlYWQgLTEgfCB0ciAtZCAnXHQnKSIgOzsKICAgIGVzYWMKICAgIGZvciBsIGluICQocHJpbnRmICclc1xuJyAiJGRlcHMiIHwgYXdrICcvPT4gXC8ve3ByaW50ICQzfSAvXlsgXHRdKlwvL3twcmludCAkMX0nKTsgZG8KICAgICAgICBbIC1lICIkU1RBR0UvbGliLyQoYmFzZW5hbWUgIiRsIikiIF0gJiYgY29udGludWUKICAgICAgICB0YWtlICIkbCIgIiRTVEFHRS9saWIvIgogICAgICAgIGNhc2UgIiQoYmFzZW5hbWUgIiRsIikiIGluIGxkLWxpbnV4KnxsZC1tdXNsKikgTE9BREVSPSQoYmFzZW5hbWUgIiRsIikgOzsgZXNhYwogICAgZG9uZQpkb25lClsgLW4gIiRMT0FERVIiIF0gfHwgZmFpbCAibm8gZHluYW1pYyBsb2FkZXIgYW1vbmcgdGhlIGxpYnJhcmllcyBvZiAkU1JDIChzdGF0aWNhbGx5IGxpbmtlZCBpbWFnZT8pIgoKZm9yIHQgaW4gJFRPT0xTOyBkbwogICAgY2F0ID4iJFNUQUdFL2Jpbi8kdCIgPDxXUkFQIHx8IGZhaWwgImNhbm5vdCB3cml0ZSB0aGUgd3JhcHBlciBvZiAkdCIKIyEvYmluL3NoCmV4ZWMgJE1PVU5UL2N1cnJlbnQvbGliLyRMT0FERVIgLS1saWJyYXJ5LXBhdGggJE1PVU5UL2N1cnJlbnQvbGliICRNT1VOVC9jdXJyZW50L2xpYmV4ZWMvJHQgIlwkQCIKV1JBUAogICAgY2htb2QgNzU1ICIkU1RBR0UvYmluLyR0IiB8fCBmYWlsICJjYW5ub3QgbWFrZSB0aGUgd3JhcHBlciBvZiAkdCBleGVjdXRhYmxlIgpkb25lCgojIGV2ZXJ5IHRvb2wgbXVzdCBydW4gdGhyb3VnaCB0aGUgYnVuZGxlZCBsb2FkZXIgYmVmb3JlIHRoZSBidW5kbGUgcmVwbGFjZXMgdGhlIHByZXZpb3VzIG9uZQpydW4oKSB7IHQ9JDE7IHNoaWZ0OyAiJFNUQUdFL2xpYi8kTE9BREVSIiAtLWxpYnJhcnktcGF0aCAiJFNUQUdFL2xpYiIgIiRTVEFHRS9saWJleGVjLyR0IiAiJEAiIDI+JjE7IH0KIyBzb2NhdCBmaXJzdDogYSBqb2JzIHNjcmlwdCBvbGRlciB0aGFuICMyNDA1IGNhbm5vdCByZWFjaCByZXBtYW4sIG5vciByZWNlaXZlIGl0cyBvd24gdXBncmFkZSB3aXRob3V0IGl0ICh0aGUKIyBjdXJyZW50IHNjcmlwdCB1c2VzIHJlcGxpY2F0aW9uLW1hbmFnZXItY2xpOyBzb2NhdCBsZWF2ZXMgdGhlIGJ1bmRsZSBvbmNlIG5vIG9sZGVyIHNjcmlwdCBjYW4gcnVuKQpydW4gc29jYXQgLVYgPi9kZXYvbnVsbCB8fCBmYWlsICJzb2NhdCBkb2VzIG5vdCBydW4gZnJvbSB0aGUgYnVuZGxlOiBhbiBvbGRlciBqb2JzIHNjcmlwdCBjYW5ub3QgcnVuIHdpdGhvdXQgaXQiClhCVj0kKHJ1biB4dHJhYmFja3VwIC0tdmVyc2lvbikgfHwgZmFpbCAieHRyYWJhY2t1cCBkb2VzIG5vdCBydW4gZnJvbSB0aGUgYnVuZGxlOiAkWEJWIgojIGtlZXAgb25seSB0aGUgdmVyc2lvbiwgbm90IHRoZSB0ZW1wb3JhcnkgcGF0aCB0aGUgYmluYXJ5IHdhcyBydW4gZnJvbQpYQlY9JChlY2hvICIkWEJWIiB8IHRhaWwgLTEgfCBzZWQgJ3MjXi4qeHRyYWJhY2t1cCB2ZXJzaW9uI3h0cmFiYWNrdXAgdmVyc2lvbiMnKQpXSFk9JChzZXJpZXNfbWlzbWF0Y2ggIiRYQlYiKQpbIC16ICIkV0hZIiBdIHx8IGZhaWwgIiRXSFkgKCRTUkMpOiBzZXQgcHJvdi1kYi1kb2NrZXIteHRyYWJhY2t1cC1pbWcgdG8gdGhlIHh0cmFiYWNrdXAgaW1hZ2Ugb2YgdGhlIHNlcnZlciBzZXJpZXMiCnJ1biB4YnN0cmVhbSAtLXZlcnNpb24gPi9kZXYvbnVsbCB8fCBmYWlsICJ4YnN0cmVhbSBkb2VzIG5vdCBydW4gZnJvbSB0aGUgYnVuZGxlIgoKS0I9JChkdSAtc2sgIiRTVEFHRSIgfCBjdXQgLWYxKQpbICIkS0IiIC1sZSAiJE1BWEtCIiBdIHx8IGZhaWwgInRoZSBidW5kbGUgaXMgJHtLQn0ga0IsIG92ZXIgdGhlICR7TUFYS0J9IGtCIGJvdW5kIgoKewogICAgZWNobyAiaW1hZ2U9JFNSQyIKICAgIGVjaG8gInh0cmFiYWNrdXA9JFhCViIKICAgIGVjaG8gImxvYWRlcj0kTE9BREVSIgogICAgZWNobyAic2l6ZV9rYj0kS0IiCiAgICBlY2hvICJidWlsdD0kKGRhdGUgLXUgKyVZLSVtLSVkVCVIOiVNOiVTWikiCn0gPiIkU1RBR0UvbWFuaWZlc3QiIHx8IGZhaWwgImNhbm5vdCB3cml0ZSB0aGUgbWFuaWZlc3QiCmNobW9kIC1SIGErclggIiRTVEFHRSIgfHwgZmFpbCAiY2Fubm90IHNldCB0aGUgcGVybWlzc2lvbnMgb2YgdGhlIGJ1bmRsZSIKIyB0aGUgbWFuaWZlc3QgaXMgd2hhdCBtYXJrcyBhIGJ1bmRsZSBhcyBpbnN0YWxsZWQ6IGl0IG11c3QgYmUgdGhlcmUsIGFuZCB0aGUgd2hvbGUgYnVuZGxlLCB3aXRoIGl0LCB3aXRoaW4gdGhlIGJvdW5kClsgLXMgIiRTVEFHRS9tYW5pZmVzdCIgXSB8fCBmYWlsICJ0aGUgbWFuaWZlc3QgaXMgZW1wdHkiCktCPSQoZHUgLXNrICIkU1RBR0UiIHwgY3V0IC1mMSkKWyAiJEtCIiAtbGUgIiRNQVhLQiIgXSB8fCBmYWlsICJ0aGUgYnVuZGxlIGlzICR7S0J9IGtCIHdpdGggaXRzIG1hbmlmZXN0LCBvdmVyIHRoZSAke01BWEtCfSBrQiBib3VuZCIKClsgLWQgIiREU1QvY3VycmVudCIgXSAmJiBtdiAiJERTVC9jdXJyZW50IiAiJERTVC8ub2xkIgptdiAiJFNUQUdFIiAiJERTVC9jdXJyZW50IiB8fCB7IFsgLWQgIiREU1QvLm9sZCIgXSAmJiBtdiAiJERTVC8ub2xkIiAiJERTVC9jdXJyZW50IjsgZmFpbCAiY2Fubm90IHB1dCB0aGUgYnVuZGxlIGluIHBsYWNlIjsgfQpybSAtcmYgIiREU1QvLm9sZCIKcHJpbnRmICdvayAlc1xuJyAiJFNSQyIgPiIkRFNUL3N0YXR1cyIgfHwgZWNobyAieHRyYWJhY2t1cCBidW5kbGU6IGluc3RhbGxlZCwgYnV0IHRoZSBzdGF0dXMgZmlsZSBjYW5ub3QgYmUgd3JpdHRlbiIgPiYyCmVjaG8gInh0cmFiYWNrdXAgYnVuZGxlOiAkU1JDIGluc3RhbGxlZCAoJHtLQn0ga0IpLCAkWEJWIgpleGl0IDAK | base64 -d | XB_IMAGE=percona/percona-xtrabackup:8.4 XB_SERIES=8.4 sh\"",
+		"detach": "false",
+		"entrypoint": "/bin/sh",
+		"image": "percona/percona-xtrabackup:8.4",
+		"optional": "true",
+		"rm": "true",
+		"run_args": "--user 0:0",
+		"start_timeout": "120s",
+		"type": "docker",
+		"volume_mounts": "/etc/localtime:/etc/localtime:ro {name}/xtrabackup:/bundle"
+	},
+	"container#db": {
+		"##docker_image": "quay.io/mariadb-foundation/mariadb-debug:10.11-mdev-33798-knielsen-pkgtest",
+		"#command": "gdb -ex r -ex thread apply all bt -frame-arguments all full --args mariadbd",
+		"#run_args": "--user mysql --cap-add SYS_PTRACE --ulimit nofile=262144:262144",
+		"environment": "MYSQL_INITDB_SKIP_TZINFO=yes",
+		"image": "{env.docker_image}",
+		"netns": "container#01",
+		"pull_timeout": "2m",
+		"rm": "true",
+		"run_args": "--tmpfs=/tmp:size=256m --ulimit nofile=262144:262144 --user mysql --memory=4096m --memory-swap=4096m --cpus=1.0",
+		"secrets_environment": "env/MYSQL_ROOT_PASSWORD",
+		"start_timeout": "2m",
+		"tags": "",
+		"type": "docker",
+		"volume_mounts": "/etc/localtime:/etc/localtime:ro {name}/data:/var/lib/mysql:rw {name}/mysql-files:/var/lib/mysql-files:rw {name}/etc/mysql:/etc/mysql:rw {name}/init:/docker-entrypoint-initdb.d:rw {name}/run/mysqld:/run/mysqld:rw"
+	},
+	"container#jobs": {
+		"command": "/docker-entrypoint-initdb.d/dbjobs_launcher_with_sigterm",
+		"entrypoint": "/bin/bash",
+		"environment": "MYSQL_INITDB_SKIP_TZINFO=yes PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/xtrabackup/current/bin",
+		"image": "{env.docker_image}",
+		"netns": "container#01",
+		"pull_timeout": "2m",
+		"rm": "true",
+		"run_args": "--ulimit nofile=262144:262144",
+		"secrets_environment": "env/MYSQL_ROOT_PASSWORD",
+		"start_timeout": "2m",
+		"tags": "",
+		"type": "docker",
+		"volume_mounts": "/etc/localtime:/etc/localtime:ro {name}/jobs:/var/lib/replication-manager-jobs:rw {name}/data:/var/lib/mysql:rw {name}/etc/mysql:/etc/mysql:rw {name}/init:/docker-entrypoint-initdb.d:rw {name}/run/mysqld:/run/mysqld:rw {name}-sec/:/credentials {name}/xtrabackup:/opt/xtrabackup:ro"
+	},
+	"env": {
+		"docker_image": "mysql:8.4.3",
+		"nodes": "node2",
+		"size": "20g"
+	},
+	"ip#01": {
+		"gateway": "{env.gateway}",
+		"ipdev": "",
+		"ipname": "{env.ip_pod01}",
+		"netmask": "{env.netmask}",
+		"netns": "container#01",
+		"network": "{env.network}",
+		"type": "docker"
+	},
+	"volume#01": {
+		"directories": "run/mysqld xtrabackup",
+		"group": "999",
+		"name": "{name}",
+		"pool": "default",
+		"size": "{env.size}",
+		"user": "999"
+	},
+	"volume#02": {
+		"dirperm": "700",
+		"name": "{name}-sec",
+		"perm": "600",
+		"secrets": "env/MYSQL_ROOT_PASSWORD:/",
+		"size": "1m",
+		"type": "shm",
+		"user": "99"
+	}
+}

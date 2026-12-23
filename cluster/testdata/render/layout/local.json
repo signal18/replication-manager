@@ -1,0 +1,41 @@
+{
+	"app": {
+		"bindAddress": "0.0.0.0",
+		"confdir": "/etc",
+		"datadir": "/var/lib/nginx"
+	},
+	"database": {
+		"basedir": "/var/lib/replication-manager/c1/db2.c1.svc.cluster_3306",
+		"binary": "/usr/local/mysql/bin/mysqld",
+		"bindAddress": "0.0.0.0",
+		"clientBasedir": "/usr/local/mysql/client",
+		"confdir": "/var/lib/replication-manager/c1/db2.c1.svc.cluster_3306/init/etc/mysql",
+		"datadir": "/var/lib/replication-manager/c1/db2.c1.svc.cluster_3306/var",
+		"socket": "/var/lib/replication-manager/c1/db2.c1.svc.cluster_3306/db0000000002.sock"
+	},
+	"databaseLayout": {
+		"Datadir": "/var/lib/replication-manager/c1/db2.c1.svc.cluster_3306/var",
+		"Confdir": "/var/lib/replication-manager/c1/db2.c1.svc.cluster_3306/init/etc/mysql",
+		"Basedir": "/var/lib/replication-manager/c1/db2.c1.svc.cluster_3306",
+		"ClientBasedir": "/usr/local/mysql/client",
+		"Binary": "/usr/local/mysql/bin/mysqld",
+		"Socket": "/var/lib/replication-manager/c1/db2.c1.svc.cluster_3306/db0000000002.sock",
+		"BindAddress": "0.0.0.0",
+		"Domain": ""
+	},
+	"proxy": {
+		"bindAddress": "0.0.0.0",
+		"confdir": "/etc",
+		"datadir": "/var/lib/proxysql"
+	},
+	"proxyLayout": {
+		"Datadir": "/var/lib/proxysql",
+		"Confdir": "/etc",
+		"Basedir": "",
+		"ClientBasedir": "",
+		"Binary": "",
+		"Socket": "",
+		"BindAddress": "0.0.0.0",
+		"Domain": ""
+	}
+}

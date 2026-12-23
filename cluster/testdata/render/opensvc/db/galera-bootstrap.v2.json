@@ -1,0 +1,98 @@
+{
+	"DEFAULT": {
+		"app": "ns",
+		"docker_daemon_private": "false",
+		"nodes": "node1",
+		"orchestrate": "ha",
+		"priority": "10",
+		"rollback": "false"
+	},
+	"container#01": {
+		"hostname": "{svcname}.{namespace}.svc.{clustername}",
+		"image": "ghcr.io/opensvc/pause",
+		"pull_timeout": "2m",
+		"rm": "true",
+		"run_args": "",
+		"start_timeout": "2m",
+		"type": "docker"
+	},
+	"container#02": {
+		"command": "-c 'tried=; for u in $REPLICATION_MANAGER_URL $REPLICATION_MANAGER_URL_DR; do case \" $tried \" in *\" $u \"*) continue;; esac; tried=\"$tried $u\"; rm -f /tmp/bootstrap; wget --no-check-certificate -q -T 10 -O /tmp/bootstrap $u/static/configurator/opensvc/bootstrap \u0026\u0026 REPLICATION_MANAGER_URL=$u exec sh /tmp/bootstrap; echo \"bootstrap: $u did not answer\" \u003e\u00262; done; exit 1'",
+		"configs_environment": "env/REPLICATION_MANAGER_USER env/REPLICATION_MANAGER_URL",
+		"detach": "false",
+		"entrypoint": "/bin/sh",
+		"environment": "REPLICATION_MANAGER_CLUSTER_NAME={namespace} REPLICATION_MANAGER_HOST_NAME={fqdn} REPLICATION_MANAGER_HOST_PORT=3306",
+		"image": "alpine",
+		"netns": "container#01",
+		"optional": "true",
+		"rm": "true",
+		"secrets_environment": "env/REPLICATION_MANAGER_PASSWORD",
+		"start_timeout": "30s",
+		"type": "docker",
+		"volume_mounts": "/etc/localtime:/etc/localtime:ro {name}:/bootstrap"
+	},
+	"container#db": {
+		"##docker_image": "quay.io/mariadb-foundation/mariadb-debug:10.11-mdev-33798-knielsen-pkgtest",
+		"#command": "gdb -ex r -ex thread apply all bt -frame-arguments all full --args mariadbd",
+		"#run_args": "--user mysql --cap-add SYS_PTRACE --ulimit nofile=262144:262144",
+		"blocking_pre_start": "sh -c 'timeout 20 om c1/svc/db1 instance status -r \u003e/dev/null 2\u003e\u00261; i=0; while [ $i -lt 30 ]; do getent hosts db1.c1.svc.cluster. \u003e/dev/null \u0026\u0026 exit 0; i=$((i+1)); sleep 1; done; echo db1.c1.svc.cluster not resolvable after 30s, starting anyway \u003e\u00262'",
+		"command": "--wsrep_new_cluster",
+		"environment": "MYSQL_INITDB_SKIP_TZINFO=yes MARIADB_AUTO_UPGRADE=1",
+		"image": "{env.docker_image}",
+		"netns": "container#01",
+		"pull_timeout": "2m",
+		"rm": "true",
+		"run_args": "--tmpfs=/tmp:size=256m --ulimit nofile=262144:262144 --memory=4096m --memory-swap=4096m --cpus=1.0",
+		"secrets_environment": "env/MYSQL_ROOT_PASSWORD",
+		"start_timeout": "2m",
+		"tags": "",
+		"type": "docker",
+		"volume_mounts": "/etc/localtime:/etc/localtime:ro {name}/data:/var/lib/mysql:rw {name}/mysql-files:/var/lib/mysql-files:rw {name}/etc/mysql:/etc/mysql:rw {name}/init:/docker-entrypoint-initdb.d:rw {name}/run/mysqld:/run/mysqld:rw"
+	},
+	"container#jobs": {
+		"command": "/docker-entrypoint-initdb.d/dbjobs_launcher_with_sigterm",
+		"entrypoint": "/bin/bash",
+		"environment": "MYSQL_INITDB_SKIP_TZINFO=yes",
+		"image": "{env.docker_image}",
+		"netns": "container#01",
+		"pull_timeout": "2m",
+		"rm": "true",
+		"run_args": "--ulimit nofile=262144:262144",
+		"secrets_environment": "env/MYSQL_ROOT_PASSWORD",
+		"start_timeout": "2m",
+		"tags": "",
+		"type": "docker",
+		"volume_mounts": "/etc/localtime:/etc/localtime:ro {name}/jobs:/var/lib/replication-manager-jobs:rw {name}/data:/var/lib/mysql:rw {name}/etc/mysql:/etc/mysql:rw {name}/init:/docker-entrypoint-initdb.d:rw {name}/run/mysqld:/run/mysqld:rw {name}-sec/:/credentials"
+	},
+	"env": {
+		"docker_image": "mariadb:11.4.4",
+		"nodes": "node1",
+		"size": "20g"
+	},
+	"ip#01": {
+		"gateway": "{env.gateway}",
+		"ipdev": "",
+		"ipname": "{env.ip_pod01}",
+		"netmask": "{env.netmask}",
+		"netns": "container#01",
+		"network": "{env.network}",
+		"type": "docker"
+	},
+	"volume#01": {
+		"directories": "run/mysqld",
+		"group": "999",
+		"name": "{name}",
+		"pool": "default",
+		"size": "{env.size}",
+		"user": "999"
+	},
+	"volume#02": {
+		"dirperm": "700",
+		"name": "{name}-sec",
+		"perm": "600",
+		"secrets": "env/MYSQL_ROOT_PASSWORD:/",
+		"size": "1m",
+		"type": "shm",
+		"user": "99"
+	}
+}

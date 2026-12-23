@@ -1,0 +1,103 @@
+{
+	"DEFAULT": {
+		"app": "ns",
+		"docker_daemon_private": "false",
+		"flex_primary": "node1",
+		"nodes": "node1",
+		"orchestrate": "ha",
+		"priority": "20",
+		"rollback": "false"
+	},
+	"container#01": {
+		"hostname": "{svcname}.{namespace}.svc.{clustername}",
+		"image": "ghcr.io/opensvc/pause",
+		"pull_timeout": "2m",
+		"rm": "true",
+		"run_args": "",
+		"start_timeout": "2m",
+		"type": "docker"
+	},
+	"container#02": {
+		"command": "-c 'tried=; for u in $REPLICATION_MANAGER_URL $REPLICATION_MANAGER_URL_DR; do case \" $tried \" in *\" $u \"*) continue;; esac; tried=\"$tried $u\"; rm -f /tmp/bootstrap; wget --no-check-certificate -q -T 10 -O /tmp/bootstrap $u/static/configurator/opensvc/bootstrap \u0026\u0026 REPLICATION_MANAGER_URL=$u exec sh /tmp/bootstrap; echo \"bootstrap: $u did not answer\" \u003e\u00262; done; exit 1'",
+		"configs_environment": "env/REPLICATION_MANAGER_USER env/REPLICATION_MANAGER_URL",
+		"detach": "false",
+		"entrypoint": "/bin/sh",
+		"environment": "REPLICATION_MANAGER_CLUSTER_NAME={namespace} REPLICATION_MANAGER_HOST_NAME={fqdn} REPLICATION_MANAGER_HOST_PORT=3307",
+		"image": "alpine",
+		"netns": "container#01",
+		"optional": "true",
+		"rm": "true",
+		"secrets_environment": "env/REPLICATION_MANAGER_PASSWORD",
+		"start_timeout": "30s",
+		"type": "docker",
+		"volume_mounts": "/etc/localtime:/etc/localtime:ro {name}:/bootstrap"
+	},
+	"container#prx": {
+		"image": "{env.maxscale_img}",
+		"netns": "container#01",
+		"pull_timeout": "2m",
+		"rm": "true",
+		"run_args": "--ulimit nofile=1024:1024",
+		"start_timeout": "2m",
+		"tags": "",
+		"type": "docker",
+		"volume_mounts": "/etc/localtime:/etc/localtime:ro {name}/etc/maxscale/maxscale-pinloki.cnf:/etc/maxscale.cnf:rw"
+	},
+	"env": {
+		"backend_ips": "db1:3306,db2:3306",
+		"base_dir": "/srv/{namespace}-{svcname}",
+		"gateway": "",
+		"haproxy_img": "haproxy:2.8",
+		"ip_pod01": "maxscale1.c1.svc.cluster",
+		"maxscale_img": "mariadb/maxscale:24.02",
+		"maxscale_maxinfo_port": "0",
+		"mrm_api_addr": "repman.example:10001",
+		"mrm_cluster_name": "c1",
+		"netmask": "",
+		"network": "",
+		"nodes": "node1",
+		"port_admin": "3307",
+		"port_binlog": "0",
+		"port_http": "80",
+		"port_pod01": "3307",
+		"port_r_lb": "0",
+		"port_rw": "0",
+		"port_rw_split": "0",
+		"port_telnet": "3307",
+		"proxysql_img": "proxysql/proxysql:2.7.1",
+		"sensor_kind": "proxy",
+		"sensor_name": "maxscale1",
+		"shardproxy_img": "mariadb:11.4",
+		"size": "2g",
+		"sphinx_img": "manticoresearch/manticore:6.3",
+		"sphinx_max_children": "",
+		"sphinx_mem": "",
+		"user_admin": "admin",
+		"vip_addr": "",
+		"vip_netmask": "",
+		"vip_port": ""
+	},
+	"ip#01": {
+		"gateway": "{env.gateway}",
+		"ipdev": "",
+		"ipname": "{env.ip_pod01}",
+		"netmask": "{env.netmask}",
+		"netns": "container#01",
+		"network": "{env.network}",
+		"type": "docker"
+	},
+	"volume#01": {
+		"name": "{name}",
+		"pool": "",
+		"size": "{env.size}"
+	},
+	"volume#02": {
+		"dirperm": "700",
+		"name": "{name}-sec",
+		"perm": "600",
+		"secrets": "env/SHARDPROXY_ROOT_PASSWORD:/",
+		"size": "1m",
+		"type": "shm",
+		"user": "99"
+	}
+}
