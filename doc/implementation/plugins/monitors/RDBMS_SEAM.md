@@ -56,18 +56,19 @@ func (o *Observation) HasGtidStrictMode() bool // ... the pure predicates (srv_h
 
 // Engine: the reads of one engine family (F1), every call under ctx's deadline (F2), and its checks.
 type Engine interface {
-    // Collect: the reads of the monitor's check, in its order and under its conditions, each with
+    // Refresh: the reads of the monitor's check (the read part of ServerMonitor.Refresh), in its order and under its conditions, each with
     // its statement and its error; it stops where the check stops (a failed variables read, a full
     // disk, a MaxScale relay). The cluster applies each read where it always did, so what the
     // refresh does between two reads sees the same values as before.
-    Collect(ctx context.Context, db *sqlx.DB, prev *Observation, s CollectSettings) (*Collected, error)
+    Refresh(ctx context.Context, db *sqlx.DB, prev *Observation, s RefreshSettings) (*RefreshReads, error)
     // Checks: the findings of one group of checks on an observation; the cluster opens each as its
     // state (clusterError[Key] with Args, its severity, origin and level), exactly as before
     Checks(o *Observation, s Settings) []Finding
 }
 
-// Collected: what one collect read, each read with its statement and its error ("Collection" and
-// "Collector" already name other things in cluster/, T19); the Observation is what the server keeps.
+// RefreshReads: what one Refresh read, each read with its statement and its error; Refresh is the
+// name repman always gave this phase (ServerMonitor.Refresh, T19), and the type names no other
+// identifier. The Observation is what the server keeps.
 
 type Finding struct { Key, Severity, From, Domain string; Args []interface{}; Text string }
 type Settings struct { /* the group, the server URL and the few config keys the checks read */ }
@@ -79,7 +80,7 @@ stay in one place), every action (event scheduler, files, jobs), the cluster-lev
 (cluster_chk.go: they compare servers), `Row`, the replication interface.
 
 The common monitor interface, when it is built, is derived from this seam: the database monitor
-is the reference (Collect, Checks, the findings, the states set by the cluster), and the app
+is the reference (Refresh, Checks, the findings, the states set by the cluster), and the app
 monitors (Kafka, Redis/Valkey and every one added later) adopt it when they move to
 `plugins/monitors`; their simpler contract (`AppProductMonitor.Check`) is reshaped to it, never
 the reverse.
@@ -90,7 +91,7 @@ the reverse.
    (44 engine predicates, 7 engine versions, every variable and status they read and every value
    they compare with), then `rdbms.Observation` embedded in `ServerMonitor` with the pure
    predicates moved onto it. No call site changes (promotion), no JSON change.
-2. **Collect**: the engine reads of `Refresh` gathered into `Engine.Collect`, applied by `Refresh`
+2. **Refresh**: the engine reads of `ServerMonitor.Refresh` gathered into `Engine.Refresh`, applied by `Refresh`
    where they always were. Golden first: a whole `Refresh` of MariaDB, MySQL and PostgreSQL servers
    against a scripted database (`cluster/testdata/rdbms_refresh.golden.json`): what it read and
    wrote, the states it opened and resolved, the files it saved, the server's fields.
@@ -112,7 +113,7 @@ The maintainer's rule: the failover, the switchover and the rejoin never use the
 connection. They need the information to connect (host, port, user, credential, TLS, timeouts)
 and open their own connection from it. So there are two layers, never one:
 
-- **The monitoring interface**: `Engine.Collect` and `Engine.Checks`, read only (F1). It owns the
+- **The monitoring interface**: `Engine.Refresh` and `Engine.Checks`, read only (F1). It owns the
   monitor's connection pool. Nothing in it writes, and the Observation holds no action.
 - **The HA actions**: a distinct engine actions layer (fence writes, end sessions, flush,
   positions, promote, subscriptions...), opened by the failover, switchover and rejoin with their
