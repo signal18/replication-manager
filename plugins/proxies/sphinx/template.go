@@ -83,5 +83,5 @@ func (proxy *SphinxProxy) TemplateProvisioning() rmcluster.ProxyTemplateProvisio
 
 // ServiceTemplate is its collector-API service template (getSphinxTemplate).
 func (proxy *SphinxProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
-	return getSphinxTemplate(proxy.ClusterGroup, collector, servers, agent, proxy)
+	return getSphinxTemplate(rmcluster.ClusterOf(proxy.ClusterGroup), collector, servers, agent, proxy)
 }

@@ -311,6 +311,33 @@ Surveyed with go/types over develop e3f1cc1da (every selector resolving into the
 | external | Conf, Name, LogModulePrintf, StateMachine.AddState, GetMaster, GetDbUser/Pass, NewServerMonitor (Ping, Refresh, Host, Port, State) | ClusterConfig, ClusterLog, GetProxyMaster, ClusterCredentials, NewProxyDatabaseServer (ServerHandle) |
 | sharding | Conf (55), RunQueryWithLog (50), GetElectedMaster (20, Conn), NewServerMonitor, ShardProxyGetShardClusters, GetTableDLLNoFK, GetCrcTable, GetSlaves, GetDomain, GetDomainHeadCluster, AddShardingQueryRules, AddShardingHostGroup, Proxies, LocalhostProvision/UnprovisionDatabase, ShardProxyEnginesBundle, the templates; its ServerMonitor: Conn, User, Pass, Users, Ping, Refresh, Shutdown, GetSchemas... | ClusterConfig, ClusterLog, ShardingCluster (the sharding capability of the view), ServerHandle |
 
+### Step 2, done: the base, the interface and the registry in plugins/proxies
+
+- `plugins/proxies`: `proxy.go` (Proxy, DatabaseProxy, Backend, FetchStats, GraphsOf,
+  IngestNetFromBackends, GetOrchestrator, SetWorkingAgent, Base), `proxy_get.go`, `proxy_set.go`,
+  `proxy_has.go`, `proxy_del.go`, `proxy_chk.go` (moved from cluster/prx_*.go, bodies unchanged but
+  for the view's getters), `capability.go`, `registry.go` (RegisterKind, LookupKind,
+  AddKindFlags), `cluster.go` (the view, Server, OwnServer). `plugins/proxies/builtin` links the
+  kinds; the server imports it and calls `proxies.AddKindFlags` at the same places.
+- The cluster: aliases (prx.go, prx_capability.go), the view's new methods (prx_view.go:
+  GetConfigurator, GetRepMgrVersion, GetOrchestratorTraits, HaveDBTLS, GetAPIUserPassword,
+  GetBootstrapDRURLs, GetProxyServers, RefreshProxyWorkingAgent; OpenProxyConnection in
+  prx_get.go, the former body of GetClusterConnection; IngestProxyNetCounters in cluster_net.go),
+  and `ClusterOf(view) *Cluster` for the common code and the server (server_tty.go,
+  prov_k8s_prx.go). `ProxyServerOf(*ServerMonitor) Server` serves the kinds not yet converted.
+- `ProxyContainer`, `ProxyBind`, `ProxyTask` are `plugins/orchestrators`' (the cluster's copy was
+  the same type): aliases in cluster/prx_container.go.
+- `MonitorGraph`, `MonitorGraphs` and the graph units moved to `graphite` (graphs.go), with
+  `graphite.Token` (cluster.GraphiteToken calls it); aliases in cluster/monitor_graphs.go.
+- `shellExport` is `misc.ShellExport` (utils/misc/shell.go); the server states are
+  `config.ConstState*` (config/server_state.go), the cluster's unexported names read them.
+- `DatabaseProxy`: `SetCluster`/`GetCluster` take the view, `SetMaintenance` a `Server`;
+  `SetMaintenanceHaproxy` (no implementation, no caller) and `OpenSVCGetProxyDefaultSection`
+  (called by two tests only) left the interface: the latter is the cluster's
+  `OpenSVCGetProxyDefaultSection(prx)`.
+- The kinds still import `cluster`, through `rmcluster.ClusterOf(proxy.ClusterGroup)`; each
+  conversion removes it.
+
 ### Order, and what stays the same
 
 1. This section. 2. The base, the interface, the capabilities and the registry move, with the

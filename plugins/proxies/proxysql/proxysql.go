@@ -10,6 +10,7 @@ import (
 	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/router/proxysql"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -18,12 +19,12 @@ import (
 )
 
 func init() {
-	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxySqlproxy,
-		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
-			return NewProxySQLProxy(placement, cluster, host)
+		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
+			return NewProxySQLProxy(placement, rmcluster.ClusterOf(cluster), host)
 		},
-		Empty: func() rmcluster.DatabaseProxy { return new(ProxySQLProxy) },
+		Empty: func() proxies.DatabaseProxy { return new(ProxySQLProxy) },
 	})
 }
 
@@ -108,7 +109,7 @@ func (proxy *ProxySQLProxy) Connect() (proxysql.ProxySQL, error) {
 		ReaderHG: fmt.Sprintf("%d", proxy.ReaderHostgroup),
 		Weight:   proxy.Weight,
 	}
-	if proxy.ClusterGroup.IsPostgresCluster() {
+	if rmcluster.ClusterOf(proxy.ClusterGroup).IsPostgresCluster() {
 		psql.Flavor = proxysql.FlavorPgSQL
 	}
 
@@ -119,14 +120,14 @@ func (proxy *ProxySQLProxy) Connect() (proxysql.ProxySQL, error) {
 }
 
 func (proxy *ProxySQLProxy) UseSSL() string {
-	if proxy.ClusterGroup.Configurator.HaveTag(configurator.TypeDB, "ssl") || proxy.ClusterGroup.HaveDBTLSCert || proxy.ClusterGroup.HaveAutoTLS {
+	if rmcluster.ClusterOf(proxy.ClusterGroup).Configurator.HaveTag(configurator.TypeDB, "ssl") || rmcluster.ClusterOf(proxy.ClusterGroup).HaveDBTLSCert || rmcluster.ClusterOf(proxy.ClusterGroup).HaveAutoTLS {
 		return "1"
 	}
 	return "0"
 }
 
 func (proxy *ProxySQLProxy) AddShardProxy(shardproxy rmcluster.DatabaseProxy) {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if !cluster.Conf.ProxysqlOn {
 		return
 	}
@@ -140,7 +141,7 @@ func (proxy *ProxySQLProxy) AddShardProxy(shardproxy rmcluster.DatabaseProxy) {
 }
 
 func (proxy *ProxySQLProxy) AddQueryRulesProxysql(rules []proxysql.QueryRule) error {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if !cluster.Conf.ProxysqlOn {
 		return errors.New("No proxysql enable in config")
 	}
@@ -155,7 +156,7 @@ func (proxy *ProxySQLProxy) AddQueryRulesProxysql(rules []proxysql.QueryRule) er
 }
 
 func (proxy *ProxySQLProxy) Init() {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	// the bootstrap writes the proxy's hostgroups and servers: the active's only (#2544). With arbitration
 	// an instance starts standby and runs it once the arbitration's decision makes it Active, and again at
 	// every later promotion (proxysqlBootstrapDue); without arbitration it is Active from the start.
@@ -234,13 +235,13 @@ func (proxy *ProxySQLProxy) Init() {
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not load servers to runtime (%s)", err)
 	}
-	if proxy.ClusterGroup.Conf.ProxysqlSaveToDisk {
+	if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlSaveToDisk {
 		psql.SaveServersToDisk()
 	}
 }
 
 func (proxy *ProxySQLProxy) CertificatesReload() error {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	psql, err := proxy.Connect()
 	if err != nil {
 		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
@@ -256,7 +257,7 @@ func (proxy *ProxySQLProxy) CertificatesReload() error {
 }
 
 func (proxy *ProxySQLProxy) Failover() {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	psql, err := proxy.Connect()
 	if err != nil {
 		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
@@ -305,7 +306,7 @@ func (proxy *ProxySQLProxy) Failover() {
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "Failover ProxySQL could not load servers to runtime (%s)", err)
 	}
-	if proxy.ClusterGroup.Conf.ProxysqlSaveToDisk {
+	if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlSaveToDisk {
 		err = psql.SaveServersToDisk()
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "Failover ProxySQL could not save servers to disk (%s)", err)
@@ -315,7 +316,7 @@ func (proxy *ProxySQLProxy) Failover() {
 }
 
 func (proxy *ProxySQLProxy) Refresh() error {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	// if cluster.Conf.LogLevel > 9 {
 	// cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "ProxySQL port : %s, user %s, pass %s\n", proxy.Port, proxy.User, proxy.Pass)
 	// }
@@ -756,19 +757,19 @@ func (proxy *ProxySQLProxy) Refresh() error {
 		cluster.SetState("WARN0098", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["WARN0098"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
 	}
 	// setting the proxy's variables is the active's (#2544)
-	if proxy.ClusterGroup.Conf.ProxysqlBootstrapVariables && cluster.IsActive() {
-		if proxy.Variables[strings.ToUpper(psql.Variable("multiplexing"))] == "TRUE" && !proxy.ClusterGroup.Conf.ProxysqlMultiplexing {
+	if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlBootstrapVariables && cluster.IsActive() {
+		if proxy.Variables[strings.ToUpper(psql.Variable("multiplexing"))] == "TRUE" && !rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlMultiplexing {
 			psql.SetMySQLVariable(psql.Variable("multiplexing"), "FALSE")
 			psql.LoadMySQLVariablesToRuntime()
-			if proxy.ClusterGroup.Conf.ProxysqlSaveToDisk {
+			if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlSaveToDisk {
 				psql.SaveMySQLVariablesToDisk()
 			}
 		}
-		if proxy.Variables[strings.ToUpper(psql.Variable("multiplexing"))] == "FALSE" && proxy.ClusterGroup.Conf.ProxysqlMultiplexing {
+		if proxy.Variables[strings.ToUpper(psql.Variable("multiplexing"))] == "FALSE" && rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlMultiplexing {
 
 			psql.SetMySQLVariable(psql.Variable("multiplexing"), "TRUE")
 			psql.LoadMySQLVariablesToRuntime()
-			if proxy.ClusterGroup.Conf.ProxysqlSaveToDisk {
+			if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlSaveToDisk {
 				psql.SaveMySQLVariablesToDisk()
 			}
 		}
@@ -800,7 +801,7 @@ func (proxy *ProxySQLProxy) CountAvailableReaders() (n int) {
 
 func (proxy *ProxySQLProxy) HasLeaderInReader() bool {
 	for _, b := range proxy.BackendsRead {
-		master := proxy.GetCluster().GetMaster()
+		master := rmcluster.ClusterOf(proxy.GetCluster()).GetMaster()
 		if master != nil && b.Host == master.Host && b.Port == master.Port && b.PrxStatus == "ONLINE" {
 			return true
 		}
@@ -812,8 +813,8 @@ func (proxy *ProxySQLProxy) BackendsStateChange() {
 	proxy.Refresh()
 }
 
-func (proxy *ProxySQLProxy) SetMaintenance(s *rmcluster.ServerMonitor) {
-	cluster := proxy.ClusterGroup
+func (proxy *ProxySQLProxy) SetMaintenance(s proxies.Server) {
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	// TODO ? check if needed
 	/*	if cluster.GetMaster() != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxySQL,config.LvlErr, "ProxySQL set maintenance cancel for server %s:%s as proxysql as no leader", s.Host, s.Port)
@@ -849,7 +850,7 @@ func (proxy *ProxySQLProxy) SetMaintenance(s *rmcluster.ServerMonitor) {
 }
 
 func (proxy *ProxySQLProxy) RotateMonitoringPasswords(password string) {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	psql, err := proxy.Connect()
 	if err != nil {
 		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
@@ -896,7 +897,7 @@ func (proxy *ProxySQLProxy) RotateProxyPasswords(password string) {
 // ProxySQL's admin credential: a credential setting that changes the user writes the new user,
 // not the current one with the new password.
 func (proxy *ProxySQLProxy) SetAdminCredentials(user string, password string) {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	psql, err := proxy.Connect()
 	if err != nil {
 		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
@@ -922,7 +923,7 @@ func (proxy *ProxySQLProxy) SetAdminCredentials(user string, password string) {
 }
 
 func (proxy *ProxySQLProxy) Shutdown() {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	psql, err := proxy.Connect()
 	if err != nil {
 		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})

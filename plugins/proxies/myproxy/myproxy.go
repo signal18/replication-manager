@@ -7,17 +7,18 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/router/myproxy"
 	"github.com/spf13/pflag"
 )
 
 func init() {
-	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxyMyProxy,
-		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
-			return NewMyProxyProxy(placement, cluster, host)
+		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
+			return NewMyProxyProxy(placement, rmcluster.ClusterOf(cluster), host)
 		},
-		Empty: func() rmcluster.DatabaseProxy { return new(MyProxyProxy) },
+		Empty: func() proxies.DatabaseProxy { return new(MyProxyProxy) },
 	})
 }
 
@@ -55,7 +56,7 @@ func NewMyProxyProxy(placement int, cluster *rmcluster.Cluster, proxyHost string
 func (proxy *MyProxyProxy) BackendsStateChange() {
 }
 
-func (proxy *MyProxyProxy) SetMaintenance(s *rmcluster.ServerMonitor) {
+func (proxy *MyProxyProxy) SetMaintenance(s proxies.Server) {
 }
 
 func (proxy *MyProxyProxy) Refresh() error {
@@ -75,7 +76,7 @@ func (proxy *MyProxyProxy) Init() {
 	if proxy.InternalProxy != nil {
 		proxy.InternalProxy.Close()
 	}
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	db, err := sql.Open("mysql", cluster.GetElectedMaster().DSN)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Could not connect to Master for MyProxy %s", err)

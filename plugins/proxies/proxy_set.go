@@ -8,7 +8,7 @@
 // Redistribution/Reuse of this code is permitted under the GNU v3 license, as
 // an additional term, ALL code must carry the original Author(s) credit in comment form.
 // See LICENSE in this directory for the integral text.
-package cluster
+package proxies
 
 import (
 	"hash/crc64"
@@ -31,7 +31,7 @@ import (
 func (p *Proxy) SetID() {
 	cluster := p.ClusterGroup
 	p.Id = "px" + strconv.FormatUint(
-		crc64.Checksum([]byte(cluster.Name+p.Name+":"+strconv.Itoa(p.WritePort)), cluster.crcTable),
+		crc64.Checksum([]byte(cluster.GetName()+p.Name+":"+strconv.Itoa(p.WritePort)), cluster.GetCrcTable()),
 		10)
 }
 
@@ -93,7 +93,7 @@ func (proxy *Proxy) SetPlacement(k int, ProvAgents string, SlapOSDBPartitions st
 		if err := proxy.GetWorkingOrchestratorNode(); err != nil {
 			cluster := proxy.ClusterGroup
 			if cluster != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can not resolve working orchestrator node for proxy %s: %s", proxy.GetURL(), err)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can not resolve working orchestrator node for proxy %s: %s", proxy.GetURL(), err)
 			}
 		}
 	}
@@ -101,7 +101,7 @@ func (proxy *Proxy) SetPlacement(k int, ProvAgents string, SlapOSDBPartitions st
 
 func (proxy *Proxy) SetDataDir() {
 	if proxy.Host != "" {
-		proxy.Datadir = proxy.ClusterGroup.Conf.WorkingDir + "/" + proxy.ClusterGroup.Name + "/" + proxy.Host + "_" + proxy.Port
+		proxy.Datadir = proxy.ClusterGroup.GetConf().WorkingDir + "/" + proxy.ClusterGroup.GetName() + "/" + proxy.Host + "_" + proxy.Port
 		if _, err := os.Stat(proxy.Datadir); os.IsNotExist(err) {
 			os.MkdirAll(proxy.Datadir, os.ModePerm)
 			os.MkdirAll(proxy.Datadir+"/log", os.ModePerm)
@@ -117,7 +117,7 @@ func (proxy *Proxy) createCookie(key string) error {
 	cluster := proxy.ClusterGroup
 	defer newFile.Close()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "Create cookie (%s) %s", key, err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlDbg, "Create cookie (%s) %s", key, err)
 	}
 	return err
 }
@@ -163,7 +163,7 @@ func (p *Proxy) SetPrevState(state string) {
 }
 
 func (p *Proxy) SetSuspect() {
-	p.State = stateSuspect
+	p.State = config.ConstStateSuspect
 }
 
 func (p *Proxy) SetFailCount(c int) {
@@ -178,6 +178,6 @@ func (p *Proxy) SetState(v string) {
 	p.State = v
 }
 
-func (p *Proxy) SetCluster(c *Cluster) {
+func (p *Proxy) SetCluster(c Cluster) {
 	p.ClusterGroup = c
 }

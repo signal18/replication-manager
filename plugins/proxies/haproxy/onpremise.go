@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -21,7 +22,7 @@ import (
 // a file no bootstrap wrote (there was no HAProxy bootstrap): every on-premise HAProxy provisioning
 // failed. Returns its result to its one caller (design 2.2).
 func (prx *HaproxyProxy) OnPremiseProvisionService() error {
-	cluster := prx.ClusterGroup
+	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
 	client, err := cluster.OnPremiseConnectProxyToProvision(prx)
 	if err != nil {
 		return err
@@ -37,7 +38,7 @@ func (prx *HaproxyProxy) OnPremiseUnprovisionService() {
 
 // OnPremiseStopService stops HAProxy on its host (HostInstalledProxy).
 func (server *HaproxyProxy) OnPremiseStopService() error {
-	cluster := server.ClusterGroup
+	cluster := rmcluster.ClusterOf(server.ClusterGroup)
 	var strOut string
 	var err error
 	server.SetWaitStartCookie()
@@ -77,7 +78,7 @@ func (server *HaproxyProxy) OnPremiseStopService() error {
 
 // OnPremiseStartService starts HAProxy on its host (HostInstalledProxy).
 func (server *HaproxyProxy) OnPremiseStartService() error {
-	cluster := server.ClusterGroup
+	cluster := rmcluster.ClusterOf(server.ClusterGroup)
 	var strOut string
 	var err error
 	server.SetWaitStartCookie()

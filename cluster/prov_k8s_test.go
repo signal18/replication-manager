@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/utils/state"
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
@@ -61,7 +62,7 @@ func (f *fakeProxy) GetReadWritePort() int { return f.readWritePort }
 
 // GetCluster falls back to a bare Cluster instead of nil, which would panic
 // on the HAProxy stat-port lookup in k8sProxyContainerPorts.
-func (f *fakeProxy) GetCluster() *Cluster {
+func (f *fakeProxy) GetCluster() proxies.Cluster {
 	if f.cluster != nil {
 		return f.cluster
 	}
@@ -2169,7 +2170,7 @@ func TestK8SRestartDatabaseService_PatchesDBMemoryWhenRunArgsLimitEnabled(t *tes
 			Template: apiv1.PodTemplateSpec{
 				Spec: apiv1.PodSpec{
 					Containers: []apiv1.Container{
-						{Name: "db1"},       // unbounded (pre-existing Deployment)
+						{Name: "db1"},        // unbounded (pre-existing Deployment)
 						{Name: "db1-dbjobs"}, // unbounded (pre-existing Deployment)
 					},
 				},

@@ -8,7 +8,7 @@
 // Redistribution/Reuse of this code is permitted under the GNU v3 license, as
 // an additional term, ALL code must carry the original Author(s) credit in comment form.
 // See LICENSE in this directory for the integral text.
-package cluster
+package proxies
 
 // CheckNeedConfigFetch mirrors ServerMonitor.CheckNeedConfigFetch
 // (cluster/srv_chk.go) for proxies: prov-proxy-start-fetch-config is read
@@ -22,9 +22,9 @@ func (proxy *Proxy) CheckNeedConfigFetch() {
 		return
 	}
 	cluster := proxy.ClusterGroup
-	if cluster.Conf.ProvProxyStartFetchConfig && proxy.HasNoConfigFetchCookie() {
+	if cluster.GetConf().ProvProxyStartFetchConfig && proxy.HasNoConfigFetchCookie() {
 		proxy.DelNoConfigFetchCookie()
-	} else if !cluster.Conf.ProvProxyStartFetchConfig && !proxy.HasNoConfigFetchCookie() {
+	} else if !cluster.GetConf().ProvProxyStartFetchConfig && !proxy.HasNoConfigFetchCookie() {
 		proxy.SetNoConfigFetchCookie()
 	}
 }

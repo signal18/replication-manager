@@ -21,18 +21,19 @@ import (
 
 	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/router/maxscale"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/spf13/pflag"
 )
 
 func init() {
-	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxyMaxscale,
-		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
-			return NewMaxscaleProxy(placement, cluster, host)
+		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
+			return NewMaxscaleProxy(placement, rmcluster.ClusterOf(cluster), host)
 		},
-		Empty: func() rmcluster.DatabaseProxy { return new(MaxscaleProxy) },
+		Empty: func() proxies.DatabaseProxy { return new(MaxscaleProxy) },
 	})
 }
 
@@ -108,7 +109,7 @@ func (proxy *MaxscaleProxy) AddFlags(flags *pflag.FlagSet, conf *config.Config) 
 // MaxscaleUsesPinloki) -- returns false there and raises WARN0211 instead of
 // letting callers dial a maxinfo port nothing is listening on every tick.
 func (proxy *MaxscaleProxy) MaxscaleUsesMaxinfo() bool {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if cluster.Conf.MxsGetInfoMethod != "maxinfo" {
 		return false
 	}
@@ -122,7 +123,7 @@ func (proxy *MaxscaleProxy) MaxscaleUsesMaxinfo() bool {
 // newMaxscaleClient builds the client for proxy, honoring maxscale-rest-api's
 // choice of port/protocol.
 func (proxy *MaxscaleProxy) newMaxscaleClient() maxscale.MaxScale {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	port := proxy.Port
 	if cluster.Conf.MxsRestApi {
 		port = strconv.Itoa(cluster.Conf.MxsRestPort)
@@ -131,7 +132,7 @@ func (proxy *MaxscaleProxy) newMaxscaleClient() maxscale.MaxScale {
 }
 
 func (proxy *MaxscaleProxy) Refresh() error {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if !cluster.Conf.MxsOn {
 		return nil
 	}
@@ -218,7 +219,7 @@ func (proxy *MaxscaleProxy) Refresh() error {
 // monitoring tick and would PATCH MaxScale needlessly on every single one.
 // REST only: MaxAdmin never exposed runtime parameter changes.
 func (proxy *MaxscaleProxy) PushMasterAcceptReads() {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if !cluster.Conf.MxsOn || !cluster.Conf.MxsRestApi {
 		return
 	}
@@ -237,7 +238,7 @@ func (proxy *MaxscaleProxy) PushMasterAcceptReads() {
 }
 
 func (proxy *MaxscaleProxy) Init() {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if !cluster.Conf.MxsOn {
 		return
 	}
@@ -366,8 +367,8 @@ func (proxy *MaxscaleProxy) BackendsStateChange() {
 // does not require an elected master: quarantining a broken replica can
 // matter most during a failover/all-down window. HaproxyProxy and
 // ProxySQLProxy's SetMaintenance don't gate on GetMaster() either.
-func (pr *MaxscaleProxy) SetMaintenance(server *rmcluster.ServerMonitor) {
-	cluster := pr.ClusterGroup
+func (pr *MaxscaleProxy) SetMaintenance(server proxies.Server) {
+	cluster := rmcluster.ClusterOf(pr.ClusterGroup)
 	if !cluster.Conf.MxsOn {
 		return
 	}
@@ -402,7 +403,7 @@ func (proxy *MaxscaleProxy) CertificatesReload() error {
 // layout, its configuration directory at /etc/maxscale.d.
 func (proxy *MaxscaleProxy) ProxyContainer() rmcluster.ProxyContainer {
 	sourceFile := "maxscale.cnf"
-	if proxy.ClusterGroup.MaxscaleUsesPinloki() {
+	if rmcluster.ClusterOf(proxy.ClusterGroup).MaxscaleUsesPinloki() {
 		sourceFile = "maxscale-pinloki.cnf"
 	}
 	return rmcluster.ProxyContainer{
@@ -423,7 +424,7 @@ func (proxy *MaxscaleProxy) ProxyContainer() rmcluster.ProxyContainer {
 // Moved unchanged from the cluster's isMaxscaleSupectRunning, which still gates it on maxscale
 // and failover-falsepositive-maxscale and picks the first proxy that has the capability.
 func (proxy *MaxscaleProxy) CheckFailoverFalsePositive(master func() *rmcluster.ServerMonitor) bool {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	mxsProxy := proxy
 	// Reuses newMaxscaleClient() rather than building a parallel MaxScale{}
 	// literal here: that's the one place that resolves the K8s Service DNS

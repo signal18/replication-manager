@@ -24,18 +24,19 @@ import (
 
 	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/router/sphinx"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/spf13/pflag"
 )
 
 func init() {
-	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxySphinx,
-		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
-			return NewSphinxProxy(placement, cluster, host)
+		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
+			return NewSphinxProxy(placement, rmcluster.ClusterOf(cluster), host)
 		},
-		Empty: func() rmcluster.DatabaseProxy { return new(SphinxProxy) },
+		Empty: func() proxies.DatabaseProxy { return new(SphinxProxy) },
 	})
 }
 
@@ -104,7 +105,7 @@ func (proxy *SphinxProxy) Connect() (sphinx.SphinxSQL, error) {
 }
 
 func (proxy *SphinxProxy) Init() {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 
 	if !cluster.Conf.SphinxOn {
 		return
@@ -123,7 +124,7 @@ func (proxy *SphinxProxy) BackendsStateChange() {
 }
 
 func (proxy *SphinxProxy) Refresh() error {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if !cluster.Conf.SphinxOn {
 		return nil
 	}
@@ -157,7 +158,7 @@ func (proxy *SphinxProxy) Refresh() error {
 	return nil
 }
 
-func (proxy *SphinxProxy) SetMaintenance(s *rmcluster.ServerMonitor) {
+func (proxy *SphinxProxy) SetMaintenance(s proxies.Server) {
 }
 
 func (proxy *SphinxProxy) CertificatesReload() error {
@@ -171,7 +172,7 @@ func (proxy *SphinxProxy) GetProxyConfig() error {
 	if err := proxy.Proxy.GetProxyConfig(); err != nil {
 		return err
 	}
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	l := sphinxLayoutOf(cluster.Conf.ProvSphinxImg)
 	if !l.manticore {
 		return nil
@@ -251,7 +252,7 @@ func manticoreConf(indexName, query, host, port, user, pass, sqlPort, apiPort st
 // ProxyContainer: the Sphinx or Manticore image (sphinxLayoutOf), kept when it stops (its
 // indexes), its configuration, data and logs from the service's pod directory in both layouts.
 func (proxy *SphinxProxy) ProxyContainer() rmcluster.ProxyContainer {
-	l := sphinxLayoutOf(proxy.ClusterGroup.Conf.ProvSphinxImg)
+	l := sphinxLayoutOf(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProvSphinxImg)
 	binds := []rmcluster.ProxyBind{{Root: rmcluster.BindHost, Path: "/etc/localtime", Target: "/etc/localtime", Mode: "ro"}, {Root: rmcluster.BindPod, Path: l.confSub, Target: l.confDir[0], Mode: "rw"}}
 	for _, d := range l.dataDirs {
 		binds = append(binds, rmcluster.ProxyBind{Root: rmcluster.BindPod, Path: l.dataSub, Target: d, Mode: "rw"})
@@ -268,5 +269,5 @@ func (proxy *SphinxProxy) ProxyContainer() rmcluster.ProxyContainer {
 
 // ScheduledTask: the reindex, on prov-sphinx-cron, as root.
 func (proxy *SphinxProxy) ScheduledTask() rmcluster.ProxyTask {
-	return rmcluster.ProxyTask{Schedule: proxy.ClusterGroup.Conf.ProvSphinxCron, Path: "init/reindex.sh", User: "root"}
+	return rmcluster.ProxyTask{Schedule: rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProvSphinxCron, Path: "init/reindex.sh", User: "root"}
 }

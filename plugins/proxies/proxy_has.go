@@ -8,13 +8,14 @@
 // Redistribution/Reuse of this code is permitted under the GNU v3 license, as
 // an additional term, ALL code must carry the original Author(s) credit in comment form.
 // See LICENSE in this directory for the integral text.
-package cluster
+package proxies
 
 import (
 	"net"
 	"os"
 
 	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/config"
 )
 
 func (proxy *Proxy) hasCookie(key string) bool {
@@ -70,14 +71,14 @@ func (proxy *Proxy) IsIgnored() bool {
 }
 
 func (proxy *Proxy) IsDown() bool {
-	if proxy.State == stateFailed || proxy.State == stateSuspect || proxy.State == stateErrorAuth {
+	if proxy.State == config.ConstStateFailed || proxy.State == config.ConstStateSuspect || proxy.State == config.ConstStateErrorAuth {
 		return true
 	}
 	return false
 }
 
 func (proxy *Proxy) HasDNS() bool {
-	if net.ParseIP(proxy.Host) == nil || proxy.ClusterGroup.Configurator.HaveTag(configurator.TypeProxy, "dns") || proxy.ClusterGroup.Orchestrator().Traits().HasDNS {
+	if net.ParseIP(proxy.Host) == nil || proxy.ClusterGroup.GetConfigurator().HaveTag(configurator.TypeProxy, "dns") || proxy.ClusterGroup.GetOrchestratorTraits().HasDNS {
 		return true
 	}
 	return false

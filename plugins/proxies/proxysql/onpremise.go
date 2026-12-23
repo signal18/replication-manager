@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -29,14 +30,14 @@ const onPremiseProxySQLApplyConfig = `set -e; test -f /etc/proxysql/proxysql.cnf
 func (prx *ProxySQLProxy) OnPremiseProvisionService() error {
 	err := prx.onPremiseProvisionService()
 	if err != nil {
-		cluster := prx.ClusterGroup
+		cluster := rmcluster.ClusterOf(prx.ClusterGroup)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap Proxysql Failed")
 	}
 	return err
 }
 
 func (prx *ProxySQLProxy) onPremiseProvisionService() error {
-	cluster := prx.ClusterGroup
+	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
 	client, err := cluster.OnPremiseConnectProxyToProvision(prx)
 	if err != nil {
 		return err
@@ -61,7 +62,7 @@ func (prx *ProxySQLProxy) OnPremiseUnprovisionService() {
 
 // OnPremiseStopService stops ProxySQL on its host (HostInstalledProxy).
 func (server *ProxySQLProxy) OnPremiseStopService() error {
-	cluster := server.ClusterGroup
+	cluster := rmcluster.ClusterOf(server.ClusterGroup)
 	var strOut string
 	var err error
 	server.SetWaitStopCookie()
@@ -103,7 +104,7 @@ func (server *ProxySQLProxy) OnPremiseStopService() error {
 
 // OnPremiseStartService starts ProxySQL on its host (HostInstalledProxy).
 func (server *ProxySQLProxy) OnPremiseStartService() error {
-	cluster := server.ClusterGroup
+	cluster := rmcluster.ClusterOf(server.ClusterGroup)
 	var strOut string
 	var err error
 	server.SetWaitStartCookie()

@@ -79,5 +79,5 @@ func (proxy *MaxscaleProxy) TemplateProvisioning() rmcluster.ProxyTemplateProvis
 
 // ServiceTemplate is its collector-API service template (getMaxscaleTemplate).
 func (proxy *MaxscaleProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
-	return getMaxscaleTemplate(proxy.ClusterGroup, collector, servers, agent, proxy)
+	return getMaxscaleTemplate(rmcluster.ClusterOf(proxy.ClusterGroup), collector, servers, agent, proxy)
 }

@@ -199,7 +199,7 @@ func (repman *ReplicationManager) SetSessionValuesFromNode(session *tty.Session,
 
 func (repman *ReplicationManager) SetSessionValuesFromProxy(session *tty.Session, proxy cluster.DatabaseProxy) error {
 	session.Host = proxy.GetHost()
-	mycluster := proxy.GetCluster()
+	mycluster := cluster.ClusterOf(proxy.GetCluster())
 	session.Orchestrator = mycluster.GetOrchestrator()
 	session.ServiceName = mycluster.Name + "/svc/" + proxy.GetName()
 	session.ServiceContainerName = defaultProxyServiceContainer
@@ -210,10 +210,10 @@ func (repman *ReplicationManager) SetSessionValuesFromProxy(session *tty.Session
 	}
 	switch session.CmdType {
 	case tty.TerminalBash:
-		session.Port = strconv.Itoa(proxy.GetCluster().Conf.OnPremiseSSHPort)
-		session.Username = proxy.GetCluster().GetOnPremiseSSHUser()
-		session.Password = proxy.GetCluster().GetOnPremiseSSHPass()
-		session.AppendKey(proxy.GetCluster().OnPremiseGetSSHKey())
+		session.Port = strconv.Itoa(cluster.ClusterOf(proxy.GetCluster()).Conf.OnPremiseSSHPort)
+		session.Username = cluster.ClusterOf(proxy.GetCluster()).GetOnPremiseSSHUser()
+		session.Password = cluster.ClusterOf(proxy.GetCluster()).GetOnPremiseSSHPass()
+		session.AppendKey(cluster.ClusterOf(proxy.GetCluster()).OnPremiseGetSSHKey())
 	case tty.TerminalMySQL, tty.TerminalMyTop:
 		session.Port = proxy.GetPort()
 		session.Username = proxy.GetUser()

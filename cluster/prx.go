@@ -11,9 +11,7 @@
 package cluster
 
 import (
-	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,180 +20,18 @@ import (
 
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/graphite"
-	"github.com/signal18/replication-manager/router/myproxy"
-	"github.com/signal18/replication-manager/router/proxysql"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/misc"
-	"github.com/spf13/pflag"
 )
 
-// Proxy defines a proxy
-type Proxy struct {
-	DatabaseProxy
-	Id              string               `json:"id" groups:"apps"`
-	Name            string               `json:"name" groups:"apps"`
-	Type            string               `json:"type" groups:"apps"`
-	Host            string               `json:"host"groups:"apps"`
-	HostIPV6        string               `json:"hostIPV6"`
-	Port            string               `json:"port" groups:"apps"`
-	User            string               `json:"-"`
-	Pass            string               `json:"-"`
-	WritePort       int                  `json:"writePort" groups:"apps"`
-	ReadPort        int                  `json:"readPort" groups:"apps"`
-	ReadWritePort   int                  `json:"readWritePort" groups:"apps"`
-	ReaderHostgroup int                  `json:"readerHostGroup"`
-	WriterHostgroup int                  `json:"writerHostGroup"`
-	BackendsWrite   []Backend            `json:"backendsWrite"`
-	BackendsRead    []Backend            `json:"backendsRead"`
-	Version         string               `json:"version" groups:"apps"`
-	InternalProxy   *myproxy.Server      `json:"internalProxy"`
-	ShardProxy      *ServerMonitor       `json:"shardProxy"`
-	ClusterGroup    *Cluster             `json:"-"`
-	Datadir         string               `json:"datadir"`
-	QueryRules      []proxysql.QueryRule `json:"queryRules"`
-	State           string               `json:"state"`
-	PrevState       string               `json:"prevState"`
-	FailCount       int                  `json:"failCount"`
-	SlapOSDatadir   string               `json:"slaposDatadir"`
-	Process         *os.Process          `json:"process" swaggerignore:"true"`
-	Variables       map[string]string    `json:"-"`
-	ServiceName     string               `json:"serviceName"`
-	Agent           string               `json:"agent"`
-	WorkingAgent    string               `json:"workingAgent"`
-	workingAgentMu  sync.RWMutex         `json:"-"`
-	Weight          string               `json:"weight"`
-	IsStaging       bool                 `json:"isStaging"`
-	TemplateMD5Prov string               `json:"templateMD5Prov"`
-	TemplateMD5     string               `json:"templateMD5"`
-	// Graphs: what the Graphs page draws of the proxy (monitor_graphs.go), set by the API only
-	Graphs *MonitorGraphs `json:"graphs,omitempty"`
-	Lock   sync.Mutex
-}
-
-type DatabaseProxy interface {
-	SetCluster(c *Cluster)
-	AddFlags(flags *pflag.FlagSet, conf *config.Config)
-	Init()
-	Refresh() error
-	Failover()
-	SetMaintenance(server *ServerMonitor)
-	BackendsStateChange()
-	GetType() string
-	CertificatesReload() error
-	IsRunning() bool
-	IsIgnored() bool
-	SetCredential(credential string)
-
-	GetFailCount() int
-	SetFailCount(c int)
-	DelLock()
-	SetLock()
-	GetAgent() string
-	GetName() string
-	GetHost() string
-	GetPort() string
-	GetURL() string
-	GetWritePort() int
-	GetReadWritePort() int
-	GetReadPort() int
-	GetId() string
-	GetState() string
-	SetState(v string)
-	GetUser() string
-	GetPass() string
-	GetServiceName() string
-	GetOrchestrator() string
-
-	GetPrevState() string
-
-	SetPrevState(state string)
-	GetCluster() *Cluster
-	GetClusterConnection() (*sqlx.DB, error)
-	GetWorkingAgent() string
-	GetWorkingOrchestratorNode() error
-
-	SetMaintenanceHaproxy(server *ServerMonitor)
-
-	IsFilterInTags(filter string) bool
-	IsDown() bool
-	GetProxyConfig() error
-	GetJanitorWeight() string
-	// GetInitContainer(collector opensvc.Collector) string
-	GetVersion() string
-	GetBindAddress() string
-	GetBindAddressExtraIPV6() string
-	GetUseSSL() string
-	GetUseCompression() string
-	GetDatadir() string
-	GetConfigDatadir() string
-	GetConfigConfigdir() string
-	GetEnv() map[string]string
-	GetSshEnv() string
-	GetConfigProxyModule(variable string) string
-	FetchStats()
-
-	OpenSVCGetProxyDefaultSection() map[string]string
-
-	SetSuspect()
-
-	SetID()
-	SetDataDir()
-	SetServiceName(namespace string)
-	SetTemplateMD5(md5 string)
-	SetStaging(staging bool)
-	IsInStaging() bool
-
-	SetProvisionCookie() error
-	SetUnprovisionCookie() error
-	SetReprovCookie() error
-	SetRestartCookie() error
-	SetWaitStartCookie() error
-	SetWaitStopCookie() error
-	SetConfigCookie() error
-	SetConfigRefreshCookie() error
-	SetNoConfigFetchCookie() error
-
-	HasProvisionCookie() bool
-	HasUnprovisionCookie() bool
-	HasReprovCookie() bool
-	HasRestartCookie() bool
-	HasWaitStartCookie() bool
-	HasWaitStopCookie() bool
-	HasConfigCookie() bool
-	HasConfigRefreshCookie() bool
-	HasNoConfigFetchCookie() bool
-	HasDNS() bool
-
-	CheckNeedConfigFetch()
-
-	DelProvisionCookie() error
-	DelUnprovisionCookie() error
-	DelReprovisionCookie() error
-	DelRestartCookie() error
-	DelWaitStartCookie() error
-	DelWaitStopCookie() error
-	DelConfigCookie() error
-	DelConfigRefreshCookie() error
-	DelNoConfigFetchCookie() error
-
-	RotateProxyPasswords(password string)
-}
-
-type Backend struct {
-	Host           string `json:"host"`
-	Port           string `json:"port"`
-	Status         string `json:"status"`
-	Svname         string `json:"svname"`
-	PrxName        string `json:"prxName"`
-	PrxStatus      string `json:"prxStatus"`
-	PrxConnections string `json:"prxConnections"`
-	PrxHostgroup   string `json:"prxHostgroup"`
-	PrxByteOut     string `json:"prxByteOut"`
-	PrxByteIn      string `json:"prxByteIn"`
-	PrxLatency     string `json:"prxLatency"`
-	PrxMaintenance bool   `json:"prxMaintenance"`
-}
+// The base proxy, the proxy interface and a backend row are plugins/proxies' (proxy.go); the
+// common code names them through these aliases.
+type (
+	Proxy         = proxies.Proxy
+	DatabaseProxy = proxies.DatabaseProxy
+	Backend       = proxies.Backend
+)
 
 type proxyList []DatabaseProxy
 
@@ -523,7 +359,7 @@ func (cluster *Cluster) SetProxyServerMaintenance(serverid uint64) {
 	server := cluster.GetServerFromId(serverid)
 	for _, pr := range cluster.Proxies {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "Notify server %s in maintenance in Proxy Type: %s Host: %s Port: %s", server.URL, pr.GetType(), pr.GetHost(), pr.GetPort())
-		pr.SetMaintenance(server)
+		pr.SetMaintenance(ProxyServerOf(server))
 	}
 }
 
@@ -666,48 +502,4 @@ func (cluster *Cluster) initProxies() {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "New proxy monitored: %s %s:%s", pr.GetType(), pr.GetHost(), pr.GetPort())
 		pr.Init()
 	}
-}
-
-// proxyBackend: one backend row of a proxy with its side, rw (a writer) or ro (a reader).
-type proxyBackend struct {
-	side string
-	Backend
-}
-
-// backends: the proxy's backend rows, writers then readers, the one walk of FetchStats (the proxy.*
-// series) and ingestNetFromBackends (the network units).
-func (proxy *Proxy) backends() []proxyBackend {
-	out := make([]proxyBackend, 0, len(proxy.BackendsWrite)+len(proxy.BackendsRead))
-	for _, b := range proxy.BackendsWrite {
-		out = append(out, proxyBackend{"rw", b})
-	}
-	for _, b := range proxy.BackendsRead {
-		out = append(out, proxyBackend{"ro", b})
-	}
-	return out
-}
-
-func (proxy *Proxy) FetchStats() {
-	metrics := make([]graphite.Metric, 0)
-	now := time.Now().Unix()
-	for _, b := range proxy.backends() {
-		// the backend as a graphite segment: rw-172-18-0-2-3306
-		path := fmt.Sprintf("proxy.%s%s.%s-%s.", proxy.Type, proxy.Id, b.side, GraphiteToken(b.PrxName))
-		metrics = append(metrics,
-			graphite.NewMetric(path+"bytes_send", b.PrxByteOut, now),
-			graphite.NewMetric(path+"bytes_received", b.PrxByteIn, now),
-			graphite.NewMetric(path+"connections", b.PrxConnections, now),
-			graphite.NewMetric(path+"latency", b.PrxLatency, now))
-	}
-	proxy.GetCluster().AddMetrics(metrics)
-}
-
-// GetWorkingOrchestratorNode sets the proxy's working agent to the node its backend runs its
-// service on (RefreshProxyWorkingAgent): nothing on a backend that does not tell.
-func (proxy *Proxy) GetWorkingOrchestratorNode() error {
-	err := proxy.GetCluster().serviceOrchestrator().RefreshProxyWorkingAgent(proxy)
-	if errors.Is(err, ErrOrchestratorNotSupported) {
-		return nil
-	}
-	return err
 }

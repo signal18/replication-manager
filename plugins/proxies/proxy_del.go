@@ -8,7 +8,7 @@
 // Redistribution/Reuse of this code is permitted under the GNU v3 license, as
 // an additional term, ALL code must carry the original Author(s) credit in comment form.
 // See LICENSE in this directory for the integral text.
-package cluster
+package proxies
 
 import (
 	"os"
@@ -24,7 +24,7 @@ func (proxy *Proxy) delCookie(key string) error {
 	err := os.Remove(proxy.Datadir + "/@" + key)
 	cluster := proxy.ClusterGroup
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "Remove cookie (%s) %s", key, err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlDbg, "Remove cookie (%s) %s", key, err)
 	}
 
 	return err

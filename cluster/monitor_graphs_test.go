@@ -172,8 +172,8 @@ func TestGraphiteTokenAndProxyBackends(t *testing.T) {
 		}
 	}
 	p := &Proxy{BackendsWrite: []Backend{{PrxName: "w1"}}, BackendsRead: []Backend{{PrxName: "r1"}, {PrxName: "r2"}}}
-	b := p.backends()
-	if len(b) != 3 || b[0].side != "rw" || b[0].PrxName != "w1" || b[1].side != "ro" || b[2].PrxName != "r2" {
+	b := p.SidedBackends()
+	if len(b) != 3 || b[0].Side != "rw" || b[0].PrxName != "w1" || b[1].Side != "ro" || b[2].PrxName != "r2" {
 		t.Fatalf("%+v", b)
 	}
 }

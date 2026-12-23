@@ -430,7 +430,7 @@ func TestMaxscaleSetMaintenance_PutsMaintenanceStateWhenOnAndMasterExists(t *tes
 	slave := cluster.Servers[1]
 	slave.IsMaintenance = true
 
-	prx.SetMaintenance(slave)
+	prx.SetMaintenance(rmcluster.ProxyServerOf(slave))
 
 	if gotMethod != "PUT" || gotPath != "/v1/servers/server2/set" || gotQuery != "state=maintenance" {
 		t.Fatalf("expected PUT /v1/servers/server2/set?state=maintenance, got method=%q path=%q query=%q", gotMethod, gotPath, gotQuery)
@@ -458,7 +458,7 @@ func TestMaxscaleSetMaintenance_ClearsMaintenanceStateWhenOnAndMasterExists(t *t
 	slave := cluster.Servers[1]
 	slave.IsMaintenance = false
 
-	prx.SetMaintenance(slave)
+	prx.SetMaintenance(rmcluster.ProxyServerOf(slave))
 
 	if gotMethod != "PUT" || gotPath != "/v1/servers/server2/clear" || gotQuery != "state=maintenance" {
 		t.Fatalf("expected PUT /v1/servers/server2/clear?state=maintenance, got method=%q path=%q query=%q", gotMethod, gotPath, gotQuery)
@@ -480,7 +480,7 @@ func TestMaxscaleSetMaintenance_NoOpWhenMaxscaleDisabled(t *testing.T) {
 	slave := cluster.Servers[1]
 	slave.IsMaintenance = true
 
-	prx.SetMaintenance(slave)
+	prx.SetMaintenance(rmcluster.ProxyServerOf(slave))
 
 	if putCalls != 0 {
 		t.Fatalf("expected no MaxScale call when maxscale-on is false, got %d PUT calls", putCalls)
@@ -512,7 +512,7 @@ func TestMaxscaleSetMaintenance_StillPushesStateWhenNoMaster(t *testing.T) {
 	slave := cluster.Servers[1]
 	slave.IsMaintenance = true
 
-	prx.SetMaintenance(slave)
+	prx.SetMaintenance(rmcluster.ProxyServerOf(slave))
 
 	if putCalls != 1 {
 		t.Fatalf("expected SetMaintenance to still push state with no elected master, got %d PUT calls", putCalls)

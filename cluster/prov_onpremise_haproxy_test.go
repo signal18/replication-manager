@@ -123,7 +123,7 @@ func TestProxySshEnv(t *testing.T) {
 	}
 	prx := testHaproxy("externalcheck")
 	b := testBaseOf(prx)
-	b.ClusterGroup.Conf.MonitorAddress, b.ClusterGroup.Conf.APIPort = "10.0.0.1", "10005"
+	ClusterOf(b.ClusterGroup).Conf.MonitorAddress, ClusterOf(b.ClusterGroup).Conf.APIPort = "10.0.0.1", "10005"
 	b.User, b.Pass = "admin", `p"a$b\c'd`
 	script := prx.GetSshEnv() + `printf '%s|%s|%s|%s:%s|%s' "$REPLICATION_MANAGER_HOST_PASSWORD" "$REPLICATION_MANAGER_HAPROXY_MODE" "$REPLICATION_MANAGER_URL" "$REPLICATION_MANAGER_HOST_NAME" "$REPLICATION_MANAGER_HOST_PORT" "$REPLICATION_MANAGER_CLUSTER_NAME"`
 	out, err := exec.Command(bash, "-c", script).CombinedOutput()

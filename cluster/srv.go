@@ -444,29 +444,29 @@ type SlaveVariables struct {
 type serverList []*ServerMonitor
 
 const (
-	stateFailed      string = "Failed"
-	stateMaster      string = "Master"
-	stateSlave       string = "Slave"
-	stateSlaveErr    string = "SlaveErr"
-	stateSlaveLate   string = "SlaveLate"
-	stateMaintenance string = "Maintenance"
-	stateUnconn      string = "StandAlone"
-	stateErrorAuth   string = "ErrorAuth"
-	stateSuspect     string = "Suspect"
+	stateFailed      string = config.ConstStateFailed
+	stateMaster      string = config.ConstStateMaster
+	stateSlave       string = config.ConstStateSlave
+	stateSlaveErr    string = config.ConstStateSlaveErr
+	stateSlaveLate   string = config.ConstStateSlaveLate
+	stateMaintenance string = config.ConstStateMaintenance
+	stateUnconn      string = config.ConstStateUnconn
+	stateErrorAuth   string = config.ConstStateErrorAuth
+	stateSuspect     string = config.ConstStateSuspect
 	stateShard       string = "Shard"
 	stateProv        string = "Provision"
 	stateMasterAlone string = "MasterAlone"
-	stateRelay       string = "Relay"
-	stateRelayErr    string = "RelayErr"
-	stateRelayLate   string = "RelayLate"
+	stateRelay       string = config.ConstStateRelay
+	stateRelayErr    string = config.ConstStateRelayErr
+	stateRelayLate   string = config.ConstStateRelayLate
 	// an index link of a CDC child (cdc:index-<index>) in its child's servers table: a replica row
 	// of its own, an index, not a server (replicationLinkState)
 	stateSlaveIdx     string = "SlaveIdx"
 	stateSlaveIdxErr  string = "SlaveIdxErr"
 	stateSlaveIdxLate string = "SlaveIdxLate"
-	stateWsrep        string = "Wsrep"
-	stateWsrepDonor   string = "WsrepDonor"
-	stateWsrepLate    string = "WsrepUnsync"
+	stateWsrep        string = config.ConstStateWsrep
+	stateWsrepDonor   string = config.ConstStateWsrepDonor
+	stateWsrepLate    string = config.ConstStateWsrepLate
 	stateProxyRunning string = "ProxyRunning"
 	stateProxyDesync  string = "ProxyDesync"
 	stateAppRunning   string = "AppRunning"

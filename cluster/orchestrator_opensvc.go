@@ -713,13 +713,13 @@ func openSVCPools(list []opensvc.PoolInfo) []osvcbackend.PoolInfo {
 	return pools
 }
 
-func (server *Proxy) OpenSVCGetProxyDefaultSection() map[string]string {
-	cluster := server.ClusterGroup
+// OpenSVCGetProxyDefaultSection is the DEFAULT section of the proxy's OpenSVC service.
+func (cluster *Cluster) OpenSVCGetProxyDefaultSection(server DatabaseProxy) map[string]string {
 	legacy := ""
 	if cluster.Conf.ProvProxDiskPool == "zpool" && cluster.Conf.ProvProxAgentsFailover != "" {
 		legacy = cluster.Conf.ProvProxAgentsFailover
 	}
-	return osvcbackend.ProxyDefaultSection(cluster.openSVCSettings(), cluster.openSVCProxySettings(), server.Agent, legacy)
+	return osvcbackend.ProxyDefaultSection(cluster.openSVCSettings(), cluster.openSVCProxySettings(), server.GetAgent(), legacy)
 }
 
 func (cluster *Cluster) OpenSVCGetSensorContainerSection(kind string, name string) map[string]string {

@@ -29,7 +29,7 @@ func (prx *HaproxyProxy) UnprovisionProcess() error {
 
 // provisionProcess: returns its result to its one caller (design 2.2).
 func (prx *HaproxyProxy) provisionProcess() error {
-	cluster := prx.ClusterGroup
+	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
 
 	out := &bytes.Buffer{}
 	path := prx.Datadir + "/var"
@@ -170,7 +170,7 @@ func localhostCheckScriptContent(cluster *rmcluster.Cluster, statusPath string) 
 // every call (not just once) so an API-address or cluster-name change is
 // picked up on the next Init() without requiring a manual redeploy.
 func (proxy *HaproxyProxy) writeLocalhostHaproxyCheckScripts() (checkmasterPath, checkslavePath string, err error) {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	initDir := filepath.Join(proxy.Datadir, "init")
 	if err := os.MkdirAll(initDir, 0750); err != nil {
 		return "", "", err

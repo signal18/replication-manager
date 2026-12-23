@@ -217,7 +217,7 @@ func k8sProxyPortSpecs(prx DatabaseProxy) ([]k8sProxyPortSpec, error) {
 			{Name: "admin", Protocol: apiv1.ProtocolTCP, Port: int32(adminPort)},
 			{Name: "write", Protocol: apiv1.ProtocolTCP, Port: int32(prx.GetWritePort())},
 			{Name: "read", Protocol: apiv1.ProtocolTCP, Port: int32(prx.GetReadPort())},
-			{Name: "stat", Protocol: apiv1.ProtocolTCP, Port: int32(prx.GetCluster().Conf.HaproxyStatPort)},
+			{Name: "stat", Protocol: apiv1.ProtocolTCP, Port: int32(ClusterOf(prx.GetCluster()).Conf.HaproxyStatPort)},
 		}, nil
 	case config.ConstProxyMaxscale:
 		// maxscale-mode (legacy/pinloki config syntax) and maxscale-rest-api
@@ -228,7 +228,7 @@ func k8sProxyPortSpecs(prx DatabaseProxy) ([]k8sProxyPortSpec, error) {
 		// listening on. Checked here, before any Kubernetes object is
 		// created, since this is the single source both
 		// k8sProxyContainerPorts and k8sProxyServicePorts derive from.
-		cluster := prx.GetCluster()
+		cluster := ClusterOf(prx.GetCluster())
 		usesPinloki := cluster.MaxscaleUsesPinloki()
 		var adminPort int
 		if cluster.Conf.MxsRestApi {

@@ -21,6 +21,7 @@ import (
 
 	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/router/haproxy"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
@@ -44,12 +45,12 @@ const haproxyMinVersionDynamicServers = "2.6"
 const haproxyMinVersionWaitRemovable = "3.0"
 
 func init() {
-	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxyHaproxy,
-		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
-			return NewHaproxyProxy(placement, cluster, host)
+		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
+			return NewHaproxyProxy(placement, rmcluster.ClusterOf(cluster), host)
 		},
-		Empty: func() rmcluster.DatabaseProxy { return new(HaproxyProxy) },
+		Empty: func() proxies.DatabaseProxy { return new(HaproxyProxy) },
 	})
 }
 
@@ -121,7 +122,7 @@ func (proxy *HaproxyProxy) setProvisionedBootstrapServers(enabled bool) {
 		value = "on"
 	}
 	if err := os.WriteFile(proxy.bootstrapServersCookiePath(), []byte(value), 0644); err != nil {
-		cluster := proxy.ClusterGroup
+		cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "Create bootstrap-servers cookie: %s", err)
 	}
 }
@@ -131,7 +132,7 @@ func (proxy *HaproxyProxy) setProvisionedBootstrapServers(enabled bool) {
 // proxy that no longer exists.
 func (proxy *HaproxyProxy) delProvisionedBootstrapServers() {
 	if err := os.Remove(proxy.bootstrapServersCookiePath()); err != nil {
-		cluster := proxy.ClusterGroup
+		cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "Remove bootstrap-servers cookie: %s", err)
 	}
 }
@@ -199,7 +200,7 @@ const haproxyNoSuchServerMsg = "No such server."
 // constants above), so haproxyCmdFailed's rule is correct here; the only
 // adjustment needed is the log level for haproxyNoSuchServerMsg specifically.
 func logSetStateIfFailed(proxy *HaproxyProxy, action string, res string, err error) bool {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	msg, failed := haproxyCmdFailed(err, res)
 	if !failed {
 		return false
@@ -222,7 +223,7 @@ func logSetStateIfFailed(proxy *HaproxyProxy, action string, res string, err err
 // hold for a missing/renamed read-backend row to actually get re-added on
 // the next pass — see haproxySetStateLogLevel, the reason this exists.
 func (proxy *HaproxyProxy) reconcileReadBackendServersActive() bool {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	return proxy.BootstrapServersEnabled() &&
 		proxy.supportsDynamicServers() &&
 		cluster.Conf.HaproxyMode == "runtimeapi"
@@ -331,7 +332,7 @@ func (proxy *HaproxyProxy) Init() {
 	proxy.Lock.Lock()
 	defer proxy.Lock.Unlock()
 
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	haproxydatadir := proxy.Datadir + "/var"
 
 	if _, err := os.Stat(haproxydatadir); os.IsNotExist(err) {
@@ -400,7 +401,7 @@ func (proxy *HaproxyProxy) Init() {
 		//	SockFile:      filepath.Join(haproxydatadir, "/", haproxysockFile),
 		SockFile:   "/tmp/haproxy" + proxy.Id + ".sock",
 		ApiPort:    proxy.Port,
-		StatPort:   strconv.Itoa(proxy.ClusterGroup.Conf.HaproxyStatPort),
+		StatPort:   strconv.Itoa(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.HaproxyStatPort),
 		Host:       proxy.Host,
 		WorkingDir: filepath.Join(haproxydatadir + "/"),
 	}
@@ -698,7 +699,7 @@ func (proxy *HaproxyProxy) Init() {
 }
 
 func (proxy *HaproxyProxy) Refresh() error {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 
 	// Trailing edge of BackendsStateChange()'s debounce: a state change that
 	// landed inside standbyReloadMinInterval only marked standbyReloadPending
@@ -716,7 +717,7 @@ func (proxy *HaproxyProxy) Refresh() error {
 	if stagingsrv == nil {
 		stagingsrv = cluster.SetStandaloneAsStaging()
 	}
-	// if proxy.ClusterGroup.Conf.HaproxyStatHttp {
+	// if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.HaproxyStatHttp {
 
 	/*
 		url := "http://" + proxy.Host + ":" + proxy.Port + "/stats;csv"
@@ -1183,7 +1184,7 @@ func (proxy *HaproxyProxy) Refresh() error {
 					// actually happened, not if it no-opped or failed —
 					// otherwise HasAvailableReader()/masterShouldBeReader()
 					// could see a status HAProxy never reached.
-					if proxy.setReadBackendMaintenance(srv) {
+					if proxy.setReadBackendMaintenance(rmcluster.ProxyServerOf(srv)) {
 						proxy.setLastReadBackendStatus("MAINT")
 						if srv.IsMaster() {
 							masterReadStatus = "MAINT"
@@ -1192,7 +1193,7 @@ func (proxy *HaproxyProxy) Refresh() error {
 				}
 				if !srv.IsMaintenance && line[17] == "MAINT" {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy detecting server %s UP but proxy %s reports in maintenance ", srv.URL, proxy.Host+":"+proxy.Port)
-					if proxy.setReadBackendMaintenance(srv) {
+					if proxy.setReadBackendMaintenance(rmcluster.ProxyServerOf(srv)) {
 						proxy.setLastReadBackendStatus("UP")
 						if srv.IsMaster() {
 							masterReadStatus = "UP"
@@ -1305,7 +1306,7 @@ func (proxy *HaproxyProxy) setLastReadBackendStatus(status string) {
 // rmcluster.StateWsrep, not rmcluster.StateMaster (cluster.GetMaster() returns cluster.vmaster for
 // Wsrep topologies, where cluster.master == cluster.vmaster == leader).
 func (proxy *HaproxyProxy) HasAvailableReader() bool {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	master := cluster.GetMaster()
 	for _, b := range proxy.BackendsRead {
 		isMasterEntry := master != nil && b.Host == master.Host && b.Port == master.Port
@@ -1321,7 +1322,7 @@ func (proxy *HaproxyProxy) HasAvailableReader() bool {
 // set, or as a fallback (proxy-servers-read-on-master-no-slave, default true)
 // when there is no other valid/available slave reader.
 func (proxy *HaproxyProxy) masterShouldBeReader() bool {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if cluster.Configurator.HasProxyReadLeader() {
 		return true
 	}
@@ -1567,7 +1568,7 @@ func setAddrFailed(err error, res string) (string, bool) {
 // state", keyed "backend/svname") for whether a given entry is currently
 // resolver-tracked — see its doc comment above, in Refresh().
 func (proxy *HaproxyProxy) reconcileReadBackendServers(haRuntime haproxy.Runtime, knownToHaproxy map[string]bool, addrBySvname map[string]string, statusBySvname map[string]string, resolverBackedPool map[string]bool) {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if !proxy.BootstrapServersEnabled() || !proxy.supportsDynamicServers() {
 		return
 	}
@@ -1973,7 +1974,7 @@ func (proxy *HaproxyProxy) completeOrRollbackPendingAdd(haRuntime haproxy.Runtim
 	// generic eligibility logic to find and promote. Remove it instead so
 	// the next pass either re-adds it fresh or retries via
 	// pendingReadServers.
-	proxy.ClusterGroup.LogModulePrintf(proxy.ClusterGroup.Conf.Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy add sequence for server %s in backend %s did not complete (drain failed=%v, enable health failed=%v); removing it via Runtime API rather than leaving it half-configured", url, pool, drainFailed, healthFailed)
+	rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy add sequence for server %s in backend %s did not complete (drain failed=%v, enable health failed=%v); removing it via Runtime API rather than leaving it half-configured", url, pool, drainFailed, healthFailed)
 	removed, removeDeadlineExceeded := proxy.removeReadBackendServer(haRuntime, pool, svname, deadline, logIfFailed)
 	if removed {
 		return true, removeDeadlineExceeded
@@ -1982,7 +1983,7 @@ func (proxy *HaproxyProxy) completeOrRollbackPendingAdd(haRuntime haproxy.Runtim
 		return false, true
 	}
 
-	proxy.ClusterGroup.LogModulePrintf(proxy.ClusterGroup.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy could not remove server %s from backend %s after its add sequence failed; it remains blocked from serving read traffic until this succeeds", url, pool)
+	rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy could not remove server %s from backend %s after its add sequence failed; it remains blocked from serving read traffic until this succeeds", url, pool)
 	return false, false
 }
 
@@ -2027,7 +2028,7 @@ func (proxy *HaproxyProxy) removeReadBackendServer(haRuntime haproxy.Runtime, po
 	if proxy.supportsWaitRemovable() {
 		res, err = haRuntime.WaitSrvRemovable(pool, svname, haproxySrvRemovableWait)
 		if msg, failed := waitSrvRemovableFailed(err, res); failed {
-			proxy.ClusterGroup.LogModulePrintf(proxy.ClusterGroup.Conf.Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy server %s in backend %s did not become removable: %s", svname, pool, msg)
+			rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy server %s in backend %s did not become removable: %s", svname, pool, msg)
 		}
 		if time.Now().After(deadline) {
 			return false, true
@@ -2040,7 +2041,7 @@ func (proxy *HaproxyProxy) removeReadBackendServer(haRuntime haproxy.Runtime, po
 	}
 	msg, failed := delServerFailed(err, res)
 	if failed {
-		proxy.ClusterGroup.LogModulePrintf(proxy.ClusterGroup.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy could not remove server %s from backend %s: %s", svname, pool, msg)
+		rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy could not remove server %s from backend %s: %s", svname, pool, msg)
 	}
 	return !failed, false
 }
@@ -2049,7 +2050,7 @@ func (proxy *HaproxyProxy) removeReadBackendServer(haRuntime haproxy.Runtime, po
 // which has no return value. See setReadBackendMaintenance for the
 // read-backend-side success signal Refresh() needs and this interface
 // shape can't carry.
-func (proxy *HaproxyProxy) SetMaintenance(server *rmcluster.ServerMonitor) {
+func (proxy *HaproxyProxy) SetMaintenance(server proxies.Server) {
 	proxy.setReadBackendMaintenance(server)
 }
 
@@ -2061,8 +2062,8 @@ func (proxy *HaproxyProxy) SetMaintenance(server *rmcluster.ServerMonitor) {
 // (Runtime API error), and forcing the in-memory status regardless could
 // feed HasAvailableReader()/masterShouldBeReader() a status that never
 // actually took effect in HAProxy, later in the same Refresh() pass.
-func (proxy *HaproxyProxy) setReadBackendMaintenance(server *rmcluster.ServerMonitor) bool {
-	cluster := proxy.ClusterGroup
+func (proxy *HaproxyProxy) setReadBackendMaintenance(server proxies.Server) bool {
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if !cluster.Conf.HaproxyOn {
 		return false
 	}
@@ -2096,7 +2097,7 @@ func (proxy *HaproxyProxy) setReadBackendMaintenance(server *rmcluster.ServerMon
 	}
 
 	svname := server.Id
-	bkr := proxy.GetReadBackendDetail(server)
+	bkr := proxy.GetReadBackendDetail(&server)
 	if bkr != nil {
 		svname = bkr.Svname
 	}
@@ -2122,7 +2123,7 @@ func (proxy *HaproxyProxy) setReadBackendMaintenance(server *rmcluster.ServerMon
 		}
 	}
 
-	if server.IsMaster() {
+	if server.IsMaster {
 		if server.IsMaintenance {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set maintenance for server %s ", server.URL)
 
@@ -2149,7 +2150,7 @@ func (proxy *HaproxyProxy) setReadBackendMaintenance(server *rmcluster.ServerMon
 }
 
 func (proxy *HaproxyProxy) Failover() {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if cluster.Conf.HaproxyMode == "runtimeapi" {
 		proxy.Refresh()
 	}
@@ -2197,7 +2198,7 @@ func (proxy *HaproxyProxy) BackendsStateChange() {
 	// further state changes) even if flapping stops before the cooldown
 	// elapses and no later BackendsStateChange() call ever arrives to retry
 	// it.
-	if proxy.ClusterGroup.Conf.HaproxyMode != "standby" && proxy.ClusterGroup.Conf.HaproxyMode != "externalcheck" {
+	if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.HaproxyMode != "standby" && rmcluster.ClusterOf(proxy.ClusterGroup).Conf.HaproxyMode != "externalcheck" {
 		return
 	}
 	if proxy.shouldRunStandbyInit() {
@@ -2241,7 +2242,7 @@ func (proxy *HaproxyProxy) CertificatesReload() error {
 // SnapshotProvisionedSettings records the live bootstrap-servers setting onto the proxy at
 // its provisioning (BootstrapServersEnabled); DropProvisionedSettings forgets it.
 func (proxy *HaproxyProxy) SnapshotProvisionedSettings() {
-	proxy.setProvisionedBootstrapServers(proxy.ClusterGroup.Conf.HaproxyAPIBootstrapServers)
+	proxy.setProvisionedBootstrapServers(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.HaproxyAPIBootstrapServers)
 }
 
 func (proxy *HaproxyProxy) DropProvisionedSettings() {
@@ -2266,7 +2267,7 @@ func (proxy *HaproxyProxy) ProxyContainer() rmcluster.ProxyContainer {
 		VolumeRunArgs: "--sysctl net.ipv4.ip_unprivileged_port_start=0 ",
 	}
 	c.VolumeBinds = c.PodBinds
-	if proxy.ClusterGroup.Conf.HaproxyMode == "externalcheck" {
+	if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.HaproxyMode == "externalcheck" {
 		c.Entrypoint = "/bin/sh"
 		c.Command = `-c "exec haproxy -W -db -f /usr/local/etc/haproxy/haproxy_check.cfg"`
 	}
@@ -2277,7 +2278,7 @@ func (proxy *HaproxyProxy) ProxyContainer() rmcluster.ProxyContainer {
 // monitor's own host (proxyRunsOnMonitor). The constructor asks before the proxy joins its
 // cluster: it has already left haproxy-mode = standby out.
 func (proxy *HaproxyProxy) OwnHost() bool {
-	return proxy.ClusterGroup == nil || !proxy.ClusterGroup.ProxyRunsOnMonitor(proxy)
+	return rmcluster.ClusterOf(proxy.ClusterGroup) == nil || !rmcluster.ClusterOf(proxy.ClusterGroup).ProxyRunsOnMonitor(proxy)
 }
 
 // GetSshEnv is the proxy's environment for its on-premise scripts (the bootstrap, the start and
@@ -2285,5 +2286,5 @@ func (proxy *HaproxyProxy) OwnHost() bool {
 // (REPLICATION_MANAGER_HAPROXY_MODE: externalcheck, the external-check configuration and its
 // checks; otherwise the runtime API one).
 func (p *HaproxyProxy) GetSshEnv() string {
-	return p.Proxy.GetSshEnv() + rmcluster.ShellExport("REPLICATION_MANAGER_HAPROXY_MODE", p.ClusterGroup.Conf.HaproxyMode) + "\n"
+	return p.Proxy.GetSshEnv() + rmcluster.ShellExport("REPLICATION_MANAGER_HAPROXY_MODE", rmcluster.ClusterOf(p.ClusterGroup).Conf.HaproxyMode) + "\n"
 }

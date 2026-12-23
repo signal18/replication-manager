@@ -121,13 +121,13 @@ func (proxy *MariadbShardProxy) TemplateProvisioning() rmcluster.ProxyTemplatePr
 
 // ServiceTemplate is its collector-API service template (GetShardproxyTemplate).
 func (proxy *MariadbShardProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
-	return GetShardproxyTemplate(proxy.ClusterGroup, collector, servers, agent, proxy)
+	return GetShardproxyTemplate(rmcluster.ClusterOf(proxy.ClusterGroup), collector, servers, agent, proxy)
 }
 
 // AlreadyServing: a sharding proxy can be declared in several clusters; one that already answers
 // is not provisioned again (SelfServingProxy).
 func (proxy *MariadbShardProxy) AlreadyServing() bool {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	// Source name will equal to cluster name
 	srv, _ := cluster.NewServerMonitor(proxy.GetHost()+":"+proxy.GetPort(), proxy.User, proxy.Pass, true, cluster.GetDomain(), cluster.Name)
 	err := srv.Refresh()

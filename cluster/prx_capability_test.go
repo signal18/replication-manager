@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	. "github.com/signal18/replication-manager/cluster"
-	_ "github.com/signal18/replication-manager/plugins/proxies" // every built-in kind, registered
+	_ "github.com/signal18/replication-manager/plugins/proxies/builtin" // every built-in kind, registered
 	"github.com/signal18/replication-manager/plugins/proxies/consul"
 	"github.com/signal18/replication-manager/plugins/proxies/external"
 	"github.com/signal18/replication-manager/plugins/proxies/haproxy"

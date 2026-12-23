@@ -5513,7 +5513,7 @@ func TestHaproxySetReadBackendMaintenanceNoOpInExternalCheckMode(t *testing.T) {
 	}}
 	proxy.setProvisionedBootstrapServers(cluster.Conf.HaproxyAPIBootstrapServers)
 
-	if got := proxy.setReadBackendMaintenance(server); got != false {
+	if got := proxy.setReadBackendMaintenance(rmcluster.ProxyServerOf(server)); got != false {
 		t.Fatalf("setReadBackendMaintenance() = %v, want false in haproxy-mode=externalcheck", got)
 	}
 	if cmds := getCommands(); len(cmds) != 0 {

@@ -568,10 +568,6 @@ func (p *App) GetOrchestrator() string {
 	return p.GetCluster().Conf.ProvOrchestrator
 }
 
-func (p *Proxy) GetOrchestrator() string {
-	return p.GetCluster().Conf.ProvOrchestrator
-}
-
 // containerSettingRefusal refuses a setting only the container backends render (the
 // xtrabackup image, the run-as identity): elsewhere it would have no effect and would only
 // raise a reprovision cookie for nothing.

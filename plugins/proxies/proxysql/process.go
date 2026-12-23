@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"time"
 
+	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -20,7 +21,7 @@ import (
 
 // UnprovisionProcess: returns its result to its one caller (design 2.2).
 func (prx *ProxySQLProxy) UnprovisionProcess() error {
-	cluster := prx.ClusterGroup
+	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
 	prx.StopProcess()
 
 	out := &bytes.Buffer{}
@@ -42,7 +43,7 @@ func (prx *ProxySQLProxy) UnprovisionProcess() error {
 
 // provisionProcess: returns its result to its one caller (design 2.2).
 func (prx *ProxySQLProxy) provisionProcess() error {
-	cluster := prx.ClusterGroup
+	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
 
 	out := &bytes.Buffer{}
 	path := prx.Datadir + "/var"
@@ -78,7 +79,7 @@ func (prx *ProxySQLProxy) StopProcess() error {
 }
 
 func (prx *ProxySQLProxy) StartProcess() error {
-	cluster := prx.ClusterGroup
+	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
 	prx.GetProxyConfig()
 
 	/*	path := prx.Datadir + "/var"
@@ -115,7 +116,7 @@ func (prx *ProxySQLProxy) StartProcess() error {
 
 // ProvisionProcess provisions ProxySQL as a process on the monitor's host (HostProcessProxy).
 func (prx *ProxySQLProxy) ProvisionProcess() error {
-	cluster := prx.ClusterGroup
+	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
 	err := prx.provisionProcess()
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap Proxysql Failed")

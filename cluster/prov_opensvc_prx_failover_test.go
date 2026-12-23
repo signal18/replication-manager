@@ -15,7 +15,7 @@ import (
 
 func proxyFailoverTestSections(prx DatabaseProxy, pool string) map[string]map[string]string {
 	sections := map[string]map[string]string{
-		"DEFAULT":       prx.OpenSVCGetProxyDefaultSection(),
+		"DEFAULT":       ClusterOf(prx.GetCluster()).OpenSVCGetProxyDefaultSection(prx),
 		"container#01":  {},
 		"container#prx": {},
 		"env":           {},

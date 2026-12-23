@@ -89,5 +89,5 @@ func (proxy *HaproxyProxy) TemplateProvisioning() rmcluster.ProxyTemplateProvisi
 
 // ServiceTemplate is its collector-API service template (getHaproxyTemplate).
 func (proxy *HaproxyProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
-	return getHaproxyTemplate(proxy.ClusterGroup, collector, servers, agent, proxy)
+	return getHaproxyTemplate(rmcluster.ClusterOf(proxy.ClusterGroup), collector, servers, agent, proxy)
 }

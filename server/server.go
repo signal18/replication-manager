@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.org/x/sync/singleflight"
 	"hash"
 	"hash/crc64"
 	"io"
@@ -30,6 +29,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+
+	"golang.org/x/sync/singleflight"
 
 	"net/http"
 	_ "net/http/pprof"
@@ -62,8 +63,10 @@ import (
 	repmanmcp "github.com/signal18/replication-manager/mcp"
 	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/peer"
+
 	// the proxy implementations under plugins/proxies register their kind at init
-	_ "github.com/signal18/replication-manager/plugins/proxies"
+	"github.com/signal18/replication-manager/plugins/proxies"
+	_ "github.com/signal18/replication-manager/plugins/proxies/builtin"
 	"github.com/signal18/replication-manager/regtest"
 	"github.com/signal18/replication-manager/repmanv3"
 	"github.com/signal18/replication-manager/share"
@@ -1037,13 +1040,13 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.IntVar(&conf.PRXServersBackendMaxConnections, "proxy-servers-backend-max-connections", 1000, "Max connections on backends ")
 	flags.StringVar(&conf.PRXServersChangeStateScript, "proxy-servers-state-change-script", "", "Proxy state change script")
 
-	cluster.AddProxyKindFlags(config.ConstProxyExternal, flags, conf)
+	proxies.AddKindFlags(config.ConstProxyExternal, flags, conf)
 
 	// the proxies under plugins/proxies: their kinds are registered by the init of their packages,
 	// which Go runs before this package's (the import of plugins/proxies above)
-	cluster.AddProxyKindFlags(config.ConstProxyMaxscale, flags, conf)
+	proxies.AddKindFlags(config.ConstProxyMaxscale, flags, conf)
 
-	cluster.AddProxyKindFlags(config.ConstProxyJanitor, flags, conf)
+	proxies.AddKindFlags(config.ConstProxyJanitor, flags, conf)
 
 	// TODO: this seems dead code / unimplemented
 	// start
@@ -1052,14 +1055,14 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	// (mysqlrouter-pass) appears in any instance. The config fields remain.
 	// end of dead code
 
-	cluster.AddProxyKindFlags(config.ConstProxySpider, flags, conf)
-	cluster.AddProxyKindFlags(config.ConstProxyHaproxy, flags, conf)
-	cluster.AddProxyKindFlags(config.ConstProxySqlproxy, flags, conf)
-	cluster.AddProxyKindFlags(config.ConstProxySphinx, flags, conf)
+	proxies.AddKindFlags(config.ConstProxySpider, flags, conf)
+	proxies.AddKindFlags(config.ConstProxyHaproxy, flags, conf)
+	proxies.AddKindFlags(config.ConstProxySqlproxy, flags, conf)
+	proxies.AddKindFlags(config.ConstProxySphinx, flags, conf)
 
-	cluster.AddProxyKindFlags(config.ConstProxyMyProxy, flags, conf)
+	proxies.AddKindFlags(config.ConstProxyMyProxy, flags, conf)
 
-	cluster.AddProxyKindFlags(config.ConstProxyConsul, flags, conf)
+	proxies.AddKindFlags(config.ConstProxyConsul, flags, conf)
 
 	flags.BoolVar(&conf.Spider, "spider", false, "Turn on spider detection")
 

@@ -78,5 +78,5 @@ func (proxy *ProxySQLProxy) TemplateProvisioning() rmcluster.ProxyTemplateProvis
 
 // ServiceTemplate is its collector-API service template (getProxysqlTemplate).
 func (proxy *ProxySQLProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
-	return getProxysqlTemplate(proxy.ClusterGroup, collector, servers, agent, proxy)
+	return getProxysqlTemplate(rmcluster.ClusterOf(proxy.ClusterGroup), collector, servers, agent, proxy)
 }

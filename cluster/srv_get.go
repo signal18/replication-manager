@@ -1907,15 +1907,8 @@ func (server *ServerMonitor) ApplyPFSJoinLinksToSchema(tablemap map[string]*dbhe
 		"PFS join links: enriched table graph from %d explain records on %s", len(records), server.URL)
 }
 
-// shellSingleQuote quotes s for a POSIX shell: single quotes, each single quote inside closed,
-// escaped and reopened. Nothing in it is expanded (dollar signs, backslashes, double quotes).
-func shellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
-}
+// shellSingleQuote and shellExport are misc.ShellSingleQuote and misc.ShellExport (utils/misc),
+// which the proxies of plugins/proxies use too.
+func shellSingleQuote(s string) string { return misc.ShellSingleQuote(s) }
 
-// shellExport is one export of an on-premise script's environment (GetSshEnv of the database
-// servers and the proxies), its value single-quoted: a password holding a double quote, a
-// backslash or a dollar sign is passed as it is, never interpreted.
-func shellExport(name, value string) string {
-	return "export " + name + "=" + shellSingleQuote(value)
-}
+func shellExport(name, value string) string { return misc.ShellExport(name, value) }

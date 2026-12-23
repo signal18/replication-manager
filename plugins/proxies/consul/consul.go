@@ -16,17 +16,18 @@ import (
 	"github.com/micro/go-micro/registry"
 	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/spf13/pflag"
 )
 
 func init() {
-	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxyConsul,
-		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
-			return NewConsulProxy(placement, cluster, host)
+		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
+			return NewConsulProxy(placement, rmcluster.ClusterOf(cluster), host)
 		},
-		Empty: func() rmcluster.DatabaseProxy { return new(ConsulProxy) },
+		Empty: func() proxies.DatabaseProxy { return new(ConsulProxy) },
 	})
 }
 
@@ -77,7 +78,7 @@ func NewConsulProxy(placement int, cluster *rmcluster.Cluster, proxyHost string)
 }
 
 func (proxy *ConsulProxy) Init() {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	var opt registry.Options
 	//opt := consul.DefaultConfig()
 	if !cluster.Conf.RegistryConsul || !cluster.IsActive() {
@@ -170,6 +171,6 @@ func (proxy *ConsulProxy) BackendsStateChange() {
 	proxy.Init()
 }
 
-func (proxy *ConsulProxy) SetMaintenance(s *rmcluster.ServerMonitor) {
+func (proxy *ConsulProxy) SetMaintenance(s proxies.Server) {
 	proxy.Init()
 }

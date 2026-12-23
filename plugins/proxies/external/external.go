@@ -14,18 +14,19 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/spf13/pflag"
 )
 
 func init() {
-	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxyExternal,
-		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
-			return NewExternalProxy(placement, cluster, host)
+		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
+			return NewExternalProxy(placement, rmcluster.ClusterOf(cluster), host)
 		},
-		Empty: func() rmcluster.DatabaseProxy { return new(ExternalProxy) },
+		Empty: func() proxies.DatabaseProxy { return new(ExternalProxy) },
 	})
 }
 
@@ -52,10 +53,11 @@ func NewExternalProxy(placement int, cluster *rmcluster.Cluster, proxyHost strin
 		prx.Name = prx.Host
 	}
 	// Source name will equal to cluster name
-	prx.ShardProxy, _ = cluster.NewServerMonitor(prx.Host+":"+prx.Port, prx.User, prx.Pass, true, "", cluster.Name)
-	if prx.ShardProxy != nil {
+	srv, _ := cluster.NewServerMonitor(prx.Host+":"+prx.Port, prx.User, prx.Pass, true, "", cluster.Name)
+		setOwnServer(&prx.Proxy, srv)
+	if ownServer(&prx.Proxy) != nil {
 		//DB Version always exist due to nature of new
-		prx.ShardProxy.DBVersion.Suffix = "ShardProxy"
+		ownServer(&prx.Proxy).DBVersion.Suffix = "ShardProxy"
 	}
 	return prx
 }
@@ -72,26 +74,26 @@ func (proxy *ExternalProxy) Init() {
 }
 
 func (proxy *ExternalProxy) Refresh() error {
-	cluster := proxy.ClusterGroup
-	if proxy.ShardProxy == nil {
-		//proxy.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxy,config.LvlErr, "Sharding proxy refresh no database monitor yet initialize")
-		proxy.ClusterGroup.StateMachine.AddState("ERR00086", state.State{ErrType: "WARNING", ErrDesc: config.ClusterError["ERR00086"], ErrFrom: "PROXY", ServerUrl: proxy.GetURL()})
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	if ownServer(&proxy.Proxy) == nil {
+		//rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxy,config.LvlErr, "Sharding proxy refresh no database monitor yet initialize")
+		rmcluster.ClusterOf(proxy.ClusterGroup).StateMachine.AddState("ERR00086", state.State{ErrType: "WARNING", ErrDesc: config.ClusterError["ERR00086"], ErrFrom: "PROXY", ServerUrl: proxy.GetURL()})
 		return errors.New("Sharding proxy refresh no database monitor yet initialize")
 	}
 	wg := new(sync.WaitGroup)
 	wg.Add(1)
-	go proxy.ShardProxy.Ping(wg)
+	go ownServer(&proxy.Proxy).Ping(wg)
 	wg.Wait()
 
-	err := proxy.ShardProxy.Refresh()
+	err := ownServer(&proxy.Proxy).Refresh()
 	if err != nil {
-		//proxy.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxy,config.LvlErr, "Sharding proxy refresh error (%s)", err)
+		//rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxy,config.LvlErr, "Sharding proxy refresh error (%s)", err)
 		return err
 	}
-	proxy.SetVersion(proxy.ShardProxy.Variables.Get("VERSION"))
-	proxyByteOut := proxy.ShardProxy.Status.Get("BYTES_SENT")
-	proxyByteIn := proxy.ShardProxy.Status.Get("BYTES_RECEIVED")
-	proxyCnx := proxy.ShardProxy.Status.Get("THREADS_CREATED")
+	proxy.SetVersion(ownServer(&proxy.Proxy).Variables.Get("VERSION"))
+	proxyByteOut := ownServer(&proxy.Proxy).Status.Get("BYTES_SENT")
+	proxyByteIn := ownServer(&proxy.Proxy).Status.Get("BYTES_RECEIVED")
+	proxyCnx := ownServer(&proxy.Proxy).Status.Get("THREADS_CREATED")
 
 	proxy.BackendsWrite = nil
 	proxy.BackendsRead = nil
@@ -140,6 +142,21 @@ func (proxy *ExternalProxy) BackendsStateChange() {
 	proxy.Init()
 }
 
-func (proxy *ExternalProxy) SetMaintenance(s *rmcluster.ServerMonitor) {
+func (proxy *ExternalProxy) SetMaintenance(s proxies.Server) {
 	proxy.Init()
+}
+
+// ownServer is the proxy's own database server monitor (the base's ShardProxy), nil when none.
+func ownServer(p *proxies.Proxy) *rmcluster.ServerMonitor {
+	s, _ := p.ShardProxy.Server.(*rmcluster.ServerMonitor)
+	return s
+}
+
+// setOwnServer sets it; a nil monitor leaves none, as the nil pointer did.
+func setOwnServer(p *proxies.Proxy, s *rmcluster.ServerMonitor) {
+	if s == nil {
+		p.ShardProxy.Server = nil
+		return
+	}
+	p.ShardProxy.Server = s
 }

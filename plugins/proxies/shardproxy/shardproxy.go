@@ -23,6 +23,7 @@ import (
 	"github.com/jmoiron/sqlx"
 	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
@@ -30,12 +31,12 @@ import (
 )
 
 func init() {
-	rmcluster.RegisterProxyKind(rmcluster.ProxyKind{
+	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxySpider,
-		New: func(placement int, cluster *rmcluster.Cluster, host string) rmcluster.DatabaseProxy {
-			return NewMariadbShardProxy(placement, cluster, host)
+		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
+			return NewMariadbShardProxy(placement, rmcluster.ClusterOf(cluster), host)
 		},
-		Empty: func() rmcluster.DatabaseProxy { return new(MariadbShardProxy) },
+		Empty: func() proxies.DatabaseProxy { return new(MariadbShardProxy) },
 	})
 }
 
@@ -80,16 +81,19 @@ func NewMariadbShardProxy(placement int, cluster *rmcluster.Cluster, proxyHost s
 		host := strings.Split(prx.Host, ".")[0]
 		if cluster.Conf.ClusterHead != "" {
 			// Source name will equal to cluster name
-			prx.ShardProxy, _ = cluster.NewServerMonitor(host+":"+prx.Port, prx.User, prx.Pass, true, cluster.GetDomainHeadCluster(), cluster.Name)
+			srv, _ := cluster.NewServerMonitor(host+":"+prx.Port, prx.User, prx.Pass, true, cluster.GetDomainHeadCluster(), cluster.Name)
+		setOwnServer(&prx.Proxy, srv)
 		} else {
 			// Source name will equal to cluster name
-			prx.ShardProxy, _ = cluster.NewServerMonitor(host+":"+prx.Port, prx.User, prx.Pass, true, cluster.GetDomain(), cluster.Name)
+			srv, _ := cluster.NewServerMonitor(host+":"+prx.Port, prx.User, prx.Pass, true, cluster.GetDomain(), cluster.Name)
+		setOwnServer(&prx.Proxy, srv)
 		}
 	} else {
 		// Source name will equal to cluster name
-		prx.ShardProxy, _ = cluster.NewServerMonitor(prx.Host+":"+prx.Port, prx.User, prx.Pass, true, "", cluster.Name)
+		srv, _ := cluster.NewServerMonitor(prx.Host+":"+prx.Port, prx.User, prx.Pass, true, "", cluster.Name)
+		setOwnServer(&prx.Proxy, srv)
 	}
-	prx.ShardProxy.SlapOSDatadir = prx.SlapOSDatadir
+	ownServer(&prx.Proxy).SlapOSDatadir = prx.SlapOSDatadir
 
 	return prx
 }
@@ -109,7 +113,7 @@ func (proxy *MariadbShardProxy) AddFlags(flags *pflag.FlagSet, conf *config.Conf
 }
 
 func (proxy *MariadbShardProxy) Init() {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "Init MdbShardProxy %s %s", proxy.Host, proxy.Port)
 	ShardProxyBootstrap(cluster, proxy)
 	if cluster.Conf.MdbsProxyLoadSystem {
@@ -120,18 +124,18 @@ func (proxy *MariadbShardProxy) Init() {
 }
 
 func (proxy *MariadbShardProxy) GetProxyConfig() error {
-	cluster := proxy.ClusterGroup
-	if proxy.ShardProxy == nil {
-		proxy.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Can't get shard proxy config start monitoring")
-		ShardProxyBootstrap(proxy.ClusterGroup, proxy)
-		return proxy.ShardProxy.GetDatabaseConfig()
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	if ownServer(&proxy.Proxy) == nil {
+		rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Can't get shard proxy config start monitoring")
+		ShardProxyBootstrap(rmcluster.ClusterOf(proxy.ClusterGroup), proxy)
+		return ownServer(&proxy.Proxy).GetDatabaseConfig()
 	} else {
-		return proxy.ShardProxy.GetDatabaseConfig()
+		return ownServer(&proxy.Proxy).GetDatabaseConfig()
 	}
 }
 
 func (proxy *MariadbShardProxy) Failover() {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if cluster.GetElectedMaster() == nil {
 		return
 	}
@@ -147,20 +151,20 @@ func (proxy *MariadbShardProxy) Failover() {
 		checksum64 := crc64.Checksum([]byte(s+"_"+cluster.GetName()), cluster.GetCrcTable())
 
 		query := "CREATE OR REPLACE SERVER RW" + strconv.FormatUint(checksum64, 10) + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '" + misc.Unbracket(cluster.GetElectedMaster().Host) + "', DATABASE '" + s + "', USER '" + cluster.GetElectedMaster().User + "', PASSWORD '" + cluster.GetElectedMaster().Pass + "', PORT " + cluster.GetElectedMaster().Port + ")"
-		_, err = proxy.ShardProxy.Conn.Exec(query)
+		_, err = ownServer(&proxy.Proxy).Conn.Exec(query)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, "ERROR: query %s %s", query, err)
 		}
 		for _, slave := range cluster.GetSlaves() {
 			query := "CREATE OR REPLACE SERVER RO" + strconv.FormatUint(checksum64, 10) + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '" + misc.Unbracket(slave.Host) + "', DATABASE '" + s + "', USER '" + slave.User + "', PASSWORD '" + slave.Pass + "', PORT " + slave.Port + ")"
-			_, err = proxy.ShardProxy.Conn.Exec(query)
+			_, err = ownServer(&proxy.Proxy).Conn.Exec(query)
 			if err != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, "ERROR: query %s %s", query, err)
 			}
 		}
 
 		query = "CREATE DATABASE IF NOT EXISTS " + s
-		_, err = proxy.ShardProxy.Conn.Exec(query)
+		_, err = ownServer(&proxy.Proxy).Conn.Exec(query)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Failed query %s %s", query, err)
 		}
@@ -170,7 +174,7 @@ func (proxy *MariadbShardProxy) Failover() {
 		cluster.GetElectedMaster().Conn.Exec("CREATE DATABASE IF NOT EXISTS replication_manager_schema")
 	}
 	query := "FLUSH TABLES"
-	_, err = proxy.ShardProxy.Conn.Exec(query)
+	_, err = ownServer(&proxy.Proxy).Conn.Exec(query)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, "ERROR: query %s %s", query, err)
 	}
@@ -179,14 +183,14 @@ func (proxy *MariadbShardProxy) Failover() {
 func (proxy *MariadbShardProxy) BackendsStateChange() {
 }
 
-func (proxy *MariadbShardProxy) SetMaintenance(s *rmcluster.ServerMonitor) {
+func (proxy *MariadbShardProxy) SetMaintenance(s proxies.Server) {
 }
 
 func CheckMdbShardServersSchema(cluster *rmcluster.Cluster, proxy *MariadbShardProxy) {
 	if cluster.GetElectedMaster() == nil {
 		return
 	}
-	if proxy.ShardProxy.Conn == nil {
+	if ownServer(&proxy.Proxy).Conn == nil {
 		return
 	}
 	schemas, _, err := cluster.GetElectedMaster().GetSchemas()
@@ -202,20 +206,20 @@ func CheckMdbShardServersSchema(cluster *rmcluster.Cluster, proxy *MariadbShardP
 		checksum64 := crc64.Checksum([]byte(s+"_"+cluster.GetName()), cluster.GetCrcTable())
 
 		query := "CREATE SERVER IF NOT EXISTS RW" + strconv.FormatUint(checksum64, 10) + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '" + misc.Unbracket(cluster.GetElectedMaster().Host) + "', DATABASE '" + s + "', USER '" + cluster.GetElectedMaster().User + "', PASSWORD '" + cluster.GetElectedMaster().Pass + "', PORT " + cluster.GetElectedMaster().Port + ")"
-		_, err = proxy.ShardProxy.Conn.Exec(query)
+		_, err = ownServer(&proxy.Proxy).Conn.Exec(query)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "query %s %s", query, err)
 		}
 		for _, slave := range cluster.GetSlaves() {
 
 			query := "CREATE SERVER IF NOT EXISTS RO" + strconv.FormatUint(checksum64, 10) + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '" + misc.Unbracket(slave.Host) + "', DATABASE '" + s + "', USER '" + slave.User + "', PASSWORD '" + slave.Pass + "', PORT " + slave.Port + ")"
-			_, err = proxy.ShardProxy.Conn.Exec(query)
+			_, err = ownServer(&proxy.Proxy).Conn.Exec(query)
 			if err != nil {
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "query %s %s", query, err)
 			}
 		}
 		query2 := "CREATE DATABASE IF NOT EXISTS " + s
-		_, err = proxy.ShardProxy.Conn.Exec(query2)
+		_, err = ownServer(&proxy.Proxy).Conn.Exec(query2)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "Failed query %s %s", query2, err)
 		}
@@ -228,32 +232,32 @@ func CheckMdbShardServersSchema(cluster *rmcluster.Cluster, proxy *MariadbShardP
 }
 
 func (proxy *MariadbShardProxy) CertificatesReload() error {
-	proxy.ShardProxy.CertificatesReload()
+	ownServer(&proxy.Proxy).CertificatesReload()
 	return nil
 }
 
 func (proxy *MariadbShardProxy) Refresh() error {
-	if proxy.ShardProxy == nil {
-		//proxy.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxy,config.LvlErr, "Sharding proxy refresh no database monitor yet initialize")
-		proxy.ClusterGroup.StateMachine.AddState("ERR00086", state.State{ErrType: "WARNING", ErrDesc: config.ClusterError["ERR00086"], ErrFrom: "PROXY", ServerUrl: proxy.GetURL()})
+	if ownServer(&proxy.Proxy) == nil {
+		//rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxy,config.LvlErr, "Sharding proxy refresh no database monitor yet initialize")
+		rmcluster.ClusterOf(proxy.ClusterGroup).StateMachine.AddState("ERR00086", state.State{ErrType: "WARNING", ErrDesc: config.ClusterError["ERR00086"], ErrFrom: "PROXY", ServerUrl: proxy.GetURL()})
 		return errors.New("Sharding proxy refresh no database monitor yet initialize")
 	}
 	wg := new(sync.WaitGroup)
 	wg.Add(1)
-	go proxy.ShardProxy.Ping(wg)
+	go ownServer(&proxy.Proxy).Ping(wg)
 	wg.Wait()
 
-	err := proxy.ShardProxy.Refresh()
+	err := ownServer(&proxy.Proxy).Refresh()
 	if err != nil {
-		//proxy.ClusterGroup.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxy,config.LvlErr, "Sharding proxy refresh error (%s)", err)
+		//rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxy,config.LvlErr, "Sharding proxy refresh error (%s)", err)
 		return err
 	}
-	proxy.SetVersion(proxy.ShardProxy.Variables.Get("VERSION"))
+	proxy.SetVersion(ownServer(&proxy.Proxy).Variables.Get("VERSION"))
 
 	proxy.BackendsWrite = nil
 	proxy.BackendsRead = nil
 
-	servers, _, _ := dbhelper.GetServers(proxy.ShardProxy.Conn)
+	servers, _, _ := dbhelper.GetServers(ownServer(&proxy.Proxy).Conn)
 	for _, s := range servers {
 		myport := strconv.FormatUint(uint64(s.Port), 10)
 		var bke = rmcluster.Backend{
@@ -280,18 +284,18 @@ func (proxy *MariadbShardProxy) Refresh() error {
 		}
 		proxy.BackendsRead = append(proxy.BackendsRead, bkeread)
 	}
-	CheckMdbShardServersSchema(proxy.ClusterGroup, proxy)
+	CheckMdbShardServersSchema(rmcluster.ClusterOf(proxy.ClusterGroup), proxy)
 	return nil
 }
 
 func (proxy *MariadbShardProxy) RotateProxyPasswords(password string) {
-	if proxy.ShardProxy.IsRunning() {
-		proxy.ShardProxy.SetCredential(proxy.ShardProxy.URL, proxy.ShardProxy.User, password)
+	if ownServer(&proxy.Proxy).IsRunning() {
+		ownServer(&proxy.Proxy).SetCredential(ownServer(&proxy.Proxy).URL, ownServer(&proxy.Proxy).User, password)
 	}
 }
 
 func ShardProxyCreateVTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy, schema string, table string, duplicates []*rmcluster.ServerMonitor, withreshard bool) error {
-	if proxy.ShardProxy.Conn == nil {
+	if ownServer(&proxy.Proxy).Conn == nil {
 		return errors.New("Shard Proxy not yet defined")
 	}
 	checksum64 := crc64.Checksum([]byte(schema+"_"+cluster.GetName()), cluster.GetCrcTable())
@@ -305,7 +309,7 @@ func ShardProxyCreateVTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy
 		}
 		CheckMdbShardServersSchema(cluster, proxy)
 		query := "CREATE OR REPLACE TABLE " + schema + "." + ddl + " ENGINE=spider comment='wrapper \"mysql\", table \"" + table + "\", srv \"RW" + strconv.FormatUint(checksum64, 10) + "\"'"
-		err = cluster.RunQueryWithLog(proxy.ShardProxy, query)
+		err = cluster.RunQueryWithLog(ownServer(&proxy.Proxy), query)
 		if err != nil {
 			return err
 		}
@@ -328,9 +332,9 @@ func ShardProxyCreateVTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy
 		}
 		srv_def = srv_def + "\" "
 		link_status_def = link_status_def + "\" "
-		query := "CREATE OR REPLACE TABLE " + schema + "." + ddl + " ENGINE=spider comment='wrapper \"mysql\", table \"" + table + "\",  mbk \"2\", mkd \"2\", msi \"" + proxy.ShardProxy.Variables.Get("SERVER_ID") + "\", " + srv_def + ", " + link_status_def + "'"
+		query := "CREATE OR REPLACE TABLE " + schema + "." + ddl + " ENGINE=spider comment='wrapper \"mysql\", table \"" + table + "\",  mbk \"2\", mkd \"2\", msi \"" + ownServer(&proxy.Proxy).Variables.Get("SERVER_ID") + "\", " + srv_def + ", " + link_status_def + "'"
 
-		err = cluster.RunQueryWithLog(proxy.ShardProxy, query)
+		err = cluster.RunQueryWithLog(ownServer(&proxy.Proxy), query)
 		if err != nil {
 			return err
 		}
@@ -376,11 +380,11 @@ func ShardProxyCreateVTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy
 		}
 
 		query = query + "\n)"
-		err = cluster.RunQueryWithLog(proxy.ShardProxy, "CREATE DATABASE IF NOT EXISTS "+schema)
+		err = cluster.RunQueryWithLog(ownServer(&proxy.Proxy), "CREATE DATABASE IF NOT EXISTS "+schema)
 		if err != nil {
 			return err
 		}
-		err = cluster.RunQueryWithLog(proxy.ShardProxy, query)
+		err = cluster.RunQueryWithLog(ownServer(&proxy.Proxy), query)
 		if err != nil {
 			return err
 		}
@@ -428,35 +432,35 @@ func ShardSetUniversalTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy
 			}
 
 			query := "CREATE OR REPLACE SERVER local_" + schema + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '" + misc.Unbracket(pr.Host) + "', DATABASE '" + schema + "', USER '" + pr.User + "', PASSWORD '" + pr.Pass + "', PORT " + pr.Port + ")"
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
-			err = cluster.RunQueryWithLog(pr.ShardProxy, "CREATE OR REPLACE VIEW "+schema+"."+table+"_old AS SELECT * FROM "+schema+"."+table)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), "CREATE OR REPLACE VIEW "+schema+"."+table+"_old AS SELECT * FROM "+schema+"."+table)
 			if err != nil {
 				return err
 			}
-			err = cluster.RunQueryWithLog(pr.ShardProxy, "RENAME TABLE "+schema+"."+table+"_old TO "+schema+"."+table+"_back, "+schema+"."+table+"_back TO "+schema+"."+table+"_old")
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), "RENAME TABLE "+schema+"."+table+"_old TO "+schema+"."+table+"_back, "+schema+"."+table+"_back TO "+schema+"."+table+"_old")
 			if err != nil {
 				return err
 			}
 			query = "CREATE OR REPLACE TABLE " + schema + "." + table + "_rpl ENGINE=spider comment='wrapper \"mysql\", table \"" + table + "_old " + table + "_copy\", srv \"local_" + schema + " local_" + schema + "\", link_status \"0 1\"'"
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
-			err = cluster.RunQueryWithLog(pr.ShardProxy, "DROP VIEW "+schema+"."+table+"_old ")
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), "DROP VIEW "+schema+"."+table+"_old ")
 			if err != nil {
 				return err
 			}
 			query = "RENAME TABLE " + schema + "." + table + " TO " + schema + "." + table + "_old, " + schema + "." + table + "_rpl TO  " + schema + "." + table
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
 			query = "SELECT spider_copy_tables('" + schema + "." + table + "','0','1')"
-			pr.ShardProxy.Conn.SetConnMaxLifetime(3595 * time.Second)
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			ownServer(&pr.Proxy).Conn.SetConnMaxLifetime(3595 * time.Second)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
@@ -489,7 +493,7 @@ func ShardSetUniversalTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy
 				}
 			}
 			query = "DROP TABLE " + schema + "." + table + "_copy,  " + schema + "." + table + "_old"
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
@@ -535,35 +539,35 @@ func ShardProxyMoveTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy, s
 			}
 
 			query := "CREATE OR REPLACE SERVER local_" + schema + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '" + misc.Unbracket(pr.Host) + "', DATABASE '" + schema + "', USER '" + pr.User + "', PASSWORD '" + pr.Pass + "', PORT " + pr.Port + ")"
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
-			err = cluster.RunQueryWithLog(pr.ShardProxy, "CREATE OR REPLACE VIEW "+schema+"."+table+"_old AS SELECT * FROM "+schema+"."+table)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), "CREATE OR REPLACE VIEW "+schema+"."+table+"_old AS SELECT * FROM "+schema+"."+table)
 			if err != nil {
 				return err
 			}
-			err = cluster.RunQueryWithLog(pr.ShardProxy, "RENAME TABLE "+schema+"."+table+"_old TO "+schema+"."+table+"_back, "+schema+"."+table+"_back TO "+schema+"."+table+"_old")
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), "RENAME TABLE "+schema+"."+table+"_old TO "+schema+"."+table+"_back, "+schema+"."+table+"_back TO "+schema+"."+table+"_old")
 			if err != nil {
 				return err
 			}
 			query = "CREATE OR REPLACE TABLE " + schema + "." + table + "_rpl ENGINE=spider comment='wrapper \"mysql\", table \"" + table + "_old " + table + "_copy\", srv \"local_" + schema + " local_" + schema + "\", link_status \"0 1\"'"
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
-			err = cluster.RunQueryWithLog(pr.ShardProxy, "DROP VIEW "+schema+"."+table+"_old ")
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), "DROP VIEW "+schema+"."+table+"_old ")
 			if err != nil {
 				return err
 			}
 			query = "RENAME TABLE " + schema + "." + table + " TO " + schema + "." + table + "_old, " + schema + "." + table + "_rpl TO  " + schema + "." + table
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
 			query = "SELECT spider_copy_tables('" + schema + "." + table + "','0','1')"
-			pr.ShardProxy.Conn.SetConnMaxLifetime(3595 * time.Second)
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			ownServer(&pr.Proxy).Conn.SetConnMaxLifetime(3595 * time.Second)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
@@ -597,7 +601,7 @@ func ShardProxyMoveTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy, s
 				return err
 			}
 			query = "DROP TABLE " + schema + "." + table + "_copy,  " + schema + "." + table + "_old"
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
@@ -647,38 +651,38 @@ func ShardProxyReshardTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy
 				return err
 			}
 			query := "CREATE OR REPLACE SERVER local_" + schema + " FOREIGN DATA WRAPPER mysql OPTIONS (HOST '127.0.0.1', DATABASE '" + schema + "', USER '" + pr.User + "', PASSWORD '" + pr.Pass + "', PORT " + pr.Port + ")"
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
-			err = cluster.RunQueryWithLog(pr.ShardProxy, "CREATE OR REPLACE VIEW "+schema+"."+table+"_old AS SELECT * FROM "+schema+"."+table)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), "CREATE OR REPLACE VIEW "+schema+"."+table+"_old AS SELECT * FROM "+schema+"."+table)
 			if err != nil {
 				return err
 			}
-			err = cluster.RunQueryWithLog(pr.ShardProxy, "RENAME TABLE "+schema+"."+table+"_old TO "+schema+"."+table+"_back, "+schema+"."+table+"_back TO "+schema+"."+table+"_old")
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), "RENAME TABLE "+schema+"."+table+"_old TO "+schema+"."+table+"_back, "+schema+"."+table+"_back TO "+schema+"."+table+"_old")
 			if err != nil {
 				return err
 			}
 			query = "CREATE OR REPLACE TABLE " + schema + "." + table + "_rpl ENGINE=spider comment='wrapper \"mysql\", table \"" + table + "_old " + table + "_reshard\", srv \"local_" + schema + " local_" + schema + "\", link_status \"0 1\"'"
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
-			err = cluster.RunQueryWithLog(pr.ShardProxy, "DROP VIEW "+schema+"."+table+"_old ")
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), "DROP VIEW "+schema+"."+table+"_old ")
 			if err != nil {
 				return err
 			}
 			query = "RENAME TABLE " + schema + "." + table + " TO " + schema + "." + table + "_old, " + schema + "." + table + "_rpl TO  " + schema + "." + table
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
 			//	query = "SELECT *  from " + schema + "." + table + " limit 1"
-			//	cluster.RunQueryWithLog(pr.ShardProxy, query)
+			//	cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 
 			ct := 0
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlInfo, "Online data copy...")
-			myconn, err := pr.ShardProxy.GetNewDBConn()
+			myconn, err := ownServer(&pr.Proxy).GetNewDBConn()
 			if err != nil {
 				return err
 			}
@@ -687,9 +691,9 @@ func ShardProxyReshardTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy
 			//	var ctx context.Context
 			var res int32
 			for {
-				//		pr.ShardProxy.Conn.SetConnMaxLifetime(3595 * time.Second)
+				//		ownServer(&pr.Proxy).Conn.SetConnMaxLifetime(3595 * time.Second)
 				err := myconn.QueryRow(query).Scan(&res)
-				//	err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+				//	err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 				if err != nil {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "copy error: %v", err)
 					if ct == 2 {
@@ -737,7 +741,7 @@ func ShardProxyReshardTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy
 				}
 			}
 			query = "DROP TABLE " + schema + "." + table + "_reshard,  " + schema + "." + table + "_old"
-			err = cluster.RunQueryWithLog(pr.ShardProxy, query)
+			err = cluster.RunQueryWithLog(ownServer(&pr.Proxy), query)
 			if err != nil {
 				return err
 			}
@@ -751,13 +755,13 @@ func ShardProxyReshardTable(cluster *rmcluster.Cluster, proxy *MariadbShardProxy
 func ShardProxyBootstrap(cluster *rmcluster.Cluster, proxy *MariadbShardProxy) error {
 
 	var err error
-	if proxy.ShardProxy != nil {
+	if ownServer(&proxy.Proxy) != nil {
 		return nil
 	}
 
 	wg := new(sync.WaitGroup)
 	wg.Add(1)
-	go proxy.ShardProxy.Ping(wg)
+	go ownServer(&proxy.Proxy).Ping(wg)
 	wg.Wait()
 
 	return err
@@ -805,7 +809,7 @@ func ShardProxyCreateSystemTable(cluster *rmcluster.Cluster, proxy *MariadbShard
 		}
 
 		var sv map[string]string
-		sv, _, err = dbhelper.GetVariables(c, proxy.ShardProxy.DBVersion)
+		sv, _, err = dbhelper.GetVariables(c, ownServer(&proxy.Proxy).DBVersion)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Failed to fetch spider variables: %s", err)
 			return err
@@ -1019,7 +1023,7 @@ func ShardProxyCreateSystemTable(cluster *rmcluster.Cluster, proxy *MariadbShard
 // AddShardTable creates the vtable of a table found on several servers, the system and the
 // transient copies (_copy, _back, _old, _reshard) left out.
 func (proxy *MariadbShardProxy) AddShardTable(schema string, table string, duplicates []*rmcluster.ServerMonitor) {
-	cluster := proxy.ClusterGroup
+	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
 	if schema != "replication_manager_schema" &&
 		!strings.Contains(table, "_copy") &&
 		!strings.Contains(table, "_back") &&
@@ -1036,10 +1040,10 @@ func (proxy *MariadbShardProxy) RotateDatabaseCredential(credential string) {
 	_, pass := misc.SplitPair(credential)
 	proxy.RotateProxyPasswords(pass)
 	proxy.SetCredential(credential)
-	proxy.ShardProxy.SetCredential(proxy.ShardProxy.URL, proxy.User, pass)
-	for _, u := range proxy.ShardProxy.Users.ToNewMap() {
+	ownServer(&proxy.Proxy).SetCredential(ownServer(&proxy.Proxy).URL, proxy.User, pass)
+	for _, u := range ownServer(&proxy.Proxy).Users.ToNewMap() {
 		if u.User == proxy.User {
-			dbhelper.SetUserPassword(proxy.ShardProxy.Conn, proxy.ShardProxy.DBVersion, u.Host, u.User, pass)
+			dbhelper.SetUserPassword(ownServer(&proxy.Proxy).Conn, ownServer(&proxy.Proxy).DBVersion, u.Host, u.User, pass)
 		}
 	}
 }
@@ -1071,7 +1075,7 @@ func (proxy *MariadbShardProxy) ProxyContainer() rmcluster.ProxyContainer {
 
 // EnginesBundle: Spider from MariaDB's own package on an official image (ENGINES_BUNDLE.md).
 func (proxy *MariadbShardProxy) EnginesBundle() []string {
-	return proxy.ClusterGroup.ShardProxyEnginesBundle()
+	return rmcluster.ClusterOf(proxy.ClusterGroup).ShardProxyEnginesBundle()
 }
 
 func (proxy *MariadbShardProxy) EnginesBundleImage() string { return "shardproxy_img" }
@@ -1079,7 +1083,7 @@ func (proxy *MariadbShardProxy) EnginesBundleImage() string { return "shardproxy
 // ProvisionProcess provisions the sharding proxy's database as a process on the monitor's host
 // (HostProcessProxy): nothing when it already answers (declared in several clusters).
 func (prx *MariadbShardProxy) ProvisionProcess() error {
-	cluster := prx.ClusterGroup
+	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Bootstrap MariaDB Sharding Cluster")
 	// Source name will equal to cluster name
 	srv, _ := cluster.NewServerMonitor(prx.Host+":"+prx.GetPort(), prx.User, prx.Pass, true, "", cluster.Name)
@@ -1102,12 +1106,12 @@ func (prx *MariadbShardProxy) ProvisionProcess() error {
 
 // UnprovisionProcess removes the sharding proxy's database process.
 func (prx *MariadbShardProxy) UnprovisionProcess() error {
-	return prx.ClusterGroup.LocalhostUnprovisionDatabase(prx.ShardProxy)
+	return rmcluster.ClusterOf(prx.ClusterGroup).LocalhostUnprovisionDatabase(ownServer(&prx.Proxy))
 }
 
 // StartProcess: the sharding proxy's database is shut down, as the localhost start always did.
 func (prx *MariadbShardProxy) StartProcess() error {
-	prx.ShardProxy.Shutdown()
+	ownServer(&prx.Proxy).Shutdown()
 	return nil
 }
 
@@ -1115,24 +1119,39 @@ func (prx *MariadbShardProxy) StartProcess() error {
 func (prx *MariadbShardProxy) StopProcess() error { return nil }
 
 // DatabaseServer is the monitor of its database server (DatabaseServerProxy).
-func (proxy *MariadbShardProxy) DatabaseServer() *rmcluster.ServerMonitor { return proxy.ShardProxy }
+func (proxy *MariadbShardProxy) DatabaseServer() *rmcluster.ServerMonitor { return ownServer(&proxy.Proxy) }
 
 // BootstrapSharding (DatabaseServerProxy) is ShardProxyBootstrap on its cluster.
 func (proxy *MariadbShardProxy) BootstrapSharding() error {
-	return ShardProxyBootstrap(proxy.ClusterGroup, proxy)
+	return ShardProxyBootstrap(rmcluster.ClusterOf(proxy.ClusterGroup), proxy)
 }
 
 // SetUniversalTable (TableSharder) is ShardSetUniversalTable on its cluster.
 func (proxy *MariadbShardProxy) SetUniversalTable(schema string, table string) error {
-	return ShardSetUniversalTable(proxy.ClusterGroup, proxy, schema, table)
+	return ShardSetUniversalTable(rmcluster.ClusterOf(proxy.ClusterGroup), proxy, schema, table)
 }
 
 // ReshardTable (TableSharder) is ShardProxyReshardTable on its cluster.
 func (proxy *MariadbShardProxy) ReshardTable(schema string, table string, clusters map[string]*rmcluster.Cluster) error {
-	return ShardProxyReshardTable(proxy.ClusterGroup, proxy, schema, table, clusters)
+	return ShardProxyReshardTable(rmcluster.ClusterOf(proxy.ClusterGroup), proxy, schema, table, clusters)
 }
 
 // MoveTable (TableSharder) is ShardProxyMoveTable on its cluster.
 func (proxy *MariadbShardProxy) MoveTable(schema string, table string, destCluster *rmcluster.Cluster) error {
-	return ShardProxyMoveTable(proxy.ClusterGroup, proxy, schema, table, destCluster)
+	return ShardProxyMoveTable(rmcluster.ClusterOf(proxy.ClusterGroup), proxy, schema, table, destCluster)
+}
+
+// ownServer is the proxy's own database server monitor (the base's ShardProxy), nil when none.
+func ownServer(p *proxies.Proxy) *rmcluster.ServerMonitor {
+	s, _ := p.ShardProxy.Server.(*rmcluster.ServerMonitor)
+	return s
+}
+
+// setOwnServer sets it; a nil monitor leaves none, as the nil pointer did.
+func setOwnServer(p *proxies.Proxy, s *rmcluster.ServerMonitor) {
+	if s == nil {
+		p.ShardProxy.Server = nil
+		return
+	}
+	p.ShardProxy.Server = s
 }

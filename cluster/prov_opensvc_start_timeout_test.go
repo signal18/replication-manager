@@ -79,7 +79,7 @@ func TestOpenSVCPauseContainerTimeoutAndPriority(t *testing.T) {
 		t.Fatalf("database priority: want %s, got %q", openSVCPriorityDatabase, got)
 	}
 	prx := newTestKindProxy(cluster, config.ConstProxyHaproxy, func(b *Proxy) { *b = Proxy{ClusterGroup: cluster} })
-	if got := prx.OpenSVCGetProxyDefaultSection()["priority"]; got != openSVCPriorityProxy {
+	if got := ClusterOf(prx.GetCluster()).OpenSVCGetProxyDefaultSection(prx)["priority"]; got != openSVCPriorityProxy {
 		t.Fatalf("proxy priority: want %s, got %q", openSVCPriorityProxy, got)
 	}
 	app := &App{Name: "web1", ClusterGroup: cluster, AppConfig: &config.AppConfig{AppHost: "web1", ProvAppAgents: "n1"}}

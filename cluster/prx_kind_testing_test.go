@@ -4,22 +4,21 @@
 
 package cluster
 
+import "github.com/signal18/replication-manager/plugins/proxies"
+
 // The internal tests of this package build proxies of the kinds moved under plugins/proxies,
 // whose types they cannot name (the import would be a cycle): through the registry, linked in
 // the test binary by the external tests' import of plugins/proxies.
 
-// testBase is the base of any proxy, promoted to the kinds of plugins/proxies, which embed Proxy.
-func (p *Proxy) testBase() *Proxy { return p }
-
 // testBaseOf is the base of prx, of whatever kind.
 func testBaseOf(prx DatabaseProxy) *Proxy {
-	return prx.(interface{ testBase() *Proxy }).testBase()
+	return prx.(interface{ Base() *Proxy }).Base()
 }
 
 // newTestKindProxy is a zero proxy of the registered kind typ (its Empty, new(<Kind>)) whose base
 // set sets, as a literal &<Kind>{Proxy: Proxy{...}} built it before the move: no constructor runs.
 func newTestKindProxy(c *Cluster, typ string, set func(b *Proxy)) DatabaseProxy {
-	k, ok := registeredProxyKind(typ)
+	k, ok := proxies.LookupKind(typ)
 	if !ok {
 		panic("proxy kind " + typ + " is not linked in the test binary")
 	}

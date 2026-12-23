@@ -31,13 +31,11 @@ func (cluster *Cluster) openSVCRefreshProxyWorkingAgent(proxy *Proxy) error {
 		return fmt.Errorf("no database agents found for service %s", srvname)
 	}
 
-	proxy.workingAgentMu.Lock()
 	if !slices.Contains(agents, proxy.GetAgent()) {
-		proxy.WorkingAgent = agents[0]
+		proxy.SetWorkingAgent(agents[0])
 	} else {
-		proxy.WorkingAgent = proxy.GetAgent()
+		proxy.SetWorkingAgent(proxy.GetAgent())
 	}
-	proxy.workingAgentMu.Unlock()
 
 	return nil
 }
