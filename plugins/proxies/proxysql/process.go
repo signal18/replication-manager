@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"time"
 
-	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -21,7 +20,7 @@ import (
 
 // UnprovisionProcess: returns its result to its one caller (design 2.2).
 func (prx *ProxySQLProxy) UnprovisionProcess() error {
-	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
+	cluster := prx.ClusterGroup
 	prx.StopProcess()
 
 	out := &bytes.Buffer{}
@@ -33,17 +32,17 @@ func (prx *ProxySQLProxy) UnprovisionProcess() error {
 	cmd.Stdout = out
 	err := cmd.Run()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
 		return err
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Remove datadir done: %s", out.Bytes())
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Remove datadir done: %s", out.Bytes())
 
 	return nil
 }
 
 // provisionProcess: returns its result to its one caller (design 2.2).
 func (prx *ProxySQLProxy) provisionProcess() error {
-	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
+	cluster := prx.ClusterGroup
 
 	out := &bytes.Buffer{}
 	path := prx.Datadir + "/var"
@@ -54,10 +53,10 @@ func (prx *ProxySQLProxy) provisionProcess() error {
 	cmd.Stdout = out
 	err := cmd.Run()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
 		return err
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Remove datadir done: %s", out.Bytes())
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Remove datadir done: %s", out.Bytes())
 	prx.GetProxyConfig()
 	os.Symlink(prx.Datadir+"/init/data", path)
 
@@ -71,7 +70,7 @@ func (prx *ProxySQLProxy) provisionProcess() error {
 
 func (prx *ProxySQLProxy) StopProcess() error {
 
-	//	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator,"TEST", "Killing database %s %d", server.Id, server.Process.Pid)
+	//	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator,"TEST", "Killing database %s %d", server.Id, server.Process.Pid)
 	prx.Shutdown()
 	//killCmd := exec.Command("kill", "-9", fmt.Sprintf("%d", prx.Process.Pid))
 	//killCmd.Run()
@@ -79,23 +78,23 @@ func (prx *ProxySQLProxy) StopProcess() error {
 }
 
 func (prx *ProxySQLProxy) StartProcess() error {
-	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
+	cluster := prx.ClusterGroup
 	prx.GetProxyConfig()
 
 	/*	path := prx.Datadir + "/var"
 			err := os.RemoveAll(path + "/" + server.Id + ".pid")
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator,config.LvlErr, "%s", err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator,config.LvlErr, "%s", err)
 					return err
 				}
 			usr, err := user.Current()
 		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator,config.LvlErr, "%s", err)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator,config.LvlErr, "%s", err)
 			return err
 		}	*/
 
-	mariadbdCmd := exec.Command(cluster.Conf.ProxysqlBinaryPath, "--config", prx.Datadir+"/init/etc/proxysql/proxysql.cnf", "--datadir", prx.Datadir+"/var", "--initial")
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s %s", mariadbdCmd.Path, mariadbdCmd.Args)
+	mariadbdCmd := exec.Command(cluster.GetConf().ProxysqlBinaryPath, "--config", prx.Datadir+"/init/etc/proxysql/proxysql.cnf", "--datadir", prx.Datadir+"/var", "--initial")
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "%s %s", mariadbdCmd.Path, mariadbdCmd.Args)
 
 	var out bytes.Buffer
 	mariadbdCmd.Stdout = &out
@@ -103,7 +102,7 @@ func (prx *ProxySQLProxy) StartProcess() error {
 	go func() {
 		err := mariadbdCmd.Run()
 		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s ", err)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s ", err)
 			fmt.Printf("Command finished with error: %v", err)
 		}
 	}()
@@ -116,10 +115,10 @@ func (prx *ProxySQLProxy) StartProcess() error {
 
 // ProvisionProcess provisions ProxySQL as a process on the monitor's host (HostProcessProxy).
 func (prx *ProxySQLProxy) ProvisionProcess() error {
-	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
+	cluster := prx.ClusterGroup
 	err := prx.provisionProcess()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap Proxysql Failed")
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap Proxysql Failed")
 		return err
 	}
 	return nil

@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -30,14 +29,14 @@ const onPremiseProxySQLApplyConfig = `set -e; test -f /etc/proxysql/proxysql.cnf
 func (prx *ProxySQLProxy) OnPremiseProvisionService() error {
 	err := prx.onPremiseProvisionService()
 	if err != nil {
-		cluster := rmcluster.ClusterOf(prx.ClusterGroup)
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap Proxysql Failed")
+		cluster := prx.ClusterGroup
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap Proxysql Failed")
 	}
 	return err
 }
 
 func (prx *ProxySQLProxy) onPremiseProvisionService() error {
-	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
+	cluster := prx.ClusterGroup
 	client, err := cluster.OnPremiseConnectProxyToProvision(prx)
 	if err != nil {
 		return err
@@ -51,7 +50,7 @@ func (prx *ProxySQLProxy) onPremiseProvisionService() error {
 	if err != nil {
 		return fmt.Errorf("ProxySQL configuration of %s not applied: %w (%s)", prx.GetURL(), err, strings.TrimSpace(string(out)))
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning  : %s", string(out))
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Provisioning  : %s", string(out))
 	return nil
 }
 
@@ -62,7 +61,7 @@ func (prx *ProxySQLProxy) OnPremiseUnprovisionService() {
 
 // OnPremiseStopService stops ProxySQL on its host (HostInstalledProxy).
 func (server *ProxySQLProxy) OnPremiseStopService() error {
-	cluster := rmcluster.ClusterOf(server.ClusterGroup)
+	cluster := server.ClusterGroup
 	var strOut string
 	var err error
 	server.SetWaitStopCookie()
@@ -71,7 +70,7 @@ func (server *ProxySQLProxy) OnPremiseStopService() error {
 		return err
 	}
 	defer client.Close()
-	if cluster.Conf.OnPremiseSSHStopProxyScript == "" {
+	if cluster.GetConf().OnPremiseSSHStopProxyScript == "" {
 		out, err := client.Cmd("systemctl stop proxysql").SmartOutput()
 		if err != nil {
 			return err
@@ -80,10 +79,10 @@ func (server *ProxySQLProxy) OnPremiseStopService() error {
 	} else {
 		var stdout, stderr bytes.Buffer
 
-		srcpath := cluster.Conf.OnPremiseSSHStopProxyScript
+		srcpath := cluster.GetConf().OnPremiseSSHStopProxyScript
 		filerc, err2 := os.Open(srcpath)
 		if err2 != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Failed to load start script %s for SSH, err : %s", srcpath, err2.Error())
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlErr, "Failed to load start script %s for SSH, err : %s", srcpath, err2.Error())
 			return err2
 
 		}
@@ -98,13 +97,13 @@ func (server *ProxySQLProxy) OnPremiseStopService() error {
 		strOut = stdout.String()
 	}
 
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise stop ProxySQL  : %s", strOut)
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise stop ProxySQL  : %s", strOut)
 	return nil
 }
 
 // OnPremiseStartService starts ProxySQL on its host (HostInstalledProxy).
 func (server *ProxySQLProxy) OnPremiseStartService() error {
-	cluster := rmcluster.ClusterOf(server.ClusterGroup)
+	cluster := server.ClusterGroup
 	var strOut string
 	var err error
 	server.SetWaitStartCookie()
@@ -115,7 +114,7 @@ func (server *ProxySQLProxy) OnPremiseStartService() error {
 	}
 	defer client.Close()
 
-	if cluster.Conf.OnPremiseSSHStartProxyScript == "" {
+	if cluster.GetConf().OnPremiseSSHStartProxyScript == "" {
 		out, err := client.Cmd("systemctl start proxysql").SmartOutput()
 		if err != nil {
 			return err
@@ -124,10 +123,10 @@ func (server *ProxySQLProxy) OnPremiseStartService() error {
 	} else {
 		var stdout, stderr bytes.Buffer
 
-		srcpath := cluster.Conf.OnPremiseSSHStartProxyScript
+		srcpath := cluster.GetConf().OnPremiseSSHStartProxyScript
 		filerc, err2 := os.Open(srcpath)
 		if err2 != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Failed to load start script %s for SSH, err : %s", srcpath, err2.Error())
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlErr, "Failed to load start script %s for SSH, err : %s", srcpath, err2.Error())
 			return errors.New("Cancel dbjob can't open script")
 
 		}
@@ -141,6 +140,6 @@ func (server *ProxySQLProxy) OnPremiseStartService() error {
 		}
 		strOut = stdout.String()
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise start ProxySQL  : %s", strOut)
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise start ProxySQL  : %s", strOut)
 	return nil
 }

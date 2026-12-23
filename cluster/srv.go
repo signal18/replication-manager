@@ -2854,7 +2854,7 @@ func (server *ServerMonitor) CpuFromStatWorkLoad(start_time time.Time) time.Time
 
 // refreshResolvedIP keeps IP current for GetServerFromURL's IP-based match
 // (server.IP == url / server.IP+":"+server.Port == url, cluster/cluster_get.go)
-// and for ServerMonitor.RuntimeAPIAddr (cluster/srv_get.go), which
+// and for proxies.Server.RuntimeAPIAddr (plugins/proxies/cluster.go), which
 // haproxy-mode=runtimeapi's Runtime API reconciliation drives HAProxy with
 // once haproxy-api-bootstrap-servers is enabled. SetCredential()
 // (cluster/srv_set.go) already resolves it via this same

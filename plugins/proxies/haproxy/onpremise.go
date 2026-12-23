@@ -6,7 +6,6 @@ import (
 	"os"
 	"strings"
 
-	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -22,7 +21,7 @@ import (
 // a file no bootstrap wrote (there was no HAProxy bootstrap): every on-premise HAProxy provisioning
 // failed. Returns its result to its one caller (design 2.2).
 func (prx *HaproxyProxy) OnPremiseProvisionService() error {
-	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
+	cluster := prx.ClusterGroup
 	client, err := cluster.OnPremiseConnectProxyToProvision(prx)
 	if err != nil {
 		return err
@@ -38,7 +37,7 @@ func (prx *HaproxyProxy) OnPremiseUnprovisionService() {
 
 // OnPremiseStopService stops HAProxy on its host (HostInstalledProxy).
 func (server *HaproxyProxy) OnPremiseStopService() error {
-	cluster := rmcluster.ClusterOf(server.ClusterGroup)
+	cluster := server.ClusterGroup
 	var strOut string
 	var err error
 	server.SetWaitStartCookie()
@@ -47,7 +46,7 @@ func (server *HaproxyProxy) OnPremiseStopService() error {
 		return err
 	}
 	defer client.Close()
-	if cluster.Conf.OnPremiseSSHStopProxyScript == "" {
+	if cluster.GetConf().OnPremiseSSHStopProxyScript == "" {
 		out, err := client.Cmd("systemctl stop haproxy").SmartOutput()
 		if err != nil {
 			return err
@@ -56,10 +55,10 @@ func (server *HaproxyProxy) OnPremiseStopService() error {
 	} else {
 		var stdout, stderr bytes.Buffer
 
-		srcpath := cluster.Conf.OnPremiseSSHStopProxyScript
+		srcpath := cluster.GetConf().OnPremiseSSHStopProxyScript
 		filerc, err2 := os.Open(srcpath)
 		if err2 != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Failed to load start script %s for SSH, err : %s", srcpath, err2.Error())
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlErr, "Failed to load start script %s for SSH, err : %s", srcpath, err2.Error())
 			return err2
 		}
 		defer filerc.Close()
@@ -72,13 +71,13 @@ func (server *HaproxyProxy) OnPremiseStopService() error {
 		}
 		strOut = stdout.String()
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Stop Haproxy  : %s", strOut)
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise Stop Haproxy  : %s", strOut)
 	return nil
 }
 
 // OnPremiseStartService starts HAProxy on its host (HostInstalledProxy).
 func (server *HaproxyProxy) OnPremiseStartService() error {
-	cluster := rmcluster.ClusterOf(server.ClusterGroup)
+	cluster := server.ClusterGroup
 	var strOut string
 	var err error
 	server.SetWaitStartCookie()
@@ -87,7 +86,7 @@ func (server *HaproxyProxy) OnPremiseStartService() error {
 		return err
 	}
 	defer client.Close()
-	if cluster.Conf.OnPremiseSSHStartProxyScript == "" {
+	if cluster.GetConf().OnPremiseSSHStartProxyScript == "" {
 		out, err := client.Cmd("systemctl start haproxy").SmartOutput()
 		if err != nil {
 			return err
@@ -96,10 +95,10 @@ func (server *HaproxyProxy) OnPremiseStartService() error {
 	} else {
 		var stdout, stderr bytes.Buffer
 
-		srcpath := cluster.Conf.OnPremiseSSHStartProxyScript
+		srcpath := cluster.GetConf().OnPremiseSSHStartProxyScript
 		filerc, err2 := os.Open(srcpath)
 		if err2 != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlErr, "Failed to load start script %s for SSH, err : %s", srcpath, err2.Error())
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlErr, "Failed to load start script %s for SSH, err : %s", srcpath, err2.Error())
 			return err2
 		}
 		defer filerc.Close()
@@ -113,6 +112,6 @@ func (server *HaproxyProxy) OnPremiseStartService() error {
 		strOut = stdout.String()
 	}
 
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise start HaProxy  : %s", strOut)
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "OnPremise start HaProxy  : %s", strOut)
 	return nil
 }

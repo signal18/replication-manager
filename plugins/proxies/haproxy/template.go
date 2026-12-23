@@ -10,11 +10,11 @@ import (
 	"fmt"
 	"log"
 
-	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/proxies"
 )
 
-func getHaproxyTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, servers string, agent opensvc.Host, prx *HaproxyProxy) (string, error) {
+func getHaproxyTemplate(cluster proxies.Cluster, collector opensvc.Collector, servers string, agent opensvc.Host, prx *HaproxyProxy) (string, error) {
 
 	conf := `
 [DEFAULT]
@@ -24,7 +24,7 @@ topology = flex
 rollback = false
 orchestrate = start
 `
-	conf += "app = " + cluster.Conf.ProvCodeApp
+	conf += "app = " + cluster.GetConf().ProvCodeApp
 	conf = conf + cluster.GetDockerDiskTemplate(collector)
 	i := 0
 	pod := fmt.Sprintf("%02d", i+1)
@@ -41,7 +41,7 @@ orchestrate = start
 	return conf, nil
 }
 
-func getPodDockerHaproxyTemplate(cluster *rmcluster.Cluster, collector opensvc.Collector, pod string) string {
+func getPodDockerHaproxyTemplate(cluster proxies.Cluster, collector opensvc.Collector, pod string) string {
 	var vm string
 	if collector.ProvProxMicroSrv == "docker" {
 		vm = vm + `
@@ -62,7 +62,7 @@ run_args = -v {env.base_dir}/pod` + pod + `/init/checkslave:/usr/bin/checkslave:
     -v /etc/localtime:/etc/localtime:ro
     -v {env.base_dir}/pod` + pod + `/etc:/usr/local/etc/haproxy:rw
 `
-		if rmcluster.DockerMinusRm() {
+		if cluster.GetDockerMinusRm() {
 			vm = vm + ` --rm
 `
 		}
@@ -73,7 +73,7 @@ run_args = -v {env.base_dir}/pod` + pod + `/init/checkslave:/usr/bin/checkslave:
 		// haproxy-mode. externalcheck needs haproxy_check.cfg instead -- see
 		// the comment on OpenSVCGetHaproxyContainerSection above for why
 		// "-db" is required. Kept in sync with that function's override.
-		if cluster.Conf.HaproxyMode == "externalcheck" {
+		if cluster.GetConf().HaproxyMode == "externalcheck" {
 			vm = vm + `entrypoint = /bin/sh
 command = -c "exec haproxy -W -db -f /usr/local/etc/haproxy/haproxy_check.cfg"
 `
@@ -83,11 +83,11 @@ command = -c "exec haproxy -W -db -f /usr/local/etc/haproxy/haproxy_check.cfg"
 }
 
 // TemplateProvisioning: how the collector API provisions it (TemplatedProxy).
-func (proxy *HaproxyProxy) TemplateProvisioning() rmcluster.ProxyTemplateProvisioning {
-	return rmcluster.ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " "}
+func (proxy *HaproxyProxy) TemplateProvisioning() proxies.ProxyTemplateProvisioning {
+	return proxies.ProxyTemplateProvisioning{ServiceName: proxy.ServiceName, ServerSeparator: " "}
 }
 
 // ServiceTemplate is its collector-API service template (getHaproxyTemplate).
 func (proxy *HaproxyProxy) ServiceTemplate(collector opensvc.Collector, servers string, agent opensvc.Host) (string, error) {
-	return getHaproxyTemplate(rmcluster.ClusterOf(proxy.ClusterGroup), collector, servers, agent, proxy)
+	return getHaproxyTemplate(proxy.ClusterGroup, collector, servers, agent, proxy)
 }

@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/router/haproxy"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -48,7 +48,7 @@ func init() {
 	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxyHaproxy,
 		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
-			return NewHaproxyProxy(placement, rmcluster.ClusterOf(cluster), host)
+			return NewHaproxyProxy(placement, cluster, host)
 		},
 		Empty: func() proxies.DatabaseProxy { return new(HaproxyProxy) },
 	})
@@ -56,17 +56,17 @@ func init() {
 
 // compile-time: the capabilities HAProxy declares (cluster/prx_capability.go)
 var (
-	_ rmcluster.DatabaseProxy             = (*HaproxyProxy)(nil)
-	_ rmcluster.ProvisionedSettingsHolder = (*HaproxyProxy)(nil)
-	_ rmcluster.ContainerProxy            = (*HaproxyProxy)(nil)
-	_ rmcluster.TemplatedProxy            = (*HaproxyProxy)(nil)
-	_ rmcluster.HostProcessProxy          = (*HaproxyProxy)(nil)
-	_ rmcluster.OwnHostProxy              = (*HaproxyProxy)(nil)
-	_ rmcluster.HostInstalledProxy        = (*HaproxyProxy)(nil)
+	_ proxies.DatabaseProxy             = (*HaproxyProxy)(nil)
+	_ proxies.ProvisionedSettingsHolder = (*HaproxyProxy)(nil)
+	_ proxies.ContainerProxy            = (*HaproxyProxy)(nil)
+	_ proxies.TemplatedProxy            = (*HaproxyProxy)(nil)
+	_ proxies.HostProcessProxy          = (*HaproxyProxy)(nil)
+	_ proxies.OwnHostProxy              = (*HaproxyProxy)(nil)
+	_ proxies.HostInstalledProxy        = (*HaproxyProxy)(nil)
 )
 
 type HaproxyProxy struct {
-	rmcluster.Proxy
+	proxies.Proxy
 	// pendingReadServers tracks read-backend svnames whose Runtime API add
 	// sequence (AddServer -> SetDrain -> EnableHealth) hasn't been confirmed
 	// complete. While marked, no code path in this file may promote the
@@ -104,7 +104,7 @@ func (proxy *HaproxyProxy) bootstrapServersCookiePath() string {
 }
 
 // BootstrapServersEnabled is what this proxy was actually last provisioned
-// with, not the live cluster.Conf.HaproxyAPIBootstrapServers value, which
+// with, not the live cluster.GetConf().HaproxyAPIBootstrapServers value, which
 // can change without a reprovision. Defaults false when never recorded.
 func (proxy *HaproxyProxy) BootstrapServersEnabled() bool {
 	data, err := os.ReadFile(proxy.bootstrapServersCookiePath())
@@ -122,8 +122,8 @@ func (proxy *HaproxyProxy) setProvisionedBootstrapServers(enabled bool) {
 		value = "on"
 	}
 	if err := os.WriteFile(proxy.bootstrapServersCookiePath(), []byte(value), 0644); err != nil {
-		cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "Create bootstrap-servers cookie: %s", err)
+		cluster := proxy.ClusterGroup
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlDbg, "Create bootstrap-servers cookie: %s", err)
 	}
 }
 
@@ -132,8 +132,8 @@ func (proxy *HaproxyProxy) setProvisionedBootstrapServers(enabled bool) {
 // proxy that no longer exists.
 func (proxy *HaproxyProxy) delProvisionedBootstrapServers() {
 	if err := os.Remove(proxy.bootstrapServersCookiePath()); err != nil {
-		cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxy, config.LvlDbg, "Remove bootstrap-servers cookie: %s", err)
+		cluster := proxy.ClusterGroup
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlDbg, "Remove bootstrap-servers cookie: %s", err)
 	}
 }
 
@@ -200,20 +200,20 @@ const haproxyNoSuchServerMsg = "No such server."
 // constants above), so haproxyCmdFailed's rule is correct here; the only
 // adjustment needed is the log level for haproxyNoSuchServerMsg specifically.
 func logSetStateIfFailed(proxy *HaproxyProxy, action string, res string, err error) bool {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	msg, failed := haproxyCmdFailed(err, res)
 	if !failed {
 		return false
 	}
 	level := haproxySetStateLogLevel(msg, proxy.reconcileReadBackendServersActive())
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, level, "HAProxy %s: %s", action, msg)
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, level, "HAProxy %s: %s", action, msg)
 	return true
 }
 
 // reconcileReadBackendServersActive reports whether reconcileReadBackendServers
 // is actually reconciling missing members right now — mirrors every
 // condition that function itself checks before attempting an add, not just
-// cluster.Conf.HaproxyAPIBootstrapServers: the version/mode gate at its top
+// cluster.GetConf().HaproxyAPIBootstrapServers: the version/mode gate at its top
 // (unsupported HAProxy version, or haproxy-mode != "runtimeapi", and it
 // no-ops entirely). proxy.HasDNS() is deliberately NOT part of this check —
 // whether a specific server line actually carries a "resolvers" clause is
@@ -223,10 +223,10 @@ func logSetStateIfFailed(proxy *HaproxyProxy, action string, res string, err err
 // hold for a missing/renamed read-backend row to actually get re-added on
 // the next pass — see haproxySetStateLogLevel, the reason this exists.
 func (proxy *HaproxyProxy) reconcileReadBackendServersActive() bool {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	return proxy.BootstrapServersEnabled() &&
 		proxy.supportsDynamicServers() &&
-		cluster.Conf.HaproxyMode == "runtimeapi"
+		cluster.GetConf().HaproxyMode == "runtimeapi"
 }
 
 // haproxySetStateLogLevel picks the log severity for a failed "set server
@@ -265,8 +265,8 @@ func (proxy *HaproxyProxy) isNonPurgeableReadServer(svname string) bool {
 	return proxy.nonPurgeableReadServers[svname]
 }
 
-func NewHaproxyProxy(placement int, cluster *rmcluster.Cluster, proxyHost string) *HaproxyProxy {
-	conf := cluster.Conf
+func NewHaproxyProxy(placement int, cluster proxies.Cluster, proxyHost string) *HaproxyProxy {
+	conf := cluster.GetConf()
 	prx := new(HaproxyProxy)
 	prx.SetPlacement(placement, conf.ProvProxAgents, conf.SlapOSHaProxyPartitions, conf.HaproxyHostsIPV6, conf.HaproxyJanitorWeights)
 	prx.Type = config.ConstProxyHaproxy
@@ -293,7 +293,7 @@ func NewHaproxyProxy(placement int, cluster *rmcluster.Cluster, proxyHost string
 		prx.Host = prx.Host + cluster.ProxyHostSuffix("", prx)
 	}
 	prx.User = conf.HaproxyUser
-	prx.Pass = cluster.Conf.GetDecryptedValue("haproxy-password")
+	prx.Pass = cluster.GetConf().GetDecryptedValue("haproxy-password")
 
 	return prx
 }
@@ -332,7 +332,7 @@ func (proxy *HaproxyProxy) Init() {
 	proxy.Lock.Lock()
 	defer proxy.Lock.Unlock()
 
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	haproxydatadir := proxy.Datadir + "/var"
 
 	if _, err := os.Stat(haproxydatadir); os.IsNotExist(err) {
@@ -373,7 +373,7 @@ func (proxy *HaproxyProxy) Init() {
 	// GetProxyConfig() above already covers that one-time fetch) and then
 	// keep current via runtimeapi's own Runtime API calls or externalcheck's
 	// own remote check scripts -- never via a full local re-render.
-	if !cluster.ServiceOrchestratorTraits().HostIsLocal && cluster.Conf.HaproxyMode != "standby" {
+	if !cluster.ServiceOrchestratorTraits().HostIsLocal && cluster.GetConf().HaproxyMode != "standby" {
 		return
 	}
 	//haproxysockFile := "haproxy.stats.sock"
@@ -386,14 +386,14 @@ func (proxy *HaproxyProxy) Init() {
 	//	haproxymaxWorkDirSize := 50 // this value is based on (max socket path size - md5 hash length - pre and postfixes)
 
 	haRuntime := haproxy.Runtime{
-		Binary:   cluster.Conf.HaproxyBinaryPath,
+		Binary:   cluster.GetConf().HaproxyBinaryPath,
 		SockFile: filepath.Join(proxy.Datadir+"/var", "/haproxy.stats.sock"),
 		Port:     proxy.Port,
 		Host:     proxy.Host,
 	}
 
 	haConfig := haproxy.Config{
-		TemplateFile:  filepath.Join(cluster.Conf.ShareDir, haproxytemplateFile),
+		TemplateFile:  filepath.Join(cluster.GetConf().ShareDir, haproxytemplateFile),
 		ConfigFile:    filepath.Join(haproxydatadir, "/", haproxyconfigFile),
 		JsonFile:      filepath.Join(haproxydatadir, "/", haproxyjsonFile),
 		ErrorPagesDir: filepath.Join(haproxydatadir, "/", haproxyerrorPagesDir, "/"),
@@ -401,28 +401,28 @@ func (proxy *HaproxyProxy) Init() {
 		//	SockFile:      filepath.Join(haproxydatadir, "/", haproxysockFile),
 		SockFile:   "/tmp/haproxy" + proxy.Id + ".sock",
 		ApiPort:    proxy.Port,
-		StatPort:   strconv.Itoa(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.HaproxyStatPort),
+		StatPort:   strconv.Itoa(proxy.ClusterGroup.GetConf().HaproxyStatPort),
 		Host:       proxy.Host,
 		WorkingDir: filepath.Join(haproxydatadir + "/"),
 	}
 
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy loading haproxy config at %s", haproxydatadir)
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy loading haproxy config at %s", haproxydatadir)
 	err := haConfig.GetConfigFromDisk()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy did not find an haproxy config...initializing new config")
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy did not find an haproxy config...initializing new config")
 		haConfig.InitializeConfig()
 	}
-	few := haproxy.Frontend{Name: "my_write_frontend", Mode: "tcp", DefaultBackend: cluster.Conf.HaproxyAPIWriteBackend, BindPort: cluster.Conf.HaproxyWritePort, BindIp: cluster.Conf.HaproxyWriteBindIp}
+	few := haproxy.Frontend{Name: "my_write_frontend", Mode: "tcp", DefaultBackend: cluster.GetConf().HaproxyAPIWriteBackend, BindPort: cluster.GetConf().HaproxyWritePort, BindIp: cluster.GetConf().HaproxyWriteBindIp}
 	if err := haConfig.AddFrontend(&few); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "Failed to add frontend write ")
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "Failed to add frontend write ")
 	} else {
 		if err := haConfig.AddFrontend(&few); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy should return nil on already existing frontend")
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy should return nil on already existing frontend")
 		}
 
 	}
 	if result, _ := haConfig.GetFrontend("my_write_frontend"); result.Name != "my_write_frontend" {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy failed to add frontend write")
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy failed to add frontend write")
 	}
 	// haproxy-mode=externalcheck: repman does nothing at runtime -- HAProxy's
 	// own external-check calls back into repman's /master-status and
@@ -434,11 +434,11 @@ func (proxy *HaproxyProxy) Init() {
 	// read-backend membership is decided directly by Init()'s server loop
 	// below instead (see the isHaproxyReadEligible filter).
 	var checkmasterPath, checkslavePath string
-	if cluster.Conf.HaproxyMode == "externalcheck" {
+	if cluster.GetConf().HaproxyMode == "externalcheck" {
 		var err error
 		checkmasterPath, checkslavePath, err = proxy.writeLocalhostHaproxyCheckScripts()
 		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "Could not write HAProxy externalcheck scripts: %s", err)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "Could not write HAProxy externalcheck scripts: %s", err)
 			checkmasterPath, checkslavePath = "", ""
 		} else {
 			haConfig.ExternalCheck = true
@@ -446,7 +446,7 @@ func (proxy *HaproxyProxy) Init() {
 		}
 	}
 
-	bew := haproxy.Backend{Name: cluster.Conf.HaproxyAPIWriteBackend, Mode: "tcp"}
+	bew := haproxy.Backend{Name: cluster.GetConf().HaproxyAPIWriteBackend, Mode: "tcp"}
 	if checkmasterPath != "" {
 		bew.ExternalCheck = true
 		bew.ExternalCheckPath = "/usr/bin:/bin"
@@ -454,27 +454,27 @@ func (proxy *HaproxyProxy) Init() {
 	}
 	haConfig.AddBackend(&bew)
 
-	fer := haproxy.Frontend{Name: "my_read_frontend", Mode: "tcp", DefaultBackend: cluster.Conf.HaproxyAPIReadBackend, BindPort: cluster.Conf.HaproxyReadPort, BindIp: cluster.Conf.HaproxyReadBindIp}
+	fer := haproxy.Frontend{Name: "my_read_frontend", Mode: "tcp", DefaultBackend: cluster.GetConf().HaproxyAPIReadBackend, BindPort: cluster.GetConf().HaproxyReadPort, BindIp: cluster.GetConf().HaproxyReadBindIp}
 	if err := haConfig.AddFrontend(&fer); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy failed to add frontend read")
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy failed to add frontend read")
 	} else {
 		if err := haConfig.AddFrontend(&fer); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy should return nil on already existing frontend")
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy should return nil on already existing frontend")
 		}
 	}
 	if result, _ := haConfig.GetFrontend("my_read_frontend"); result.Name != "my_read_frontend" {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy failed to get frontend")
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy failed to get frontend")
 	}
 	/* End add front end */
 
-	ber := haproxy.Backend{Name: cluster.Conf.HaproxyAPIReadBackend, Mode: "tcp"}
+	ber := haproxy.Backend{Name: cluster.GetConf().HaproxyAPIReadBackend, Mode: "tcp"}
 	if checkslavePath != "" {
 		ber.ExternalCheck = true
 		ber.ExternalCheckPath = "/usr/bin:/bin"
 		ber.ExternalCheckCommand = checkslavePath
 	}
 	if err := haConfig.AddBackend(&ber); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy failed to add backend for "+cluster.Conf.HaproxyAPIReadBackend)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy failed to add backend for "+cluster.GetConf().HaproxyAPIReadBackend)
 	}
 
 	// addServerTo builds this iteration's server entry fresh and adds it to
@@ -485,7 +485,7 @@ func (proxy *HaproxyProxy) Init() {
 	// *Error in a non-nil error interface (Go's classic typed-nil trap),
 	// making every call look like a failure even on success. The explicit
 	// nil check below avoids that.
-	addServerTo := func(backend string, server *rmcluster.ServerMonitor, port int) error {
+	addServerTo := func(backend string, server proxies.Server, port int) error {
 		if err := haConfig.AddServer(backend, &haproxy.ServerDetail{
 			Name: server.Id, Host: server.Host, Port: port,
 			Weight: 100, MaxConn: 2000, Check: true, CheckInterval: 1000,
@@ -500,7 +500,7 @@ func (proxy *HaproxyProxy) Init() {
 	// standby would always list the leader as a reader regardless of those
 	// settings. Mirrors masterShouldBeReader()'s own
 	// cluster.HasNoValidSlave() || !<available reader> shape, with the
-	// second term computed fresh from this same pass's live cluster.Servers
+	// second term computed fresh from this same pass's live cluster.GetProxyServers()
 	// instead of reusing proxy.HasAvailableReader(): that reads
 	// proxy.BackendsRead, which only Refresh() populates -- empty/stale on
 	// the very first Init() at provisioning, before any Refresh() has ever
@@ -551,7 +551,7 @@ func (proxy *HaproxyProxy) Init() {
 	// "No such server." forever.
 	runtimeapiLeaderRendered := false
 
-	for _, server := range cluster.Servers {
+	for _, server := range cluster.GetProxyServers() {
 		if server.IsMaintenance {
 			continue
 		}
@@ -578,11 +578,11 @@ func (proxy *HaproxyProxy) Init() {
 		// IsDown() check, to correctly treat such a replica as "not a valid
 		// alternative reader" without also changing whether it gets
 		// rendered into the backend itself.
-		skipRead := cluster.Conf.HaproxyMode == "standby" &&
-			(server.HasBrokenReplicationForRead() || (server.IsLeader() && !masterShouldRead))
+		skipRead := cluster.GetConf().HaproxyMode == "standby" &&
+			(server.HasBrokenReplicationForRead || (server.IsLeader && !masterShouldRead))
 		if !skipRead {
-			if err := addServerTo(cluster.Conf.HaproxyAPIReadBackend, server, p); err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "Failed to add server %s to HAProxy backend %s: %s", server.Id, cluster.Conf.HaproxyAPIReadBackend, err)
+			if err := addServerTo(cluster.GetConf().HaproxyAPIReadBackend, server, p); err != nil {
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "Failed to add server %s to HAProxy backend %s: %s", server.Id, cluster.GetConf().HaproxyAPIReadBackend, err)
 			}
 		}
 
@@ -608,27 +608,27 @@ func (proxy *HaproxyProxy) Init() {
 		// Init() calls on an unchanged leader, and actually drops a server
 		// that just lost leadership instead of leaving it (and any
 		// never-added replica) stuck UP in the write group.
-		if cluster.Conf.HaproxyMode == "externalcheck" {
-			if err := addServerTo(cluster.Conf.HaproxyAPIWriteBackend, server, p); err != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "Failed to add server %s to HAProxy backend %s: %s", server.Id, cluster.Conf.HaproxyAPIWriteBackend, err)
+		if cluster.GetConf().HaproxyMode == "externalcheck" {
+			if err := addServerTo(cluster.GetConf().HaproxyAPIWriteBackend, server, p); err != nil {
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "Failed to add server %s to HAProxy backend %s: %s", server.Id, cluster.GetConf().HaproxyAPIWriteBackend, err)
 			}
-		} else if cluster.Conf.HaproxyMode == "runtimeapi" {
-			if server.IsLeader() {
-				haConfig.DeleteServer(cluster.Conf.HaproxyAPIWriteBackend, "leader")
-				if err := haConfig.AddServer(cluster.Conf.HaproxyAPIWriteBackend, &haproxy.ServerDetail{
+		} else if cluster.GetConf().HaproxyMode == "runtimeapi" {
+			if server.IsLeader {
+				haConfig.DeleteServer(cluster.GetConf().HaproxyAPIWriteBackend, "leader")
+				if err := haConfig.AddServer(cluster.GetConf().HaproxyAPIWriteBackend, &haproxy.ServerDetail{
 					Name: "leader", Host: server.Host, Port: p,
 					Weight: 100, MaxConn: 2000, Check: true, CheckInterval: 1000,
 				}); err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "Failed to add leader slot to HAProxy backend %s: %s", cluster.Conf.HaproxyAPIWriteBackend, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "Failed to add leader slot to HAProxy backend %s: %s", cluster.GetConf().HaproxyAPIWriteBackend, err)
 				} else {
 					runtimeapiLeaderRendered = true
 				}
 			}
 		} else {
-			haConfig.DeleteServer(cluster.Conf.HaproxyAPIWriteBackend, server.Id)
-			if server.IsLeader() {
-				if err := addServerTo(cluster.Conf.HaproxyAPIWriteBackend, server, p); err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "Failed to add server %s to HAProxy backend %s: %s", server.Id, cluster.Conf.HaproxyAPIWriteBackend, err)
+			haConfig.DeleteServer(cluster.GetConf().HaproxyAPIWriteBackend, server.Id)
+			if server.IsLeader {
+				if err := addServerTo(cluster.GetConf().HaproxyAPIWriteBackend, server, p); err != nil {
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "Failed to add server %s to HAProxy backend %s: %s", server.Id, cluster.GetConf().HaproxyAPIWriteBackend, err)
 				}
 			}
 		}
@@ -652,19 +652,19 @@ func (proxy *HaproxyProxy) Init() {
 	// one monitoring tick -- a loopback or other live address risks silently
 	// routing writes to whatever happens to be listening on that host/port
 	// in the window before the real leader is discovered.
-	if cluster.Conf.HaproxyMode == "runtimeapi" && !runtimeapiLeaderRendered {
-		if err := haConfig.AddServer(cluster.Conf.HaproxyAPIWriteBackend, &haproxy.ServerDetail{
+	if cluster.GetConf().HaproxyMode == "runtimeapi" && !runtimeapiLeaderRendered {
+		if err := haConfig.AddServer(cluster.GetConf().HaproxyAPIWriteBackend, &haproxy.ServerDetail{
 			Name: "leader", Host: "192.0.2.1", Port: 3306,
 			Weight: 100, MaxConn: 2000, Check: true, CheckInterval: 1000,
 		}); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "Failed to add placeholder leader slot to HAProxy backend %s: %s", cluster.Conf.HaproxyAPIWriteBackend, err)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "Failed to add placeholder leader slot to HAProxy backend %s: %s", cluster.GetConf().HaproxyAPIWriteBackend, err)
 		}
 	}
 
 	err = haConfig.Render()
 	renderErr := err
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "Could not create haproxy config %s", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "Could not create haproxy config %s", err)
 	}
 	// Reaching here already implies either the Localhost orchestrator (any
 	// mode) or haproxy-mode=standby (any orchestrator) -- see the early
@@ -681,25 +681,25 @@ func (proxy *HaproxyProxy) Init() {
 	// and runtimeapi's config both fully rendered to disk but never actually
 	// read by a running process.
 	if err := haRuntime.SetPid(haConfig.PidFile); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set pid %s", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set pid %s", err)
 	} else {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy reload config on pid %s", haConfig.PidFile)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy reload config on pid %s", haConfig.PidFile)
 	}
 
 	err = haRuntime.Reload(&haConfig)
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "Can't reload haproxy config %s", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "Can't reload haproxy config %s", err)
 	} else if renderErr == nil {
 		// Only once the new config is both rendered and actually applied --
 		// a reload "succeeding" against a config Render() failed to update
 		// would otherwise flip the cookie while the running HAProxy is
 		// still on the old one.
-		proxy.setProvisionedBootstrapServers(cluster.Conf.HaproxyAPIBootstrapServers)
+		proxy.setProvisionedBootstrapServers(cluster.GetConf().HaproxyAPIBootstrapServers)
 	}
 }
 
 func (proxy *HaproxyProxy) Refresh() error {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 
 	// Trailing edge of BackendsStateChange()'s debounce: a state change that
 	// landed inside standbyReloadMinInterval only marked standbyReloadPending
@@ -709,15 +709,15 @@ func (proxy *HaproxyProxy) Refresh() error {
 	// flapping stops before the cooldown elapses and nothing else ever
 	// retries it. Covers externalcheck too, for the same reason
 	// BackendsStateChange() does -- see its comment.
-	if (cluster.Conf.HaproxyMode == "standby" || cluster.Conf.HaproxyMode == "externalcheck") && proxy.hasStandbyReloadPending() && proxy.shouldRunStandbyInit() {
+	if (cluster.GetConf().HaproxyMode == "standby" || cluster.GetConf().HaproxyMode == "externalcheck") && proxy.hasStandbyReloadPending() && proxy.shouldRunStandbyInit() {
 		proxy.Init()
 	}
 
-	stagingsrv := cluster.StagingServer
+	stagingsrv := cluster.GetProxyStagingServer()
 	if stagingsrv == nil {
-		stagingsrv = cluster.SetStandaloneAsStaging()
+		stagingsrv = cluster.SetProxyStandaloneAsStaging()
 	}
-	// if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.HaproxyStatHttp {
+	// if proxy.ClusterGroup.GetConf().HaproxyStatHttp {
 
 	/*
 		url := "http://" + proxy.Host + ":" + proxy.Port + "/stats;csv"
@@ -740,13 +740,13 @@ func (proxy *HaproxyProxy) Refresh() error {
 
 	*/
 	//tcpAddr, err := net.ResolveTCPAddr("tcp4", proxy.Host+":"+proxy.Port)
-	//cluster.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModHAProxy,config.LvlErr, "haproxy entering  refresh: ")
+	//cluster.LogModulePrintf(cluster.GetConf().Verbose,config.ConstLogModHAProxy,config.LvlErr, "haproxy entering  refresh: ")
 
 	haproxydatadir := proxy.Datadir + "/var"
 	haproxysockFile := "haproxy.stats.sock"
 
 	haRuntime := haproxy.Runtime{
-		Binary:   cluster.Conf.HaproxyBinaryPath,
+		Binary:   cluster.GetConf().HaproxyBinaryPath,
 		SockFile: filepath.Join(haproxydatadir, "/", haproxysockFile),
 		Port:     proxy.Port,
 		Host:     proxy.Host,
@@ -757,7 +757,7 @@ func (proxy *HaproxyProxy) Refresh() error {
 	// resolverBackedPool tracks, per "backend/svname" key, whether HAProxy
 	// itself currently reports this exact entry as resolver-tracked
 	// (srv_fqdn populated in "show servers state" — ground truth read fresh
-	// every pass, not assumed from cluster.Conf.HaproxyAPIBootstrapServers).
+	// every pass, not assumed from cluster.GetConf().HaproxyAPIBootstrapServers).
 	// That flag only decides what GetConfigProxyModule renders at this
 	// proxy's NEXT (re)provision (cluster/prx_get.go) — it can be toggled
 	// live at any time (SwitchHaproxyAPIBootstrapServers, the settings API)
@@ -803,7 +803,7 @@ func (proxy *HaproxyProxy) Refresh() error {
 		// API return space sparator conveting to csv
 		showleaderstate = strings.ReplaceAll(showleaderstate, " ", ",")
 
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "haproxy show servers state response :%s", showleaderstate)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "haproxy show servers state response :%s", showleaderstate)
 
 		showleaderstatereader := io.NopCloser(bytes.NewReader([]byte(showleaderstate)))
 
@@ -827,7 +827,7 @@ func (proxy *HaproxyProxy) Refresh() error {
 				return error
 			}
 			if len(line) > 17 {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy adding IP map %s %s", line[4], line[17])
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy adding IP map %s %s", line[4], line[17])
 				backend_ip_host[line[4]] = line[17]
 				if line[3] != "" && line[17] != "" {
 					backend_svname_host[line[3]] = line[17]
@@ -858,7 +858,7 @@ func (proxy *HaproxyProxy) Refresh() error {
 		return err
 	}
 
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy show stat result: %s", result)
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy show stat result: %s", result)
 
 	r := io.NopCloser(bytes.NewReader([]byte(result)))
 	defer r.Close()
@@ -918,7 +918,7 @@ func (proxy *HaproxyProxy) Refresh() error {
 		// Exact (case-insensitive) match: a substring check would also match
 		// an unrelated backend whose name contains this one (e.g.
 		// "service_read_shadow" vs "service_read").
-		if strings.EqualFold(line[0], cluster.Conf.HaproxyAPIWriteBackend) {
+		if strings.EqualFold(line[0], cluster.GetConf().HaproxyAPIWriteBackend) {
 			host := line[73]
 			// See resolverBackedPool's doc comment above: an entry HAProxy
 			// itself doesn't report as resolver-tracked already matches
@@ -937,12 +937,12 @@ func (proxy *HaproxyProxy) Refresh() error {
 				host = backend_ip_host[host]
 			}
 
-			srv := cluster.GetServerFromURL(host)
+			srv := cluster.GetProxyServerFromURL(host)
 
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy stat lookup writer: host %s translated to %s", line[73], host)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy stat lookup writer: host %s translated to %s", line[73], host)
 
 			if srv != nil {
-				bkw := rmcluster.Backend{
+				bkw := proxies.Backend{
 					Host:           srv.Host,
 					Port:           srv.Port,
 					Status:         srv.State,
@@ -958,7 +958,7 @@ func (proxy *HaproxyProxy) Refresh() error {
 					// as "ID Group" — HAProxy has no hostgroup concept, so this
 					// reuses that column for the backend/pool name instead of
 					// leaving it blank. line[0] (pxname), not
-					// cluster.Conf.HaproxyAPIWriteBackend: every other field
+					// cluster.GetConf().HaproxyAPIWriteBackend: every other field
 					// here comes straight from this stat row, and the match
 					// above is case-insensitive (EqualFold), so the live value
 					// isn't even guaranteed to be byte-identical to config.
@@ -977,17 +977,17 @@ func (proxy *HaproxyProxy) Refresh() error {
 					// there's no dependency here on checkmaster's external-check
 					// working, and no separate Runtime-API-vs-Init() path to
 					// keep in sync.
-					if cluster.Conf.HaproxyMode == "runtimeapi" {
-						if cluster.Conf.TopologyStaging && proxy.IsInStaging() {
-							if !srv.IsStandAlone() {
+					if cluster.GetConf().HaproxyMode == "runtimeapi" {
+						if cluster.GetConf().TopologyStaging && proxy.IsInStaging() {
+							if !srv.IsStandAlone {
 								if stagingsrv != nil {
-									cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "[Staging] Detecting wrong master server in haproxy %s fixing it to standalone %s %s", proxy.Host+":"+proxy.Port, stagingsrv.Host, stagingsrv.Port)
+									cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "[Staging] Detecting wrong master server in haproxy %s fixing it to standalone %s %s", proxy.Host+":"+proxy.Port, stagingsrv.Host, stagingsrv.Port)
 									// A different pool than the write-backend
 									// row this block is already inside, so
 									// its own resolver-backed status needs
 									// its own lookup, not writeRowResolverBacked.
-									stagingResolverBacked := resolverBackedPool[cluster.Conf.HaproxyStagingBackend+"/"+line[1]]
-									res, err := haRuntime.SetMaster(cluster.Conf.HaproxyStagingBackend, stagingsrv.RuntimeAPIAddr(stagingResolverBacked), stagingsrv.Port)
+									stagingResolverBacked := resolverBackedPool[cluster.GetConf().HaproxyStagingBackend+"/"+line[1]]
+									res, err := haRuntime.SetMaster(cluster.GetConf().HaproxyStagingBackend, stagingsrv.RuntimeAPIAddr(stagingResolverBacked), stagingsrv.Port)
 									// A real (not misclassified, see setAddrFailed)
 									// failure here is reported via SetState, not a
 									// plain LogModulePrintf: Refresh() runs every
@@ -999,40 +999,40 @@ func (proxy *HaproxyProxy) Refresh() error {
 									if msg, failed := setAddrFailed(err, res); failed {
 										cluster.SetState("ERR00106", state.State{
 											ErrType:   config.LvlErr,
-											ErrDesc:   fmt.Sprintf(config.ClusterError["ERR00106"], proxy.Host+":"+proxy.Port, cluster.Conf.HaproxyStagingBackend, stagingsrv.Host+":"+stagingsrv.Port, msg),
+											ErrDesc:   fmt.Sprintf(config.ClusterError["ERR00106"], proxy.Host+":"+proxy.Port, cluster.GetConf().HaproxyStagingBackend, stagingsrv.Host+":"+stagingsrv.Port, msg),
 											ErrFrom:   "HAPROXY",
 											ServerUrl: proxy.Host + ":" + proxy.Port,
 										})
 									} else {
-										cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s (staging: %s)", proxy.Host+":"+proxy.Port, res, stagingsrv.Host+":"+stagingsrv.Port)
+										cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s (staging: %s)", proxy.Host+":"+proxy.Port, res, stagingsrv.Host+":"+stagingsrv.Port)
 									}
 								}
 							}
 						} else {
-							if !srv.IsMaster() {
-								master := cluster.GetMaster()
-								if master != nil && !cluster.IsActive() && !cluster.IsSplitBrain && !srv.IsSlave {
+							if !srv.IsMaster {
+								master := cluster.GetProxyMaster()
+								if master != nil && !cluster.IsActive() && !cluster.GetIsSplitBrain() && !srv.IsSlave {
 									// STANDBY in calm (GH-1847): the leader is the active's to set; a
 									// standby's view can lag and repointing it re-routed writes to a
 									// demoted master on preprod. In split brain, or when the leader
 									// row is a fenced old master now attached as a replica, the standby
 									// DOES repoint it off that node: that is its role.
-									cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "Standby: haproxy %s leader differs from this monitor's master %s %s, not repointing in calm", proxy.Host+":"+proxy.Port, master.Host, master.Port)
+									cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "Standby: haproxy %s leader differs from this monitor's master %s %s, not repointing in calm", proxy.Host+":"+proxy.Port, master.Host, master.Port)
 								} else if master != nil {
-									cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "Detecting wrong master server in haproxy %s fixing it to master %s %s", proxy.Host+":"+proxy.Port, master.Host, master.Port)
-									res, err := haRuntime.SetMaster(cluster.Conf.HaproxyAPIWriteBackend, master.RuntimeAPIAddr(writeRowResolverBacked), master.Port)
+									cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "Detecting wrong master server in haproxy %s fixing it to master %s %s", proxy.Host+":"+proxy.Port, master.Host, master.Port)
+									res, err := haRuntime.SetMaster(cluster.GetConf().HaproxyAPIWriteBackend, master.RuntimeAPIAddr(writeRowResolverBacked), master.Port)
 									// See the staging branch above for why a real
 									// failure goes through SetState, not a plain
 									// LogModulePrintf.
 									if msg, failed := setAddrFailed(err, res); failed {
 										cluster.SetState("ERR00106", state.State{
 											ErrType:   config.LvlErr,
-											ErrDesc:   fmt.Sprintf(config.ClusterError["ERR00106"], proxy.Host+":"+proxy.Port, cluster.Conf.HaproxyAPIWriteBackend, master.Host+":"+master.Port, msg),
+											ErrDesc:   fmt.Sprintf(config.ClusterError["ERR00106"], proxy.Host+":"+proxy.Port, cluster.GetConf().HaproxyAPIWriteBackend, master.Host+":"+master.Port, msg),
 											ErrFrom:   "HAPROXY",
 											ServerUrl: proxy.Host + ":" + proxy.Port,
 										})
 									} else {
-										cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s (master: %s)", proxy.Host+":"+proxy.Port, res, master.Host+":"+master.Port)
+										cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s (master: %s)", proxy.Host+":"+proxy.Port, res, master.Host+":"+master.Port)
 									}
 								}
 							}
@@ -1041,7 +1041,7 @@ func (proxy *HaproxyProxy) Refresh() error {
 				}
 			}
 		}
-		if strings.EqualFold(line[0], cluster.Conf.HaproxyAPIReadBackend) {
+		if strings.EqualFold(line[0], cluster.GetConf().HaproxyAPIReadBackend) {
 			if line[1] != "" {
 				readBackendSvnames[line[1]] = true
 				readBackendStatusBySvname[line[1]] = line[17]
@@ -1069,19 +1069,19 @@ func (proxy *HaproxyProxy) Refresh() error {
 				}
 				host = backend_ip_host[host]
 			}
-			srv := cluster.GetServerFromURL(host)
+			srv := cluster.GetProxyServerFromURL(host)
 			if srv == nil && proxy.HasDNS() && readRowResolverBacked {
 				// DNS resolution may have failed (server DOWN/MAINT) — use the
 				// FQDN from show servers state via the svname→FQDN map.
 				if fqdn, ok := backend_svname_host[line[1]]; ok {
-					srv = cluster.GetServerFromURL(fqdn)
+					srv = cluster.GetProxyServerFromURL(fqdn)
 				}
 			}
 
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy stat lookup reader: host %s translated to %s", line[73], host)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy stat lookup reader: host %s translated to %s", line[73], host)
 
 			if srv != nil {
-				bkr := rmcluster.Backend{
+				bkr := proxies.Backend{
 					Host:           srv.Host,
 					Port:           srv.Port,
 					Status:         srv.State,
@@ -1094,7 +1094,7 @@ func (proxy *HaproxyProxy) Refresh() error {
 					PrxLatency:     line[61],
 					// See the write-backend Backend{} above for why this reuses
 					// PrxHostgroup for the pool name, and why it's line[0]
-					// rather than cluster.Conf.HaproxyAPIReadBackend.
+					// rather than cluster.GetConf().HaproxyAPIReadBackend.
 					PrxHostgroup: line[0],
 				}
 
@@ -1109,69 +1109,69 @@ func (proxy *HaproxyProxy) Refresh() error {
 				// competing SetDrain/SetReady here would race against
 				// checkslave's own independent polling interval instead of
 				// deferring to it.
-				if cluster.Conf.HaproxyMode == "runtimeapi" {
-					if cluster.Conf.TopologyStaging && proxy.IsInStaging() {
+				if cluster.GetConf().HaproxyMode == "runtimeapi" {
+					if cluster.GetConf().TopologyStaging && proxy.IsInStaging() {
 						if stagingsrv != nil {
 							if srv.Id == stagingsrv.Id { // Only activate staging server for read
 								if line[17] == "DRAIN" {
 									if proxy.isPendingReadServer(bkr.Svname) {
-										cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy skipping ready for staging server %s: its Runtime API add sequence never completed successfully", srv.URL)
+										cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy skipping ready for staging server %s: its Runtime API add sequence never completed successfully", srv.URL)
 									} else {
-										cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy staging is DRAIN in haproxy %s for server %s", proxy.Host+":"+proxy.Port, srv.URL)
-										res, err := haRuntime.SetReady(bkr.Svname, cluster.Conf.HaproxyAPIReadBackend)
+										cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy staging is DRAIN in haproxy %s for server %s", proxy.Host+":"+proxy.Port, srv.URL)
+										res, err := haRuntime.SetReady(bkr.Svname, cluster.GetConf().HaproxyAPIReadBackend)
 										if msg, failed := haproxyCmdFailed(err, res); failed {
-											cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, msg, srv.Host+":"+srv.Port)
+											cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, msg, srv.Host+":"+srv.Port)
 										} else {
-											cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, res, srv.Host+":"+srv.Port)
+											cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, res, srv.Host+":"+srv.Port)
 										}
 									}
 								}
 							} else { // Deactivate other servers
 								if line[17] == "UP" {
-									cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy non-staging backend state is UP in haproxy %s for server %s", proxy.Host+":"+proxy.Port, srv.URL)
-									res, err := haRuntime.SetDrain(bkr.Svname, cluster.Conf.HaproxyAPIReadBackend)
+									cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy non-staging backend state is UP in haproxy %s for server %s", proxy.Host+":"+proxy.Port, srv.URL)
+									res, err := haRuntime.SetDrain(bkr.Svname, cluster.GetConf().HaproxyAPIReadBackend)
 									if msg, failed := haproxyCmdFailed(err, res); failed {
-										cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, msg, srv.Host+":"+srv.Port)
+										cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, msg, srv.Host+":"+srv.Port)
 									} else {
-										cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, res, srv.Host+":"+srv.Port)
+										cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, res, srv.Host+":"+srv.Port)
 									}
 								}
 							}
 						}
 					} else {
-						if (srv.State == rmcluster.StateSlaveErr || srv.State == rmcluster.StateRelayErr || srv.State == rmcluster.StateSlaveLate || srv.State == rmcluster.StateRelayLate || srv.IsIgnored()) && line[17] == "UP" || srv.State == rmcluster.StateWsrepLate || srv.State == rmcluster.StateWsrepDonor {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy detecting broken replication and UP state in haproxy %s drain server %s (%s)", proxy.Host+":"+proxy.Port, srv.Id, srv.URL)
-							res, err := haRuntime.SetDrain(bkr.Svname, cluster.Conf.HaproxyAPIReadBackend)
+						if (srv.State == config.ConstStateSlaveErr || srv.State == config.ConstStateRelayErr || srv.State == config.ConstStateSlaveLate || srv.State == config.ConstStateRelayLate || srv.IsIgnored) && line[17] == "UP" || srv.State == config.ConstStateWsrepLate || srv.State == config.ConstStateWsrepDonor {
+							cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy detecting broken replication and UP state in haproxy %s drain server %s (%s)", proxy.Host+":"+proxy.Port, srv.Id, srv.URL)
+							res, err := haRuntime.SetDrain(bkr.Svname, cluster.GetConf().HaproxyAPIReadBackend)
 							if msg, failed := haproxyCmdFailed(err, res); failed {
-								cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, msg, srv.Host+":"+srv.Port)
+								cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, msg, srv.Host+":"+srv.Port)
 							} else {
-								cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, res, srv.Host+":"+srv.Port)
+								cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, res, srv.Host+":"+srv.Port)
 								proxy.setLastReadBackendStatus("DRAIN")
 							}
 						}
-						if (srv.State == rmcluster.StateSlave || srv.State == rmcluster.StateRelay || (srv.State == rmcluster.StateWsrep && !srv.IsLeader())) && line[17] == "DRAIN" && !srv.IsIgnored() {
+						if (srv.State == config.ConstStateSlave || srv.State == config.ConstStateRelay || (srv.State == config.ConstStateWsrep && !srv.IsLeader)) && line[17] == "DRAIN" && !srv.IsIgnored {
 							if proxy.isPendingReadServer(bkr.Svname) {
 								// A server stuck pending (failed add + failed
 								// rollback) reports DRAIN with otherwise-healthy
 								// replication; without this check it would be
 								// promoted despite health checks possibly never
 								// having been activated.
-								cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy skipping ready for server %s: its Runtime API add sequence never completed successfully", srv.URL)
+								cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy skipping ready for server %s: its Runtime API add sequence never completed successfully", srv.URL)
 							} else {
-								cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy valid replication and DRAIN state in haproxy %s enable traffic on server %s", proxy.Host+":"+proxy.Port, srv.URL)
-								res, err := haRuntime.SetReady(bkr.Svname, cluster.Conf.HaproxyAPIReadBackend)
+								cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy valid replication and DRAIN state in haproxy %s enable traffic on server %s", proxy.Host+":"+proxy.Port, srv.URL)
+								res, err := haRuntime.SetReady(bkr.Svname, cluster.GetConf().HaproxyAPIReadBackend)
 								if msg, failed := haproxyCmdFailed(err, res); failed {
-									cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, msg, srv.Host+":"+srv.Port)
+									cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, msg, srv.Host+":"+srv.Port)
 								} else {
-									cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, res, srv.Host+":"+srv.Port)
+									cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s (server: %s)", proxy.Host+":"+proxy.Port, res, srv.Host+":"+srv.Port)
 									proxy.setLastReadBackendStatus("UP")
 								}
 							}
 						}
 					}
 				}
-				if !(cluster.Conf.TopologyStaging && proxy.IsInStaging()) {
-					if srv.IsMaster() {
+				if !(cluster.GetConf().TopologyStaging && proxy.IsInStaging()) {
+					if srv.IsMaster {
 						masterReadFound = true
 						masterReadSvname = bkr.Svname
 						masterReadStatus = line[17]
@@ -1179,23 +1179,23 @@ func (proxy *HaproxyProxy) Refresh() error {
 				}
 
 				if srv.IsMaintenance && line[17] == "UP" {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy detecting server %s in maintenance but proxy %s reports UP  ", srv.URL, proxy.Host+":"+proxy.Port)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy detecting server %s in maintenance but proxy %s reports UP  ", srv.URL, proxy.Host+":"+proxy.Port)
 					// Only mirror into in-memory status if the transition
 					// actually happened, not if it no-opped or failed —
 					// otherwise HasAvailableReader()/masterShouldBeReader()
 					// could see a status HAProxy never reached.
-					if proxy.setReadBackendMaintenance(rmcluster.ProxyServerOf(srv)) {
+					if proxy.setReadBackendMaintenance(*srv) {
 						proxy.setLastReadBackendStatus("MAINT")
-						if srv.IsMaster() {
+						if srv.IsMaster {
 							masterReadStatus = "MAINT"
 						}
 					}
 				}
 				if !srv.IsMaintenance && line[17] == "MAINT" {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy detecting server %s UP but proxy %s reports in maintenance ", srv.URL, proxy.Host+":"+proxy.Port)
-					if proxy.setReadBackendMaintenance(rmcluster.ProxyServerOf(srv)) {
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy detecting server %s UP but proxy %s reports in maintenance ", srv.URL, proxy.Host+":"+proxy.Port)
+					if proxy.setReadBackendMaintenance(*srv) {
 						proxy.setLastReadBackendStatus("UP")
-						if srv.IsMaster() {
+						if srv.IsMaster {
 							masterReadStatus = "UP"
 						}
 					}
@@ -1206,68 +1206,68 @@ func (proxy *HaproxyProxy) Refresh() error {
 	// Same runtimeapi-only gate as the per-server loop above: standby
 	// leaves read-backend master-reader reconciliation to checkslave's
 	// external-check, not a competing Runtime API patch here.
-	if masterReadFound && cluster.Conf.HaproxyMode == "runtimeapi" {
+	if masterReadFound && cluster.GetConf().HaproxyMode == "runtimeapi" {
 		shouldRead := proxy.masterShouldBeReader()
 		if !shouldRead && masterReadStatus == "UP" {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy master is not configured as reader but state is UP in haproxy %s", proxy.Host+":"+proxy.Port)
-			res, err := haRuntime.SetDrain(masterReadSvname, cluster.Conf.HaproxyAPIReadBackend)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy master is not configured as reader but state is UP in haproxy %s", proxy.Host+":"+proxy.Port)
+			res, err := haRuntime.SetDrain(masterReadSvname, cluster.GetConf().HaproxyAPIReadBackend)
 			if msg, failed := haproxyCmdFailed(err, res); failed {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "%s: %s", proxy.Host+":"+proxy.Port, msg)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "%s: %s", proxy.Host+":"+proxy.Port, msg)
 			} else {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s", proxy.Host+":"+proxy.Port, res)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s", proxy.Host+":"+proxy.Port, res)
 			}
 		}
 		if shouldRead && masterReadStatus == "DRAIN" && proxy.isPendingReadServer(masterReadSvname) {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy skipping ready for master reader %s: its Runtime API add sequence never completed successfully", masterReadSvname)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy skipping ready for master reader %s: its Runtime API add sequence never completed successfully", masterReadSvname)
 		} else if shouldRead && masterReadStatus == "DRAIN" {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy master is configured as reader but state is DRAIN in haproxy %s", proxy.Host+":"+proxy.Port)
-			res, err := haRuntime.SetReady(masterReadSvname, cluster.Conf.HaproxyAPIReadBackend)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy master is configured as reader but state is DRAIN in haproxy %s", proxy.Host+":"+proxy.Port)
+			res, err := haRuntime.SetReady(masterReadSvname, cluster.GetConf().HaproxyAPIReadBackend)
 			if msg, failed := haproxyCmdFailed(err, res); failed {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "%s: %s", proxy.Host+":"+proxy.Port, msg)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "%s: %s", proxy.Host+":"+proxy.Port, msg)
 			} else {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s", proxy.Host+":"+proxy.Port, res)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s", proxy.Host+":"+proxy.Port, res)
 			}
 		}
 	}
 	// Same runtimeapi-only gate as above: fires when no write-backend row
 	// resolved to a known ServerMonitor at all.
-	if !foundMasterInStat && cluster.Conf.HaproxyMode == "runtimeapi" {
-		if cluster.Conf.TopologyStaging && proxy.IsInStaging() {
+	if !foundMasterInStat && cluster.GetConf().HaproxyMode == "runtimeapi" {
+		if cluster.GetConf().TopologyStaging && proxy.IsInStaging() {
 			if stagingsrv != nil {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "[Staging] HAProxy has standalone in cluster but not in haproxy %s fixing it to standalone %s %s", proxy.Host+":"+proxy.Port, stagingsrv.Host, stagingsrv.Port)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "[Staging] HAProxy has standalone in cluster but not in haproxy %s fixing it to standalone %s %s", proxy.Host+":"+proxy.Port, stagingsrv.Host, stagingsrv.Port)
 				// No matched "show stat" row to key off here (that's the
 				// whole reason this branch exists) -- the write-backend's
 				// single fixed slot is always named "leader" in runtimeapi
 				// mode (see GetConfigProxyModule, cluster/prx_get.go).
-				stagingResolverBacked := resolverBackedPool[cluster.Conf.HaproxyStagingBackend+"/leader"]
-				res, err := haRuntime.SetMaster(cluster.Conf.HaproxyStagingBackend, stagingsrv.RuntimeAPIAddr(stagingResolverBacked), stagingsrv.Port)
+				stagingResolverBacked := resolverBackedPool[cluster.GetConf().HaproxyStagingBackend+"/leader"]
+				res, err := haRuntime.SetMaster(cluster.GetConf().HaproxyStagingBackend, stagingsrv.RuntimeAPIAddr(stagingResolverBacked), stagingsrv.Port)
 				// See the per-row master-fix branch above for why a real
 				// failure goes through SetState, not a plain LogModulePrintf.
 				if msg, failed := setAddrFailed(err, res); failed {
 					cluster.SetState("ERR00106", state.State{
 						ErrType:   config.LvlErr,
-						ErrDesc:   fmt.Sprintf(config.ClusterError["ERR00106"], proxy.Host+":"+proxy.Port, cluster.Conf.HaproxyStagingBackend, stagingsrv.Host+":"+stagingsrv.Port, msg),
+						ErrDesc:   fmt.Sprintf(config.ClusterError["ERR00106"], proxy.Host+":"+proxy.Port, cluster.GetConf().HaproxyStagingBackend, stagingsrv.Host+":"+stagingsrv.Port, msg),
 						ErrFrom:   "HAPROXY",
 						ServerUrl: proxy.Host + ":" + proxy.Port,
 					})
 				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s (staging: %s)", proxy.Host+":"+proxy.Port, res, stagingsrv.Host+":"+stagingsrv.Port)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "%s: %s (staging: %s)", proxy.Host+":"+proxy.Port, res, stagingsrv.Host+":"+stagingsrv.Port)
 				}
 			}
 		} else {
-			master := cluster.GetMaster()
-			if master != nil && master.IsLeader() && !cluster.IsActive() && !cluster.IsSplitBrain {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "Standby: haproxy %s has no leader for master %s, not setting it in calm (GH-1847)", proxy.Host+":"+proxy.Port, master.URL)
-			} else if master != nil && master.IsLeader() {
-				writeResolverBacked := resolverBackedPool[cluster.Conf.HaproxyAPIWriteBackend+"/leader"]
-				res, err := haRuntime.SetMaster(cluster.Conf.HaproxyAPIWriteBackend, master.RuntimeAPIAddr(writeResolverBacked), master.Port)
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy has leader in cluster but not in %s fixing it to master %s return %s", proxy.Host+":"+proxy.Port, master.URL, res)
+			master := cluster.GetProxyMaster()
+			if master != nil && master.IsLeader && !cluster.IsActive() && !cluster.GetIsSplitBrain() {
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "Standby: haproxy %s has no leader for master %s, not setting it in calm (GH-1847)", proxy.Host+":"+proxy.Port, master.URL)
+			} else if master != nil && master.IsLeader {
+				writeResolverBacked := resolverBackedPool[cluster.GetConf().HaproxyAPIWriteBackend+"/leader"]
+				res, err := haRuntime.SetMaster(cluster.GetConf().HaproxyAPIWriteBackend, master.RuntimeAPIAddr(writeResolverBacked), master.Port)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy has leader in cluster but not in %s fixing it to master %s return %s", proxy.Host+":"+proxy.Port, master.URL, res)
 				// See the per-row master-fix branch above for why a real
 				// failure goes through SetState, not a plain LogModulePrintf.
 				if msg, failed := setAddrFailed(err, res); failed {
 					cluster.SetState("ERR00106", state.State{
 						ErrType:   config.LvlErr,
-						ErrDesc:   fmt.Sprintf(config.ClusterError["ERR00106"], proxy.Host+":"+proxy.Port, cluster.Conf.HaproxyAPIWriteBackend, master.URL, msg),
+						ErrDesc:   fmt.Sprintf(config.ClusterError["ERR00106"], proxy.Host+":"+proxy.Port, cluster.GetConf().HaproxyAPIWriteBackend, master.URL, msg),
 						ErrFrom:   "HAPROXY",
 						ServerUrl: proxy.Host + ":" + proxy.Port,
 					})
@@ -1301,13 +1301,13 @@ func (proxy *HaproxyProxy) setLastReadBackendStatus(status string) {
 // HasAvailableReader returns true if the read backend currently has at least
 // one entry that is not the current master/leader's own row and whose
 // effective HAProxy status for this pass is "UP". The master/leader's row is
-// identified by host/port identity against cluster.GetMaster() rather than by
-// b.Status == rmcluster.StateMaster, because a Galera/Wsrep leader's repman state is
-// rmcluster.StateWsrep, not rmcluster.StateMaster (cluster.GetMaster() returns cluster.vmaster for
+// identified by host/port identity against cluster.GetProxyMaster() rather than by
+// b.Status == config.ConstStateMaster, because a Galera/Wsrep leader's repman state is
+// config.ConstStateWsrep, not config.ConstStateMaster (cluster.GetProxyMaster() returns cluster.vmaster for
 // Wsrep topologies, where cluster.master == cluster.vmaster == leader).
 func (proxy *HaproxyProxy) HasAvailableReader() bool {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
-	master := cluster.GetMaster()
+	cluster := proxy.ClusterGroup
+	master := cluster.GetProxyMaster()
 	for _, b := range proxy.BackendsRead {
 		isMasterEntry := master != nil && b.Host == master.Host && b.Port == master.Port
 		if !isMasterEntry && b.PrxStatus == "UP" {
@@ -1322,11 +1322,11 @@ func (proxy *HaproxyProxy) HasAvailableReader() bool {
 // set, or as a fallback (proxy-servers-read-on-master-no-slave, default true)
 // when there is no other valid/available slave reader.
 func (proxy *HaproxyProxy) masterShouldBeReader() bool {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
-	if cluster.Configurator.HasProxyReadLeader() {
+	cluster := proxy.ClusterGroup
+	if cluster.GetConfigurator().HasProxyReadLeader() {
 		return true
 	}
-	return cluster.Configurator.HasProxyReadLeaderNoSlave() &&
+	return cluster.GetConfigurator().HasProxyReadLeaderNoSlave() &&
 		(cluster.HasNoValidSlave() || !proxy.HasAvailableReader())
 }
 
@@ -1549,7 +1549,7 @@ func setAddrFailed(err error, res string) (string, bool) {
 }
 
 // reconcileReadBackendServers brings the HAProxy read backend's runtime
-// server membership in line with cluster.Servers via the Runtime API, so
+// server membership in line with cluster.GetProxyServers() via the Runtime API, so
 // that a DB server joining or leaving the cluster does not require an
 // HAProxy reload. It is a no-op unless both HaproxyAPIBootstrapServers is
 // enabled and the HAProxy version supports it (Phase 1 of issue #1724).
@@ -1568,7 +1568,7 @@ func setAddrFailed(err error, res string) (string, bool) {
 // state", keyed "backend/svname") for whether a given entry is currently
 // resolver-tracked — see its doc comment above, in Refresh().
 func (proxy *HaproxyProxy) reconcileReadBackendServers(haRuntime haproxy.Runtime, knownToHaproxy map[string]bool, addrBySvname map[string]string, statusBySvname map[string]string, resolverBackedPool map[string]bool) {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	if !proxy.BootstrapServersEnabled() || !proxy.supportsDynamicServers() {
 		return
 	}
@@ -1582,10 +1582,10 @@ func (proxy *HaproxyProxy) reconcileReadBackendServers(haRuntime haproxy.Runtime
 	// and Init() (this file) names its own servers by server.Id too, same as
 	// runtimeapi -- but its topology propagation is a full local
 	// re-render/reload, never this Runtime API reconciliation.
-	if cluster.Conf.HaproxyMode != "runtimeapi" {
+	if cluster.GetConf().HaproxyMode != "runtimeapi" {
 		return
 	}
-	pool := cluster.Conf.HaproxyAPIReadBackend
+	pool := cluster.GetConf().HaproxyAPIReadBackend
 
 	// skippedAdds/skippedRemoves count this pass's skips for a single
 	// summary SetState call below, rather than logging per server every
@@ -1617,7 +1617,7 @@ func (proxy *HaproxyProxy) reconcileReadBackendServers(haRuntime haproxy.Runtime
 	logIfFailed := func(action string, res string, err error) bool {
 		msg, failed := haproxyCmdFailed(err, res)
 		if failed {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy %s: %s", action, msg)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy %s: %s", action, msg)
 		}
 		return failed
 	}
@@ -1628,7 +1628,7 @@ func (proxy *HaproxyProxy) reconcileReadBackendServers(haRuntime haproxy.Runtime
 	logAddServerIfFailed := func(action string, res string, err error) bool {
 		msg, failed := addServerFailed(err, res)
 		if failed {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy %s: %s", action, msg)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy %s: %s", action, msg)
 		}
 		return failed
 	}
@@ -1651,15 +1651,12 @@ func (proxy *HaproxyProxy) reconcileReadBackendServers(haRuntime haproxy.Runtime
 	}
 
 	// Built as its own pass, before any Runtime API work below, so it's
-	// always complete for every cluster.Servers entry regardless of the
+	// always complete for every cluster.GetProxyServers() entry regardless of the
 	// budget check further down — the removal loop's "is this svname still
 	// a real cluster member" test depends on it covering all of them, not
 	// just however many the add loop reached before its deadline.
-	knownToCluster := make(map[string]bool, len(cluster.Servers))
-	for _, server := range cluster.Servers {
-		if server == nil {
-			continue
-		}
+	knownToCluster := make(map[string]bool, len(cluster.GetProxyServers()))
+	for _, server := range cluster.GetProxyServers() {
 		knownToCluster[server.Id] = true
 	}
 
@@ -1672,10 +1669,7 @@ func (proxy *HaproxyProxy) reconcileReadBackendServers(haRuntime haproxy.Runtime
 	deadlineHit := false
 	addDeadline := time.Now().Add(haproxyReconcileBudget)
 
-	for _, server := range cluster.Servers {
-		if server == nil {
-			continue
-		}
+	for _, server := range cluster.GetProxyServers() {
 
 		if server.IsMaintenance {
 			continue
@@ -1711,7 +1705,7 @@ func (proxy *HaproxyProxy) reconcileReadBackendServers(haRuntime haproxy.Runtime
 				continue
 			}
 
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy adding server %s to read backend %s via Runtime API", server.URL, pool)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy adding server %s to read backend %s via Runtime API", server.URL, pool)
 
 			// weight 100 matches the weight every statically-rendered
 			// server line carries (GetConfigProxyModule, cluster/prx_get.go,
@@ -1800,7 +1794,7 @@ func (proxy *HaproxyProxy) reconcileReadBackendServers(haRuntime haproxy.Runtime
 		}
 
 		// Same Id, but HAProxy's on-file address no longer matches
-		// cluster.Servers (e.g. re-IP after reprovisioning, or a
+		// cluster.GetProxyServers() (e.g. re-IP after reprovisioning, or a
 		// Kubernetes pod restart handing out a new overlay IP). Compared
 		// against RuntimeAPIAddr(false) (server.IP when resolved, see its
 		// doc comment), not server.Host directly: "show stat"'s address
@@ -1824,7 +1818,7 @@ func (proxy *HaproxyProxy) reconcileReadBackendServers(haRuntime haproxy.Runtime
 				// keeps routing to actualAddr (possibly a reassigned,
 				// unrelated host) until this lands — see
 				// haproxyReconcileBudget's doc comment.
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy server %s address changed from %s to %s, updating backend %s via Runtime API", server.Id, actualAddr, expectedAddr, pool)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy server %s address changed from %s to %s, updating backend %s via Runtime API", server.Id, actualAddr, expectedAddr, pool)
 				res, err := haRuntime.SetServerAddr(pool, server.Id, addr, server.Port)
 				logSetAddrIfFailed(server.Id, server.URL, res, err)
 			}
@@ -1893,7 +1887,7 @@ func (proxy *HaproxyProxy) reconcileReadBackendServers(haRuntime haproxy.Runtime
 		// always runs for a svname not already confirmed drained — see
 		// haproxyReconcileBudget's doc comment for why.
 		if !nonPurgeable {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy draining stale server %s from read backend %s via Runtime API", svname, pool)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy draining stale server %s from read backend %s via Runtime API", svname, pool)
 		}
 		removedNow, exceeded := proxy.removeReadBackendServer(haRuntime, pool, svname, removeDeadline, logIfFailed)
 		if removedNow {
@@ -1974,7 +1968,7 @@ func (proxy *HaproxyProxy) completeOrRollbackPendingAdd(haRuntime haproxy.Runtim
 	// generic eligibility logic to find and promote. Remove it instead so
 	// the next pass either re-adds it fresh or retries via
 	// pendingReadServers.
-	rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy add sequence for server %s in backend %s did not complete (drain failed=%v, enable health failed=%v); removing it via Runtime API rather than leaving it half-configured", url, pool, drainFailed, healthFailed)
+	proxy.ClusterGroup.LogModulePrintf(proxy.ClusterGroup.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy add sequence for server %s in backend %s did not complete (drain failed=%v, enable health failed=%v); removing it via Runtime API rather than leaving it half-configured", url, pool, drainFailed, healthFailed)
 	removed, removeDeadlineExceeded := proxy.removeReadBackendServer(haRuntime, pool, svname, deadline, logIfFailed)
 	if removed {
 		return true, removeDeadlineExceeded
@@ -1983,7 +1977,7 @@ func (proxy *HaproxyProxy) completeOrRollbackPendingAdd(haRuntime haproxy.Runtim
 		return false, true
 	}
 
-	rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy could not remove server %s from backend %s after its add sequence failed; it remains blocked from serving read traffic until this succeeds", url, pool)
+	proxy.ClusterGroup.LogModulePrintf(proxy.ClusterGroup.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy could not remove server %s from backend %s after its add sequence failed; it remains blocked from serving read traffic until this succeeds", url, pool)
 	return false, false
 }
 
@@ -2028,7 +2022,7 @@ func (proxy *HaproxyProxy) removeReadBackendServer(haRuntime haproxy.Runtime, po
 	if proxy.supportsWaitRemovable() {
 		res, err = haRuntime.WaitSrvRemovable(pool, svname, haproxySrvRemovableWait)
 		if msg, failed := waitSrvRemovableFailed(err, res); failed {
-			rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy server %s in backend %s did not become removable: %s", svname, pool, msg)
+			proxy.ClusterGroup.LogModulePrintf(proxy.ClusterGroup.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy server %s in backend %s did not become removable: %s", svname, pool, msg)
 		}
 		if time.Now().After(deadline) {
 			return false, true
@@ -2041,7 +2035,7 @@ func (proxy *HaproxyProxy) removeReadBackendServer(haRuntime haproxy.Runtime, po
 	}
 	msg, failed := delServerFailed(err, res)
 	if failed {
-		rmcluster.ClusterOf(proxy.ClusterGroup).LogModulePrintf(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy could not remove server %s from backend %s: %s", svname, pool, msg)
+		proxy.ClusterGroup.LogModulePrintf(proxy.ClusterGroup.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy could not remove server %s from backend %s: %s", svname, pool, msg)
 	}
 	return !failed, false
 }
@@ -2063,11 +2057,11 @@ func (proxy *HaproxyProxy) SetMaintenance(server proxies.Server) {
 // feed HasAvailableReader()/masterShouldBeReader() a status that never
 // actually took effect in HAProxy, later in the same Refresh() pass.
 func (proxy *HaproxyProxy) setReadBackendMaintenance(server proxies.Server) bool {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
-	if !cluster.Conf.HaproxyOn {
+	cluster := proxy.ClusterGroup
+	if !cluster.GetConf().HaproxyOn {
 		return false
 	}
-	if cluster.Conf.HaproxyMode == "standby" {
+	if cluster.GetConf().HaproxyMode == "standby" {
 		proxy.Init()
 		// Init() re-renders and reloads the whole config rather than
 		// toggling this one server via the Runtime API — there's no
@@ -2075,7 +2069,7 @@ func (proxy *HaproxyProxy) setReadBackendMaintenance(server proxies.Server) bool
 		// as not-confirmed rather than assume it landed.
 		return false
 	}
-	if cluster.Conf.HaproxyMode == "externalcheck" {
+	if cluster.GetConf().HaproxyMode == "externalcheck" {
 		// externalcheck's read-backend eligibility is decided entirely by
 		// checkslave's own external-check polling of repman's HTTP
 		// handlers (docs.signal18.io: "do nothing but when provisioning,
@@ -2087,10 +2081,10 @@ func (proxy *HaproxyProxy) setReadBackendMaintenance(server proxies.Server) bool
 		return false
 	}
 
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set maintenance for server %s ", server.URL)
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set maintenance for server %s ", server.URL)
 
 	haRuntime := haproxy.Runtime{
-		Binary:   cluster.Conf.HaproxyBinaryPath,
+		Binary:   cluster.GetConf().HaproxyBinaryPath,
 		SockFile: filepath.Join(proxy.Datadir+"/var", "/haproxy.stats.sock"),
 		Port:     proxy.Port,
 		Host:     proxy.Host,
@@ -2104,44 +2098,44 @@ func (proxy *HaproxyProxy) setReadBackendMaintenance(server proxies.Server) bool
 
 	readBackendOK := false
 	if server.IsMaintenance {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set server %s/%s state maint ", server.Id, cluster.Conf.HaproxyAPIReadBackend)
-		res, err := haRuntime.SetMaintenance(svname, cluster.Conf.HaproxyAPIReadBackend)
-		action := fmt.Sprintf("can not set maintenance %s backend %s", server.URL, cluster.Conf.HaproxyAPIReadBackend)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set server %s/%s state maint ", server.Id, cluster.GetConf().HaproxyAPIReadBackend)
+		res, err := haRuntime.SetMaintenance(svname, cluster.GetConf().HaproxyAPIReadBackend)
+		action := fmt.Sprintf("can not set maintenance %s backend %s", server.URL, cluster.GetConf().HaproxyAPIReadBackend)
 		if !logSetStateIfFailed(proxy, action, res, err) {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy set maintenance %s backend %s result: %s", server.URL, cluster.Conf.HaproxyAPIReadBackend, res)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy set maintenance %s backend %s result: %s", server.URL, cluster.GetConf().HaproxyAPIReadBackend, res)
 			readBackendOK = true
 		}
 	} else if proxy.isPendingReadServer(svname) {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy skipping ready for server %s: its Runtime API add sequence never completed successfully", server.URL)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlWarn, "HAProxy skipping ready for server %s: its Runtime API add sequence never completed successfully", server.URL)
 	} else {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set server %s/%s state ready ", server.Id, cluster.Conf.HaproxyAPIReadBackend)
-		res, err := haRuntime.SetReady(svname, cluster.Conf.HaproxyAPIReadBackend)
-		action := fmt.Sprintf("can not set ready %s backend %s", server.URL, cluster.Conf.HaproxyAPIReadBackend)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set server %s/%s state ready ", server.Id, cluster.GetConf().HaproxyAPIReadBackend)
+		res, err := haRuntime.SetReady(svname, cluster.GetConf().HaproxyAPIReadBackend)
+		action := fmt.Sprintf("can not set ready %s backend %s", server.URL, cluster.GetConf().HaproxyAPIReadBackend)
 		if !logSetStateIfFailed(proxy, action, res, err) {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy set ready %s backend %s result: %s", server.URL, cluster.Conf.HaproxyAPIReadBackend, res)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy set ready %s backend %s result: %s", server.URL, cluster.GetConf().HaproxyAPIReadBackend, res)
 			readBackendOK = true
 		}
 	}
 
 	if server.IsMaster {
 		if server.IsMaintenance {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set maintenance for server %s ", server.URL)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set maintenance for server %s ", server.URL)
 
-			res, err := haRuntime.SetMaintenance("leader", cluster.Conf.HaproxyAPIWriteBackend)
+			res, err := haRuntime.SetMaintenance("leader", cluster.GetConf().HaproxyAPIWriteBackend)
 			if msg, failed := haproxyCmdFailed(err, res); failed {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy can not set maintenance %s backend %s : %s", server.URL, cluster.Conf.HaproxyAPIReadBackend, msg)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy can not set maintenance %s backend %s : %s", server.URL, cluster.GetConf().HaproxyAPIReadBackend, msg)
 			} else {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy set maintenance result: %s", res)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy set maintenance result: %s", res)
 			}
 
 		} else {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set ready for server %s ", server.URL)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlInfo, "HAProxy set ready for server %s ", server.URL)
 
-			res, err := haRuntime.SetReady("leader", cluster.Conf.HaproxyAPIWriteBackend)
+			res, err := haRuntime.SetReady("leader", cluster.GetConf().HaproxyAPIWriteBackend)
 			if msg, failed := haproxyCmdFailed(err, res); failed {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy can not set ready %s backend %s : %s", server.URL, cluster.Conf.HaproxyAPIWriteBackend, msg)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlErr, "HAProxy can not set ready %s backend %s : %s", server.URL, cluster.GetConf().HaproxyAPIWriteBackend, msg)
 			} else {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy set ready %s backend %s result: %s", server.URL, cluster.Conf.HaproxyAPIWriteBackend, res)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModHAProxy, config.LvlDbg, "HAProxy set ready %s backend %s result: %s", server.URL, cluster.GetConf().HaproxyAPIWriteBackend, res)
 			}
 		}
 	}
@@ -2150,8 +2144,8 @@ func (proxy *HaproxyProxy) setReadBackendMaintenance(server proxies.Server) bool
 }
 
 func (proxy *HaproxyProxy) Failover() {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
-	if cluster.Conf.HaproxyMode == "runtimeapi" {
+	cluster := proxy.ClusterGroup
+	if cluster.GetConf().HaproxyMode == "runtimeapi" {
 		proxy.Refresh()
 	}
 	// standby and externalcheck both need Init() here for the same reason:
@@ -2163,7 +2157,7 @@ func (proxy *HaproxyProxy) Failover() {
 	// to fail checkmaster after a failover/switchover while the new leader is
 	// never added at all -- the write backend ends up with zero UP servers,
 	// not just a stale one.
-	if cluster.Conf.HaproxyMode == "standby" || cluster.Conf.HaproxyMode == "externalcheck" {
+	if cluster.GetConf().HaproxyMode == "standby" || cluster.GetConf().HaproxyMode == "externalcheck" {
 		proxy.Init()
 	}
 }
@@ -2180,7 +2174,7 @@ func (proxy *HaproxyProxy) BackendsStateChange() {
 	// SlaveErr) would otherwise never trigger Init() at all, leaving it stuck
 	// in the write backend indefinitely for standby. For externalcheck, the
 	// same gap is worse: a leader election that completes AFTER this proxy's
-	// initial Init() call (at provisioning, before cluster.Servers even has a
+	// initial Init() call (at provisioning, before cluster.GetProxyServers() even has a
 	// leader) would otherwise leave the write backend with zero servers
 	// forever, since nothing else ever calls Init() again for externalcheck
 	// (Failover() only helps on an actual failover/switchover, not on this
@@ -2198,7 +2192,7 @@ func (proxy *HaproxyProxy) BackendsStateChange() {
 	// further state changes) even if flapping stops before the cooldown
 	// elapses and no later BackendsStateChange() call ever arrives to retry
 	// it.
-	if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.HaproxyMode != "standby" && rmcluster.ClusterOf(proxy.ClusterGroup).Conf.HaproxyMode != "externalcheck" {
+	if proxy.ClusterGroup.GetConf().HaproxyMode != "standby" && proxy.ClusterGroup.GetConf().HaproxyMode != "externalcheck" {
 		return
 	}
 	if proxy.shouldRunStandbyInit() {
@@ -2242,7 +2236,7 @@ func (proxy *HaproxyProxy) CertificatesReload() error {
 // SnapshotProvisionedSettings records the live bootstrap-servers setting onto the proxy at
 // its provisioning (BootstrapServersEnabled); DropProvisionedSettings forgets it.
 func (proxy *HaproxyProxy) SnapshotProvisionedSettings() {
-	proxy.setProvisionedBootstrapServers(rmcluster.ClusterOf(proxy.ClusterGroup).Conf.HaproxyAPIBootstrapServers)
+	proxy.setProvisionedBootstrapServers(proxy.ClusterGroup.GetConf().HaproxyAPIBootstrapServers)
 }
 
 func (proxy *HaproxyProxy) DropProvisionedSettings() {
@@ -2255,19 +2249,19 @@ func (proxy *HaproxyProxy) DropProvisionedSettings() {
 // in by "option external-check", with "-db": its "daemon" directive would background the process
 // and let PID 1 exit (as the Kubernetes standby deployment, prov_k8s_prx.go). haproxy-mode =
 // standby has no external check: it runs the image's default configuration.
-func (proxy *HaproxyProxy) ProxyContainer() rmcluster.ProxyContainer {
-	c := rmcluster.ProxyContainer{
+func (proxy *HaproxyProxy) ProxyContainer() orchestrators.ProxyContainer {
+	c := orchestrators.ProxyContainer{
 		Image: "haproxy_img",
-		PodBinds: []rmcluster.ProxyBind{
-			{Root: rmcluster.BindService, Path: "init/checkslave", Target: "/usr/bin/checkslave", Mode: "rw"},
-			{Root: rmcluster.BindService, Path: "init/checkmaster", Target: "/usr/bin/checkmaster", Mode: "rw"},
-			{Root: rmcluster.BindHost, Path: "/etc/localtime", Target: "/etc/localtime", Mode: "ro"},
-			{Root: rmcluster.BindService, Path: "etc/haproxy", Target: "/usr/local/etc/haproxy", Mode: "rw"},
+		PodBinds: []orchestrators.ProxyBind{
+			{Root: orchestrators.BindService, Path: "init/checkslave", Target: "/usr/bin/checkslave", Mode: "rw"},
+			{Root: orchestrators.BindService, Path: "init/checkmaster", Target: "/usr/bin/checkmaster", Mode: "rw"},
+			{Root: orchestrators.BindHost, Path: "/etc/localtime", Target: "/etc/localtime", Mode: "ro"},
+			{Root: orchestrators.BindService, Path: "etc/haproxy", Target: "/usr/local/etc/haproxy", Mode: "rw"},
 		},
 		VolumeRunArgs: "--sysctl net.ipv4.ip_unprivileged_port_start=0 ",
 	}
 	c.VolumeBinds = c.PodBinds
-	if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.HaproxyMode == "externalcheck" {
+	if proxy.ClusterGroup.GetConf().HaproxyMode == "externalcheck" {
 		c.Entrypoint = "/bin/sh"
 		c.Command = `-c "exec haproxy -W -db -f /usr/local/etc/haproxy/haproxy_check.cfg"`
 	}
@@ -2278,7 +2272,7 @@ func (proxy *HaproxyProxy) ProxyContainer() rmcluster.ProxyContainer {
 // monitor's own host (proxyRunsOnMonitor). The constructor asks before the proxy joins its
 // cluster: it has already left haproxy-mode = standby out.
 func (proxy *HaproxyProxy) OwnHost() bool {
-	return rmcluster.ClusterOf(proxy.ClusterGroup) == nil || !rmcluster.ClusterOf(proxy.ClusterGroup).ProxyRunsOnMonitor(proxy)
+	return proxy.ClusterGroup == nil || !proxy.ClusterGroup.ProxyRunsOnMonitor(proxy)
 }
 
 // GetSshEnv is the proxy's environment for its on-premise scripts (the bootstrap, the start and
@@ -2286,5 +2280,5 @@ func (proxy *HaproxyProxy) OwnHost() bool {
 // (REPLICATION_MANAGER_HAPROXY_MODE: externalcheck, the external-check configuration and its
 // checks; otherwise the runtime API one).
 func (p *HaproxyProxy) GetSshEnv() string {
-	return p.Proxy.GetSshEnv() + rmcluster.ShellExport("REPLICATION_MANAGER_HAPROXY_MODE", rmcluster.ClusterOf(p.ClusterGroup).Conf.HaproxyMode) + "\n"
+	return p.Proxy.GetSshEnv() + misc.ShellExport("REPLICATION_MANAGER_HAPROXY_MODE", p.ClusterGroup.GetConf().HaproxyMode) + "\n"
 }

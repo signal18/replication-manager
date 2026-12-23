@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/router/proxysql"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -22,7 +22,7 @@ func init() {
 	proxies.RegisterKind(proxies.Kind{
 		Type: config.ConstProxySqlproxy,
 		New: func(placement int, cluster proxies.Cluster, host string) proxies.DatabaseProxy {
-			return NewProxySQLProxy(placement, rmcluster.ClusterOf(cluster), host)
+			return NewProxySQLProxy(placement, cluster, host)
 		},
 		Empty: func() proxies.DatabaseProxy { return new(ProxySQLProxy) },
 	})
@@ -30,24 +30,24 @@ func init() {
 
 // compile-time: the capabilities ProxySQL declares (cluster/prx_capability.go)
 var (
-	_ rmcluster.DatabaseProxy        = (*ProxySQLProxy)(nil)
-	_ rmcluster.QueryRuleRouter      = (*ProxySQLProxy)(nil)
-	_ rmcluster.MonitorAccountHolder = (*ProxySQLProxy)(nil)
-	_ rmcluster.AdminAccountHolder   = (*ProxySQLProxy)(nil)
-	_ rmcluster.ActiveBootstrapper   = (*ProxySQLProxy)(nil)
-	_ rmcluster.ContainerProxy       = (*ProxySQLProxy)(nil)
-	_ rmcluster.TemplatedProxy       = (*ProxySQLProxy)(nil)
-	_ rmcluster.HostProcessProxy     = (*ProxySQLProxy)(nil)
-	_ rmcluster.HostInstalledProxy   = (*ProxySQLProxy)(nil)
-	_ rmcluster.OwnHostProxy         = (*ProxySQLProxy)(nil)
+	_ proxies.DatabaseProxy        = (*ProxySQLProxy)(nil)
+	_ proxies.QueryRuleRouter      = (*ProxySQLProxy)(nil)
+	_ proxies.MonitorAccountHolder = (*ProxySQLProxy)(nil)
+	_ proxies.AdminAccountHolder   = (*ProxySQLProxy)(nil)
+	_ proxies.ActiveBootstrapper   = (*ProxySQLProxy)(nil)
+	_ proxies.ContainerProxy       = (*ProxySQLProxy)(nil)
+	_ proxies.TemplatedProxy       = (*ProxySQLProxy)(nil)
+	_ proxies.HostProcessProxy     = (*ProxySQLProxy)(nil)
+	_ proxies.HostInstalledProxy   = (*ProxySQLProxy)(nil)
+	_ proxies.OwnHostProxy         = (*ProxySQLProxy)(nil)
 )
 
 type ProxySQLProxy struct {
-	rmcluster.Proxy
+	proxies.Proxy
 }
 
-func NewProxySQLProxy(placement int, cluster *rmcluster.Cluster, proxyHost string) *ProxySQLProxy {
-	conf := cluster.Conf
+func NewProxySQLProxy(placement int, cluster proxies.Cluster, proxyHost string) *ProxySQLProxy {
+	conf := cluster.GetConf()
 	prx := new(ProxySQLProxy)
 	prx.Name = proxyHost
 	prx.Host = proxyHost
@@ -55,7 +55,7 @@ func NewProxySQLProxy(placement int, cluster *rmcluster.Cluster, proxyHost strin
 	prx.Port = conf.ProxysqlAdminPort
 	prx.ReadWritePort, _ = strconv.Atoi(conf.ProxysqlPort)
 	prx.User = cluster.GetProxysqlUser()
-	prx.Pass = cluster.Conf.Secrets.Get("proxysql-password").Value
+	prx.Pass = cluster.GetConf().Secrets.Get("proxysql-password").Value
 	prx.ReaderHostgroup, _ = strconv.Atoi(conf.ProxysqlReaderHostgroup)
 	prx.WriterHostgroup, _ = strconv.Atoi(conf.ProxysqlWriterHostgroup)
 	prx.WritePort, _ = strconv.Atoi(conf.ProxysqlPort)
@@ -109,7 +109,7 @@ func (proxy *ProxySQLProxy) Connect() (proxysql.ProxySQL, error) {
 		ReaderHG: fmt.Sprintf("%d", proxy.ReaderHostgroup),
 		Weight:   proxy.Weight,
 	}
-	if rmcluster.ClusterOf(proxy.ClusterGroup).IsPostgresCluster() {
+	if proxy.ClusterGroup.IsPostgresCluster() {
 		psql.Flavor = proxysql.FlavorPgSQL
 	}
 
@@ -120,15 +120,15 @@ func (proxy *ProxySQLProxy) Connect() (proxysql.ProxySQL, error) {
 }
 
 func (proxy *ProxySQLProxy) UseSSL() string {
-	if rmcluster.ClusterOf(proxy.ClusterGroup).Configurator.HaveTag(configurator.TypeDB, "ssl") || rmcluster.ClusterOf(proxy.ClusterGroup).HaveDBTLSCert || rmcluster.ClusterOf(proxy.ClusterGroup).HaveAutoTLS {
+	if proxy.ClusterGroup.GetConfigurator().HaveTag(configurator.TypeDB, "ssl") || proxy.ClusterGroup.HaveDBTLS() {
 		return "1"
 	}
 	return "0"
 }
 
-func (proxy *ProxySQLProxy) AddShardProxy(shardproxy rmcluster.DatabaseProxy) {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
-	if !cluster.Conf.ProxysqlOn {
+func (proxy *ProxySQLProxy) AddShardProxy(shardproxy proxies.DatabaseProxy) {
+	cluster := proxy.ClusterGroup
+	if !cluster.GetConf().ProxysqlOn {
 		return
 	}
 	psql, err := proxy.Connect()
@@ -141,8 +141,8 @@ func (proxy *ProxySQLProxy) AddShardProxy(shardproxy rmcluster.DatabaseProxy) {
 }
 
 func (proxy *ProxySQLProxy) AddQueryRulesProxysql(rules []proxysql.QueryRule) error {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
-	if !cluster.Conf.ProxysqlOn {
+	cluster := proxy.ClusterGroup
+	if !cluster.GetConf().ProxysqlOn {
 		return errors.New("No proxysql enable in config")
 	}
 	psql, err := proxy.Connect()
@@ -156,14 +156,14 @@ func (proxy *ProxySQLProxy) AddQueryRulesProxysql(rules []proxysql.QueryRule) er
 }
 
 func (proxy *ProxySQLProxy) Init() {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	// the bootstrap writes the proxy's hostgroups and servers: the active's only (#2544). With arbitration
 	// an instance starts standby and runs it once the arbitration's decision makes it Active, and again at
 	// every later promotion (proxysqlBootstrapDue); without arbitration it is Active from the start.
-	if !cluster.Conf.ProxysqlBootstrap || !cluster.Conf.ProxysqlOn || !cluster.IsActive() {
+	if !cluster.GetConf().ProxysqlBootstrap || !cluster.GetConf().ProxysqlOn || !cluster.IsActive() {
 		return
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "ProxySQL %s:%s bootstrap by the active: hostgroups and servers", proxy.GetHost(), proxy.GetPort())
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlInfo, "ProxySQL %s:%s bootstrap by the active: hostgroups and servers", proxy.GetHost(), proxy.GetPort())
 
 	psql, err := proxy.Connect()
 	if err != nil {
@@ -172,59 +172,59 @@ func (proxy *ProxySQLProxy) Init() {
 	}
 	defer psql.Connection.Close()
 
-	if cluster.Conf.ProxysqlBootstrapHG {
-		psql.AddHostgroups(cluster.Name)
+	if cluster.GetConf().ProxysqlBootstrapHG {
+		psql.AddHostgroups(cluster.GetName())
 	}
 	//	proxy.Refresh()
 	//	return
-	for _, s := range cluster.Servers {
-		if cluster.Conf.TopologyStaging && proxy.IsStaging {
-			if s.State == rmcluster.StateUnconn {
+	for _, s := range cluster.GetProxyServers() {
+		if cluster.GetConf().TopologyStaging && proxy.IsStaging {
+			if s.State == config.ConstStateUnconn {
 				psql.SetMonitorIsAlsoWriter(true)
 
 				err = psql.AddServerAsWriter(misc.Unbracket(s.Host), s.Port, proxy.UseSSL())
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add writer %s (%s) ", s.URL, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add writer %s (%s) ", s.URL, err)
 				}
-				err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxReplicationLag), strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(s.ClusterGroup.Conf.PRXServersBackendCompression)), proxy.UseSSL())
+				err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", strconv.Itoa(cluster.GetConf().PRXServersBackendMaxReplicationLag), strconv.Itoa(cluster.GetConf().PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(cluster.GetConf().PRXServersBackendCompression)), proxy.UseSSL())
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
 				}
 			} else {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "ProxySQL add backend %s as offline", s.URL)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlInfo, "ProxySQL add backend %s as offline", s.URL)
 				err = psql.AddOfflineServer(misc.Unbracket(s.Host), s.Port, proxy.UseSSL())
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add backend %s as offline (%s)", s.URL, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add backend %s as offline (%s)", s.URL, err)
 				}
 			}
 		} else {
-			if s.State == rmcluster.StateUnconn || s.IsIgnored() {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL add backend %s as offline (%s)", s.URL, err)
+			if s.State == config.ConstStateUnconn || s.IsIgnored {
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL add backend %s as offline (%s)", s.URL, err)
 				err = psql.AddOfflineServer(misc.Unbracket(s.Host), s.Port, proxy.UseSSL())
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add backend %s as offline (%s)", s.URL, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add backend %s as offline (%s)", s.URL, err)
 				}
 			} else {
 				//weight string, max_replication_lag string, max_connections string, compression string
-				if s.IsLeader() {
+				if s.IsLeader {
 					err = psql.AddServerAsWriter(misc.Unbracket(s.Host), s.Port, proxy.UseSSL())
 					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add writer %s (%s) ", s.URL, err)
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add writer %s (%s) ", s.URL, err)
 					}
-					if cluster.Configurator.HasProxyReadLeader() {
-						err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxReplicationLag), strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(s.ClusterGroup.Conf.PRXServersBackendCompression)), proxy.UseSSL())
+					if cluster.GetConfigurator().HasProxyReadLeader() {
+						err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", strconv.Itoa(cluster.GetConf().PRXServersBackendMaxReplicationLag), strconv.Itoa(cluster.GetConf().PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(cluster.GetConf().PRXServersBackendCompression)), proxy.UseSSL())
 						if err != nil {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
+							cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
 						}
 					}
-				} else if s.State == rmcluster.StateSlave {
-					err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxReplicationLag), strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(s.ClusterGroup.Conf.PRXServersBackendCompression)), proxy.UseSSL())
+				} else if s.State == config.ConstStateSlave {
+					err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", strconv.Itoa(cluster.GetConf().PRXServersBackendMaxReplicationLag), strconv.Itoa(cluster.GetConf().PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(cluster.GetConf().PRXServersBackendCompression)), proxy.UseSSL())
 					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
 					}
 				}
-				// if cluster.Conf.LogLevel > 2 || cluster.Conf.ProxysqlDebug {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "ProxySQL init backend  %s with state %s ", s.URL, s.State)
+				// if cluster.GetConf().LogLevel > 2 || cluster.GetConf().ProxysqlDebug {
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "ProxySQL init backend  %s with state %s ", s.URL, s.State)
 				// }
 
 			}
@@ -233,15 +233,15 @@ func (proxy *ProxySQLProxy) Init() {
 	}
 	err = psql.LoadServersToRuntime()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not load servers to runtime (%s)", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not load servers to runtime (%s)", err)
 	}
-	if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlSaveToDisk {
+	if proxy.ClusterGroup.GetConf().ProxysqlSaveToDisk {
 		psql.SaveServersToDisk()
 	}
 }
 
 func (proxy *ProxySQLProxy) CertificatesReload() error {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	psql, err := proxy.Connect()
 	if err != nil {
 		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
@@ -250,14 +250,14 @@ func (proxy *ProxySQLProxy) CertificatesReload() error {
 	defer psql.Connection.Close()
 	err = psql.ReloadTLS()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "Reload TLS failed %s", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "Reload TLS failed %s", err)
 		return err
 	}
 	return nil
 }
 
 func (proxy *ProxySQLProxy) Failover() {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	psql, err := proxy.Connect()
 	if err != nil {
 		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
@@ -265,87 +265,87 @@ func (proxy *ProxySQLProxy) Failover() {
 	}
 
 	defer psql.Connection.Close()
-	for _, s := range cluster.Servers {
-		if cluster.Conf.TopologyStaging && proxy.IsStaging {
-			if s.State == rmcluster.StateUnconn {
+	for _, s := range cluster.GetProxyServers() {
+		if cluster.GetConf().TopologyStaging && proxy.IsStaging {
+			if s.State == config.ConstStateUnconn {
 				psql.SetMonitorIsAlsoWriter(true)
 
 				err = psql.DeleteAllWriters()
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not delete old writer (%s)", err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not delete old writer (%s)", err)
 				}
 				err = psql.AddServerAsWriter(misc.Unbracket(s.Host), s.Port, proxy.UseSSL())
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add writer %s (%s) ", s.URL, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add writer %s (%s) ", s.URL, err)
 				}
-				err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxReplicationLag), strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(s.ClusterGroup.Conf.PRXServersBackendCompression)), proxy.UseSSL())
+				err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", strconv.Itoa(cluster.GetConf().PRXServersBackendMaxReplicationLag), strconv.Itoa(cluster.GetConf().PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(cluster.GetConf().PRXServersBackendCompression)), proxy.UseSSL())
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
 				}
 			}
 		} else {
-			if s.State == rmcluster.StateUnconn || s.IsIgnored() {
+			if s.State == config.ConstStateUnconn || s.IsIgnored {
 				err = psql.SetOffline(misc.Unbracket(s.Host), s.Port)
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "Failover ProxySQL could not set server %s offline (%s)", s.URL, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "Failover ProxySQL could not set server %s offline (%s)", s.URL, err)
 				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Failover ProxySQL set server %s offline", s.URL)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Failover ProxySQL set server %s offline", s.URL)
 				}
 			}
-			if s.IsMaster() && !s.IsRelay && cluster.GetOldMaster() != nil {
-				err = psql.ReplaceWriter(misc.Unbracket(s.Host), s.Port, misc.Unbracket(cluster.GetOldMaster().Host), cluster.GetOldMaster().Port, cluster.Configurator.HasProxyReadLeader())
+			if s.IsMaster && !s.IsRelay && cluster.GetProxyOldMaster() != nil {
+				err = psql.ReplaceWriter(misc.Unbracket(s.Host), s.Port, misc.Unbracket(cluster.GetProxyOldMaster().Host), cluster.GetProxyOldMaster().Port, cluster.GetConfigurator().HasProxyReadLeader())
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "Failover ProxySQL could not set server %s Master (%s)", s.URL, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "Failover ProxySQL could not set server %s Master (%s)", s.URL, err)
 				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Failover ProxySQL set server %s master", s.URL)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Failover ProxySQL set server %s master", s.URL)
 				}
 			}
 		}
 	}
 	err = psql.LoadServersToRuntime()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "Failover ProxySQL could not load servers to runtime (%s)", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "Failover ProxySQL could not load servers to runtime (%s)", err)
 	}
-	if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlSaveToDisk {
+	if proxy.ClusterGroup.GetConf().ProxysqlSaveToDisk {
 		err = psql.SaveServersToDisk()
 		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "Failover ProxySQL could not save servers to disk (%s)", err)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "Failover ProxySQL could not save servers to disk (%s)", err)
 		}
 	}
 
 }
 
 func (proxy *ProxySQLProxy) Refresh() error {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
-	// if cluster.Conf.LogLevel > 9 {
-	// cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "ProxySQL port : %s, user %s, pass %s\n", proxy.Port, proxy.User, proxy.Pass)
+	cluster := proxy.ClusterGroup
+	// if cluster.GetConf().LogLevel > 9 {
+	// cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "ProxySQL port : %s, user %s, pass %s\n", proxy.Port, proxy.User, proxy.Pass)
 	// }
-	if !cluster.Conf.ProxysqlOn {
+	if !cluster.GetConf().ProxysqlOn {
 		return nil
 	}
 
 	psql, err := proxy.Connect()
 	if err != nil {
 		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
-		cluster.StateMachine.CopyOldStateFromUnknowServer(proxy.Name)
+		cluster.GetStateMachine().CopyOldStateFromUnknowServer(proxy.Name)
 		return err
 	}
 	defer psql.Connection.Close()
 	proxy.SetVersion(psql.GetVersion())
 
 	var updated bool
-	bkWriters := make([]rmcluster.Backend, 0)
-	bkReaders := make([]rmcluster.Backend, 0)
+	bkWriters := make([]proxies.Backend, 0)
+	bkReaders := make([]proxies.Backend, 0)
 
-	stagingsrv := cluster.StagingServer
+	stagingsrv := cluster.GetProxyStagingServer()
 	if stagingsrv == nil {
-		stagingsrv = cluster.SetStandaloneAsStaging()
+		stagingsrv = cluster.SetProxyStandaloneAsStaging()
 	}
 
-	for _, s := range cluster.Servers {
+	for _, s := range cluster.GetProxyServers() {
 		isBackendWriter := true
 		proxysqlHostgroup, proxysqlServerStatus, proxysqlServerConnections, proxysqlByteOut, proxysqlByteIn, proxysqlLatency, err := psql.GetStatsForHostWrite(misc.Unbracket(s.Host), s.Port)
-		var bke = rmcluster.Backend{
+		var bke = proxies.Backend{
 			Host:           s.Host,
 			Port:           s.Port,
 			Status:         s.State,
@@ -358,9 +358,8 @@ func (proxy *ProxySQLProxy) Refresh() error {
 			PrxHostgroup:   proxysqlHostgroup,
 		}
 
-		s.MxsServerName = s.URL
-		s.ProxysqlHostgroup = proxysqlHostgroup
-		s.MxsServerStatus = proxysqlServerStatus
+		cluster.SetServerProxyStatus(s.URL, s.URL, proxysqlServerStatus)
+		cluster.SetServerProxySQLHostgroup(s.URL, proxysqlHostgroup)
 
 		if err == nil && proxysqlHostgroup != "" {
 			bkWriters = append(bkWriters, bke)
@@ -371,7 +370,7 @@ func (proxy *ProxySQLProxy) Refresh() error {
 		IsBackendReader := true
 		rproxysqlHostgroup, rproxysqlServerStatus, rproxysqlServerConnections, rproxysqlByteOut, rproxysqlByteIn, rproxysqlLatency, err := psql.GetStatsForHostRead(misc.Unbracket(s.Host), s.Port)
 
-		var bkeread = rmcluster.Backend{
+		var bkeread = proxies.Backend{
 			Host:           s.Host,
 			Port:           s.Port,
 			Status:         s.State,
@@ -391,37 +390,37 @@ func (proxy *ProxySQLProxy) Refresh() error {
 
 		// The writers, readers and online/offline states written below are the active's: outside
 		// split brain a standby writes nothing (#2544). The states read above stay on both.
-		if cluster.Conf.TopologyStaging && proxy.IsStaging {
+		if cluster.GetConf().TopologyStaging && proxy.IsStaging {
 			if cluster.IsDiscovered() && cluster.IsActive() {
-				if s == stagingsrv {
+				if isServer(s, stagingsrv) {
 					psql.SetMonitorIsAlsoWriter(true)
 
 					if !isBackendWriter {
 						err = psql.DeleteAllWriters()
 						if err != nil {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not delete old writer (%s)", err)
+							cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not delete old writer (%s)", err)
 						}
 
 						err = psql.AddServerAsWriter(misc.Unbracket(s.Host), s.Port, proxy.UseSSL())
 						if err != nil {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add writer %s (%s) ", s.URL, err)
+							cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add writer %s (%s) ", s.URL, err)
 						}
 						updated = true
 					}
 
 					if !IsBackendReader {
 						// Add  leader in reader group if not found and setup
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL add leader in reader group in %s", s.URL)
-						err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", "0", strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(s.ClusterGroup.Conf.PRXServersBackendCompression)), proxy.UseSSL())
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL add leader in reader group in %s", s.URL)
+						err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", "0", strconv.Itoa(cluster.GetConf().PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(cluster.GetConf().PRXServersBackendCompression)), proxy.UseSSL())
 						if err != nil {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
+							cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
 						}
 						updated = true
 					}
 
 					// Set staging server as writer
 					if ((isBackendWriter && bke.PrxStatus == "OFFLINE_SOFT") || (IsBackendReader && bkeread.PrxStatus == "OFFLINE_SOFT")) && !s.IsMaintenance {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL setting staging server %s as writer", s.URL)
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL setting staging server %s as writer", s.URL)
 						err = psql.SetOnlineSoft(misc.Unbracket(s.Host), s.Port)
 						if err != nil {
 							cluster.SetState("ERR00068", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00068"], s.URL, err), ErrFrom: "PRX", ServerUrl: proxy.Name})
@@ -430,39 +429,39 @@ func (proxy *ProxySQLProxy) Refresh() error {
 					}
 				} else {
 					if isBackendWriter { // if not staging server
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL drop non staging in writer group from %s", s.URL)
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL drop non staging in writer group from %s", s.URL)
 						err = psql.DropWriter(misc.Unbracket(s.Host), s.Port)
 						if err != nil {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not drop non staging in writer in %s (%s)", s.URL, err)
+							cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not drop non staging in writer in %s (%s)", s.URL, err)
 						}
 						updated = true
 					}
 
 					if IsBackendReader {
 						// Drop slave from writer HG if exists
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL drop non staging in reader group from %s", s.URL)
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL drop non staging in reader group from %s", s.URL)
 						err = psql.DropReader(misc.Unbracket(s.Host), s.Port)
 						if err != nil {
 							cluster.SetState("ERR00070", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00070"], err, s.URL), ErrFrom: "PRX", ServerUrl: proxy.Name})
 						}
 
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL add backend %s as offline (%s)", s.URL, err)
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL add backend %s as offline (%s)", s.URL, err)
 						err = psql.AddOfflineServer(misc.Unbracket(s.Host), s.Port, proxy.UseSSL())
 						if err != nil {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add backend %s as offline (%s)", s.URL, err)
+							cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add backend %s as offline (%s)", s.URL, err)
 						}
 
 						updated = true
 					}
 				}
 			}
-		} else if cluster.Conf.ProxysqlBootstrap && cluster.IsDiscovered() && cluster.IsActive() { // nothing should be done if no bootstrap
+		} else if cluster.GetConf().ProxysqlBootstrap && cluster.IsDiscovered() && cluster.IsActive() { // nothing should be done if no bootstrap
 			// the configuration wants the master in the reader hostgroup: always, or while no
 			// replica can serve reads
-			leaderReadWanted := cluster.Configurator.HasProxyReadLeader() || (cluster.Configurator.HasProxyReadLeaderNoSlave() && (cluster.HasNoValidSlave() || !proxy.HasAvailableReader()))
+			leaderReadWanted := cluster.GetConfigurator().HasProxyReadLeader() || (cluster.GetConfigurator().HasProxyReadLeaderNoSlave() && (cluster.HasNoValidSlave() || !proxy.HasAvailableReader()))
 			// if ProxySQL and replication-manager states differ, resolve the conflict
-			if bke.PrxStatus == "OFFLINE_HARD" && s.State == rmcluster.StateSlave && !s.IsIgnored() {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL setting online as reader rejoining server %s", s.URL)
+			if bke.PrxStatus == "OFFLINE_HARD" && s.State == config.ConstStateSlave && !s.IsIgnored {
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL setting online as reader rejoining server %s", s.URL)
 				err = psql.SetReader(misc.Unbracket(s.Host), s.Port)
 				if err != nil {
 					cluster.SetState("ERR00069", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00069"], s.URL, err), ErrFrom: "PRX", ServerUrl: proxy.Name})
@@ -472,31 +471,31 @@ func (proxy *ProxySQLProxy) Refresh() error {
 				if IsBackendReader {
 					err = psql.DropWriter(misc.Unbracket(s.Host), s.Port)
 					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not drop slave in writer in %s (%s)", s.URL, err)
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not drop slave in writer in %s (%s)", s.URL, err)
 					}
 				}
 				updated = true
-			} else if s.IsSlaveOrSync() && s.IsMaintenance && IsBackendReader && bkeread.PrxStatus == "ONLINE" {
+			} else if s.IsSlaveOrSync && s.IsMaintenance && IsBackendReader && bkeread.PrxStatus == "ONLINE" {
 				// if server is slave, and maintenance  set offline Soft in ProxySQL
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL set %s as OFFLINE_SOFT from reader group cause by maintenance ", s.URL)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL set %s as OFFLINE_SOFT from reader group cause by maintenance ", s.URL)
 				err = psql.SetOfflineSoft(misc.Unbracket(s.Host), s.Port)
 				if err != nil {
 					cluster.SetState("ERR00094", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00094"], proxy.GetURL(), s.URL, err), ErrFrom: "PRX", ServerUrl: proxy.Name})
 				}
 				updated = true
-			} else if s.State == rmcluster.StateUnconn {
+			} else if s.State == config.ConstStateUnconn {
 				// Any live writer row, not only ONLINE: one ProxySQL still SHUNNED after the
 				// outage must also leave the writer hostgroup. OFFLINE_HARD is a row already
 				// removed that the connection pool still lists.
 				if isBackendWriter && bke.PrxStatus != "OFFLINE_HARD" {
-					if cluster.Conf.TopologyStaging { // Need to be dropped since standalone should not be writing in staging topology
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor Non Staging ProxySQL: drop standalone in writer group from %s", s.URL)
+					if cluster.GetConf().TopologyStaging { // Need to be dropped since standalone should not be writing in staging topology
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor Non Staging ProxySQL: drop standalone in writer group from %s", s.URL)
 						err = psql.DropWriter(misc.Unbracket(s.Host), s.Port)
 						if err != nil {
 							cluster.SetState("ERR00070", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00070"], err, s.URL), ErrFrom: "PRX", ServerUrl: proxy.Name})
 						}
 					} else {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL setting writer offline standalone server %s", s.URL)
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL setting writer offline standalone server %s", s.URL)
 						err = psql.SetOffline(misc.Unbracket(s.Host), s.Port)
 						if err != nil {
 							cluster.SetState("ERR00070", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00070"], err, s.URL), ErrFrom: "PRX", ServerUrl: proxy.Name})
@@ -506,8 +505,8 @@ func (proxy *ProxySQLProxy) Refresh() error {
 				}
 
 				if bkeread.PrxStatus == "ONLINE" && IsBackendReader {
-					if cluster.Conf.TopologyStaging { // Need to be dropped since standalone should not be writing in staging topology
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor Non Staging ProxySQL: drop standalone in reader group from %s", s.URL)
+					if cluster.GetConf().TopologyStaging { // Need to be dropped since standalone should not be writing in staging topology
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor Non Staging ProxySQL: drop standalone in reader group from %s", s.URL)
 						err = psql.DropReader(misc.Unbracket(s.Host), s.Port)
 						if err != nil {
 							cluster.SetState("ERR00070", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00070"], err, s.URL), ErrFrom: "PRX", ServerUrl: proxy.Name})
@@ -516,7 +515,7 @@ func (proxy *ProxySQLProxy) Refresh() error {
 						// if server is Standalone, and reader shunned it in ProxySQL; the reader row
 						// only: draining the writer row too would leave it OFFLINE_SOFT in the writer
 						// hostgroup, where SetOnline would not bring it back when the server is master again
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Monitor ProxySQL setting reader offline standalone server %s", s.URL)
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Monitor ProxySQL setting reader offline standalone server %s", s.URL)
 						err = psql.SetReaderOfflineSoft(misc.Unbracket(s.Host), s.Port)
 						if err != nil {
 							cluster.SetState("ERR00070", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00070"], err, s.URL), ErrFrom: "PRX", ServerUrl: proxy.Name})
@@ -525,7 +524,7 @@ func (proxy *ProxySQLProxy) Refresh() error {
 					updated = true
 				}
 
-			} else if s.IsLeader() && (s.PrevState == rmcluster.StateUnconn || s.PrevState == rmcluster.StateFailed || (len(proxy.BackendsWrite) == 0 || !isBackendWriter)) {
+			} else if s.IsLeader && (s.PrevState == config.ConstStateUnconn || s.PrevState == config.ConstStateFailed || (len(proxy.BackendsWrite) == 0 || !isBackendWriter)) {
 				// if the master comes back from a previously failed or standalone state, reintroduce it in
 				// the appropriate HostGroup
 
@@ -543,28 +542,28 @@ func (proxy *ProxySQLProxy) Refresh() error {
 				}
 				updated = true
 
-			} else if s.IsLeader() && isBackendWriter && bke.PrxStatus == "OFFLINE_SOFT" && !s.IsMaintenance && !cluster.IsInFailover() {
+			} else if s.IsLeader && isBackendWriter && bke.PrxStatus == "OFFLINE_SOFT" && !s.IsMaintenance && !cluster.IsInFailover() {
 				// The master's writer row is drained while replication-manager has no reason to:
 				// the reintroduction above ran once and failed, or something else drained it.
 				// Nothing else ever brings it back, so retry every tick until it is ONLINE.
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Monitor ProxySQL setting OFFLINE_SOFT master %s back online as writer", s.URL)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Monitor ProxySQL setting OFFLINE_SOFT master %s back online as writer", s.URL)
 				err = psql.SetOnline(misc.Unbracket(s.Host), s.Port)
 				if err != nil {
 					cluster.SetState("ERR00071", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00071"], proxy.Name, s.URL, err), ErrFrom: "PRX", ServerUrl: proxy.Name})
 				}
 				updated = true
 
-			} else if s.IsLeader() && IsBackendReader && bkeread.PrxStatus == "OFFLINE_SOFT" && !s.IsMaintenance && !cluster.IsInFailover() {
+			} else if s.IsLeader && IsBackendReader && bkeread.PrxStatus == "OFFLINE_SOFT" && !s.IsMaintenance && !cluster.IsInFailover() {
 				// The master's own reader row is drained while it is not in maintenance: left so by
 				// the standalone drain before the server became master again (#2298). The branches
 				// below only add a missing row or drop an ONLINE one, so settle it here: back
 				// ONLINE if the master should serve reads, dropped otherwise (other readers are
 				// ONLINE then, or leaderReadWanted would hold).
 				if leaderReadWanted {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Monitor ProxySQL setting OFFLINE_SOFT master %s back online as reader", s.URL)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Monitor ProxySQL setting OFFLINE_SOFT master %s back online as reader", s.URL)
 					err = psql.SetReaderOnlineSoft(misc.Unbracket(s.Host), s.Port)
 				} else {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Monitor ProxySQL dropping OFFLINE_SOFT master %s from the reader group", s.URL)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Monitor ProxySQL dropping OFFLINE_SOFT master %s from the reader group", s.URL)
 					err = psql.DropReader(misc.Unbracket(s.Host), s.Port)
 				}
 				if err != nil {
@@ -572,56 +571,56 @@ func (proxy *ProxySQLProxy) Refresh() error {
 				}
 				updated = true
 
-			} else if s.IsLeader() && !IsBackendReader && leaderReadWanted {
+			} else if s.IsLeader && !IsBackendReader && leaderReadWanted {
 				// Add  leader in reader group if not found and setup
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL add leader in reader group in %s", s.URL)
-				err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxReplicationLag), strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(s.ClusterGroup.Conf.PRXServersBackendCompression)), proxy.UseSSL())
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL add leader in reader group in %s", s.URL)
+				err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", strconv.Itoa(cluster.GetConf().PRXServersBackendMaxReplicationLag), strconv.Itoa(cluster.GetConf().PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(cluster.GetConf().PRXServersBackendCompression)), proxy.UseSSL())
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
 				}
 
-				if cluster.Conf.ProxysqlBootstrapVariables {
+				if cluster.GetConf().ProxysqlBootstrapVariables {
 					// This is needed for preventing proxySQL removing leader as reader
 					psql.SetMonitorIsAlsoWriter(true)
 				}
 				updated = true
-			} else if s.IsLeader() && IsBackendReader && !cluster.Configurator.HasProxyReadLeader() { // Drop the leader in reader group if not found and setup
+			} else if s.IsLeader && IsBackendReader && !cluster.GetConfigurator().HasProxyReadLeader() { // Drop the leader in reader group if not found and setup
 
 				// Cancel leader remove because only leader is a valid leader
-				if !cluster.Configurator.HasProxyReadLeaderNoSlave() || (cluster.Configurator.HasProxyReadLeaderNoSlave() && proxy.CountAvailableReaders() > 1 && proxy.HasLeaderInReader()) {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL Drop the leader in reader group from %s", s.URL)
+				if !cluster.GetConfigurator().HasProxyReadLeaderNoSlave() || (cluster.GetConfigurator().HasProxyReadLeaderNoSlave() && proxy.CountAvailableReaders() > 1 && proxy.HasLeaderInReader()) {
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL Drop the leader in reader group from %s", s.URL)
 					err = psql.DropReader(misc.Unbracket(s.Host), s.Port)
 					if err != nil {
-						cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not drop reader in %s (%s)", s.URL, err)
+						cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not drop reader in %s (%s)", s.URL, err)
 					}
 
-					if cluster.Conf.ProxysqlBootstrapVariables {
+					if cluster.GetConf().ProxysqlBootstrapVariables {
 						// This is needed for preventing proxySQL keeping leader as reader
 						psql.SetMonitorIsAlsoWriter(false)
 					}
 					updated = true
 				}
-			} else if s.IsSlaveOrSync() && s.State == rmcluster.StateSlave && !s.IsIgnored() && (s.PrevState == rmcluster.StateUnconn || s.PrevState == rmcluster.StateFailed) {
+			} else if s.IsSlaveOrSync && s.State == config.ConstStateSlave && !s.IsIgnored && (s.PrevState == config.ConstStateUnconn || s.PrevState == config.ConstStateFailed) {
 				err = psql.SetReader(misc.Unbracket(s.Host), s.Port)
-				// if cluster.Conf.ProxysqlDebug {
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL setting reader standalone server %s", s.URL)
+				// if cluster.GetConf().ProxysqlDebug {
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL setting reader standalone server %s", s.URL)
 				// }
 				if err != nil {
 					cluster.SetState("ERR00072", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00072"], proxy.Name, s.URL, err), ErrFrom: "PRX", ServerUrl: proxy.Name})
 				}
 				updated = true
-			} else if s.IsSlaveOrSync() && !IsBackendReader && !s.IsIgnored() {
-				err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxReplicationLag), strconv.Itoa(s.ClusterGroup.Conf.PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(s.ClusterGroup.Conf.PRXServersBackendCompression)), proxy.UseSSL())
+			} else if s.IsSlaveOrSync && !IsBackendReader && !s.IsIgnored {
+				err = psql.AddServerAsReader(misc.Unbracket(s.Host), s.Port, "1", strconv.Itoa(cluster.GetConf().PRXServersBackendMaxReplicationLag), strconv.Itoa(cluster.GetConf().PRXServersBackendMaxConnections), strconv.Itoa(misc.Bool2Int(cluster.GetConf().PRXServersBackendCompression)), proxy.UseSSL())
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not add reader %s (%s)", s.URL, err)
 				}
 				updated = true
-			} else if s.IsSlaveOrSync() && s != s.ClusterGroup.GetMaster() && isBackendWriter {
+			} else if s.IsSlaveOrSync && !isServer(s, cluster.GetProxyMaster()) && isBackendWriter {
 				// Drop slave from writer HG if exists
-				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL drop slave in writer group from %s", s.URL)
+				cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlDbg, "Monitor ProxySQL drop slave in writer group from %s", s.URL)
 				err = psql.DropWriter(misc.Unbracket(s.Host), s.Port)
 				if err != nil {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not drop slave in writer in %s (%s)", s.URL, err)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not drop slave in writer in %s (%s)", s.URL, err)
 				}
 				updated = true
 			}
@@ -633,17 +632,17 @@ func (proxy *ProxySQLProxy) Refresh() error {
 			// s.SwitchMaintenance()
 		}
 
-		if !cluster.Conf.ProxysqlBootstrap && s.IsLeader() && !IsBackendReader && (cluster.Configurator.HasProxyReadLeader() || (cluster.Configurator.HasProxyReadLeaderNoSlave() && (cluster.HasNoValidSlave() || !proxy.HasAvailableReader()))) {
+		if !cluster.GetConf().ProxysqlBootstrap && s.IsLeader && !IsBackendReader && (cluster.GetConfigurator().HasProxyReadLeader() || (cluster.GetConfigurator().HasProxyReadLeaderNoSlave() && (cluster.HasNoValidSlave() || !proxy.HasAvailableReader()))) {
 			cluster.SetState("ERR00093", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00093"], proxy.Name), ErrFrom: "PRX", ServerUrl: proxy.Name})
 		}
 
-		leader := s.IsMaster()
-		if cluster.Conf.TopologyStaging && proxy.IsStaging {
-			leader = stagingsrv == s
+		leader := s.IsMaster
+		if cluster.GetConf().TopologyStaging && proxy.IsStaging {
+			leader = isServer(s, stagingsrv)
 		}
 
 		// load the grants
-		if leader && cluster.Conf.ProxysqlCopyGrants {
+		if leader && cluster.GetConf().ProxysqlCopyGrants {
 			myprxusermap, _, err := dbhelper.GetProxySQLUsers(psql.Connection, psql.UsersTable())
 			if err != nil {
 				cluster.SetState("ERR00053", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00053"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
@@ -651,14 +650,14 @@ func (proxy *ProxySQLProxy) Refresh() error {
 			uniUsers := make(map[string]*dbhelper.Grant)
 			dupUsers := make(map[string]string)
 
-			users := s.Users.ToNewMap()
+			users := cluster.GetServerUsers(s.URL)
 			if psql.Flavor == proxysql.FlavorPgSQL {
 				// PostgreSQL does not expose passwords and ProxySQL needs the
 				// clear one to authenticate on the backend: load the cluster
 				// credential and the write heartbeat one only.
 				pgUsers, conflict := cluster.ProxySQLClearUsers()
 				if conflict {
-					cluster.SetState("WARN0233", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["WARN0233"], proxy.Name, rmcluster.CredentialUserLabel("db-servers-credential")), ErrFrom: "PRX", ServerUrl: proxy.Name})
+					cluster.SetState("WARN0233", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["WARN0233"], proxy.Name, misc.CredentialUserLabel("db-servers-credential")), ErrFrom: "PRX", ServerUrl: proxy.Name})
 				}
 				for _, u := range pgUsers {
 					if u.Password != "" {
@@ -701,7 +700,7 @@ func (proxy *ProxySQLProxy) Refresh() error {
 					if u.Password != "" && u.Password != "invalid" {
 						if u.User != cluster.GetDbUser() {
 							uniUsers[u.User+":"+u.Password] = u
-						} else if cluster.Conf.MonitorWriteHeartbeatCredential == "" {
+						} else if cluster.GetConf().MonitorWriteHeartbeatCredential == "" {
 							//  load the repman DB user in proxy beacause we don't have an extra user to query master
 							uniUsers[u.User+":"+u.Password] = u
 						}
@@ -719,7 +718,7 @@ func (proxy *ProxySQLProxy) Refresh() error {
 					break
 				}
 				if _, ok := myprxusermap[user.User+":"+user.Password]; !ok {
-					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Add ProxySQL user %s ", user.User)
+					cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Add ProxySQL user %s ", user.User)
 					err := psql.AddUser(user.User, user.Password)
 					if err != nil {
 						cluster.SetState("ERR00054", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00054"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
@@ -757,19 +756,19 @@ func (proxy *ProxySQLProxy) Refresh() error {
 		cluster.SetState("WARN0098", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(config.ClusterError["WARN0098"], err), ErrFrom: "MON", ServerUrl: proxy.Name})
 	}
 	// setting the proxy's variables is the active's (#2544)
-	if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlBootstrapVariables && cluster.IsActive() {
-		if proxy.Variables[strings.ToUpper(psql.Variable("multiplexing"))] == "TRUE" && !rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlMultiplexing {
+	if proxy.ClusterGroup.GetConf().ProxysqlBootstrapVariables && cluster.IsActive() {
+		if proxy.Variables[strings.ToUpper(psql.Variable("multiplexing"))] == "TRUE" && !proxy.ClusterGroup.GetConf().ProxysqlMultiplexing {
 			psql.SetMySQLVariable(psql.Variable("multiplexing"), "FALSE")
 			psql.LoadMySQLVariablesToRuntime()
-			if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlSaveToDisk {
+			if proxy.ClusterGroup.GetConf().ProxysqlSaveToDisk {
 				psql.SaveMySQLVariablesToDisk()
 			}
 		}
-		if proxy.Variables[strings.ToUpper(psql.Variable("multiplexing"))] == "FALSE" && rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlMultiplexing {
+		if proxy.Variables[strings.ToUpper(psql.Variable("multiplexing"))] == "FALSE" && proxy.ClusterGroup.GetConf().ProxysqlMultiplexing {
 
 			psql.SetMySQLVariable(psql.Variable("multiplexing"), "TRUE")
 			psql.LoadMySQLVariablesToRuntime()
-			if rmcluster.ClusterOf(proxy.ClusterGroup).Conf.ProxysqlSaveToDisk {
+			if proxy.ClusterGroup.GetConf().ProxysqlSaveToDisk {
 				psql.SaveMySQLVariablesToDisk()
 			}
 		}
@@ -783,7 +782,7 @@ func (proxy *ProxySQLProxy) Refresh() error {
 // every tick.
 func (proxy *ProxySQLProxy) HasAvailableReader() bool {
 	for _, b := range proxy.BackendsRead {
-		if b.PrxStatus == "ONLINE" && b.Status != rmcluster.StateFailed {
+		if b.PrxStatus == "ONLINE" && b.Status != config.ConstStateFailed {
 			return true
 		}
 	}
@@ -792,7 +791,7 @@ func (proxy *ProxySQLProxy) HasAvailableReader() bool {
 
 func (proxy *ProxySQLProxy) CountAvailableReaders() (n int) {
 	for _, b := range proxy.BackendsRead {
-		if b.PrxStatus == "ONLINE" && b.Status != rmcluster.StateFailed {
+		if b.PrxStatus == "ONLINE" && b.Status != config.ConstStateFailed {
 			n++
 		}
 	}
@@ -801,7 +800,7 @@ func (proxy *ProxySQLProxy) CountAvailableReaders() (n int) {
 
 func (proxy *ProxySQLProxy) HasLeaderInReader() bool {
 	for _, b := range proxy.BackendsRead {
-		master := rmcluster.ClusterOf(proxy.GetCluster()).GetMaster()
+		master := proxy.GetCluster().GetProxyMaster()
 		if master != nil && b.Host == master.Host && b.Port == master.Port && b.PrxStatus == "ONLINE" {
 			return true
 		}
@@ -814,14 +813,14 @@ func (proxy *ProxySQLProxy) BackendsStateChange() {
 }
 
 func (proxy *ProxySQLProxy) SetMaintenance(s proxies.Server) {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	// TODO ? check if needed
-	/*	if cluster.GetMaster() != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxySQL,config.LvlErr, "ProxySQL set maintenance cancel for server %s:%s as proxysql as no leader", s.Host, s.Port)
+	/*	if cluster.GetProxyMaster() != nil {
+		cluster.LogModulePrintf(cluster.GetConf().Verbose,config.ConstLogModProxySQL,config.LvlErr, "ProxySQL set maintenance cancel for server %s:%s as proxysql as no leader", s.Host, s.Port)
 			return
 	} */
-	if !cluster.Conf.ProxysqlOn {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL set maintenance cancel for server %s:%s as proxysql off in config", s.Host, s.Port)
+	if !cluster.GetConf().ProxysqlOn {
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL set maintenance cancel for server %s:%s as proxysql off in config", s.Host, s.Port)
 		return
 	}
 
@@ -835,22 +834,22 @@ func (proxy *ProxySQLProxy) SetMaintenance(s proxies.Server) {
 	if s.IsMaintenance {
 		err = psql.SetOfflineSoft(misc.Unbracket(s.Host), s.Port)
 		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not set %s:%s as offline_soft (%s)", s.Host, s.Port, err)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not set %s:%s as offline_soft (%s)", s.Host, s.Port, err)
 		}
 	} else {
 		err = psql.SetOnlineSoft(misc.Unbracket(s.Host), s.Port)
 		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not set %s:%s as online (%s)", s.Host, s.Port, err)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not set %s:%s as online (%s)", s.Host, s.Port, err)
 		}
 	}
 	err = psql.LoadServersToRuntime()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not load servers to runtime (%s)", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not load servers to runtime (%s)", err)
 	}
 }
 
 func (proxy *ProxySQLProxy) RotateMonitoringPasswords(password string) {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	psql, err := proxy.Connect()
 	if err != nil {
 		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
@@ -860,33 +859,33 @@ func (proxy *ProxySQLProxy) RotateMonitoringPasswords(password string) {
 
 	vars, err := psql.GetVariables()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not get mysql variables (%s)", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not get mysql variables (%s)", err)
 	}
 	mon_user := vars[strings.ToUpper(psql.Variable("monitor_username"))]
-	//cluster.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxySQL,LvlInfo, "RotationMonitorPasswords user %s", user)
-	//cluster.LogModulePrintf(cluster.Conf.Verbose,config.ConstLogModProxySQL,LvlInfo, "RotationMonitorPasswords dbUser %s", cluster.dbUser)
+	//cluster.LogModulePrintf(cluster.GetConf().Verbose,config.ConstLogModProxySQL,LvlInfo, "RotationMonitorPasswords user %s", user)
+	//cluster.LogModulePrintf(cluster.GetConf().Verbose,config.ConstLogModProxySQL,LvlInfo, "RotationMonitorPasswords dbUser %s", cluster.dbUser)
 	err = psql.SetMySQLVariable(psql.Variable("monitor_password"), password)
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not set mysql variables (%s)", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not set mysql variables (%s)", err)
 	}
 
 	if mon_user != strings.ToUpper(cluster.GetDbUser()) {
 		err = psql.SetMySQLVariable(psql.Variable("monitor_username"), cluster.GetDbUser())
 		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not set mysql variables (%s)", err)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not set mysql variables (%s)", err)
 		}
 	}
 	err = psql.LoadMySQLVariablesToRuntime()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not load varibles to runtime (%s)", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not load varibles to runtime (%s)", err)
 	}
 
 	err = psql.SaveMySQLVariablesToDisk()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not save admin variables to disk (%s)", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not save admin variables to disk (%s)", err)
 	}
 
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Password rotation is done for the proxySQL monitor")
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlInfo, "Password rotation is done for the proxySQL monitor")
 }
 
 func (proxy *ProxySQLProxy) RotateProxyPasswords(password string) {
@@ -897,7 +896,7 @@ func (proxy *ProxySQLProxy) RotateProxyPasswords(password string) {
 // ProxySQL's admin credential: a credential setting that changes the user writes the new user,
 // not the current one with the new password.
 func (proxy *ProxySQLProxy) SetAdminCredentials(user string, password string) {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	psql, err := proxy.Connect()
 	if err != nil {
 		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
@@ -907,23 +906,23 @@ func (proxy *ProxySQLProxy) SetAdminCredentials(user string, password string) {
 
 	err = psql.SetMySQLVariable("admin-admin_credentials", user+":"+password)
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not set mysql variables (%s)", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not set mysql variables (%s)", err)
 	}
 
 	err = psql.LoadAdminVariablesToRuntime()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not load admin variables to runtime (%s)", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not load admin variables to runtime (%s)", err)
 	}
 
 	err = psql.SaveAdminVariablesToDisk()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not save admin variables to disk (%s)", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not save admin variables to disk (%s)", err)
 	}
 	proxy.Pass = password
 }
 
 func (proxy *ProxySQLProxy) Shutdown() {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	psql, err := proxy.Connect()
 	if err != nil {
 		cluster.SetState("ERR00051", state.State{ErrType: "ERROR", ErrDesc: fmt.Sprintf(config.ClusterError["ERR00051"], err), ErrFrom: "MON"})
@@ -933,12 +932,12 @@ func (proxy *ProxySQLProxy) Shutdown() {
 
 	err = psql.Shutdown()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not shutdown (%s)", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxySQL, config.LvlErr, "ProxySQL could not shutdown (%s)", err)
 	}
 }
 
 // AddShardHostGroup adds the sharding proxy's servers to this ProxySQL (AddShardProxy).
-func (proxy *ProxySQLProxy) AddShardHostGroup(shard rmcluster.DatabaseProxy) {
+func (proxy *ProxySQLProxy) AddShardHostGroup(shard proxies.DatabaseProxy) {
 	proxy.AddShardProxy(shard)
 }
 
@@ -983,14 +982,14 @@ func (proxy *ProxySQLProxy) InitOnActivation() {
 }
 
 // ProxyContainer: the ProxySQL image with its configuration file, its directory and its data.
-func (proxy *ProxySQLProxy) ProxyContainer() rmcluster.ProxyContainer {
-	binds := []rmcluster.ProxyBind{
-		{Root: rmcluster.BindHost, Path: "/etc/localtime", Target: "/etc/localtime", Mode: "ro"},
-		{Root: rmcluster.BindService, Path: "etc/proxysql/proxysql.cnf", Target: "/etc/proxysql.cnf", Mode: "rw"},
-		{Root: rmcluster.BindService, Path: "etc/proxysql", Target: "/etc/proxysql", Mode: "rw"},
-		{Root: rmcluster.BindService, Path: "data", Target: "/var/lib/proxysql", Mode: "rw"},
+func (proxy *ProxySQLProxy) ProxyContainer() orchestrators.ProxyContainer {
+	binds := []orchestrators.ProxyBind{
+		{Root: orchestrators.BindHost, Path: "/etc/localtime", Target: "/etc/localtime", Mode: "ro"},
+		{Root: orchestrators.BindService, Path: "etc/proxysql/proxysql.cnf", Target: "/etc/proxysql.cnf", Mode: "rw"},
+		{Root: orchestrators.BindService, Path: "etc/proxysql", Target: "/etc/proxysql", Mode: "rw"},
+		{Root: orchestrators.BindService, Path: "data", Target: "/var/lib/proxysql", Mode: "rw"},
 	}
-	return rmcluster.ProxyContainer{
+	return orchestrators.ProxyContainer{
 		Image:       "proxysql_img",
 		PodBinds:    binds,
 		VolumeBinds: binds,
@@ -1005,3 +1004,9 @@ func (proxy *ProxySQLProxy) GetEnv() map[string]string {
 
 // OwnHost: a ProxySQL always gets its VM (OwnHostProxy).
 func (proxy *ProxySQLProxy) OwnHost() bool { return true }
+
+// isServer tells whether s is the server ref points to (a server is named by its URL); false
+// when ref is nil.
+func isServer(s proxies.Server, ref *proxies.Server) bool {
+	return ref != nil && s.URL == ref.URL
+}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/plugins/orchestrators"
+	"github.com/signal18/replication-manager/utils/misc"
 
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
@@ -229,22 +230,8 @@ func IsStockMySQLImage(ref string) bool {
 	return false
 }
 
-// dockerImageRepository is the repository of an image reference, lowercase, without its
-// tag, its digest or a Docker Hub host: "docker.io/library/mysql:8.4@sha256:..." is
-// "library/mysql", "registry.example/team/mysql:8.4" stays "registry.example/team/mysql".
-func dockerImageRepository(ref string) string {
-	ref = strings.ToLower(strings.TrimSpace(ref))
-	if i := strings.Index(ref, "@"); i >= 0 {
-		ref = ref[:i]
-	}
-	if i := strings.LastIndex(ref, ":"); i >= 0 && !strings.Contains(ref[i:], "/") {
-		ref = ref[:i]
-	}
-	for _, host := range []string{"docker.io/", "index.docker.io/", "registry-1.docker.io/"} {
-		ref = strings.TrimPrefix(ref, host)
-	}
-	return ref
-}
+// dockerImageRepository is misc.DockerImageRepository (utils/misc), which the proxies read too.
+func dockerImageRepository(ref string) string { return misc.DockerImageRepository(ref) }
 
 // xtrabackupBundlePath is the PATH given to the jobs container so that xtrabackup, xbstream and socat are found by
 // whatever runs there, the launcher and any version of dbjobs_new.sh included: the bundle's bin directory, appended

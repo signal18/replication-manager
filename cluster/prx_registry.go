@@ -64,7 +64,7 @@ func (cluster *Cluster) ProxyHostSuffix(head string, prx DatabaseProxy) string {
 
 // CredentialUserLabel names a credential's user in a log line by the credential's key, never by
 // the user string (credentialUserLabel, F10).
-func CredentialUserLabel(key string) string { return credentialUserLabel(key) }
+func CredentialUserLabel(key string) string { return misc.CredentialUserLabel(key) }
 
 // IsPostgresCluster tells whether the cluster's servers are PostgreSQL (isPostgresCluster).
 func (cluster *Cluster) IsPostgresCluster() bool { return cluster.isPostgresCluster() }
@@ -80,7 +80,7 @@ func (cluster *Cluster) ProxySQLClearUsers() (users []*dbhelper.Grant, conflict 
 
 // DockerImageRepository is an image reference without its tag, digest and Docker Hub host
 // (dockerImageRepository).
-func DockerImageRepository(ref string) string { return dockerImageRepository(ref) }
+func DockerImageRepository(ref string) string { return misc.DockerImageRepository(ref) }
 
 // DockerMinusRm tells whether the collector-API service templates end a container's run
 // arguments with --rm (dockerMinusRm).

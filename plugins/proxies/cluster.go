@@ -6,6 +6,10 @@ package proxies
 
 import (
 	"encoding/json"
+
+	"github.com/helloyi/go-sshclient"
+	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 	"hash/crc64"
 	"time"
 
@@ -27,6 +31,7 @@ type Cluster interface {
 	ClusterCredentials
 	ClusterServers
 	ClusterOperations
+	ClusterProvisioning
 }
 
 // ClusterConfig: the configuration a proxy reads.
@@ -43,6 +48,9 @@ type ClusterConfig interface {
 	GetRepMgrVersion() string
 	// GetOrchestratorTraits are the traits of the cluster's orchestrator (Orchestrator()).
 	GetOrchestratorTraits() orchestrators.OrchestratorTraits
+	// ServiceOrchestratorTraits are the traits of the backend whose service operations the
+	// cluster uses (the on-premise path's, under a script orchestrator).
+	ServiceOrchestratorTraits() orchestrators.OrchestratorTraits
 }
 
 // ClusterLog: the cluster's log, states and metrics.
@@ -59,6 +67,15 @@ type ClusterLog interface {
 type ClusterStatus interface {
 	// HaveDBTLS: the databases are reached over TLS (a certificate, or auto-detected).
 	HaveDBTLS() bool
+	// IsActive: this monitor is the active one (arbitration), it writes to the proxies.
+	IsActive() bool
+	IsInFailover() bool
+	IsDiscovered() bool
+	// GetIsSplitBrain: the arbitration found a split brain.
+	GetIsSplitBrain() bool
+	HasNoValidSlave() bool
+	ShouldServeReadsFromMaster() bool
+	IsPostgresCluster() bool
 }
 
 // ClusterCredentials: the cluster's credentials a proxy uses, never logged (F10).
@@ -69,12 +86,28 @@ type ClusterCredentials interface {
 	GetAPIUserPassword(user string) (string, bool)
 	// GetBootstrapDRURLs are the DR monitors' URLs a proxy's SSH environment gives its scripts.
 	GetBootstrapDRURLs() string
+	GetRplUser() string
+	GetProxysqlUser() string
+	// ProxySQLClearUsers are the users a proxy in front of a PostgreSQL cluster gets in clear,
+	// and whether two of them conflict.
+	ProxySQLClearUsers() (users []*dbhelper.Grant, conflict bool)
 }
 
 // ClusterServers: the database servers, as plain data built at each call, never cached.
 type ClusterServers interface {
 	// GetProxyServers are the cluster's servers, in order, empty slots skipped.
 	GetProxyServers() []Server
+	// GetProxyMaster is the cluster's master (GetMaster: the virtual master of a multi-master
+	// cluster included), nil when none.
+	GetProxyMaster() *Server
+	// GetProxyOldMaster is the master the last failover or switchover replaced, nil when none.
+	GetProxyOldMaster() *Server
+	// GetProxyServerFromURL is the server at url (GetServerFromURL), nil when none.
+	GetProxyServerFromURL(url string) *Server
+	// GetProxyStagingServer is the staging server, nil when none.
+	GetProxyStagingServer() *Server
+	// GetServerUsers are the database users of the server at url, as its monitor last read them.
+	GetServerUsers(url string) map[string]*dbhelper.Grant
 }
 
 // ClusterOperations: what a proxy asks the cluster to do.
@@ -87,6 +120,38 @@ type ClusterOperations interface {
 	RefreshProxyWorkingAgent(prx *Proxy) error
 	// IngestProxyNetCounters records the bytes the proxy's backends received and sent.
 	IngestProxyNetCounters(name string, at time.Time, rx uint64, tx uint64)
+	// SetProxyStandaloneAsStaging elects the staging server among the standalone servers
+	// (SetStandaloneAsStaging), nil when none.
+	SetProxyStandaloneAsStaging() *Server
+	// SetServerProxyStatus records on the server at url what the proxy reports of it: its name
+	// in the proxy and its status there (MaxScale, ProxySQL).
+	SetServerProxyStatus(url string, name string, status string)
+	// SetServerProxySQLHostgroup records the ProxySQL host group the server at url is in.
+	SetServerProxySQLHostgroup(url string, hostgroup string)
+}
+
+// ClusterProvisioning: the provisioning helpers a proxy's own provisioning code calls.
+type ClusterProvisioning interface {
+	// ProxyHostSuffix is the DNS suffix a proxy's short name gets (head: the parent cluster of a
+	// child cluster, "" otherwise).
+	ProxyHostSuffix(head string, prx DatabaseProxy) string
+	// ProxyRunsOnMonitor: the proxy runs on the monitor's own host.
+	ProxyRunsOnMonitor(prx DatabaseProxy) bool
+	// OnPremiseConnectProxy opens the SSH connection to the proxy's host.
+	OnPremiseConnectProxy(prx DatabaseProxy) (*sshclient.Client, error)
+	// OnPremiseConnectProxyToProvision opens the SSH connection a provisioning installs it through.
+	OnPremiseConnectProxyToProvision(prx DatabaseProxy) (*sshclient.Client, error)
+	// OnPremiseProvisionBootsrapProxy runs the proxy's on-premise bootstrap over client.
+	OnPremiseProvisionBootsrapProxy(prx DatabaseProxy, client *sshclient.Client) error
+	// GetProxiesEnv, GetPod*Template, GetDockerDiskTemplate: the parts of an OpenSVC
+	// collector-API service template the proxy's own template is made of.
+	GetProxiesEnv(collector opensvc.Collector, servers string, agent opensvc.Host, prx DatabaseProxy) string
+	GetPodNetTemplate(collector opensvc.Collector, pod string, i int) string
+	GetPodDiskTemplate(collector opensvc.Collector, pod string, agent string) string
+	GetDockerDiskTemplate(collector opensvc.Collector) string
+	GetPodPackageTemplate(collector opensvc.Collector, pod string) string
+	// GetDockerMinusRm: the collector-API templates end a container's run arguments with --rm.
+	GetDockerMinusRm() bool
 }
 
 // Server is a database server as a proxy sees it: plain data the cluster builds from its
@@ -117,8 +182,39 @@ type Server struct {
 	MxsServerStatus string
 }
 
-// RuntimeAPIAddr is the address the HAProxy Runtime API sets for the server: its host when the
-// line is resolver-backed, else its resolved IP when known.
+// RuntimeAPIAddr returns the address haproxy-mode=runtimeapi's write-path
+// SetMaster calls (cluster/prx_haproxy.go) should drive this server's
+// HAProxy Runtime API "leader" entry with.
+//
+// resolverBacked must come from ground truth -- HAProxy's own "show servers
+// state" reporting a non-empty srv_fqdn for the specific backend/svname
+// being addressed right now (built fresh every Refresh() pass into
+// resolverBackedPool, cluster/prx_haproxy.go) -- not from reading
+// cluster.Conf.HaproxyAPIBootstrapServers directly. That flag only decides
+// what GetConfigProxyModule (cluster/prx_get.go) renders at this proxy's
+// NEXT (re)provision; it can be toggled live at any time
+// (SwitchHaproxyAPIBootstrapServers, the settings API) with no reprovision
+// required to take effect on the flag itself, so a caller that trusted it
+// directly here could tell this function to return an IP for an entry that
+// (until reprovisioned) still has no "resolvers" clause to dispatch an
+// "addr" update against, or an FQDN for one that no longer has "resolvers"
+// attached at all -- either way, the wrong dispatch form for what's
+// actually deployed. Reading fresh ground truth every call removes that
+// drift window entirely: there is nothing captured to go stale.
+//
+// When resolverBacked is true, s.Host is returned unconditionally:
+// HAProxy's Runtime API "set server ... addr" dispatches to the plain
+// address form for a literal IP, which would bypass the "fqdn" form callers
+// need for a resolver-backed FQDN entry (SetMaster/SetServerAddr in
+// router/haproxy/runtime_api.go already make that IP-vs-FQDN dispatch
+// decision from whatever host string they're given).
+//
+// When resolverBacked is false, s.IP is used when it's been resolved
+// (kept current by refreshResolvedIP on reconnect, or by SetCredential's
+// initial resolution at server setup), falling back to s.Host for the
+// brief window before either has run once: such an entry's config-time line
+// has no "resolvers" clause to fall back on, so HAProxy has no way to
+// re-resolve an FQDN on its own for it.
 func (s Server) RuntimeAPIAddr(resolverBacked bool) string {
 	if resolverBacked {
 		return s.Host

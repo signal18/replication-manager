@@ -338,6 +338,21 @@ Surveyed with go/types over develop e3f1cc1da (every selector resolving into the
 - The kinds still import `cluster`, through `rmcluster.ClusterOf(proxy.ClusterGroup)`; each
   conversion removes it.
 
+### Step 3, done: HAProxy and ProxySQL no longer import the cluster
+
+Both packages reach the cluster through the view only. The view gained what they use: the
+cluster status (`IsActive`, `IsInFailover`, `IsDiscovered`, `GetIsSplitBrain`, `HasNoValidSlave`,
+`ShouldServeReadsFromMaster`, `IsPostgresCluster`), the credentials (`GetRplUser`,
+`GetProxysqlUser`, `ProxySQLClearUsers`), the servers (`GetProxyMaster`, `GetProxyOldMaster`,
+`GetProxyServerFromURL`, `GetProxyStagingServer`, `GetServerUsers`), the operations
+(`SetProxyStandaloneAsStaging`, `SetServerProxyStatus`, `SetServerProxySQLHostgroup`: ProxySQL
+wrote `MxsServerName`, `MxsServerStatus` and `ProxysqlHostgroup` on the server itself) and the
+provisioning helpers (`ClusterProvisioning`). Where they compared server pointers
+(`s == stagingsrv`, `s != s.ClusterGroup.GetMaster()`) they compare URLs (`isServer`).
+`RuntimeAPIAddr` moved from `ServerMonitor` to `proxies.Server` (HAProxy was its only caller);
+`CredentialUserLabel` and `DockerImageRepository` to `utils/misc`. A server built without its
+cluster (a test fixture) gets its cluster predicates false instead of a panic.
+
 ### Order, and what stays the same
 
 1. This section. 2. The base, the interface, the capabilities and the registry move, with the

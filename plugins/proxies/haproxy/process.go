@@ -16,8 +16,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	rmcluster "github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 )
 
 // UnprovisionProcess: returns its result to its one caller (design 2.2).
@@ -29,7 +29,7 @@ func (prx *HaproxyProxy) UnprovisionProcess() error {
 
 // provisionProcess: returns its result to its one caller (design 2.2).
 func (prx *HaproxyProxy) provisionProcess() error {
-	cluster := rmcluster.ClusterOf(prx.ClusterGroup)
+	cluster := prx.ClusterGroup
 
 	out := &bytes.Buffer{}
 	path := prx.Datadir + "/var"
@@ -40,10 +40,10 @@ func (prx *HaproxyProxy) provisionProcess() error {
 	cmd.Stdout = out
 	err := cmd.Run()
 	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
+		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s", err)
 		return err
 	}
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Remove datadir done: %s", out.Bytes())
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Remove datadir done: %s", out.Bytes())
 	prx.GetProxyConfig()
 	os.Symlink(prx.Datadir+"/init/data", path)
 
@@ -57,7 +57,7 @@ func (prx *HaproxyProxy) provisionProcess() error {
 
 func (prx *HaproxyProxy) StopProcess() error {
 
-	//	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator,"TEST", "Killing database %s %d", server.Id, server.Process.Pid)
+	//	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator,"TEST", "Killing database %s %d", server.Id, server.Process.Pid)
 
 	pid, err := os.ReadFile(prx.Datadir + "/var/haproxy.pid")
 	if err != nil {
@@ -72,8 +72,8 @@ func (prx *HaproxyProxy) StartProcess() error {
 	prx.GetProxyConfig()
 	//init haproxy do start or reload
 	prx.Init()
-	/*mariadbdCmd := exec.Command(cluster.Conf.HaproxyBinaryPath+"/haproxy", "--config="+prx.Datadir+"/init/etc/haproxy.cnf", "--datadir="+prx.Datadir+"/var")
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator,LvlInfo, "%s %s", mariadbdCmd.Path, mariadbdCmd.Args)
+	/*mariadbdCmd := exec.Command(cluster.GetConf().HaproxyBinaryPath+"/haproxy", "--config="+prx.Datadir+"/init/etc/haproxy.cnf", "--datadir="+prx.Datadir+"/var")
+	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator,LvlInfo, "%s %s", mariadbdCmd.Path, mariadbdCmd.Args)
 
 	var out bytes.Buffer
 	mariadbdCmd.Stdout = &out
@@ -81,7 +81,7 @@ func (prx *HaproxyProxy) StartProcess() error {
 	go func() {
 		err := mariadbdCmd.Run()
 		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator,config.LvlErr, "%s ", err)
+			cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModOrchestrator,config.LvlErr, "%s ", err)
 			fmt.Printf("Command finished with error: %v", err)
 		}
 	}()
@@ -143,14 +143,14 @@ exit 1
 // for why a new route was added instead of changing "slave-status" in
 // place) against this cluster's own repman API -- the same address
 // OpenSVC's checkmaster/checkslave reach via
-// %%ENV:SVC_CONF_ENV_MRM_API_ADDR%% (cluster.Conf.MonitorAddress + ":" +
-// cluster.Conf.HttpPort, see cluster/prx_get.go's GetEnv()). The target
+// %%ENV:SVC_CONF_ENV_MRM_API_ADDR%% (cluster.GetConf().MonitorAddress + ":" +
+// cluster.GetConf().HttpPort, see cluster/prx_get.go's GetEnv()). The target
 // route is the unauthenticated "/clusters/{name}/servers/{host}/{port}/{status}"
 // compatibility path (server/http.go, "API 2.0 compatibility for external
 // checks"), not the /api/-prefixed one.
-func localhostCheckScriptContent(cluster *rmcluster.Cluster, statusPath string) string {
-	apiAddr := cluster.Conf.MonitorAddress + ":" + cluster.Conf.HttpPort
-	// url.PathEscape, not cluster.Name verbatim: cluster.Name lands inside a
+func localhostCheckScriptContent(cluster proxies.Cluster, statusPath string) string {
+	apiAddr := cluster.GetConf().MonitorAddress + ":" + cluster.GetConf().HttpPort
+	// url.PathEscape, not cluster.GetName() verbatim: cluster.GetName() lands inside a
 	// double-quoted shell string in localhostCheckScriptTemplate (the wget
 	// URL and, in the /dev/tcp fallback, an HTTP request line built via
 	// printf). Today it's operator-controlled config, not attacker input,
@@ -159,7 +159,7 @@ func localhostCheckScriptContent(cluster *rmcluster.Cluster, statusPath string) 
 	// any of those can't break out of that quoting and inject shell syntax
 	// into a script HAProxy's external-check then executes, if cluster
 	// naming ever becomes less trusted (e.g. self-service creation).
-	return fmt.Sprintf(localhostCheckScriptTemplate, apiAddr, url.PathEscape(cluster.Name), statusPath)
+	return fmt.Sprintf(localhostCheckScriptTemplate, apiAddr, url.PathEscape(cluster.GetName()), statusPath)
 }
 
 // writeLocalhostHaproxyCheckScripts (re)writes checkmaster/checkslave next
@@ -170,7 +170,7 @@ func localhostCheckScriptContent(cluster *rmcluster.Cluster, statusPath string) 
 // every call (not just once) so an API-address or cluster-name change is
 // picked up on the next Init() without requiring a manual redeploy.
 func (proxy *HaproxyProxy) writeLocalhostHaproxyCheckScripts() (checkmasterPath, checkslavePath string, err error) {
-	cluster := rmcluster.ClusterOf(proxy.ClusterGroup)
+	cluster := proxy.ClusterGroup
 	initDir := filepath.Join(proxy.Datadir, "init")
 	if err := os.MkdirAll(initDir, 0750); err != nil {
 		return "", "", err

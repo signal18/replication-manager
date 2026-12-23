@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/plugins/proxies"
 )
@@ -44,12 +45,14 @@ func (cluster *Cluster) RefreshProxyWorkingAgent(prx *Proxy) error {
 	return cluster.serviceOrchestrator().RefreshProxyWorkingAgent(prx)
 }
 
-// proxyServer is a server as the proxies see it (proxies.Server); nil stays nil.
+// proxyServer is a server as the proxies see it (proxies.Server); nil stays nil. The predicates
+// that read the server's cluster (IsMaster, IsLeader, IsSlaveOrSync) are left false for a server
+// built without one (a test fixture): a proxy that never asked them must not panic on them.
 func proxyServer(server *ServerMonitor) *proxies.Server {
 	if server == nil {
 		return nil
 	}
-	return &proxies.Server{
+	s := &proxies.Server{
 		Id:                          server.Id,
 		URL:                         server.URL,
 		Host:                        server.Host,
@@ -57,11 +60,8 @@ func proxyServer(server *ServerMonitor) *proxies.Server {
 		IP:                          server.IP,
 		State:                       server.State,
 		PrevState:                   server.PrevState,
-		IsMaster:                    server.IsMaster(),
-		IsLeader:                    server.IsLeader(),
 		IsSlave:                     server.IsSlave,
 		IsRelay:                     server.IsRelay,
-		IsSlaveOrSync:               server.IsSlaveOrSync(),
 		IsStandAlone:                server.IsStandAlone(),
 		IsIgnored:                   server.IsIgnored(),
 		IsMaintenance:               server.IsMaintenance,
@@ -69,6 +69,12 @@ func proxyServer(server *ServerMonitor) *proxies.Server {
 		MxsServerName:               server.MxsServerName,
 		MxsServerStatus:             server.MxsServerStatus,
 	}
+	if server.ClusterGroup != nil {
+		s.IsMaster = server.IsMaster()
+		s.IsLeader = server.IsLeader()
+		s.IsSlaveOrSync = server.IsSlaveOrSync()
+	}
+	return s
 }
 
 // GetProxyServers are the cluster's servers as the proxies see them, in order, empty slots
@@ -91,3 +97,55 @@ func ProxyServerOf(server *ServerMonitor) proxies.Server {
 	}
 	return proxies.Server{}
 }
+
+func (cluster *Cluster) GetIsSplitBrain() bool { return cluster.IsSplitBrain }
+
+func (cluster *Cluster) GetProxyMaster() *proxies.Server { return proxyServer(cluster.GetMaster()) }
+
+func (cluster *Cluster) GetProxyOldMaster() *proxies.Server { return proxyServer(cluster.oldMaster) }
+
+func (cluster *Cluster) GetProxyServerFromURL(url string) *proxies.Server {
+	return proxyServer(cluster.GetServerFromURL(url))
+}
+
+func (cluster *Cluster) GetProxyStagingServer() *proxies.Server {
+	return proxyServer(cluster.StagingServer)
+}
+
+func (cluster *Cluster) SetProxyStandaloneAsStaging() *proxies.Server {
+	return proxyServer(cluster.SetStandaloneAsStaging())
+}
+
+// serverOfURL is the server whose URL is url (a proxy names a server by its URL), nil when none.
+func (cluster *Cluster) serverOfURL(url string) *ServerMonitor {
+	for _, server := range cluster.Servers {
+		if server != nil && server.URL == url {
+			return server
+		}
+	}
+	return nil
+}
+
+// GetServerUsers: the users of the server at url (its monitor's Users), nil when none.
+func (cluster *Cluster) GetServerUsers(url string) map[string]*dbhelper.Grant {
+	server := cluster.serverOfURL(url)
+	if server == nil || server.Users == nil {
+		return nil
+	}
+	return server.Users.ToNewMap()
+}
+
+func (cluster *Cluster) SetServerProxyStatus(url string, name string, status string) {
+	if server := cluster.serverOfURL(url); server != nil {
+		server.MxsServerName = name
+		server.MxsServerStatus = status
+	}
+}
+
+func (cluster *Cluster) SetServerProxySQLHostgroup(url string, hostgroup string) {
+	if server := cluster.serverOfURL(url); server != nil {
+		server.ProxysqlHostgroup = hostgroup
+	}
+}
+
+func (cluster *Cluster) GetDockerMinusRm() bool { return dockerMinusRm }
