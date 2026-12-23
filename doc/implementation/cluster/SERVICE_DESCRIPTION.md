@@ -1,0 +1,281 @@
+# The service description: one description per service, the backends translate it
+
+Status: design, for the maintainer's review before the move (#2696, pull request #2698).
+Rule (the maintainer, 2026-12-23): **a service is a service.** The common code builds one
+description of each service (database server, proxy, app), once; a backend translates it into
+its own objects and actions. A backend never reaches into the cluster, a server, a proxy or an
+app.
+
+## 1. Why
+
+Today each backend renders its services from the cluster's internals, and the same concept is
+computed more than once (surveyed on develop f1ba6faf0):
+
+| Concept | Computed in |
+|---|---|
+| database image, and the image a restart keeps | OpenSVC: `ServerMonitor.deployImage` with `DeployImageOverride`, set by its RefreshDatabaseServiceDefinition; Kubernetes: `Cluster.deployImage` and its own keep-image patch (`k8sUpdateDatabaseServiceConfigWithClientImage`): one rule, two mechanisms |
+| proxy image, ports, command, binds | `ProxyContainer` (OpenSVC) and again per type in `k8sProxysqlContainerSpec`, `k8sHaproxyContainerSpec`, `k8sMaxscaleContainerSpec`, `k8sProxyImage` |
+| disk size | `provDiskSizeForOpenSVC`, `provProxyDiskSizeForOpenSVC`, `k8sDiskQuantityOrDefault`, `k8sProxyPVC` |
+| database mounts | a literal string (prov_opensvc_db.go) and `k8sDBMounts` |
+| container caps | `GetDBContainerMemoryCapMB`/`CPUCapCores` read three times: the OpenSVC definition, Kubernetes resources, the OpenSVC resize |
+| configuration archive URL (main + DR) | the OpenSVC init container, the Kubernetes database init, `k8sProxyFetchConfigCmds` |
+| ini writer | three copies (database, proxy, app) |
+
+That is what makes the backends impossible to move as they are: OpenSVC uses about 390 members
+of the cluster package and Kubernetes about 240.
+
+## 2. The description
+
+Plain data in `plugins/orchestrators` (no `*Cluster`, `*ServerMonitor`, proxy or app in it),
+built by the common code at each render, never cached:
+
+```go
+type ServiceDescription struct {
+    Kind       ServiceKind      // database, proxy, app
+    Name       string           // the service name (namespace/kind/name for OpenSVC)
+    Namespace  string           // the cluster's
+    Delivery   Delivery         // how the product reaches the service (section 8): nothing, image, packages, software release
+    Containers []Container      // ordered: the pause, the inits, the main one, the sidecars
+    Volumes    []Volume
+    Secrets    []Secret         // objects and keys; values only where the backend writes them
+    Env        map[string]string
+    Resources  Resources
+    Placement  Placement
+    Config     ConfigArchive
+    Tasks      []Task           // scheduled scripts (the Sphinx reindex)
+    Ports      []Port
+}
+
+type Container struct {
+    Role         ContainerRole  // pause, init, main, jobs, sensor, bundle, v6fwd...
+    Image        string         // resolved (catalogue version, per-server override), never an env key name
+    PullPolicy   PullPolicy
+    Entrypoint   []string
+    Command      []string
+    Env          map[string]string
+    SecretEnv    []SecretRef    // MYSQL_ROOT_PASSWORD from <secret>/<key>
+    Mounts       []Mount        // volume + subpath + target + read-only
+    StartTimeout time.Duration  // 0: the backend's default
+    StopTimeout  time.Duration
+    Shared       bool           // moves with a failover instance
+}
+
+type Volume    struct { Name string; SizeBytes int64; Class string; Moving bool }  // Class: pool or storage class
+type Resources struct { MemoryMB int; CPUCores float64; CapOnSlice bool }         // CapOnSlice: today's OpenSVC pg cap
+type Placement struct { Nodes []string; Failover bool }
+type ConfigArchive struct { URLs []string; User string; PasswordRef SecretRef; ForceFetch bool }
+```
+
+One builder per kind, in the common code, made of shared parts (T2): `describeDatabase(server)`,
+`describeProxy(prx)` (from the proxies' own capabilities, `ContainerProxy` and its siblings,
+#2692, turned from their OpenSVC shape into this data), `describeApp(app)` (from `AppConfig` and
+`Deployment`), over one image resolver, one disk size parser, one caps reader, one configuration
+archive builder, one placement builder.
+
+## 3. The seam: what a backend gets besides the description
+
+- **Its settings**: a small struct of the keys it reads, copied at each call: OpenSVC (agent
+  address, p12 path and secret, API version, collector-API switch, v3 provision delay, event
+  timeout, docker daemon private...), Kubernetes (kubeconfig, namespace, storage class, PVC layout,
+  service type...). Never `*config.Config`.
+- **A logger**: `Log(level, format, args)`, the orchestrator module.
+- **States**: `OpenState(code, desc)`, `CloseState(code)` (WARN0099 for a certificate that
+  cannot be loaded, the store-behind state...).
+- **Its own connection**: the backend builds and owns its client (OpenSVC agent client and its
+  certificate state, Kubernetes clientset), from its settings.
+
+What the backend returns is data too: an error (`ErrOrchestratorNotSupported` included), the
+observed instances (`ServiceInstance`), the nodes (`Agent`), the storages, a rendered
+definition for the reprovision check.
+
+## 4. What each backend translates
+
+| Backend | Description becomes | Actions |
+|---|---|---|
+| OpenSVC | the v3 ini sections (DEFAULT, ip, volume, container#*, task, env) and the v2 JSON, one writer | `om` / agent API: create, provision, start, stop, update object, purge, pg update |
+| Kubernetes | Deployment, PVC, headless Service, Service, Secret | client-go create, patch, delete |
+| on-premise, script, SlapOS, localhost | nothing to render: they run scripts or processes, set cookies; they take the description's identity, layout and environment only | SSH scripts, the contract executable, local processes |
+
+## 5. No behaviour change: the goldens come first
+
+Before any change, recorded on develop's code (one commit, the files never edited after):
+
+- OpenSVC v3 and v2: the whole database template (standalone, Galera bootstrap node, failover
+  placement, xtrabackup and engines bundles, columnstore, the pg cap on and off), the whole proxy
+  template (ProxySQL, HAProxy runtime and externalcheck, MaxScale, sharding proxy, Sphinx: the
+  existing per-kind golden extended to DEFAULT, env, init and placement), the app templates of the
+  catalogue apps (flex and failover, git clone, S3 mount, variables).
+- Kubernetes: the database Deployment, PVC and Services, the ProxySQL, HAProxy and MaxScale
+  Deployments and Services, rendered from the builders without a cluster (client-go objects to
+  YAML).
+
+Every commit of the move keeps them byte-identical.
+
+## 6. Divergences that one builder cannot absorb without a decision
+
+The survey found differences between the backends that are behaviour, not duplication. With one
+builder, the description carries the value, and the translator either keeps ignoring it (today's
+behaviour, made explicit) or uses it (a change). Each needs the maintainer's word; until then the
+translator keeps today's output, and the golden proves it:
+
+1. Kubernetes writes no Galera bootstrap option (`--wsrep_new_cluster`) and no name wait.
+2. Kubernetes gives the database a subset of the environment: the allocator and
+   `MARIADB_AUTO_UPGRADE` as OpenSVC, but no `MYSQL_INITDB_SKIP_TZINFO`, no `COLUMNSTORE_PRIMARY`
+   and no HTTP proxy variables.
+3. Kubernetes proxies get no resources and no placement; Kubernetes sets no start/stop timeouts
+   (pinned on purpose by prov_k8s_opensvc_timeout_parity_test.go).
+4. Kubernetes has no app backend and no ShardProxy/Sphinx proxy: the description exists, the
+   translator answers not supported.
+5. Kubernetes refreshes only the image, pull policy and memory of a live database (#1775); OpenSVC
+   pushes the whole definition; no backend refreshes a proxy's definition.
+6. `ProxyContainer` is OpenSVC-shaped (an env key name for the image, docker run-args strings):
+   the proxies' capabilities change shape, behind the proxy golden.
+
+## 7. Order of the work, one pull request
+
+1. The goldens on develop's code (section 5).
+2. The description types and the builders, behind today's render functions: each render function
+   becomes "describe, then translate", inside the cluster package; goldens identical.
+3. The translators move to `plugins/orchestrators/opensvc` and `plugins/orchestrators/kubernetes`
+   with the seam; SlapOS and localhost too. `TestOrchestratorBackendImportedByItsAdapterOnly` and a
+   grep prove that no backend package imports `cluster`.
+4. dev3 (OpenSVC): provision, start, stop, configuration update and resize of an existing
+   database, the ProxySQL and an app, with Coordination posts. Kubernetes has no test
+   environment in the infrastructure reference: unit and golden tests only, said so in the pull
+   request.
+
+Size, honestly: OpenSVC (about 8 700 lines) and Kubernetes (about 14 000) are rewritten from
+"read the cluster" to "translate a description". That is several days of work and the largest
+change the orchestrators have had. The HA paths (failover, switchover, rejoin) and the config
+keys and API are not touched; the risk is in the rendered definitions, which is why the goldens
+gate every commit.
+
+## 8. The interface: service + namespace
+
+Rule (the maintainer, 2026-12-23): **a service is exactly what the orchestrator interface
+defines**: provision, unprovision, start, stop (restart and the other lifecycle actions), and its
+jobs, the same for a database, a proxy or an app. **A cluster is operations over several services,
+plus a namespace and its access** (the OpenSVC namespace, the Kubernetes namespace: secrets,
+access rules). So the orchestrator interface has two levels, and nothing per kind:
+
+```go
+// One service, whatever its kind: every method takes the plain-data description (section 2).
+// A kind-specific need is a field of the description, never a method per kind.
+type Service interface {
+    Provision(d ServiceDescription) error
+    Unprovision(d ServiceDescription) error
+    Start(d ServiceDescription, node string) error            // node "": where it runs
+    Stop(d ServiceDescription, node string) error
+    Restart(d ServiceDescription, node, rid string) error     // rid "": the whole service
+    Freeze(d ServiceDescription) error
+    Unfreeze(d ServiceDescription) error
+    Abort(d ServiceDescription) error
+    ClearInstanceState(d ServiceDescription, node string) error
+    Refresh(d ServiceDescription, how Refresh) error          // push the definition (live, inert until restart, force pull)
+    Definition(d ServiceDescription) (live []byte, rendered []byte, err error)
+    Instances(d ServiceDescription) ([]ServiceInstance, error) // nodes, avail, frozen, stopped, image
+    Resize(d ServiceDescription) error                       // the description's Resources, applied live
+    Reload(d ServiceDescription) error
+    ConfigKey(d ServiceDescription, key string) ([]byte, error)
+    SetConfigKey(d ServiceDescription, key, value string) error
+}
+
+// The cluster's namespace: created once, holds the secrets the services read, and the access.
+type Namespace interface {
+    CreateNamespace(n NamespaceDescription) error  // namespace, its maps, its access rules
+    RemoveNamespace(n NamespaceDescription) error
+    Secrets(n NamespaceDescription) (credstore.StoreWriter, error) // read, write, rotate, _OLD kept
+    FreePort(n NamespaceDescription) (string, error)
+    Domain(n NamespaceDescription) (string, error)
+}
+```
+
+The jobs of a service are in its description, not in a method: the jobs container (role `jobs`,
+the dbjobs script that logs in to repman at each run) and the scheduled tasks (`Tasks`: the
+Sphinx reindex). A backend that cannot run them answers not supported at Provision.
+
+Today's methods (cluster/orchestrator.go, develop f1ba6faf0), mapped:
+
+| Today | Becomes | Level |
+|---|---|---|
+| `Provision{Database,Proxy,App}Service` | `Provision(d)` | service |
+| `Unprovision{Database,Proxy,App}Service`, `WithdrawDroppedApp` | `Unprovision(d)` (the dropped app's description, built from its last `AppConfig`) | service |
+| `Start{Database,Proxy,App}Service`, `Stop...` | `Start(d, node)`, `Stop(d, node)` | service |
+| `RestartDatabaseService`, `RestartAppService` | `Restart(d, node, rid)`; a proxy gets it too (not supported where it is not today) | service |
+| `FreezeDatabaseService`, `UnfreezeDatabaseService` | `Freeze(d)`, `Unfreeze(d)` | service |
+| `Abort{Database,Proxy,App}Service`, `Clear{Database,Proxy,App}InstanceState` | `Abort(d)`, `ClearInstanceState(d, node)` | service |
+| `RefreshDatabaseServiceDefinition(keepImage)`, `RefreshProxyServiceDefinition`, `RefreshAppServiceDefinition`, `UpdateDatabaseServiceConfig(forcePull)`, `PushDatabaseServiceDefinition` | `Refresh(d, how)`: the kept image is the description's image (the common code resolves it), force pull and "inert until restart" are the `how` | service |
+| `RemoveDatabaseBootstrapOption` | `Refresh(d, live)` with a description whose main container has no bootstrap option | service |
+| `DatabaseServiceDefinition`, `RenderDatabaseServiceDefinition` | `Definition(d)`: the live one and the rendered one | service |
+| `ServiceInstances`, `AppInstanceNodes`, `AppServiceStopped`, `DatabaseWorkingNode`, `ProxyWorkingNode`, `DatabaseServiceImage` | `Instances(d)`; the working node, "stopped on node" and the running image are read from the instances by the common code | service |
+| `ArmDatabaseResourceCap`, `ApplyDatabaseResourceCap`, `ResizeDatabaseCPU`, `ApplyAppResourceCap`, `AppResourceCap` | `Resize(d)` (the description's `Resources`); the arm flag and the periodic reconciliation are common code; the read of the applied cap is part of `Definition` | service |
+| `ReloadAppService` | `Reload(d)` | service |
+| `AppConfigKey`, `SetAppConfigKey`, `UpdateAppConfig`, `AppConfigCurrent` | `ConfigKey`, `SetConfigKey`; the variable maps and their digest are the description's `Config` | service |
+| `SecretStore`, `ServerSecretStore`, `InitCredentials`, `RotateDatabasePassword`, `FollowAdminPassword`, `WriteClusterConfigKey`, `CheckDatabaseSecret`, `UnprovisionSecret` | `Secrets(n)` (one store writer) and `RemoveNamespace(n)`; the rotation, the follow and the check are common code over the store | namespace |
+| the namespace creation inside the provisions (`OpenSVCCreateMaps`, `k8sEnsureNamespace`, the headless Service) | `CreateNamespace(n)` | namespace |
+| `FreeServicePort`, `ServiceDomain` | `FreePort(n)`, `Domain(n)` | namespace |
+| `DatabaseResizer`, `ApplyDatabaseTagDefaults`, `UpgradeDatabaseService` on container backends (refresh with the new image, then restart), the provisioning of a whole cluster (prov.go), the rolling restarts and upgrades | loops of the common code over `Service` | common code |
+| `RefreshProxyWorkingAgent` | common code over `Instances(d)` | common code |
+| `StopHost`, `StartHost`, `RebootHost`, `HostStatus`, `ProvisionHost`, `UnprovisionHost` | the VM half of a VM backend's `Service`: `Provision` and `Unprovision` create and destroy the VM, the host power actions are its `Start`/`Stop`/`Restart` of the host service | service (VM backends) |
+| `Layout`, `ProxyLayout` | the configurator's paths (above), left as they are | configurator |
+| `RunsJobsContainer` | a trait (the description carries the jobs container where the backend runs one) | backend |
+| `Name`, `Type`, `Traits`, `Check`, `Nodes`, `Storages`, `NodeStats`, `ScrapeResourceSensors` | the backend itself, not a service nor a namespace | backend |
+
+### The host-based backends: on-premise, and the VM backends composed on it
+
+- **On-premise**: a service is a process on an existing host of the client. Every action and
+  every job is a command triggered over SSH. On-premise installs nothing and creates nothing:
+  its `Provision` is the configuration bootstrap over SSH on the existing host (it fetches the
+  configuration the configurator generated and restarts the service: "c'est la config", the
+  maintainer, 2026-12-23), and its `Unprovision` is today's cleanup. `Start`, `Stop`, `Restart`,
+  the upgrade script and the jobs go over SSH. Nothing changes in what it does today.
+- **The VM backends** (Proxmox, OpenStack, the script contract's host actions) differ from
+  on-premise **only** in what comes before: their `Provision` creates the VM and installs the
+  product (its repositories and packages), then runs exactly the same configuration bootstrap,
+  the same code; their `Unprovision` destroys the VM. Every other action is exactly the
+  on-premise code, over SSH, with no copy and no second path.
+- So a VM backend's `Service` is the on-premise `Service` with `Provision` and `Unprovision`
+  added, by composition: `plugins/orchestrators/onpremise` exports its `Service` (and the bootstrap
+  `RunBootstrap`), and a VM backend embeds it. `HostOrchestrator` is not a separate interface: it
+  is the Provision/Unprovision half of a VM backend's `Service`. Proxmox and OpenStack themselves
+  go to the enterprise repository later; only this public composition point exists now.
+
+### How the product is delivered: one part of the description, one variant per family
+
+What differs between the backend families is how the product reaches the service, nothing else.
+The description has one `Delivery` part:
+
+| Family | `Delivery` |
+|---|---|
+| on-premise | nothing: the product is already on the host |
+| OpenSVC, Kubernetes | the container image (from the catalogue, the per-server override) |
+| VM backends | the product's repositories and packages (the catalogue's distribution block) |
+| SlapOS | the software release (its URL and version) that SlapOS builds and deploys |
+
+SlapOS gets no service code of its own beyond translating the description: its `Provision`
+requests the software release of `Delivery`, its other actions are not supported as today.
+
+No path is part of the description nor of the `Service` interface. Where a service keeps its
+data, configuration, binary and socket (a SlapOS partition, whose binary runs chrooted under the
+partition directory; a localhost datadir) is the configurator's concern (cluster/configurator):
+the path getters (srv_cnf.go `GetDatabaseDatadir`, `GetDatabaseConfdir`, `GetDatabaseBinary`,
+prx_get.go, app_get.go, `SlapOSDatadir`) are left as they are in this pull request. Follow-up
+work for the configurator: build every path of a service as the service's root plus the standard
+path, the root given by the backend, so that the generated configuration stays correct under the
+chroot. The goldens record those paths today (testdata/render/layout).
+
+Leftovers, named, not forced into the model:
+
+- `UpgradeDatabaseService` on the host-based backends (the upgrade script on the host) is a
+  service action with no container equivalent: kept as `Upgrade(d)`, not supported on container
+  backends, where the common code loops (refresh, restart).
+- `PrepareTestDatabase` (the jobs table of the test bootstrap): a test-mode step, kept beside the
+  interface until the test bootstrap reads it from the description.
+- `ProvisionAppRoutes`, `WithdrawAppRoutes`: they write into another service (the gateway's HAProxy
+  fragments and DNS), so they are common code over that service's `SetConfigKey`; until then a
+  leftover of the OpenSVC backend.
+- `TerminalOrchestrator`: the login of a terminal, not a service action; it stays the backend's.
+
+The per-kind method families collapse into `Service` in this pull request, not in a second pass:
+the thin adapters in cluster/orchestrator_<name>.go exist only during the work and are deleted
+before the final review. The goldens (section 5) are the safety net of every step.

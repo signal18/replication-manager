@@ -11,7 +11,6 @@ import (
 	"fmt"
 
 	"github.com/helloyi/go-sshclient"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -29,21 +28,6 @@ func (cluster *Cluster) OnPremiseProvisionBootsrapProxy(server DatabaseProxy, cl
 		return fmt.Errorf("OnPremise bootstrap of %s via SSH (%s): %w", server.GetURL(), path, err)
 	}
 	return nil
-}
-
-// onPremiseBootstrapPath is the on-premise bootstrap of a service type (mariadb, proxysql,
-// haproxy) under static/configurator/onpremise: repository/debian/<type>, repository/redhat/<type>
-// with the rpm database tag, package/linux/<type> with the package tag. One path: the rpm and
-// package variants used to be appended to the debian command instead of replacing it.
-func (cluster *Cluster) onPremiseBootstrapPath(typ string) string {
-	path := "repository/debian/" + typ
-	if cluster.Configurator.HaveTag(configurator.TypeDB, "rpm") {
-		path = "repository/redhat/" + typ
-	}
-	if cluster.Configurator.HaveTag(configurator.TypeDB, "package") {
-		path = "package/linux/" + typ
-	}
-	return path
 }
 
 // onPremiseConnectProxyToProvision opens the SSH connection a proxy's provisioning installs it
@@ -87,7 +71,7 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 		}
 		srv.ClusterGroup = cluster
 		// sends nothing: this proxy's result is its one send below (#2628); the Refresh is the check
-		perr := cluster.onPremiseProvisionDatabase(srv)
+		perr := cluster.onPremiseServices().ProvisionDatabaseService(srv)
 		if perr != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster provisioning: %s", perr)
 		}
@@ -124,7 +108,7 @@ func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error 
 // server: only a VM carrying the cluster's tag).
 func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) error {
 	// a shard proxy's database server: an on-premise host keeps its database, nothing to remove
-	// (OnPremiseUnprovisionDatabaseService only reports, and the result is the one send below)
+	// (the on-premise UnprovisionDatabaseService only reports, and the result is the one send below)
 
 	if prx, ok := pri.(*HaproxyProxy); ok {
 		cluster.OnPremiseUnprovisionHaProxyService(prx)
@@ -143,7 +127,7 @@ func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) erro
 func (cluster *Cluster) OnPremiseStartProxyService(pri DatabaseProxy) error {
 	var err error
 	if prx, ok := pri.(*MariadbShardProxy); ok {
-		err = cluster.OnPremiseStartDatabaseService(prx.ShardProxy)
+		err = cluster.onPremiseServices().StartDatabaseService(prx.ShardProxy)
 	}
 
 	if prx, ok := pri.(*HaproxyProxy); ok {

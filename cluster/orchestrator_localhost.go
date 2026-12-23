@@ -87,8 +87,11 @@ func (o *localhostOrchestrator) StartDatabaseService(server *ServerMonitor) erro
 	return o.cluster.LocalhostStartDatabaseService(server)
 }
 
+// StopDatabaseService stops the database with a SQL shutdown, as the on-premise backend does
+// (the result of the shutdown is not returned, as before).
 func (o *localhostOrchestrator) StopDatabaseService(server *ServerMonitor) error {
-	return o.cluster.OnPremiseStopDatabaseService(server)
+	server.Shutdown()
+	return nil
 }
 
 func (o *localhostOrchestrator) ProvisionProxyService(prx DatabaseProxy) error {

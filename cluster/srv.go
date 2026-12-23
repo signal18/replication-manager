@@ -2647,6 +2647,28 @@ func (server *ServerMonitor) Shutdown() error {
 	return nil
 }
 
+// PrepareScriptUpgrade runs on the live connection what an upgrade script (the on-premise
+// onpremise-ssh-upgrade-db-script) does not do before its own stop: innodb_fast_shutdown=0, and
+// SHUTDOWN WAIT FOR ALL SLAVES on a MariaDB 10.4+ master, unlike StopDatabaseServiceClean on the
+// container upgrade path. Each failure is logged, never returned: the script runs anyway.
+func (server *ServerMonitor) PrepareScriptUpgrade() {
+	cluster := server.ClusterGroup
+	if server.Conn != nil {
+		if _, err := server.Conn.Exec("SET GLOBAL innodb_fast_shutdown = 0"); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
+				"Failed to set innodb_fast_shutdown=0 on %s: %s", server.URL, err)
+		}
+		if server.IsMaster() && server.DBVersion.IsMariaDB() && server.DBVersion.Major >= 10 && server.DBVersion.Minor >= 4 {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+				"Master %s: issuing SHUTDOWN WAIT FOR ALL SLAVES before upgrade", server.URL)
+			if _, err := server.Conn.Exec("SHUTDOWN WAIT FOR ALL SLAVES"); err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
+					"SHUTDOWN WAIT FOR ALL SLAVES failed on %s: %s", server.URL, err)
+			}
+		}
+	}
+}
+
 // ShutdownClean performs a clean shutdown suitable for version upgrades.
 // Sets innodb_fast_shutdown=0 so InnoDB performs a full purge and change buffer
 // merge before stopping — required for safe major version upgrades where redo log
