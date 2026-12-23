@@ -29,12 +29,12 @@ func readSource(t *testing.T, name string) string {
 // Kubernetes engines bundle leaves ColumnStore out): so no database Pod, new or patched, carries a
 // termination grace period
 func TestK8SParity_NoExplicitStopTimeoutWhereOpenSVCHasNone(t *testing.T) {
-	osvc := readSource(t, "prov_opensvc_db.go")
+	osvc := readSource(t, "../plugins/orchestrators/opensvc/database.go")
 	if strings.Count(osvc, `"stop_timeout"`) != 1 {
 		t.Fatal("OpenSVC writes another stop_timeout: Kubernetes must be reviewed against it")
 	}
 	i := strings.Index(osvc, `svccontainer["stop_timeout"]`)
-	if !strings.Contains(osvc[max(0, i-400):i], "HasColumnstore()") {
+	if !strings.Contains(osvc[max(0, i-400):i], "db.Columnstore") || !strings.Contains(readSource(t, "prov_describe.go"), "Columnstore:        cluster.HasColumnstore(),") {
 		t.Fatal("OpenSVC's stop_timeout is no longer ColumnStore-only: Kubernetes must be reviewed against it")
 	}
 	// HasColumnstore is true with the engines bundle's mcs tag on any topology: the Kubernetes side of
@@ -88,8 +88,11 @@ func ptrInt64(v int64) *int64 { return &v }
 // prov-db-start-timeout is OpenSVC's pull_timeout and start_timeout; prov-timeout is read by nothing.
 // Kubernetes has no per-container mechanism for either phase, so neither is consumed.
 func TestK8SParity_StartAndEventTimeoutsAreNotInventedOnKubernetes(t *testing.T) {
-	osvc := readSource(t, "prov_opensvc_db.go")
-	for _, kw := range []string{`svccontainer["pull_timeout"] = server.ClusterGroup.dbStartTimeout()`, `svccontainer["start_timeout"] = server.ClusterGroup.dbStartTimeout()`} {
+	osvc := readSource(t, "../plugins/orchestrators/opensvc/database.go")
+	if !strings.Contains(readSource(t, "prov_describe.go"), "StartTimeout: cluster.dbStartTimeout(),") {
+		t.Error("the database description no longer carries prov-db-start-timeout: re-check the Kubernetes mapping")
+	}
+	for _, kw := range []string{`svccontainer["pull_timeout"] = d.StartTimeout`, `svccontainer["start_timeout"] = d.StartTimeout`} {
 		if !strings.Contains(osvc, kw) {
 			t.Errorf("OpenSVC no longer writes %s: re-check the Kubernetes mapping", kw)
 		}

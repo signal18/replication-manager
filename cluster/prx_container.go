@@ -4,10 +4,12 @@
 
 package cluster
 
+import "github.com/signal18/replication-manager/plugins/orchestrators"
+
 // ProxyContainer is how a proxy runs as a container, in the words any container orchestrator
 // reads: its image, the files of its service mounted in it, its arguments, its entrypoint and
 // command (#2691). The proxy describes it (ContainerProxy); the orchestrator renders it the same
-// way for every proxy (OpenSVC: openSVCProxyContainerSection). A field a proxy leaves empty is
+// way for every proxy (OpenSVC: plugins/orchestrators/opensvc ProxyContainerSection, from its orchestrators.ProxyContainer). A field a proxy leaves empty is
 // not rendered.
 type ProxyContainer struct {
 	// Image is the service's variable holding the image (haproxy_img): the env section of the
@@ -66,4 +68,38 @@ type ProxyTask struct {
 	Schedule string
 	Path     string
 	User     string
+}
+
+// orchestratorProxyContainer is the container as the backends read it (orchestrators.ProxyContainer).
+func orchestratorProxyContainer(c ProxyContainer) orchestrators.ProxyContainer {
+	binds := func(in []ProxyBind) []orchestrators.ProxyBind {
+		if in == nil {
+			return nil
+		}
+		out := make([]orchestrators.ProxyBind, len(in))
+		for i, b := range in {
+			out[i] = orchestrators.ProxyBind{Root: orchestrators.ProxyBindRoot(b.Root), Path: b.Path, Target: b.Target, Mode: b.Mode}
+		}
+		return out
+	}
+	return orchestrators.ProxyContainer{
+		Image:                    c.Image,
+		ImageLeadingSpace:        c.ImageLeadingSpace,
+		KeepStopped:              c.KeepStopped,
+		VolumeBinds:              binds(c.VolumeBinds),
+		PodBinds:                 binds(c.PodBinds),
+		VolumeRunArgs:            c.VolumeRunArgs,
+		PodRunArgsPrefix:         c.PodRunArgsPrefix,
+		PodRunArgsOwn:            c.PodRunArgsOwn,
+		Entrypoint:               c.Entrypoint,
+		Command:                  c.Command,
+		RunCommand:               c.RunCommand,
+		VolumeEnvironment:        c.VolumeEnvironment,
+		VolumeSecretsEnvironment: c.VolumeSecretsEnvironment,
+	}
+}
+
+// orchestratorProxyTask is the task as the backends read it (orchestrators.ProxyTask).
+func orchestratorProxyTask(t ProxyTask) orchestrators.ProxyTask {
+	return orchestrators.ProxyTask{Schedule: t.Schedule, Path: t.Path, User: t.User}
 }

@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -48,21 +47,6 @@ func (r openSVCResizer) ResizeAppDisk(app *App, gb int) (bool, error) {
 // openSVCConfigSettleTimeout bounds the wait for an om3 node to LOAD a config we just
 // pushed (WaitObjectConfigSettledV3). The reload is normally sub-second; 30s is a guard.
 const openSVCConfigSettleTimeout = 30 * time.Second
-
-// OpenSVCCPUQuotaKeyword renders `cores` as an om3 pg_cpu_quota value meaning exactly
-// that many cores. Measured on om3 rc43 (s18-fr-4, 32 threads, 2026-10-06, systemd
-// CPUQuotaPerSecUSec read back after `instance pg update`): "200%" = 2 cores, "100%@2" =
-// 2 cores, "200%@1" = 2 cores, "100%@all" = 32 cores, "200%@all" = 64 cores -- the percent
-// is of ONE core and "@N" multiplies it by N, "@all" by the node's thread count. The
-// previous rendering "<cores*100>%@all" (written against the rc20-rc36 convention, where
-// "@all" cancelled a division by maxCpus) therefore capped nothing on a 32-core node: belair
-// and mahebourg ran uncapped on preprod. Returns "" for a non-positive value.
-func OpenSVCCPUQuotaKeyword(cores float64) string {
-	if cores <= 0 {
-		return ""
-	}
-	return fmt.Sprintf("%d%%", int(math.Round(cores*100)))
-}
 
 // openSVCApplyPGKeywords writes process-group (cgroup) keywords into the service
 // DEFAULT section, waits for the node to LOAD the new config, then re-applies the

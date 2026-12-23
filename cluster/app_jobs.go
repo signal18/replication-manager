@@ -7,9 +7,6 @@
 package cluster
 
 import (
-	"fmt"
-	"strings"
-
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/share"
 )
@@ -105,66 +102,4 @@ func appJobsInitCommand() string {
 		`wget --no-check-certificate -q -O ` + appJobsMount + `/replication-manager-cli.new $U/static/configurator/bin/replication-manager-cli && ` +
 		`mv ` + appJobsMount + `/replication-manager-cli.new ` + appJobsMount + `/replication-manager-cli && ` +
 		`chmod 0755 ` + appJobsMount + `/replication-manager-cli && echo "$V" > ` + appJobsMount + `/version; fi'`
-}
-
-// openSVCAddAppJobsSections adds the jobs directory, the client init container and the
-// jobs sidecar to an app service definition, when the app's engine has a jobs script.
-func (cluster *Cluster) openSVCAddAppJobsSections(svcsection map[string]map[string]string, app *App, containernum *int) {
-	if appJobsScript(app) == "" || (cluster.Conf.ProvType != "docker" && cluster.Conf.ProvType != "podman") {
-		return
-	}
-	mount := appJobsVolumeMount(app)
-	if mount == "" {
-		return
-	}
-	// the first volume is volume#1 (OpenSVCGetAppVolumeSections numbers them in order)
-	if vol, ok := svcsection["volume#1"]; ok {
-		if !strings.Contains(" "+vol["directories"]+" ", " "+appJobsDir+" ") {
-			vol["directories"] = strings.TrimSpace(vol["directories"] + " " + appJobsDir)
-		}
-	}
-
-	*containernum++
-	init := map[string]string{
-		"type":                "docker",
-		"image":               "alpine",
-		"netns":               "container#01",
-		"detach":              "false",
-		"rm":                  "true",
-		"optional":            "true",
-		"start_timeout":       "300s",
-		"entrypoint":          "/bin/sh",
-		"configs_environment": "env/REPLICATION_MANAGER_URL",
-		"volume_mounts":       "/etc/localtime:/etc/localtime:ro " + mount,
-		"command":             appJobsInitCommand(),
-	}
-	svcsection[fmt.Sprintf("container#%02dinitjobs", *containernum)] = init
-
-	svcsection["container#jobs"] = map[string]string{
-		"type":                cluster.Conf.ProvType,
-		"image":               "{env.app_img}",
-		"netns":               "container#01",
-		"detach":              "true",
-		"rm":                  "true",
-		"entrypoint":          "/bin/bash",
-		"configs_environment": "env/REPLICATION_MANAGER_URL " + app.GetOpenSVCDeploymentAppEnv("env"),
-		"secrets_environment": app.GetOpenSVCDeploymentAppEnv("secret"),
-		// who this server is for replication-manager: the cluster, and the host and port
-		// the monitor knows it by (the service name in the cluster namespace)
-		"environment": "REPLICATION_MANAGER_CLUSTER_NAME={namespace} REPLICATION_MANAGER_HOST_NAME={svcname}.{namespace}.svc.{clustername} REPLICATION_MANAGER_HOST_PORT=" + app.Port,
-		// the client, the app's own mounts read-only use (the data directory, for its size)
-		// and ONLY this service's cgroup slice read-only at /svc-cgroup, like the database
-		// jobs container (openSVCServiceCgroupMount spells it as systemd does)
-		"volume_mounts": strings.TrimSpace("/etc/localtime:/etc/localtime:ro " + mount + " " + cluster.GetOpenSVCDeploymentPathMapping(app) +
-			" " + postgresWalArchiveMount(app) + " " + openSVCServiceCgroupMount(cluster.Name, app.Name)),
-		"command": "-c 'printenv " + appJobsScriptKey + " > /tmp/app_jobs; exec bash /tmp/app_jobs'",
-	}
-	if app.AppConfig.ProvAppHATopology == "failover" {
-		// Both mount the app's volume, which a failover app has on ONE node at a time:
-		// like the app container they are shared resources, provisioned and started by
-		// the leader only. Unshared, the other nodes failed their provisioning on the
-		// missing mount and kept an address up that the service name then resolved to.
-		init["shared"] = "true"
-		svcsection["container#jobs"]["shared"] = "true"
-	}
 }

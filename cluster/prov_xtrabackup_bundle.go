@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/signal18/replication-manager/plugins/orchestrators"
+
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -31,7 +33,7 @@ import (
 // doc/implementation/cluster/XTRABACKUP_BUNDLE_INJECTION.md.
 
 // xtrabackupBundleMount is where the jobs container sees the bundle volume.
-const xtrabackupBundleMount = "/opt/xtrabackup"
+const xtrabackupBundleMount = orchestrators.XtrabackupBundleMount
 
 // xtrabackupBundleSizeLimit bounds the Kubernetes emptyDir; the script refuses a bundle over the same size.
 const xtrabackupBundleSizeLimit = "256Mi"
@@ -330,41 +332,6 @@ func (cluster *Cluster) xtrabackupServerSeries() string {
 		return m[1] + "." + m[2]
 	}
 	return ""
-}
-
-// OpenSVCGetXtrabackupBundleContainerSection is the blocking init container of the bundle (container#03, between the
-// bootstrap container#02 and container#db). It is optional like the bootstrap: a failure never prevents the database
-// from starting, the script reports it in the bundle status file.
-func (cluster *Cluster) OpenSVCGetXtrabackupBundleContainerSection() map[string]string {
-	return cluster.openSVCGetXtrabackupBundleContainerSection(cluster.xtrabackupBundleImage())
-}
-
-// openSVCGetXtrabackupBundleContainerSection renders the helper from a verdict resolved once for this template.
-func (cluster *Cluster) openSVCGetXtrabackupBundleContainerSection(image string) map[string]string {
-	svccontainer := make(map[string]string)
-	if image == "" {
-		return svccontainer
-	}
-	command, err := cluster.xtrabackupBundleCommandForImage(image)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s; the xtrabackup bundle is not rendered", err)
-		return svccontainer
-	}
-	svccontainer["detach"] = "false"
-	svccontainer["type"] = cluster.Conf.ProvType
-	svccontainer["image"] = image
-	svccontainer["rm"] = "true"
-	svccontainer["start_timeout"] = "120s"
-	svccontainer["optional"] = "true"
-	// the helper images run as a non-root user by default; the volume directory is root's to fill
-	svccontainer["run_args"] = "--user 0:0"
-	svccontainer["entrypoint"] = "/bin/sh"
-	svccontainer["command"] = `-c "` + command + `"`
-	svccontainer["volume_mounts"] = "/etc/localtime:/etc/localtime:ro {name}/xtrabackup:/bundle"
-	if cluster.Conf.ProvOpensvcImageForcePull {
-		svccontainer["image_pull_policy"] = "always"
-	}
-	return svccontainer
 }
 
 // k8sAddXtrabackupBundle adds, when the injection is on, the bundle emptyDir, the helper init container (the only one

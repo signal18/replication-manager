@@ -6,8 +6,10 @@ package cluster
 
 import (
 	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
@@ -30,10 +32,10 @@ import (
 // (WARN0369), never a broken server.
 
 // enginesBundleMount is where the database container sees the bundle volume.
-const enginesBundleMount = "/usr/lib/mysql/plugin-bundle"
+const enginesBundleMount = orchestrators.EnginesBundleMount
 
 // enginesBundleVolumeDir is the bundle's directory in the service volume (OpenSVC).
-const enginesBundleVolumeDir = "engines"
+const enginesBundleVolumeDir = orchestrators.EnginesBundleVolumeDir
 
 // enginesBundleSizeLimit bounds the Kubernetes emptyDir (the script bounds the fetch itself).
 const enginesBundleSizeLimit = "1Gi"
@@ -73,7 +75,7 @@ const (
 // as the configurator delivers it in the service's init directory, mounted at
 // /docker-entrypoint-initdb.d: without an extension, the official entrypoint never runs it as an
 // init script.
-const columnstoreEntrypoint = "/docker-entrypoint-initdb.d/columnstore_entrypoint"
+const columnstoreEntrypoint = orchestrators.ColumnstoreEntrypoint
 
 // isColumnstoreImage: our ColumnStore image, which ships ColumnStore, CMAPI and the entrypoint.
 func isColumnstoreImage(ref string) bool {
@@ -187,88 +189,6 @@ func enginesBundleSpec(engines []string) string {
 	return strings.Join(out, " ")
 }
 
-// enginesBundleServerArgs is what the database server takes on its command line with the bundle:
-// its plugin directory, the bundle's.
-func enginesBundleServerArgs() string {
-	return "--plugin-dir=" + enginesBundleMount + "/plugin"
-}
-
-// enginesBundleLibraryPath is the database container's LD_LIBRARY_PATH with the bundle.
-func enginesBundleLibraryPath() string {
-	return enginesBundleMount + "/lib"
-}
-
-// openSVCGetEnginesBundleContainerSection is the blocking, optional init container of the bundle
-// (container#04, before container#db or container#prx), running image (the service's own database
-// image, "{env.docker_image}" or "{env.shardproxy_img}"): empty when the bundle is off.
-func (cluster *Cluster) openSVCGetEnginesBundleContainerSection(engines []string, image string) map[string]string {
-	svccontainer := make(map[string]string)
-	if len(engines) == 0 {
-		return svccontainer
-	}
-	command, err := cluster.enginesBundleCommand(engines)
-	if err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s; the engines bundle is not rendered", err)
-		return svccontainer
-	}
-	svccontainer["detach"] = "false"
-	svccontainer["type"] = cluster.Conf.ProvType
-	// the service's network (the pause container's, as the database's): apt reaches the
-	// repositories through it. Without it the container has none, apt-get update fetched
-	// nothing and every engine was "cannot download" (dev4-dwh 30/11)
-	svccontainer["netns"] = "container#01"
-	svccontainer["image"] = image // the server's own image: its exact release
-	svccontainer["rm"] = "true"
-	svccontainer["start_timeout"] = "300s"
-	if enginesBundleHasColumnstore(engines) {
-		// ColumnStore and CMAPI: about 120 MB to download, 450 MB to unpack, once per release
-		svccontainer["start_timeout"] = "900s"
-	}
-	svccontainer["optional"] = "true"
-	svccontainer["run_args"] = "--user 0:0"
-	svccontainer["entrypoint"] = "/bin/sh"
-	svccontainer["command"] = `-c "` + command + `"`
-	svccontainer["volume_mounts"] = "/etc/localtime:/etc/localtime:ro {name}/" + enginesBundleVolumeDir + ":/bundle"
-	if cluster.Conf.ProvOpensvcImageForcePull {
-		svccontainer["image_pull_policy"] = "always"
-	}
-	return svccontainer
-}
-
-// openSVCAddEnginesBundleToDBContainer mounts the bundle read-only in the database container (or
-// the shard proxy's) and points its plugin directory and library path there. With ColumnStore the
-// container runs the ColumnStore entrypoint, which starts its processes (CMAPI) before the server
-// and runs the official entrypoint with the same arguments.
-func openSVCAddEnginesBundleToDBContainer(svccontainer map[string]string, engines []string) {
-	if len(engines) == 0 || len(svccontainer) == 0 {
-		return
-	}
-	svccontainer["volume_mounts"] += " {name}/" + enginesBundleVolumeDir + ":" + enginesBundleMount + ":ro"
-	svccontainer["environment"] += " LD_LIBRARY_PATH=" + enginesBundleLibraryPath()
-	if svccontainer["command"] != "" {
-		svccontainer["command"] += " " + enginesBundleServerArgs()
-	} else {
-		svccontainer["command"] = enginesBundleServerArgs()
-	}
-	if enginesBundleHasColumnstore(engines) {
-		svccontainer["entrypoint"] = "/bin/bash"
-		svccontainer["command"] = columnstoreEntrypoint + " " + svccontainer["command"]
-	}
-}
-
-// openSVCAddEnginesBundleToJobsContainer mounts the bundle read-only in the jobs container too: its
-// config check runs mariadbd --help --verbose on the server's configuration, and without the
-// bundle's plugin directory every variable of an engine the bundle loads (rocksdb_*, spider_*,
-// s3_*, duckdb_*) was reported unknown on a server where the engine was active. The script
-// (dbjobs_new.sh server_plugin_args) points that check at the bundle; LD_LIBRARY_PATH is set for
-// that one command, never for the container's other tools.
-func openSVCAddEnginesBundleToJobsContainer(svccontainer map[string]string, engines []string) {
-	if len(engines) == 0 || len(svccontainer) == 0 {
-		return
-	}
-	svccontainer["volume_mounts"] += " {name}/" + enginesBundleVolumeDir + ":" + enginesBundleMount + ":ro"
-}
-
 // k8sAddEnginesBundle adds the bundle's emptyDir, its init container and, on the database
 // container, the read-only mount, the plugin directory and the library path. An emptyDir lives with
 // the pod: a new pod fetches the engines again.
@@ -309,8 +229,8 @@ func (cluster *Cluster) k8sAddEnginesBundle(dep *appsv1.Deployment, s *ServerMon
 		if spec.Containers[i].Name == s.Name {
 			c := &spec.Containers[i]
 			c.VolumeMounts = append(c.VolumeMounts, apiv1.VolumeMount{Name: volume, MountPath: enginesBundleMount, ReadOnly: true})
-			c.Env = append(c.Env, apiv1.EnvVar{Name: "LD_LIBRARY_PATH", Value: enginesBundleLibraryPath()})
-			c.Args = append(c.Args, enginesBundleServerArgs())
+			c.Env = append(c.Env, apiv1.EnvVar{Name: "LD_LIBRARY_PATH", Value: orchestrators.EnginesBundleLibraryPath()})
+			c.Args = append(c.Args, orchestrators.EnginesBundleServerArgs())
 		}
 		if spec.Containers[i].Name == s.Name+"-dbjobs" {
 			// the config check of the jobs (openSVCAddEnginesBundleToJobsContainer)

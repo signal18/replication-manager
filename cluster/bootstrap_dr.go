@@ -13,6 +13,8 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/signal18/replication-manager/plugins/orchestrators"
+
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -29,7 +31,7 @@ import (
 // answers, whichever of the two wrote the keys.
 
 // bootstrapDRURLKey is the key of the namespace config `env` holding the DR URL.
-const bootstrapDRURLKey = "REPLICATION_MANAGER_URL_DR"
+const bootstrapDRURLKey = orchestrators.BootstrapDRURLKey
 
 type bootstrapDRState struct {
 	mu      sync.Mutex
@@ -106,8 +108,3 @@ func (cluster *Cluster) writeBootstrapDRURL(url string) error {
 // errBootstrapDRNoClusterKey: the cluster's backend has no configuration object its services
 // read the DR URL from (the OpenSVC cluster env, through the cluster API).
 var errBootstrapDRNoClusterKey = errors.New("OpenSVC cluster API only")
-
-// bootstrapInitCommand fetches the bootstrap script from the main URL, then from
-// each DR URL not tried yet, and runs it with the URL that answered. busybox
-// wget: -T bounds each read, there is no retry count option.
-const bootstrapInitCommand = `-c 'tried=; for u in $REPLICATION_MANAGER_URL $REPLICATION_MANAGER_URL_DR; do case " $tried " in *" $u "*) continue;; esac; tried="$tried $u"; rm -f /tmp/bootstrap; wget --no-check-certificate -q -T 10 -O /tmp/bootstrap $u/static/configurator/opensvc/bootstrap && REPLICATION_MANAGER_URL=$u exec sh /tmp/bootstrap; echo "bootstrap: $u did not answer" >&2; done; exit 1'`

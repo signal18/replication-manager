@@ -6,9 +6,6 @@ package cluster
 
 import (
 	"strings"
-
-	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/opensvc"
 )
 
 // A single proxy placed for failover (#2289), the proxy side of #2004. With one proxy, the
@@ -34,34 +31,4 @@ func (cluster *Cluster) proxyFailoverPlacement() bool {
 // then the proxy agents, then the database agents.
 func (cluster *Cluster) proxyFailoverNodes(agent string) []string {
 	return failoverNodes(agent, strings.Split(cluster.Conf.ProvProxAgents, ","), cluster.GetDatabaseAgentNames(nil))
-}
-
-// applyProxyFailoverPlacement places a rendered single-proxy service for failover, pools
-// being the OpenSVC pool list (poolsErr its lookup error). Fewer than two nodes, or a pool
-// list repman could not read, keeps the proxy pinned to its agent as before: a cluster on
-// one node still gets its proxy.
-func (cluster *Cluster) applyProxyFailoverPlacement(svcsection map[string]map[string]string, pri DatabaseProxy, pools []opensvc.PoolInfo, poolsErr error) {
-	nodes := cluster.proxyFailoverNodes(pri.GetAgent())
-	if len(nodes) < 2 {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-			"Proxy service %s stays pinned on %s: a single proxy needs a second agent to fail over", pri.GetName(), pri.GetAgent())
-		return
-	}
-	movingVolume := false
-	if vol, ok := svcsection["volume#01"]; ok {
-		if poolsErr != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
-				"Proxy service %s stays pinned on %s: OpenSVC pools unknown (%s)", pri.GetName(), pri.GetAgent(), poolsErr)
-			return
-		}
-		poolSet := make(map[string]opensvc.PoolInfo, len(pools))
-		for _, p := range pools {
-			poolSet[p.Name] = p
-		}
-		movingVolume = isFailoverPool(poolSet, vol["pool"])
-	}
-	delete(svcsection["DEFAULT"], "flex_primary")
-	placeServiceForFailover(svcsection, nodes, movingVolume)
-	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"Proxy service %s placed for failover on %s (volume moving with it: %t)", pri.GetName(), svcsection["DEFAULT"]["nodes"], movingVolume)
 }

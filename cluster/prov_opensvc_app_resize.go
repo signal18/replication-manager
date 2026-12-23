@@ -76,55 +76,6 @@ func (app *App) ApplyOpenSVCPGCapIfPending() {
 	}()
 }
 
-// openSVCAddAppReloadSection adds task#reload to an app service whose template has a
-// reload command (APP_RELOAD_COMMAND), run by a live resize with the app's keys of that
-// moment as its environment (APP_CONFIGURATOR_SCRIPT, APP_RELOAD_COMMAND). Two forms:
-//
-//   - No sandbox runtime: a container of the app image, recreated at each run, in the PID
-//     and network namespaces of the app, so it signals the app's processes.
-//   - A sandbox runtime (prov-app-docker-runtime): the app's processes live in the
-//     sandbox's own kernel, and no second container, sandboxed or not, can join that PID
-//     namespace (in a gVisor task, /proc/1 is the task itself and the reload finds no
-//     php-fpm). The task is a host task that runs the command IN container#app, through
-//     the container's runtime (om3 task.host `container` keyword, an exec into the sandbox,
-//     the environment read by the agent at the run). The command refuses to run anywhere
-//     else (appReloadSandboxCommand): an agent that ignored the `container` keyword (om3
-//     only warns on an unknown keyword) would run it on the node, where it exits 1.
-func (cluster *Cluster) openSVCAddAppReloadSection(svcsection map[string]map[string]string, app *App) {
-	if appReloadCommand(app) == "" || (cluster.Conf.ProvType != "docker" && cluster.Conf.ProvType != "podman") {
-		return
-	}
-	// an invalid runtime stops the rendering in applyAppDockerRuntime
-	// a trusted app (prov-app-docker-trusted) runs under the node's runtime: the docker task
-	if runtime, err := cluster.appDockerRuntime(app); err == nil && runtime != "" {
-		task := map[string]string{
-			"type":                "host",
-			"container":           "container#app",
-			"configs_environment": app.GetOpenSVCDeploymentAppEnv(config.VariableTypeEnv),
-			"command":             appReloadSandboxCommand(runtime),
-		}
-		if app.AppConfig.ProvAppHATopology == "failover" {
-			task["shared"] = "true"
-		}
-		svcsection[appReloadTask] = task
-		return
-	}
-	task := map[string]string{
-		"type":                cluster.Conf.ProvType,
-		"image":               "{env.app_img}",
-		"netns":               "container#01",
-		"pidns":               "container#app",
-		"rm":                  "true",
-		"entrypoint":          "/bin/sh",
-		"configs_environment": app.GetOpenSVCDeploymentAppEnv(config.VariableTypeEnv),
-		"command":             `-c 'eval "$` + appReloadCommandVariable + `"'`,
-	}
-	if app.AppConfig.ProvAppHATopology == "failover" {
-		task["shared"] = "true"
-	}
-	svcsection[appReloadTask] = task
-}
-
 // openSVCResizeApp moves the app's container cap live: the pg keywords of its plan in the
 // service DEFAULT section, then a pg update on each node (the database primitive). False
 // with no error when no live path exists: OpenSVC v2, or the docker run_args cap binds.

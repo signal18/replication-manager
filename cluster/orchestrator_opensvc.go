@@ -12,6 +12,9 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/opensvc"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
+	"github.com/signal18/replication-manager/utils/misc"
 )
 
 // openSVCOrchestrator is the OpenSVC backend of the Orchestrator interface. Migration step
@@ -513,3 +516,266 @@ func (o *openSVCOrchestrator) DefaultContainer(target TerminalTarget) (string, b
 	}
 	return "", false
 }
+
+// openSVCSettings are the settings the OpenSVC backend reads, copied from the configuration.
+func (cluster *Cluster) openSVCSettings() osvcbackend.Settings {
+	conf := cluster.Conf
+	return osvcbackend.Settings{
+		ProvType:            conf.ProvType,
+		DiskType:            conf.ProvDiskType,
+		DiskPool:            conf.ProvDiskPool,
+		DiskFS:              conf.ProvDiskFS,
+		DiskDevice:          conf.ProvDiskDevice,
+		DiskFSCompress:      conf.ProvDiskFSCompress,
+		DiskDockerSize:      conf.ProvDiskDockerSize,
+		VolumeDocker:        conf.ProvVolumeDocker,
+		DockerDaemonPrivate: conf.ProvDockerDaemonPrivate,
+		NetCNI:              conf.ProvNetCNI,
+		NetCNICluster:       conf.ProvNetCNICluster,
+		NetIface:            conf.ProvNetIface,
+		NetDockerRunArgs:    conf.ProvNetDockerRunArgs,
+		CodeApp:             conf.ProvCodeApp,
+		DBDockerRunArgs:     conf.ProvDBDockerRunArgs,
+		DBJobsDockerRunArgs: conf.ProvDBJobsDockerRunArgs,
+		DBTmpfsSize:         conf.ProvDBDockerTmpfsSize,
+	}
+}
+
+// openSVCLog is the orchestrator module's logger, as the backend calls it.
+func (cluster *Cluster) openSVCLog(level string, format string, args ...interface{}) {
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, level, format, args...)
+}
+
+// GenerateDBTemplateMap is the server's service definition as sections (the v2 and v3 parts).
+func (server *ServerMonitor) GenerateDBTemplateMap() map[string]map[string]string {
+	cluster := server.ClusterGroup
+	return osvcbackend.DatabaseSections(cluster.openSVCSettings(), cluster.describeDatabase(server, false, nil))
+}
+
+func (server *ServerMonitor) GenerateDBTemplateV2() ([]byte, error) {
+	cluster := server.ClusterGroup
+	return osvcbackend.DatabaseTemplateV2(cluster.openSVCSettings(), cluster.describeDatabase(server, false, nil))
+}
+
+func (server *ServerMonitor) GenerateDBTemplateV3() ([]byte, error) {
+	return server.generateDBTemplateV3(server.ClusterGroup.dbFailoverPlacement(), nil)
+}
+
+// generateDBTemplateV3 renders the service, placed for failover (#2004) or pinned to the
+// server's agent. A failover service on nodes (its live node list) keeps them; nil places
+// it on the server's agents.
+func (server *ServerMonitor) generateDBTemplateV3(failover bool, nodes []string) ([]byte, error) {
+	cluster := server.ClusterGroup
+	return osvcbackend.DatabaseTemplateV3(cluster.openSVCSettings(), cluster.describeDatabase(server, failover, nodes), cluster.openSVCLog)
+}
+
+// The OpenSVC sections the proxy and app definitions still build in the cluster package, from
+// the backend's translation of them (the same settings).
+
+func (cluster *Cluster) OpenSVCGetNetSection() map[string]string {
+	return osvcbackend.NetSection(cluster.openSVCSettings())
+}
+
+func (cluster *Cluster) OpenSVCGetNamespaceContainerSection(startTimeout string) map[string]string {
+	return osvcbackend.NamespaceContainerSection(cluster.openSVCSettings(), startTimeout)
+}
+
+func (cluster *Cluster) OpenSVCGetInitContainerSection(port string) map[string]string {
+	return osvcbackend.InitContainerSection(cluster.openSVCSettings(), port, cluster.bootstrapDRURLMapped())
+}
+
+func (cluster *Cluster) openSVCGetEnginesBundleContainerSection(engines []string, image string) map[string]string {
+	if len(engines) == 0 {
+		return map[string]string{}
+	}
+	command, err := cluster.enginesBundleCommand(engines)
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "%s; the engines bundle is not rendered", err)
+		return map[string]string{}
+	}
+	return osvcbackend.EnginesBundleContainerSection(cluster.openSVCSettings(), engines, command, image, cluster.Conf.ProvOpensvcImageForcePull)
+}
+
+func openSVCAddEnginesBundleToDBContainer(svccontainer map[string]string, engines []string) {
+	osvcbackend.AddEnginesBundleToDBContainer(svccontainer, engines)
+}
+
+func openSVCServiceCgroupMount(namespace, svcname string) string {
+	return osvcbackend.ServiceCgroupMount(namespace, svcname)
+}
+
+func placeServiceForFailover(svcsection map[string]map[string]string, nodes []string, movingVolume bool) {
+	osvcbackend.PlaceServiceForFailover(svcsection, nodes, movingVolume)
+}
+
+func OpenSVCCPUQuotaKeyword(cores float64) string { return osvcbackend.CPUQuotaKeyword(cores) }
+
+func startTimeoutOrDefault(v string) string { return osvcbackend.StartTimeoutOrDefault(v) }
+
+const (
+	openSVCPriorityDatabase = osvcbackend.PriorityDatabase
+	openSVCPriorityProxy    = osvcbackend.PriorityProxy
+	bootstrapInitCommand    = osvcbackend.BootstrapInitCommand
+)
+
+func (cluster *Cluster) OpenSVCGetFSDockerPrivateSection() map[string]string {
+	return osvcbackend.FSDockerPrivateSection(cluster.openSVCSettings())
+}
+
+func (cluster *Cluster) OpenSVCGetDiskLoopbackDockerPrivateSection() map[string]string {
+	return osvcbackend.DiskLoopbackDockerPrivateSection(cluster.openSVCSettings())
+}
+
+func (cluster *Cluster) OpenSVCGetDiskZpoolDockerPrivateSection() map[string]string {
+	return osvcbackend.DiskZpoolDockerPrivateSection(cluster.openSVCSettings())
+}
+
+func (cluster *Cluster) OpenSVCGetDiskLoopbackPodSection() map[string]string {
+	return osvcbackend.DiskLoopbackPodSection(cluster.openSVCSettings())
+}
+
+func (cluster *Cluster) OpenSVCGetDiskLoopbackSnapshotPodSection() map[string]string {
+	return osvcbackend.DiskLoopbackSnapshotPodSection(cluster.openSVCSettings())
+}
+
+func (cluster *Cluster) OpenSVCGetFSPodSection() map[string]string {
+	return osvcbackend.FSPodSection(cluster.openSVCSettings())
+}
+
+func (cluster *Cluster) OpenSVCGetVolumeDockerSection() map[string]string {
+	return osvcbackend.VolumeDockerSection(cluster.openSVCSettings())
+}
+
+// openSVCProxySettings are the proxy services' settings the OpenSVC backend reads. The VIP of
+// the env section is filled from ext-proxy-vip when prov-proxy-route-addr is unset, as before.
+func (cluster *Cluster) openSVCProxySettings() osvcbackend.ProxySettings {
+	conf := cluster.Conf
+	if conf.ExtProxyVIP != "" && conf.ProvProxRouteAddr == "" {
+		conf.ProvProxRouteAddr, conf.ProvProxRoutePort = misc.SplitHostPort(conf.ExtProxyVIP)
+	}
+	return osvcbackend.ProxySettings{
+		ProvType:          conf.ProvProxType,
+		DiskType:          conf.ProvProxDiskType,
+		DiskPool:          conf.ProvProxDiskPool,
+		VolumeData:        conf.ProvProxVolumeData,
+		DockerRunArgs:     conf.ProvProxDockerRunArgs,
+		Gateway:           conf.ProvProxGateway,
+		Netmask:           conf.ProvProxNetmask,
+		SphinxImg:         conf.ProvSphinxImg,
+		SphinxMem:         conf.ProvSphinxMem,
+		SphinxMaxChildren: conf.ProvSphinxMaxChildren,
+		HaproxyImg:        conf.ProvProxHaproxyImg,
+		ProxysqlImg:       cluster.ProxysqlImage(),
+		MaxscaleImg:       conf.ProvProxMaxscaleImg,
+		ShardproxyImg:     conf.ProvProxShardingImg,
+		MaxinfoPort:       conf.MxsMaxinfoPort,
+		BinlogPort:        conf.MxsBinlogPort,
+		VIPAddr:           conf.ProvProxRouteAddr,
+		VIPPort:           conf.ProvProxRoutePort,
+		VIPNetmask:        conf.ProvProxRouteMask,
+		APIAddr:           conf.MonitorAddress + ":" + conf.HttpPort,
+		ClusterName:       cluster.GetClusterName(),
+	}
+}
+
+// OpenSVCGetProxyTemplateSectionMap is the proxy's service definition as sections.
+func (cluster *Cluster) OpenSVCGetProxyTemplateSectionMap(servers string, pri DatabaseProxy) map[string]map[string]string {
+	return osvcbackend.ProxySections(cluster.openSVCSettings(), cluster.openSVCProxySettings(), cluster.describeProxy(pri, servers))
+}
+
+func (cluster *Cluster) OpenSVCGetProxyTemplateV2(servers string, pri DatabaseProxy) ([]byte, error) {
+	return osvcbackend.ProxyTemplateV2(cluster.openSVCSettings(), cluster.openSVCProxySettings(), cluster.describeProxy(pri, servers))
+}
+
+// OpenSVCGetProxyTemplateV3 is the proxy's v3 definition; the cluster's only proxy is placed for
+// failover (#2289), its pool lookup having a deadline on v3.
+func (cluster *Cluster) OpenSVCGetProxyTemplateV3(servers string, pri DatabaseProxy) ([]byte, error) {
+	d := cluster.describeProxy(pri, servers)
+	var pools []osvcbackend.PoolInfo
+	var poolsErr error
+	if d.Proxy.SingleFailover {
+		var list []opensvc.PoolInfo
+		list, poolsErr = cluster.OpenSVCGetPoolInfoList()
+		pools = openSVCPools(list)
+	}
+	return osvcbackend.ProxyTemplateV3(cluster.openSVCSettings(), cluster.openSVCProxySettings(), d, pools, poolsErr, cluster.openSVCLog)
+}
+
+// openSVCPools is the client's pool list as the backend reads it.
+func openSVCPools(list []opensvc.PoolInfo) []osvcbackend.PoolInfo {
+	if list == nil {
+		return nil
+	}
+	pools := make([]osvcbackend.PoolInfo, len(list))
+	for i, p := range list {
+		pools[i] = osvcbackend.PoolInfo{Name: p.Name, Shared: p.Shared, Capabilities: p.Capabilities}
+	}
+	return pools
+}
+
+func (server *Proxy) OpenSVCGetProxyDefaultSection() map[string]string {
+	cluster := server.ClusterGroup
+	legacy := ""
+	if cluster.Conf.ProvProxDiskPool == "zpool" && cluster.Conf.ProvProxAgentsFailover != "" {
+		legacy = cluster.Conf.ProvProxAgentsFailover
+	}
+	return osvcbackend.ProxyDefaultSection(cluster.openSVCSettings(), cluster.openSVCProxySettings(), server.Agent, legacy)
+}
+
+func (cluster *Cluster) OpenSVCGetSensorContainerSection(kind string, name string) map[string]string {
+	return osvcbackend.SensorContainerSection(cluster.openSVCSettings(), kind, name, cluster.Name, cluster.sensorStartTimeout(kind))
+}
+
+// openSVCAppLog is the app module's logger, as the backend calls it.
+func (cluster *Cluster) openSVCAppLog(level string, format string, args ...interface{}) {
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, level, format, args...)
+}
+
+// OpenSVCGetAppTemplateSectionMap renders the app's service definition. A refusal is kept
+// on the app (APPERR012, an ERROR state in the app's view) until a rendering succeeds: the
+// provisioning and the definition refresh stop on it, the running containers stay.
+func (cluster *Cluster) OpenSVCGetAppTemplateSectionMap(app *App) (map[string]map[string]string, error) {
+	svcsection, err := cluster.openSVCAppTemplateSectionMap(app)
+	if err != nil {
+		app.setServiceDefinitionError(err.Error())
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlErr, "App %s: service definition refused: %s", app.Name, err)
+		return nil, err
+	}
+	app.setServiceDefinitionError("")
+	return svcsection, nil
+}
+
+func (cluster *Cluster) openSVCAppTemplateSectionMap(app *App) (map[string]map[string]string, error) {
+	if app.AppConfig.ProvAppDockerImg == "" {
+		return nil, errors.New("App image is not defined in app config")
+	}
+	if err := cluster.validateAppDeploymentForService(app); err != nil {
+		return nil, fmt.Errorf("app %s: %w", app.Name, err)
+	}
+	d := cluster.describeApp(app)
+	var pools []osvcbackend.PoolInfo
+	if len(app.AppConfig.Deployment.Storages.Volumes) > 0 {
+		list, err := cluster.OpenSVCGetPoolInfoListFresh()
+		d.App.PoolsErr = err
+		pools = openSVCPools(list)
+	}
+	return osvcbackend.AppSections(cluster.openSVCSettings(), d, pools, cluster.openSVCAppLog, cluster.openSVCLog)
+}
+
+func (cluster *Cluster) OpenSVCGetAppTemplateV2(app *App) ([]byte, error) {
+	svcsection, err := cluster.OpenSVCGetAppTemplateSectionMap(app)
+	if err != nil {
+		return []byte(""), err
+	}
+	return osvcbackend.JSONBytes(svcsection)
+}
+
+func (cluster *Cluster) OpenSVCGetAppTemplateV3(app *App) ([]byte, error) {
+	svcsection, err := cluster.OpenSVCGetAppTemplateSectionMap(app)
+	if err != nil {
+		return nil, err
+	}
+	return osvcbackend.IniBytes(svcsection)
+}
+
+const appImageReference = osvcbackend.AppImageReference

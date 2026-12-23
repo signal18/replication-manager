@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/opensvc"
 	ini "gopkg.in/ini.v1"
 )
@@ -53,58 +52,6 @@ func failoverNodes(agent string, others ...[]string) []string {
 		}
 	}
 	return nodes
-}
-
-// applyDBFailoverPlacement turns a rendered database service into a failover one: placed
-// on the server's agents (or on nodes, the live service's: a refresh never moves a service
-// onto a node its volume is not on), the data volume on the failover pool, the volume and
-// the service's containers shared (one instance at a time; without it the pool provisions the
-// volume's filesystem on every node and the peer's mkfs on the read-only DRBD device fails,
-// then its rollback wipes the peer's DRBD resource: dev3, 2026-10-12). Fewer than two
-// nodes is refused: a failover server on one node only does not fail over.
-func (server *ServerMonitor) applyDBFailoverPlacement(svcsection map[string]map[string]string, nodes []string) error {
-	if len(nodes) == 0 {
-		nodes = server.dbFailoverNodes()
-	}
-	if len(nodes) < 2 {
-		return fmt.Errorf("failover database service %s needs at least two agents (prov-db-agents), found %q", server.URL, strings.Join(nodes, ","))
-	}
-	if vol, ok := svcsection["volume#01"]; ok {
-		vol["pool"] = server.ClusterGroup.Conf.ProvVolumeDataFailover
-	}
-	placeServiceForFailover(svcsection, nodes, true)
-	server.ClusterGroup.LogModulePrintf(server.ClusterGroup.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"Database service %s placed for failover on %s, data on pool %s", server.URL, svcsection["DEFAULT"]["nodes"], server.ClusterGroup.Conf.ProvVolumeDataFailover)
-	return nil
-}
-
-// placeServiceForFailover places a rendered service on nodes, one instance at a time:
-// OpenSVC starts it on the next node when its node is lost (orchestrate ha). A volume that
-// moves with the instance (movingVolume: a failover pool such as DRBD) is shared, and so are
-// the containers using it; a local volume is provisioned on each node and the containers
-// with it. container#01 is the pause holding the network namespace: like a failover app's,
-// it is not shared, the standby provisions ip#01 (not shared) into it; shared, the standby's
-// provision failed entering a namespace not running there (dev3 cstest).
-func placeServiceForFailover(svcsection map[string]map[string]string, nodes []string, movingVolume bool) {
-	def := svcsection["DEFAULT"]
-	def["nodes"] = strings.Join(nodes, " ")
-	delete(def, "cluster_type")
-	def["rollback"] = "false"
-	def["orchestrate"] = "ha"
-	if env, ok := svcsection["env"]; ok {
-		env["nodes"] = def["nodes"] // informational, the placement is DEFAULT.nodes
-	}
-	if !movingVolume {
-		return
-	}
-	if vol, ok := svcsection["volume#01"]; ok {
-		vol["shared"] = "true"
-	}
-	for name, section := range svcsection {
-		if strings.HasPrefix(name, "container#") && name != "container#01" {
-			section["shared"] = "true"
-		}
-	}
 }
 
 // openSVCServiceNodes reads the live service's DEFAULT.nodes: a template refresh keeps the
