@@ -155,6 +155,13 @@ type Configurator struct {
     else the image's at a first provision: `configVersion`). Its flavor and major.minor pick the
     list (`SeriesVariables`). No version: nothing filtered, an INFO log line. No list for the
     series (Percona, a series not captured): nothing filtered, config state CINF0045.
+    A guessed version is no version: a server that never answered (a replication-manager start,
+    a first provision) deployed from an image whose tag names none (`mariadb:latest`, which
+    `configVersion` takes for MariaDB 99.0 for the S3 and optimizer_switch lines) is rendered
+    unfiltered, no CINF0045 (`DBConfigFacts.VersionGuessed`). Every render with no version asks
+    to be rendered again (`DBConfigResult.VersionUnknown`): the refresh that reads the version
+    renders it once more, aside from the tick (`renderOnceVersionKnown`, srv_cnf_series.go), so
+    the filter applies from the first monitored read, not at the next config fetch.
   - **What is judged**: the options of the groups the server reads (`[mysqld]`, `[server]`,
     `[mariadb]`, `[mariadbd]`, `[galera]`, and the group of its own series, `[mariadb-11.4]`); never
     `[client]`, `[mysqldump]`, `[sst]`, `[mariabackup]` or another series' group. `skip_`,
@@ -180,7 +187,12 @@ type Configurator struct {
     states CINF0045, WARN0394, WARN0395 are not raised (`assertConfigSeriesStates`).
   - **The reconciliation stays**: the server's check (`unknown-variable`) still marks what a list
     missed; those marks still leave the single file as before, and when the list names them the
-    config state WARN0395 says the list needs a new capture.
+    config state WARN0395 says the list needs a new capture. Not for a plugin's option when the server does not
+    load the plugin: the capture loads every plugin of the image. A plugin's options carry the
+    plugin's name, and the list holds the plugin's enable option (`server_audit` for
+    `server_audit_file_path`): an option whose owner option (`List.OwnerOption`, the longest
+    option of the list prefixing it) the server reports no `<owner>_*` variable of is a plugin
+    not loaded, not a miss of the list.
   - **Values imposed by version** (`configurator/db_imposed.go`): a file variable's value may carry
     `"imposed": [{"flavor": "MariaDB", "from": "11.4", "to": "", "section": "", "name": "...",
     "value": "..."}]` beside `path` and `fmt` (from inclusive, to exclusive, both optional;

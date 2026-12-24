@@ -88,6 +88,10 @@ type DBConfigFacts struct {
 	Runtime map[string]bool
 	// Preserved: the client's preserved values (normalized names).
 	Preserved map[string]PreservedValue
+	// VersionGuessed: the template environment's version is a guess (the server never answered
+	// and its image tag names no version: latest), not one the series filter may judge by: the
+	// configuration is rendered as with no version, and rendered again once it is known.
+	VersionGuessed bool
 
 	// Result: what the rendering did, filled by GenerateDatabaseConfig.
 	Result DBConfigResult
@@ -97,6 +101,7 @@ type DBConfigFacts struct {
 type DBConfigResult struct {
 	Series           string                    // "MariaDB 11.4"; "" when the version is unknown
 	NoList           bool                      // a version, but no option list for its series
+	VersionUnknown   bool                      // rendered with no version known: to render again once known
 	LeftOut          []string                  // template options the series does not know
 	PreservedLeftOut map[string]PreservedValue // preserved options the series does not know
 	Imposed          []string                  // "name=value" imposed for the version
@@ -289,9 +294,12 @@ func (configurator *Configurator) newDBOptionFilter(datadir string, env map[stri
 	if !configurator.ClusterConfig.ProvDBConfigSeriesFilter {
 		return &dbOptionFilter{version: v, facts: facts}
 	}
+	if facts != nil && facts.VersionGuessed {
+		v = nil
+	}
 	list, _ := SeriesVariables(v)
 	if facts != nil {
-		facts.Result = DBConfigResult{Series: SeriesName(v), NoList: v != nil && list == nil}
+		facts.Result = DBConfigResult{Series: SeriesName(v), NoList: v != nil && list == nil, VersionUnknown: v == nil}
 	}
 	switch {
 	case configurator.Logger == nil:

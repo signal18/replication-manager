@@ -1362,6 +1362,7 @@ func (server *ServerMonitor) Refresh() error {
 		logs := ""
 		server.DBVersion, logs, err = reads.Version.Value, reads.Version.Logs, reads.Version.Err
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database version %s %s", server.URL, err)
+		server.renderOnceVersionKnown() // a configuration rendered before the version was known (#2696)
 
 		// the server's own variables read: its GTID_EXECUTED is the complete set (a MySQL/Percona 5.7+ variables table cuts it at
 		// 1,024 characters) and is there only when this read completed, the one value server.Variables, GTIDExecuted, GTIDBinlogPos

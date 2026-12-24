@@ -157,6 +157,24 @@ func (l *List) Knows(name string) bool {
 	return i < len(l.sorted) && strings.HasPrefix(l.sorted[i], n)
 }
 
+// OwnerOption is the longest option of the list whose name, followed by '_', starts the option's
+// name: the option that enables a plugin for the options of that plugin (server_audit of
+// server_audit_file_path, validate_password of validate_password_length: my_getopt names a
+// plugin's options after the plugin and adds one to enable it), innodb of the InnoDB options.
+// "" when no option of the list prefixes it, and for a nil list.
+func (l *List) OwnerOption(name string) string {
+	if l == nil {
+		return ""
+	}
+	n := Normalize(name)
+	for i := strings.LastIndex(n, "_"); i > 0; i = strings.LastIndex(n[:i], "_") {
+		if l.names[n[:i]] {
+			return n[:i]
+		}
+	}
+	return ""
+}
+
 // Judges says whether the list can judge the option: an option of a family (its first word) that
 // no option of the list shares is a plugin's the capture did not load (spider, rocksdb, an
 // engines bundle plugin, a Galera build), or another flavor's (aria on MySQL): the list cannot

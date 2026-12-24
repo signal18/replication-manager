@@ -230,6 +230,28 @@ func TestGenerateDatabaseConfigSeriesFilterOff(t *testing.T) {
 	}
 }
 
+// A version guessed from an image tag without one (latest gives MariaDB 99.0): the series filter
+// judges by no version (nothing left out, no CINF0045 asked for), the result asking to be
+// rendered again; the same server once its version is known is filtered.
+func TestGenerateDatabaseConfigVersionGuessed(t *testing.T) {
+	tags := []string{"semisync", "row", "innodb", "noquerycache", "threadpool", "slow", "pfs", "docker", "linux", "readonly", "diskmonitor", "sqlerror", "compressbinlog"}
+	// the guess still drives what is not the series filter (optimizer_switch, S3 lines): the
+	// rendering is the one of the filter off for the same environment
+	guessed := map[string]string{DBVersionEnv: "MariaDB 99.0.0"}
+	before := genDBConfigTree(t, tags, false, guessed, nil)
+	facts := &DBConfigFacts{VersionGuessed: true}
+	if got := genDBConfigTree(t, tags, true, guessed, facts); got != before {
+		t.Error("guessed version: the series filter must leave the rendering as it is")
+	}
+	if facts.Result.NoList || facts.Result.Series != "" || !facts.Result.VersionUnknown || len(facts.Result.LeftOut) > 0 {
+		t.Errorf("guessed version: result %+v", facts.Result)
+	}
+	known := &DBConfigFacts{}
+	if genDBConfigTree(t, tags, true, map[string]string{DBVersionEnv: "MariaDB 11.8.2"}, known); len(known.Result.LeftOut) == 0 || known.Result.VersionUnknown {
+		t.Errorf("known version: filtered render expected, result %+v", known.Result)
+	}
+}
+
 // readTree: every regular file under dir, path and content, in name order.
 func readTree(t *testing.T, dir string) string {
 	t.Helper()

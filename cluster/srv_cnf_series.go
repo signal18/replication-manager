@@ -25,6 +25,9 @@ func (server *ServerMonitor) dbConfigFacts() *configurator.DBConfigFacts {
 		Unknown:   server.unknownConfigVariables(),
 		Runtime:   map[string]bool{},
 		Preserved: map[string]configurator.PreservedValue{},
+		// a version guessed from a tag without one (latest) is not judged by: rendered as with no
+		// version, again once the server answers (renderOnceVersionKnown)
+		VersionGuessed: server.configVersionGuessed(),
 	}
 	if server.VariablesMap == nil {
 		return facts
@@ -43,6 +46,40 @@ func (server *ServerMonitor) dbConfigFacts() *configurator.DBConfigFacts {
 		return true
 	})
 	return facts
+}
+
+// renderOnceVersionKnown renders the server's configuration again, once, when its last rendering
+// had no version to judge by (a first render before the server answered: a replication-manager
+// start, a first provision) and the monitor now has the server's version: the release-series
+// filter applies from then on, with no wait for another trigger. Called by the refresh after the
+// version is read; the rendering runs aside, the monitor tick never waits for it (F2).
+func (server *ServerMonitor) renderOnceVersionKnown() {
+	if !server.claimRenderOnceVersionKnown() {
+		return
+	}
+	cluster := server.ClusterGroup
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Config of %s rendered before its version was known: rendered again for %s (#2696)", server.URL, configurator.SeriesName(server.DBVersion))
+	go func() {
+		defer cluster.LogPanicToFile("render-once-version-known")
+		server.GetDatabaseConfig()
+	}()
+}
+
+// claimRenderOnceVersionKnown says whether the configuration must be rendered again now that the
+// version is known (renderOnceVersionKnown), and claims that rendering: the result is swapped for
+// one that asks no more, so one refresh only renders it.
+func (server *ServerMonitor) claimRenderOnceVersionKnown() bool {
+	r := server.dbConfigResult.Load()
+	if r == nil || !r.VersionUnknown || !server.hasMonitoredVersion() || server.IsIgnored() {
+		return false
+	}
+	cluster := server.ClusterGroup
+	if cluster == nil || cluster.Conf == nil || !cluster.Conf.ProvDBConfig || !cluster.Conf.ProvDBConfigSeriesFilter {
+		return false
+	}
+	done := *r
+	done.VersionUnknown = false
+	return server.dbConfigResult.CompareAndSwap(r, &done)
 }
 
 // assertConfigSeriesStates asserts, each tick (the config state machine is cleared every tick),
@@ -84,7 +121,11 @@ func (cluster *Cluster) assertConfigSeriesStates() {
 }
 
 // seriesListMissed: the options the server's config check marked unknown that its series' list
-// names (sorted); none when the series has no list.
+// names (sorted); none when the series has no list. An option of a plugin the server does not
+// load is not a miss of the list: the capture loads every plugin of the image, the server only
+// its own. Such an option is one whose owner option (dbvariables.List.OwnerOption: server_audit
+// of server_audit_file_path) the server reports none of the options of (no server_audit_*
+// variable: the plugin is not loaded).
 func (server *ServerMonitor) seriesListMissed(series string) []string {
 	if series == "" {
 		return nil
@@ -93,11 +134,32 @@ func (server *ServerMonitor) seriesListMissed(series string) []string {
 	if !ok {
 		return nil
 	}
+	var runtime []string
+	if server.VariablesMap != nil {
+		server.VariablesMap.Callback(func(key string, v *config.VariableState) bool {
+			if v != nil && v.Runtime != nil {
+				runtime = append(runtime, config.NormalizeConfigVarName(strings.ToLower(key)))
+			}
+			return true
+		})
+	}
+	reportsOptionsOf := func(owner string) bool {
+		for _, r := range runtime {
+			if strings.HasPrefix(r, owner+"_") {
+				return true
+			}
+		}
+		return false
+	}
 	var out []string
 	for n := range server.unknownConfigVariables() {
-		if list.Knows(n) {
-			out = append(out, n)
+		if !list.Knows(n) {
+			continue
 		}
+		if owner := list.OwnerOption(n); owner != "" && !reportsOptionsOf(owner) {
+			continue // a plugin the server does not load
+		}
+		out = append(out, n)
 	}
 	sort.Strings(out)
 	return out

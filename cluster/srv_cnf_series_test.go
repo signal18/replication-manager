@@ -38,6 +38,7 @@ func TestConfigSeriesFactsAndStates(t *testing.T) {
 		f(vs)
 		s.VariablesMap.Set(name, vs)
 	}
+	set("innodb_flush_log_at_trx_commit", func(vs *config.VariableState) { vs.SetRuntimeValue("1") })
 	set("max_connections", func(vs *config.VariableState) {
 		vs.SetRuntimeValue("200")
 		vs.SetPreservedValue("300")
@@ -89,5 +90,80 @@ func TestConfigSeriesFactsAndStates(t *testing.T) {
 	cl.assertConfigSeriesStates()
 	if states := openStates(cl.ConfigStateMachine); states != "" {
 		t.Errorf("filter off: no series state expected\n%s", states)
+	}
+}
+
+// A plugin's option the server's check marked unknown (server_audit_file_path) is not a miss of
+// the list when the server reports none of the plugin's options (the plugin is not loaded: the
+// capture loaded it, the server does not): no WARN0395; with the plugin loaded, it is one.
+func TestConfigSeriesListMissedPluginOptions(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{ProvDBConfig: true, ProvDBConfigSeriesFilter: true}, Name: "c1", ConfigStateMachine: new(state.StateMachine)}
+	v, _ := version.NewVersionFromString("MariaDB", "11.8.2")
+	s := &ServerMonitor{URL: "db1:3306", Id: "db1", ClusterGroup: cl, VariablesMap: config.NewVariablesMap(), Observation: rdbms.Observation{DBVersion: v}}
+	set := func(name string, f func(*config.VariableState)) {
+		vs := config.NewVariableState(name)
+		f(vs)
+		s.VariablesMap.Set(name, vs)
+	}
+	unknown := func(vs *config.VariableState) {
+		vs.SetConfigValue("x")
+		vs.SetPreservedValue("x")
+		vs.PreservedSource = "unknown-variable"
+	}
+	set("server_id", func(vs *config.VariableState) { vs.SetRuntimeValue("1") })
+	set("innodb_flush_log_at_trx_commit", func(vs *config.VariableState) { vs.SetRuntimeValue("1") })
+	set("server_audit_file_path", unknown)
+	set("innodb_buffer_pool_size", unknown)
+	if got := strings.Join(s.seriesListMissed("MariaDB 11.8"), ","); got != "innodb_buffer_pool_size" {
+		t.Fatalf("audit plugin not loaded: missed %q, want only innodb_buffer_pool_size", got)
+	}
+	set("server_audit_logging", func(vs *config.VariableState) { vs.SetRuntimeValue("OFF") })
+	if got := strings.Join(s.seriesListMissed("MariaDB 11.8"), ","); got != "innodb_buffer_pool_size,server_audit_file_path" {
+		t.Fatalf("audit plugin loaded: missed %q", got)
+	}
+}
+
+// A server that never answered, deployed from an image whose tag names no version (latest): the
+// series filter does not judge by the guessed version (no CINF0045 for "MariaDB 99.0"), and the
+// configuration is rendered again once, when the monitor reads the version.
+func TestConfigSeriesVersionGuessed(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{ProvDBConfig: true, ProvDBConfigSeriesFilter: true}, Name: "c1", ConfigStateMachine: new(state.StateMachine)}
+	cl.ConfigStateMachine.Init()
+	placeholder, _ := version.NewMySQLVersion(serverVersionPlaceholder, "")
+	s := &ServerMonitor{URL: "db1:3306", Id: "db1", ClusterGroup: cl, VariablesMap: config.NewVariablesMap(), DeployImageOverride: "mariadb:latest", Observation: rdbms.Observation{DBVersion: placeholder}}
+	cl.Servers = []*ServerMonitor{s}
+	if !s.dbConfigFacts().VersionGuessed {
+		t.Fatal("mariadb:latest, never answered: the version is a guess")
+	}
+	s.DeployImageOverride = "mariadb:11.8.2"
+	if s.dbConfigFacts().VersionGuessed {
+		t.Fatal("mariadb:11.8.2: the version is the tag's, not a guess")
+	}
+	s.DeployImageOverride = "mariadb:latest"
+
+	// the rendering of a guessed version: no version, no list asked for (configurator test)
+	s.dbConfigResult.Store(&configurator.DBConfigResult{VersionUnknown: true})
+	cl.assertConfigSeriesStates()
+	if states := openStates(cl.ConfigStateMachine); strings.Contains(states, "CINF0045") {
+		t.Fatalf("a guessed version: no CINF0045\n%s", states)
+	}
+	if s.claimRenderOnceVersionKnown() {
+		t.Fatal("version still unknown: nothing to render again")
+	}
+	v, _ := version.NewVersionFromString("MariaDB", "11.8.2")
+	s.DBVersion = v
+	if s.dbConfigFacts().VersionGuessed {
+		t.Fatal("version monitored: not a guess")
+	}
+	if !s.claimRenderOnceVersionKnown() {
+		t.Fatal("version now known: the configuration is rendered again")
+	}
+	if s.claimRenderOnceVersionKnown() {
+		t.Fatal("rendered again once only")
+	}
+	cl.Conf.ProvDBConfigSeriesFilter = false
+	s.dbConfigResult.Store(&configurator.DBConfigResult{VersionUnknown: true})
+	if s.claimRenderOnceVersionKnown() {
+		t.Fatal("series filter off: no rendering again")
 	}
 }

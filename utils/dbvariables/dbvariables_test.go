@@ -81,3 +81,24 @@ func TestFileName(t *testing.T) {
 		t.Fatalf("FileName without version = %q", got)
 	}
 }
+
+// The owner option of a plugin's options is the plugin's enable option; of the InnoDB ones,
+// innodb; none for an option no option of the list prefixes.
+func TestListOwnerOption(t *testing.T) {
+	l := Parse("mariadb", "11.8", []byte("innodb\ninnodb_buffer_pool_size\nserver_audit\nserver_audit_file_path\nserver_id\nport\n"))
+	for name, want := range map[string]string{
+		"server_audit_file_path":       "server_audit",
+		"loose-server-audit-file-path": "server_audit",
+		"innodb_buffer_pool_size":      "innodb",
+		"server_id":                    "",
+		"port":                         "",
+		"server_audit":                 "",
+	} {
+		if got := l.OwnerOption(name); got != want {
+			t.Errorf("OwnerOption(%s) = %q, want %q", name, got, want)
+		}
+	}
+	if (*List)(nil).OwnerOption("x_y") != "" {
+		t.Error("nil list: no owner")
+	}
+}

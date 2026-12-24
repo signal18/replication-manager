@@ -58,16 +58,39 @@ func s3PathStyleSupported(v *version.Version) bool {
 // the MariaDB image it is deployed from (mariadb:12.3.4, a tag without a version such as latest
 // meaning a current MariaDB). nil when neither says.
 func (server *ServerMonitor) configVersion() *version.Version {
-	if v := server.DBVersion; v != nil && v.Major > 0 {
-		return v
+	if server.hasMonitoredVersion() {
+		return server.DBVersion
 	}
 	return mariaDBImageVersion(server.deployImage())
+}
+
+// hasMonitoredVersion: the server answered with its version (the placeholder's major is 0).
+func (server *ServerMonitor) hasMonitoredVersion() bool {
+	return server.DBVersion != nil && server.DBVersion.Major > 0
+}
+
+// configVersionGuessed says whether configVersion is a guess: the server never answered and its
+// image tag names no version (latest). The release-series filter does not judge by a guess
+// (#2696, srv_cnf_series.go).
+func (server *ServerMonitor) configVersionGuessed() bool {
+	if server.hasMonitoredVersion() {
+		return false
+	}
+	_, guessed := mariaDBImageTagVersion(server.deployImage())
+	return guessed
 }
 
 // mariaDBImageVersion reads a MariaDB version from an image reference: the repository must name
 // MariaDB; a numeric tag (12.3.4, 11.8, 10.11.7-ubi) gives that version, a tag without a number
 // (latest, lts, none) a current MariaDB. nil for any other image.
 func mariaDBImageVersion(image string) *version.Version {
+	v, _ := mariaDBImageTagVersion(image)
+	return v
+}
+
+// mariaDBImageTagVersion is mariaDBImageVersion, and whether the version is a guess: a MariaDB
+// image whose tag names no version (latest, lts, none) gives a current MariaDB, guessed.
+func mariaDBImageTagVersion(image string) (*version.Version, bool) {
 	ref := strings.ToLower(strings.TrimSpace(image))
 	if i := strings.Index(ref, "@"); i >= 0 {
 		ref = ref[:i]
@@ -77,17 +100,17 @@ func mariaDBImageVersion(image string) *version.Version {
 		repo, tag = ref[:i], ref[i+1:]
 	}
 	if !strings.Contains(repo, "mariadb") {
-		return nil
+		return nil, false
 	}
 	if tag == "" || tag[0] < '0' || tag[0] > '9' {
 		v, _ := version.NewVersionFromString("MariaDB", "99.0.0")
-		return v
+		return v, true
 	}
 	v, _ := version.NewVersionFromString("MariaDB", tag)
 	if v.Major == 0 {
-		return nil
+		return nil, false
 	}
-	return v
+	return v, false
 }
 
 // s3HostIsAWS says whether an S3 host is Amazon's (s3.amazonaws.com, s3.<region>.amazonaws.com,
