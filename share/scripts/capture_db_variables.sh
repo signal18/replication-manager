@@ -24,7 +24,8 @@ mysql:9.3 mysql:9.4 mysql:9.5 mysql:9.6 mysql:9.7
 "
 OUT=share/opensvc/variables
 MEMORY=${CAPTURE_MEMORY:-1g}
-[ -d "$OUT" ] || { echo "run from the repository root ($OUT missing)" >&2; exit 1; }
+[ -d share/opensvc ] || { echo "run from the repository root (share/opensvc missing)" >&2; exit 1; }
+mkdir -p "$OUT"
 SERIES=${*:-$DEFAULT_SERIES}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/dbvariables.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT INT TERM
@@ -54,7 +55,7 @@ for s in $SERIES; do
 		failed="$failed $s"
 		continue
 	fi
-	docker run --rm --memory "$MEMORY" --user mysql --entrypoint sh "$image" -c "$INNER" >"$TMP/out" 2>/dev/null
+	docker run --rm --memory "$MEMORY" --user mysql --entrypoint sh "$image" -c "$INNER" >"$TMP/out" 2>"$TMP/err"
 	ver=$(head -1 "$TMP/out")
 	sed -n '/^@@PLAIN@@$/,/^@@PLUGINS@@$/p' "$TMP/out" | "$TMP/dbvariables" >"$TMP/plain" 2>/dev/null
 	sed -n '/^@@PLUGINS@@$/,$p' "$TMP/out" | "$TMP/dbvariables" >"$TMP/plugins" 2>/dev/null
@@ -66,6 +67,8 @@ for s in $SERIES; do
 		echo "   the print with the plugins is incomplete, the plain one kept" >&2
 	else
 		echo "   no complete --verbose --help output, $file left as it is" >&2
+		head -5 "$TMP/out" >&2
+		tail -5 "$TMP/err" >&2
 		failed="$failed $s"
 		docker rmi -f "$image" >/dev/null 2>&1
 		continue
