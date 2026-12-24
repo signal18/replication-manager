@@ -350,10 +350,39 @@ Done on develop, each step with the goldens byte-identical (cluster/testdata/ren
   former host methods; the "stopped on node" of an app is common code over `Instances`
   (`orchestrators.InstancesStopped`). Goldens byte-identical.
 
-Left, in this order: the rest of OpenSVC in the cluster package (the app's variable maps and
-routes, the sensor prerequisites, the collector-API templates, the compute sensor scrape, the
-failover placement reads, the definition renders' callers), the cluster files then reduced to the
-adapter; Kubernetes (its own settings and clientset seam, its manifests from the description,
-divergences of section 6 kept explicit, then its actions); then the per-kind method families
-collapsed into the two-level interface of section 8 and the adapters of
-cluster/orchestrator_<name>.go reduced to the description and the handle.
+- the rest of OpenSVC (2026-12-24): the app's variable maps, their digest marker and the v2
+  environment keywords (appconfig.go), the gateway routes (route.go), the sensor prerequisites and
+  the jobs key (sensor.go), the collector-API templates and provisioning (collector*.go), the
+  compute sensor scrape and the failover placement reads moved to plugins/orchestrators/opensvc;
+  their common parts to app_maps.go, app_route.go, prov_placement.go, prov_service_common.go and
+  volume_resize_refusal.go; no cluster/prov_opensvc*.go file is left;
+- Kubernetes in plugins/orchestrators/kubernetes: its own Settings (scoped: base, database,
+  proxy, domain) and clientset seam (a test injects the fake clientset), the database and proxy
+  manifests from the description with the six divergences of section 6 named in the translator,
+  the actions, the live resize, the jobs key and the secret store; no cluster/prov_k8s*.go file is
+  left; no Kubernetes test environment exists, the goldens and the fake-clientset tests are the
+  proof;
+- steps 3b, 3c and 3d: every public backend implements `orchestrators.Service` and
+  `orchestrators.Namespace` in its own package (opensvc, kubernetes, onpremise, localhost, slapos,
+  script; `var _` assertions), built once per orchestrator by the registry with its seam (the
+  settings function, the logger, the states, the not-supported answers of
+  `orchestrators.Fallback`, the handle resolvers); the adapters cluster/orchestrator_<name>.go are
+  deleted. What the cluster keeps of a backend is one cluster/orchestrator_seam_<name>.go: the
+  settings built from the configuration, the handles (they wrap the server, the proxy, the app),
+  the cluster-typed part of the cluster's `Orchestrator` interface (`Layout`, `ProxyLayout`,
+  `NamespaceSecrets`, `DatabaseBackend`), and the former exported names the API, the server
+  package and regtest call, as wrappers; no seam file implements a Service method. The script
+  contract embeds the on-premise Service (the generic path of an exit 3), and the bounded script
+  runner is shared in plugins/orchestrators (script_run.go). Proxmox and OpenStack are enterprise
+  plugins (the private signer repository, later): cluster/orchestrator_proxmox.go stays where it
+  is, on the Service interface, and no public code is added for them;
+- a run on dev3 (OpenSVC, 2026-12-23, develop 2624f5ab1, after the rest of OpenSVC and
+  Kubernetes): stop, start, restart, definition push and provision of the replica db3, the ProxySQL
+  and an app, and the app's config push, every action answered and the service back.
+
+Left, named, not forced into the model in this pull request: the configuration bootstrap still
+runs inside the on-premise `Provision` (through the database handle; moving it to the common
+code would change the call order); `NamespaceSecrets` as common code over `Secrets` (needs a map
+of the keys each backend names); `CreateNamespace` out of the provisions; `DatabaseBackend` as
+loops of the common code; the Kubernetes tests that build a cluster for their settings (about 12k
+lines) stay in cluster/.
