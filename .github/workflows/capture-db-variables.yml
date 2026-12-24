@@ -1,0 +1,39 @@
+name: Capture database option lists
+
+# The option lists of the database release series (#2696, utils/dbvariables): one
+# `--verbose --help` per series on its official Docker image, one container at a time
+# (share/scripts/capture_db_variables.sh). Run by hand; the lists come back as an artifact,
+# to commit in share/opensvc/variables/ after review. Nothing is pushed by this workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      series:
+        description: 'Series to capture, e.g. "mariadb:11.4 mysql:8.0" (empty: every series of the script)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Capture
+        env:
+          SERIES: ${{ inputs.series }}
+        run: share/scripts/capture_db_variables.sh $SERIES
+
+      - name: Upload the lists
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-variables
+          path: share/opensvc/variables/
