@@ -24,9 +24,9 @@ import (
 	vault "github.com/hashicorp/vault/api"
 	"github.com/siddontang/go/log"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/peer"
+	kvvault "github.com/signal18/replication-manager/plugins/kvstore/vault"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/cron"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -1520,8 +1520,8 @@ func (cluster *Cluster) GetClientCertificates() (map[string]string, error) {
 
 // primaryVault is the cluster's primary Vault (#2227): the Vault* fields, the projection of
 // its primary secret_kv-vault entry.
-func (cluster *Cluster) primaryVault() *credstore.VaultKV {
-	return credstore.NewPrimaryVault(cluster.Conf)
+func (cluster *Cluster) primaryVault() *kvvault.VaultKV {
+	return kvvault.NewPrimaryVault(cluster.Conf)
 }
 
 // vaultPair reads key at path in the primary Vault: user and password.

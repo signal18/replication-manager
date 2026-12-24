@@ -14,7 +14,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // TestCredentialStoreSaveOnly is the real-cluster regtest of #2041 (T25): secret_store.json
@@ -77,7 +77,7 @@ func (regtest *RegTest) TestCredentialStoreSaveOnly(cl *cluster.Cluster, conf st
 
 	// 1. a tracked secret through the settings API
 	if err := cl.CredentialChain().CanSet(key); err != nil {
-		return fail("%s takes no change here, nothing to test: %s", key, credstore.Reason(err))
+		return fail("%s takes no change here, nothing to test: %s", key, kvstore.Reason(err))
 	}
 	original := cl.Conf.GetDecryptedValue(key)
 	defer func() {

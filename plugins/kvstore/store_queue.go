@@ -2,7 +2,7 @@
 // Copyright 2017-2026 SIGNAL18 CLOUD SAS
 // This source code is licensed under the GNU General Public License, version 3.
 
-package credstore
+package kvstore
 
 import (
 	"context"
@@ -80,7 +80,8 @@ type StoreWriter interface {
 // Timeout is the time a store's sign-in and each of its writes may take.
 type Timeout time.Duration
 
-func (t Timeout) context(ctx context.Context) (context.Context, context.CancelFunc) {
+// Context bounds ctx by t (DefaultStoreWriteTimeout when t <= 0).
+func (t Timeout) Context(ctx context.Context) (context.Context, context.CancelFunc) {
 	if t <= 0 {
 		t = Timeout(DefaultStoreWriteTimeout)
 	}

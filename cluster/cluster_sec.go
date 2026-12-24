@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
@@ -77,8 +77,8 @@ func (cluster *Cluster) canRotatePasswordsOutsideVault() error {
 }
 
 // ErrCredentialChangeRefused is what a credential setter's refusal is (errors.Is, #2048): the
-// credential chain's (#2075), its reason in credstore.RefusedError.
-var ErrCredentialChangeRefused = credstore.ErrChangeRefused
+// credential chain's (#2075), its reason in kvstore.RefusedError.
+var ErrCredentialChangeRefused = kvstore.ErrChangeRefused
 
 // CanSetCredential says whether a credential set through the API would survive the next
 // restart (#2048): a version in an active store, a key set in a config file included (#2227
@@ -93,7 +93,7 @@ func (cluster *Cluster) CanSetCredential(key string) error {
 		return err
 	}
 	if !chain.Persists(key) {
-		return &credstore.RefusedError{Reason: fmt.Errorf("monitoring-save-config is off, a new %s would be lost at the next restart", key)}
+		return &kvstore.RefusedError{Reason: fmt.Errorf("monitoring-save-config is off, a new %s would be lost at the next restart", key)}
 	}
 	return nil
 }
@@ -102,7 +102,7 @@ func (cluster *Cluster) CanSetCredential(key string) error {
 type CredentialInfo struct {
 	Key     string `json:"key"`
 	User    string `json:"user"`
-	Source  string `json:"source"`  // where the value comes from (credstore.Source*): versions (a version of the versioned stores), config-file (immutable), dynamic-config, runtime-config (monitoring-save-config off), default, vault
+	Source  string `json:"source"`  // where the value comes from (kvstore.Source*): versions (a version of the versioned stores), config-file (immutable), dynamic-config, runtime-config (monitoring-save-config off), default, vault
 	Refusal string `json:"refusal"` // why a change through the API is refused now, empty when allowed
 	// Initial is where the starting value is (#2227 rule 1): config-file, dynamic-config,
 	// default; Versions how many versions the versioned stores hold, LastChange the newest's time
@@ -125,7 +125,7 @@ func (cluster *Cluster) GetCredentialsInfo() []CredentialInfo {
 			info.Source = "vault"
 		}
 		if err := cluster.CanSetCredential(c.key); err != nil {
-			info.Refusal = credstore.Reason(err)
+			info.Refusal = kvstore.Reason(err)
 		}
 		info.Initial = cluster.initialSource(c.key)
 		info.Versions = cluster.versionStore().Count(c.key)
@@ -171,7 +171,7 @@ func (cluster *Cluster) ScheduledPasswordRotation() {
 		cluster.logSecurity("scheduler", "scheduled password rotation done with errors: "+err.Error())
 		return
 	} else if err != nil {
-		reason := credstore.Reason(err)
+		reason := kvstore.Reason(err)
 		cluster.setScheduledRotationSkipped(reason)
 		cluster.logSecurity("scheduler", "scheduled password rotation skipped: "+reason)
 		return
@@ -276,7 +276,7 @@ func (cluster *Cluster) RotatePasswords() (err error) {
 	// the new values go through the credential chain (#2075) as one unit, before any
 	// server is changed: a refusal or a failure changes nothing
 	chain := cluster.CredentialChain()
-	rotated := []credstore.Change{
+	rotated := []kvstore.Change{
 		{Key: "db-servers-credential", Value: cluster.GetDbUser() + ":" + new_password_db},
 		{Key: "replication-credential", Value: cluster.GetRplUser() + ":" + new_password_rpl},
 	}
@@ -284,10 +284,10 @@ func (cluster *Cluster) RotatePasswords() (err error) {
 	rotateProxySQL := cluster.GetConf().ProxysqlOn && cluster.HasAllProxyUp() && chain.CanSet("proxysql-password") == nil
 	rotateShardProxy := cluster.GetConf().MdbsProxyOn && cluster.HasAllProxyUp() && chain.CanSet("shardproxy-credential") == nil
 	if rotateProxySQL {
-		rotated = append(rotated, credstore.Change{Key: "proxysql-password", Value: new_password_proxysql})
+		rotated = append(rotated, kvstore.Change{Key: "proxysql-password", Value: new_password_proxysql})
 	}
 	if rotateShardProxy {
-		rotated = append(rotated, credstore.Change{Key: "shardproxy-credential", Value: cluster.GetShardUser() + ":" + new_password_shard})
+		rotated = append(rotated, kvstore.Change{Key: "shardproxy-credential", Value: cluster.GetShardUser() + ":" + new_password_shard})
 	}
 	revert, err := chain.SetAllRevertible(rotated...)
 	if err != nil {

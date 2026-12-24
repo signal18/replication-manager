@@ -10,7 +10,8 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
+	"github.com/signal18/replication-manager/plugins/kvstore/localfile"
 	"github.com/signal18/replication-manager/utils/misc"
 )
 
@@ -18,7 +19,7 @@ const secretVersionStoreFilename = "secret_store.json"
 const SecretVersionLatest = "latest"
 
 // secretVersion is one version in the file: the version store's (#2227), with its writer.
-type secretVersion = credstore.FileVersion
+type secretVersion = kvstore.FileVersion
 
 type secretVersionStore = map[string][]secretVersion
 
@@ -184,9 +185,9 @@ func (cluster *Cluster) getTrackedSecretStoreValuesWithWarnings(logWarnings bool
 	return values
 }
 
-// containsHashPrefixToken: the value holds a repman-encrypted token (credstore.LooksEncrypted).
+// containsHashPrefixToken: the value holds a repman-encrypted token (kvstore.LooksEncrypted).
 func containsHashPrefixToken(value string) bool {
-	return credstore.LooksEncrypted(value)
+	return kvstore.LooksEncrypted(value)
 }
 
 // getStoredSecretCompareValue converts a stored encrypted/hash payload into the
@@ -201,12 +202,12 @@ func (cluster *Cluster) getStoredSecretCompareValue(key string, value string) st
 
 // loadSecretVersionStore reads a versioned file: the secret_kv-config plugin's reader.
 func loadSecretVersionStore(path string) (secretVersionStore, error) {
-	return credstore.LoadVersionFile(path)
+	return localfile.LoadVersionFile(path)
 }
 
 // writeSecretVersionStoreAtomic writes a versioned file: the secret_kv-config plugin's writer.
 func writeSecretVersionStoreAtomic(path string, store secretVersionStore) error {
-	return credstore.WriteVersionFile(path, store)
+	return localfile.WriteVersionFile(path, store)
 }
 
 func sortedTrackedSecretKeys(values map[string]trackedSecretValue) []string {
@@ -219,14 +220,14 @@ func sortedTrackedSecretKeys(values map[string]trackedSecretValue) []string {
 }
 
 // SecretVersionStorePath is a cluster's versioned local file, as the secret_kv-config plugin
-// places it (credstore.LocalFile).
+// places it (localfile.LocalFile).
 func SecretVersionStorePath(workingDir string, clusterName string) string {
-	return credstore.LocalFile{DataDir: workingDir}.Path(credstore.ClusterScope(clusterName))
+	return localfile.LocalFile{DataDir: workingDir}.Path(kvstore.ClusterScope(clusterName))
 }
 
 // SecretVersionStoreExportPath is a cluster's exported copy, as the plugin places it.
 func SecretVersionStoreExportPath(confDir string, clusterName string) string {
-	return credstore.LocalFile{DataDir: confDir}.ExportPath(confDir, credstore.ClusterScope(clusterName))
+	return localfile.LocalFile{DataDir: confDir}.ExportPath(confDir, kvstore.ClusterScope(clusterName))
 }
 
 func CopySecretVersionStoreFile(srcPath string, dstPath string, dryRun bool, overwrite bool) (SecretVersionStoreCopySummary, error) {
@@ -400,9 +401,9 @@ func PruneSecretVersionStoreFile(path string, keepLast int, dryRun bool) (Secret
 	return summary, nil
 }
 
-// pruneSecretVersionStore keeps the last keepLast versions of each key (credstore.PruneVersions).
+// pruneSecretVersionStore keeps the last keepLast versions of each key (localfile.PruneVersions).
 func pruneSecretVersionStore(store secretVersionStore, keepLast int) (secretVersionStore, int, int) {
-	return credstore.PruneVersions(store, keepLast)
+	return localfile.PruneVersions(store, keepLast)
 }
 
 func resolveSecretStoreEntryByVersion(key string, versions []secretVersion, requestedVersion int) (SecretVersionStoreRestoreEntry, error) {

@@ -13,7 +13,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // TestCredentialConfigRotationScheduled is the real-cluster regtest of #2269 (T13), through
@@ -43,7 +43,7 @@ func (regtest *RegTest) TestCredentialConfigRotationScheduled(cl *cluster.Cluste
 		return fail("a store keeps versions (monitoring-secret-versioning, backup-encryption or a vault entry): the config is not the store")
 	}
 	if err := cl.CredentialChain().CanSet(key); err != nil {
-		return fail("%s takes no change here: %s", key, credstore.Reason(err))
+		return fail("%s takes no change here: %s", key, kvstore.Reason(err))
 	}
 	token, err := APIToken(cl, config.GrantClusterSettings)
 	if err != nil {

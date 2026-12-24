@@ -56,13 +56,13 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
 	"github.com/signal18/replication-manager/etc"
 	"github.com/signal18/replication-manager/graphite"
 	repmanmcp "github.com/signal18/replication-manager/mcp"
 	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/peer"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 
 	// the proxy implementations under plugins/proxies register their kind at init
 	// the alert channels under plugins/alerts register their kind at init
@@ -90,7 +90,7 @@ import (
 var RepMan *ReplicationManager
 
 type ReplicationManager struct {
-	credChain                    *credstore.Chain // CredentialChain (#2075)
+	credChain                    *kvstore.Chain // CredentialChain (#2075)
 	credChainMu                  sync.Mutex
 	orchestratorBlocksMu         sync.Mutex                         // serializes the orchestrators API changes (api_orchestrators.go)
 	orchestratorEvents           orchestratorEventProvenance        // the blocks' event-log provenance (orchestrator_blocks_eventlog.go)
@@ -5510,12 +5510,12 @@ func (repman *ReplicationManager) SetIsSavingConfig(val bool) {
 // CredentialChain is the server's credential store chain for its own config (#2075): the
 // global settings read and write credentials through it. Built for the current Conf, again
 // when a reload replaces it.
-func (repman *ReplicationManager) CredentialChain() *credstore.Chain {
+func (repman *ReplicationManager) CredentialChain() *kvstore.Chain {
 	repman.credChainMu.Lock()
 	defer repman.credChainMu.Unlock()
 	if repman.credChain == nil || repman.credChain.Conf() != repman.Conf {
 		// the server secrets' versions first, as a cluster's (CREDENTIAL_STORES.md "Two levels")
-		repman.credChain = credstore.NewVersionedChain(repman.Conf, repman.Save, repman.serverVersionStore())
+		repman.credChain = kvstore.NewVersionedChain(repman.Conf, repman.Save, repman.serverVersionStore())
 		// each change of a server secret goes to every server credential store
 		repman.credChain.OnSet(repman.onServerCredentialChange)
 	}

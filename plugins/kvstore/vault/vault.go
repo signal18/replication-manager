@@ -2,7 +2,10 @@
 // Copyright 2017-2026 SIGNAL18 CLOUD SAS
 // This source code is licensed under the GNU General Public License, version 3.
 
-package credstore
+// Package vault is the secret_kv-vault store (#2227): the one Vault code of repman, a
+// kvstore.CredentialStore and a kvstore.StoreWriter over HashiCorp Vault (KV v2 or the database
+// engine).
+package vault
 
 import (
 	"context"
@@ -15,6 +18,7 @@ import (
 	vault "github.com/hashicorp/vault/api"
 	auth "github.com/hashicorp/vault/api/auth/approle"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // The secret_kv-vault store (#2227): the one Vault code of repman. The primary Vault (the
@@ -288,7 +292,7 @@ func (v *VaultKV) Get(key string) (string, bool, error) {
 // own passwords.
 func (v *VaultKV) CanSet(key string) error {
 	if _, ok := v.heldPath(key); !ok {
-		return fmt.Errorf("%s is not at a Vault path: %w", key, ErrNotHeld)
+		return fmt.Errorf("%s is not at a Vault path: %w", key, kvstore.ErrNotHeld)
 	}
 	if v.Generates() {
 		return fmt.Errorf("%s is made by the Vault database engine: Vault rotates it", key)
@@ -312,7 +316,7 @@ func (v *VaultKV) Set(key, value string) error {
 
 // vaultSecretPath is where a version of key goes: <path>/<key>, path being
 // <space>/<cluster>/<kind>/<object name>.
-func vaultSecretPath(item StoreItem) string {
+func vaultSecretPath(item kvstore.StoreItem) string {
 	return strings.Trim(item.Path, "/") + "/" + item.Key
 }
 
@@ -325,19 +329,19 @@ const (
 
 // ReadVersion is the current version of key at path (KV v2); found false when the store holds
 // none.
-func (v *VaultKV) ReadVersion(ctx context.Context, client *vault.Client, path, key string) (Version, bool, error) {
+func (v *VaultKV) ReadVersion(ctx context.Context, client *vault.Client, path, key string) (kvstore.Version, bool, error) {
 	secret, err := client.KVv2(v.settings.Mount).Get(ctx, path)
 	if errors.Is(err, vault.ErrSecretNotFound) {
-		return Version{}, false, nil
+		return kvstore.Version{}, false, nil
 	}
 	if err != nil {
-		return Version{}, false, err
+		return kvstore.Version{}, false, err
 	}
 	value, ok := secret.Data[key].(string)
 	if !ok {
-		return Version{}, false, nil
+		return kvstore.Version{}, false, nil
 	}
-	ver := Version{Value: value}
+	ver := kvstore.Version{Value: value}
 	if at, ok := secret.Data[vaultFieldWrittenAt].(string); ok {
 		ver.At, _ = time.Parse(time.RFC3339Nano, at)
 	}
@@ -352,13 +356,13 @@ func (v *VaultKV) ReadVersion(ctx context.Context, client *vault.Client, path, k
 
 // ReadItem is the current version an item's path holds in this store: KV v2 at <path>/<key>,
 // or for the database engine the static role named after the credential's user.
-func (v *VaultKV) ReadItem(ctx context.Context, client *vault.Client, it StoreItem, user string) (Version, bool, error) {
+func (v *VaultKV) ReadItem(ctx context.Context, client *vault.Client, it kvstore.StoreItem, user string) (kvstore.Version, bool, error) {
 	if v.Generates() {
 		value, at, err := v.StaticCreds(ctx, client, user)
 		if err != nil {
-			return Version{}, false, err
+			return kvstore.Version{}, false, err
 		}
-		return Version{Value: value, At: at}, true, nil
+		return kvstore.Version{Value: value, At: at}, true, nil
 	}
 	return v.ReadVersion(ctx, client, vaultSecretPath(it), it.Key)
 }
@@ -388,20 +392,20 @@ func (v *VaultKV) StaticCreds(ctx context.Context, client *vault.Client, user st
 // A compare item is written only when the store holds another value. The database engine
 // takes no write: it makes its passwords. It returns the items not written and the first
 // error.
-func (v *VaultKV) WriteAll(ctx context.Context, items []StoreItem, timeout Timeout) ([]StoreItem, error) {
+func (v *VaultKV) WriteAll(ctx context.Context, items []kvstore.StoreItem, timeout kvstore.Timeout) ([]kvstore.StoreItem, error) {
 	if v.Generates() {
 		return nil, nil
 	}
-	lctx, cancel := timeout.context(ctx)
+	lctx, cancel := timeout.Context(ctx)
 	client, err := v.Connect(lctx)
 	cancel()
 	if err != nil {
 		return items, fmt.Errorf("vault login: %w", err)
 	}
-	var failed []StoreItem
+	var failed []kvstore.StoreItem
 	var first error
 	for _, it := range items {
-		wctx, cancel := timeout.context(ctx)
+		wctx, cancel := timeout.Context(ctx)
 		err := v.writeItem(wctx, client, it)
 		cancel()
 		if err != nil {
@@ -414,7 +418,7 @@ func (v *VaultKV) WriteAll(ctx context.Context, items []StoreItem, timeout Timeo
 	return failed, first
 }
 
-func (v *VaultKV) writeItem(ctx context.Context, client *vault.Client, it StoreItem) error {
+func (v *VaultKV) writeItem(ctx context.Context, client *vault.Client, it kvstore.StoreItem) error {
 	path := vaultSecretPath(it)
 	if it.Compare {
 		cur, found, err := v.ReadVersion(ctx, client, path, it.Key)

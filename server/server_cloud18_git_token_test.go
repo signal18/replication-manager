@@ -13,7 +13,8 @@ import (
 	log "github.com/sirupsen/logrus"
 
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
+	"github.com/signal18/replication-manager/plugins/kvstore/localfile"
 )
 
 const (
@@ -72,12 +73,12 @@ func TestCloud18ClusterCopiesOfGitTokensNotAdopted(t *testing.T) {
 	conf.Cloud18GitProjectID, conf.Cloud18GitPullProjectID = 111, 112
 	conf.DynamicFlagMap["git-acces-token"] = conf.GetEncryptedString(projectMainToken)
 	before := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
-	local := credstore.LocalFile{DataDir: dir}
+	local := localfile.LocalFile{DataDir: dir}
 	for _, name := range []string{"c1", "c2"} {
 		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := local.Write(credstore.ClusterScope(name), map[string][]credstore.FileVersion{
+		if err := local.Write(kvstore.ClusterScope(name), map[string][]kvstore.FileVersion{
 			"git-acces-token": {{Version: 1, HashValue: conf.GetEncryptedString(oldPersonalToken), RotatedAt: before}},
 		}); err != nil {
 			t.Fatal(err)

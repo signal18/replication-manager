@@ -6,7 +6,7 @@ rotation" and "Two levels, every store the same" below, which list where each pi
 Not built yet: the move of a renamed cluster's secrets. User documentation: docs.signal18.io,
 Security, "Password rotation and credential stores".
 
-Earlier status: step 1 (`secret_kv-config`, the chain) implemented in `config/credstore`; versioned
+Earlier status: step 1 (`secret_kv-config`, the chain) implemented in `plugins/kvstore`; versioned
 stores (#2227) designed and closed 2026-10-28: rules 1-12, 15, 16 implemented with the API,
 the GUI and the Cloud18 vault offer; rule 14 (the vault's policies) and the offer's catalogue
 file are the back-office's, to do; rule 13 is out of #2227 (branch
@@ -266,13 +266,13 @@ test counts from what the file holds when it starts.
 |---|---|
 | entry list, manifests, migration of `vault-*` (database engine included) into `vault-default`, the flat Vault fields reset | `config/secret_kv.go` (`MigrateSecretKvs`, `SyncSecretKvFromConfig`) |
 | helpers shared with archives and S3 providers | `config/plugin_entry.go` |
-| the versions in memory (head of the cluster's chain: the config keeps the starting value; a change refused when no store keeps versions), the file's version format (`written_by` added) | `config/credstore/versions.go` (`VersionStore`), `cluster/secret_version_store.go` |
+| the versions in memory (head of the cluster's chain: the config keeps the starting value; a change refused when no store keeps versions), the file's version format (`written_by` added) | `plugins/kvstore/versions.go` (`VersionStore`), `cluster/secret_version_store.go` |
 | the file written by the save callback only, staged in the config push | `Cluster.ReconcileSecretVersionStore` (called by `SaveCallBack`), `config/manager` `ClusterStagedJSONFiles` |
-| the one Vault code: approle/jwt sign-in, KV v2 versions (`written-at`, `written-by` fields, `max-versions` at a secret's first write), database engine (`rotate-role`, `static-creds`) | `config/credstore/vault.go` (`VaultKV`) |
-| bounded queue (latest version per secret, drops counted), `Version.Newer` (LWW) | `config/credstore/store_queue.go` |
-| chain hook after its lock (`Chain.OnSet`) | `config/credstore/credstore.go` |
+| the one Vault code: approle/jwt sign-in, KV v2 versions (`written-at`, `written-by` fields, `max-versions` at a secret's first write), database engine (`rotate-role`, `static-creds`) | `plugins/kvstore/vault/vault.go` (`VaultKV`) |
+| bounded queue (latest version per secret, drops counted), `Version.Newer` (LWW) | `plugins/kvstore/store_queue.go` |
+| chain hook after its lock (`Chain.OnSet`) | `plugins/kvstore/credstore.go` |
 | layout, writes, worker, full pass, seed of bare paths, states, database engine rotation | `cluster/cluster_secret_kv.go` |
-| fake Vault for the tests | `config/credstore/vaultfake` |
+| fake Vault for the tests | `plugins/kvstore/vault/vaultfake` |
 
 - **Settings** (TOML, T16): `[[<cluster>.secret-kv]]` with `name`, `plugin`, `enabled` and
   `address`, `mount`, `path-prefix`, `mode`, `auth`, `role-id`, `secret-id` (encrypted, left out without

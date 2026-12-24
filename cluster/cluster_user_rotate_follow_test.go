@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // An admin password change reaches the init containers' login on OpenSVC: the env secret's
@@ -71,7 +71,7 @@ type fakeOrchestratorSecret struct {
 }
 
 func (f *fakeOrchestratorSecret) Name() string { return "fake" }
-func (f *fakeOrchestratorSecret) WriteAll(_ context.Context, items []credstore.StoreItem, _ credstore.Timeout) ([]credstore.StoreItem, error) {
+func (f *fakeOrchestratorSecret) WriteAll(_ context.Context, items []kvstore.StoreItem, _ kvstore.Timeout) ([]kvstore.StoreItem, error) {
 	return items, errors.New("not used")
 }
 func (f *fakeOrchestratorSecret) ReadCurrent(key string) (string, bool, error) {

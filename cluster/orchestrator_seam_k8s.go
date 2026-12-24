@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 	k8sbackend "github.com/signal18/replication-manager/plugins/orchestrators/kubernetes"
 	"github.com/signal18/replication-manager/utils/state"
@@ -306,10 +306,10 @@ func (h k8sProxyHandle) Refused(err error) error {
 // k8sCredentials are the cluster's credential values and sinks the Secret writes use.
 type k8sCredentials struct{ cluster *Cluster }
 
-func (c k8sCredentials) StoreItem(key, value string) credstore.StoreItem {
-	return credstore.StoreItem{Entry: orchestratorStoreEntry, Key: key, Version: c.cluster.selfVersion(value)}
+func (c k8sCredentials) StoreItem(key, value string) kvstore.StoreItem {
+	return kvstore.StoreItem{Entry: orchestratorStoreEntry, Key: key, Version: c.cluster.selfVersion(value)}
 }
-func (c k8sCredentials) StoreTimeout() credstore.Timeout { return c.cluster.storeTimeout() }
+func (c k8sCredentials) StoreTimeout() kvstore.Timeout { return c.cluster.storeTimeout() }
 func (c k8sCredentials) Report(key, value string) {
 	c.cluster.reportOrchestratorSecret("env", key, value)
 }

@@ -14,7 +14,8 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
+	"github.com/signal18/replication-manager/plugins/kvstore/vault"
 	"github.com/signal18/replication-manager/utils/state"
 	"net"
 	"net/url"
@@ -26,12 +27,12 @@ import (
 // <path-prefix>/system/repman/<instance name>/<key>, the OpenSVC secret system/sec/repman or a
 // Kubernetes Secret repman-system under the keys <instance name, "_" for "/">_<key>. Set by the instance's sysops and extsysops
 // only, never copied to a cluster, so no cluster's sponsor or member reaches them. The same
-// queue and worker as a cluster's (credstore.StoreRunner).
+// queue and worker as a cluster's (kvstore.StoreRunner).
 
 // serverSecretKv is the server level's queue, its worker's flags and what the states come from.
 type serverSecretKv struct {
 	once    sync.Once
-	queue   *credstore.StoreQueue
+	queue   *kvstore.StoreQueue
 	running atomic.Bool
 	passDue atomic.Bool
 
@@ -56,10 +57,10 @@ type serverSecretKv struct {
 // unknown, nothing is written.
 const errServerKvNotNamed = "the instance's name is not complete (cloud18-domain, cloud18-sub-domain, cloud18-sub-domain-zone) or a part of it is not valid (1 to 63 letters, digits, '-', '_' or '.', not starting or ending with '.' or '_'): nothing is written"
 
-func (repman *ReplicationManager) serverKvQueue() *credstore.StoreQueue {
+func (repman *ReplicationManager) serverKvQueue() *kvstore.StoreQueue {
 	k := &repman.serverSecretKv
 	k.once.Do(func() {
-		k.queue = credstore.NewStoreQueue(func() int { return repman.Conf.SecretKvQueueLimit })
+		k.queue = kvstore.NewStoreQueue(func() int { return repman.Conf.SecretKvQueueLimit })
 		k.behind = map[string]string{}
 		k.lastWritten = map[string]time.Time{}
 	})
@@ -67,13 +68,13 @@ func (repman *ReplicationManager) serverKvQueue() *credstore.StoreQueue {
 }
 
 // serverKvRunner is the server level's store worker.
-func (repman *ReplicationManager) serverKvRunner() *credstore.StoreRunner {
+func (repman *ReplicationManager) serverKvRunner() *kvstore.StoreRunner {
 	k := &repman.serverSecretKv
-	return &credstore.StoreRunner{
+	return &kvstore.StoreRunner{
 		Queue:  repman.serverKvQueue(),
 		Writer: repman.serverKvWriter,
-		Timeout: func() credstore.Timeout {
-			return credstore.Timeout(time.Duration(repman.Conf.SecretKvWriteTimeout) * time.Second)
+		Timeout: func() kvstore.Timeout {
+			return kvstore.Timeout(time.Duration(repman.Conf.SecretKvWriteTimeout) * time.Second)
 		},
 		Retry:    func() time.Duration { return time.Duration(repman.Conf.SecretKvRetryInterval) * time.Second },
 		Stopped:  repman.exit.Load,
@@ -93,13 +94,13 @@ func (repman *ReplicationManager) serverKvRunner() *credstore.StoreRunner {
 // serverKvWriter is a server entry's sink, nil when it is off or gone: a Vault, or the
 // orchestrator's secret object through the cluster the entry names. A cluster missing or not on
 // that orchestrator is a writer that fails with the reason, so the entry is behind and says why.
-func (repman *ReplicationManager) serverKvWriter(name string) credstore.StoreWriter {
+func (repman *ReplicationManager) serverKvWriter(name string) kvstore.StoreWriter {
 	e, ok := repman.Conf.SecretKvActiveEntryAt(config.SecretKvLevelServer, name)
 	if !ok {
 		return nil
 	}
 	if !config.IsOrchestratorSecretKvPlugin(e.Plugin) {
-		return credstore.NewVaultKV(credstore.VaultSettingsFromEntry(repman.Conf, e), nil)
+		return vault.NewVaultKV(vault.VaultSettingsFromEntry(repman.Conf, e), nil)
 	}
 	clusterName := repman.Conf.SecretKvSetting(e, config.ConstSecretKvOrchestratorCluster)
 	cl := repman.getClusterByName(clusterName)
@@ -116,7 +117,7 @@ func (repman *ReplicationManager) serverKvWriter(name string) credstore.StoreWri
 // failingStoreWriter writes nothing and says why: every item is requeued, the entry is behind.
 type failingStoreWriter struct{ err error }
 
-func (w failingStoreWriter) WriteAll(_ context.Context, items []credstore.StoreItem, _ credstore.Timeout) ([]credstore.StoreItem, error) {
+func (w failingStoreWriter) WriteAll(_ context.Context, items []kvstore.StoreItem, _ kvstore.Timeout) ([]kvstore.StoreItem, error) {
 	return items, w.err
 }
 
@@ -135,13 +136,13 @@ func (repman *ReplicationManager) setServerKvBehind(entry, why string) {
 
 // serverKvItems are the items writing ver of key to every active server entry ("" every one,
 // else entry only). None, each entry behind, while the instance is not named.
-func (repman *ReplicationManager) serverKvItems(entry, key string, ver credstore.Version, compare bool) []credstore.StoreItem {
+func (repman *ReplicationManager) serverKvItems(entry, key string, ver kvstore.Version, compare bool) []kvstore.StoreItem {
 	active := repman.Conf.SecretKvActiveAt(config.SecretKvLevelServer)
 	if len(active) == 0 || ver.Value == "" {
 		return nil
 	}
 	name, named := repman.Conf.InstanceStoreName()
-	var items []credstore.StoreItem
+	var items []kvstore.StoreItem
 	for _, e := range active {
 		if entry != "" && e.Name != entry {
 			continue
@@ -154,12 +155,12 @@ func (repman *ReplicationManager) serverKvItems(entry, key string, ver credstore
 			// the move writes every version in order, this one included (checkServerKvMoves)
 			continue
 		}
-		items = append(items, credstore.StoreItem{Entry: e.Name, Path: repman.Conf.ServerSecretKvFolder(e, name), Key: key, Version: ver, Compare: compare})
+		items = append(items, kvstore.StoreItem{Entry: e.Name, Path: repman.Conf.ServerSecretKvFolder(e, name), Key: key, Version: ver, Compare: compare})
 		// the key the infrastructure documents for the instance's user list in its orchestrator
 		// (<api host>_api-credentials, the CRM's SSH page): kept current by the mandatory store
 		if e.Offer == config.ConstSecretKvOrchestratorOffer && key == apiCredentialsKey {
 			if host, why := aliasHost(repman.Conf.APIPublicURL); why == "" {
-				items = append(items, credstore.StoreItem{Entry: e.Name, Path: host, Key: key, Version: ver, Compare: compare, Alias: true})
+				items = append(items, kvstore.StoreItem{Entry: e.Name, Path: host, Key: key, Version: ver, Compare: compare, Alias: true})
 			} else {
 				repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModVault, config.LvlWarn, "Server credential store %s: the user list is not written under <api host>_%s: %s", e.Name, key, why)
 			}
@@ -196,16 +197,16 @@ func (repman *ReplicationManager) startServerKvWorker() {
 
 // serverSecretVersion is this instance's current version of server secret key: the version
 // store's, else the chain's value now (versioning off: the config is the store).
-func (repman *ReplicationManager) serverSecretVersion(key string) credstore.Version {
+func (repman *ReplicationManager) serverSecretVersion(key string) kvstore.Version {
 	if v, ok := repman.serverVersionStore().Latest(key); ok {
 		return v
 	}
-	return credstore.Version{Value: repman.Conf.GetDecryptedValue(key), At: time.Now().UTC(), By: repman.Conf.ArbitrationSasUniqueId}
+	return kvstore.Version{Value: repman.Conf.GetDecryptedValue(key), At: time.Now().UTC(), By: repman.Conf.ArbitrationSasUniqueId}
 }
 
 // onServerCredentialChange is the server chain's hook, outside its lock: each server secret
 // changed goes to every server entry.
-func (repman *ReplicationManager) onServerCredentialChange(changes []credstore.Change) {
+func (repman *ReplicationManager) onServerCredentialChange(changes []kvstore.Change) {
 	for _, ch := range changes {
 		repman.queueServerVersion(ch.Key)
 	}
@@ -223,7 +224,7 @@ func (repman *ReplicationManager) serverKvFullPass() {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	var items []credstore.StoreItem
+	var items []kvstore.StoreItem
 	for _, key := range keys {
 		items = append(items, repman.serverKvItems("", key, repman.serverSecretVersion(key), true)...)
 	}
@@ -536,7 +537,7 @@ func (repman *ReplicationManager) serverSecretKvList() ServerSecretKvListResult 
 			if e.Offer == config.ConstSecretKvOrchestratorOffer {
 				// the second key of the same secret: two prefixes in the object, said here
 				if host, why := aliasHost(repman.Conf.APIPublicURL); why == "" {
-					st.AliasPath = credstore.StoreItem{Path: host, Key: apiCredentialsKey}.PrefixedKey()
+					st.AliasPath = kvstore.StoreItem{Path: host, Key: apiCredentialsKey}.PrefixedKey()
 				}
 			}
 		}

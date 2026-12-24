@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/opensvc/opensvctest"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -88,10 +88,10 @@ func openSVCStoreTestCluster(t *testing.T, p12Path, host string) *Cluster {
 	return cl
 }
 
-func testStoreItems(n int) []credstore.StoreItem {
-	items := make([]credstore.StoreItem, n)
+func testStoreItems(n int) []kvstore.StoreItem {
+	items := make([]kvstore.StoreItem, n)
 	for i := range items {
-		items[i] = credstore.StoreItem{Entry: orchestratorStoreEntry, Key: "KEY_" + string(rune('A'+i)), Version: credstore.Version{Value: "v"}}
+		items[i] = kvstore.StoreItem{Entry: orchestratorStoreEntry, Key: "KEY_" + string(rune('A'+i)), Version: kvstore.Version{Value: "v"}}
 	}
 	return items
 }
@@ -102,7 +102,7 @@ func TestOpenSVCStoreCertNotLoadedFailsFast(t *testing.T) {
 	cl := openSVCStoreTestCluster(t, filepath.Join(t.TempDir(), "missing.p12"), "127.0.0.1:1")
 	items := testStoreItems(3)
 	start := time.Now()
-	failed, err := cl.openSVCStore().WriteAll(context.Background(), items, credstore.Timeout(5*time.Second))
+	failed, err := cl.openSVCStore().WriteAll(context.Background(), items, kvstore.Timeout(5*time.Second))
 	if !errors.Is(err, errOpenSVCCertNotLoaded) {
 		t.Fatalf("err = %v, want errOpenSVCCertNotLoaded", err)
 	}
@@ -150,7 +150,7 @@ func TestOpenSVCStoreWriteAllDeadAgentV3(t *testing.T) {
 	items := testStoreItems(5)
 	budget := 300 * time.Millisecond
 	start := time.Now()
-	failed, werr := cl.openSVCStore().WriteAll(context.Background(), items, credstore.Timeout(budget))
+	failed, werr := cl.openSVCStore().WriteAll(context.Background(), items, kvstore.Timeout(budget))
 	elapsed := time.Since(start)
 	if werr == nil {
 		t.Fatalf("expected an error from a dead agent")

@@ -9,7 +9,7 @@ import (
 	"fmt"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 	kclient "k8s.io/client-go/kubernetes"
 )
@@ -64,9 +64,9 @@ type Unsupported interface {
 // moment of each write. A value is never logged (F10).
 type Credentials interface {
 	// StoreItem is the version-queue item of key holding value, written by this instance now.
-	StoreItem(key, value string) credstore.StoreItem
+	StoreItem(key, value string) kvstore.StoreItem
 	// StoreTimeout bounds a write of the cluster's Secret.
-	StoreTimeout() credstore.Timeout
+	StoreTimeout() kvstore.Timeout
 	// Report hands a value written to the Secret to the credential stores (never read back).
 	Report(key, value string)
 	// Queue queues a value for the orchestrator's store writer (its own goroutine and timeout).
@@ -365,7 +365,7 @@ func (o *Orchestrator) Resize(d orchestrators.ServiceDescription) error {
 
 // Secrets: the cluster's Secret (ClusterStore), or the Secret repman-system in n.Name for the
 // server level (n.Plugin).
-func (o *Orchestrator) Secrets(n orchestrators.NamespaceDescription) (credstore.StoreWriter, error) {
+func (o *Orchestrator) Secrets(n orchestrators.NamespaceDescription) (kvstore.StoreWriter, error) {
 	if n.Plugin == "" {
 		return o.ClusterStore(), nil
 	}
@@ -414,7 +414,7 @@ func (o *Orchestrator) PatchSecretValues(client kclient.Interface, values map[st
 // password explicitly, so the rotation calls it with the freshly rotated value.
 func (o *Orchestrator) PublishDatabaseSecret(client kclient.Interface, password string) error {
 	cred := o.seam.Credentials
-	if _, err := o.ClusterStore().WriteWith(context.TODO(), client, []credstore.StoreItem{cred.StoreItem(SecretKeyRootPassword, password)}, cred.StoreTimeout()); err != nil {
+	if _, err := o.ClusterStore().WriteWith(context.TODO(), client, []kvstore.StoreItem{cred.StoreItem(SecretKeyRootPassword, password)}, cred.StoreTimeout()); err != nil {
 		return err
 	}
 	cred.Report(SecretKeyRootPassword, password)
@@ -432,7 +432,7 @@ func (o *Orchestrator) PublishJobsKey(client kclient.Interface) error {
 	if key == "" {
 		return nil
 	}
-	if _, err := o.ClusterStore().WriteWith(context.TODO(), client, []credstore.StoreItem{cred.StoreItem(SecretKeyJobsKey, key)}, cred.StoreTimeout()); err != nil {
+	if _, err := o.ClusterStore().WriteWith(context.TODO(), client, []kvstore.StoreItem{cred.StoreItem(SecretKeyJobsKey, key)}, cred.StoreTimeout()); err != nil {
 		return fmt.Errorf("publish the jobs key: %w", err)
 	}
 	return nil

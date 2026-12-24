@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 	"github.com/signal18/replication-manager/share"
@@ -1452,7 +1452,7 @@ func (cluster *Cluster) writeOpenSVCRootPassword(svc opensvc.Collector, password
 	// through the store writer: it saves the superseded value to MYSQL_ROOT_PASSWORD_OLD before
 	// it overwrites the key, within one bounded budget (#2356). A direct write here would leave the
 	// queue nothing to save: the old password would be lost.
-	_, err := cluster.openSVCStore().WriteWith(context.Background(), svc, []credstore.StoreItem{{
+	_, err := cluster.openSVCStore().WriteWith(context.Background(), svc, []kvstore.StoreItem{{
 		Entry: orchestratorStoreEntry, Key: "MYSQL_ROOT_PASSWORD", Version: cluster.selfVersion(password),
 	}}, cluster.storeTimeout())
 	c.mu.Lock()
@@ -1566,10 +1566,10 @@ func (cluster *Cluster) seedOrchestratorPasswords(svc opensvc.Collector) map[str
 		{"MYSQL_ROOT_PASSWORD", cluster.GetDbPass()},
 		{"SHARDPROXY_ROOT_PASSWORD", cluster.GetShardPass()},
 	}
-	items := make([]credstore.StoreItem, 0, len(values))
+	items := make([]kvstore.StoreItem, 0, len(values))
 	for _, kv := range values {
 		// written even when empty, as before: a service template may reference the key
-		items = append(items, credstore.StoreItem{Entry: orchestratorStoreEntry, Key: kv.key, Version: cluster.selfVersion(kv.value)})
+		items = append(items, kvstore.StoreItem{Entry: orchestratorStoreEntry, Key: kv.key, Version: cluster.selfVersion(kv.value)})
 	}
 	// one budget for the three keys, as a queue pass (#2357 review)
 	failed, err := cluster.openSVCStore().WriteWith(context.Background(), svc, items, cluster.storeTimeout())

@@ -17,7 +17,9 @@ import (
 
 	vault "github.com/hashicorp/vault/api"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
+	"github.com/signal18/replication-manager/plugins/kvstore/localfile"
+	kvvault "github.com/signal18/replication-manager/plugins/kvstore/vault"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -57,15 +59,15 @@ var engineSecretKeys = []string{"db-servers-credential", "replication-credential
 // secretKvStores is the cluster's store queue, its worker and what the states come from.
 type secretKvStores struct {
 	once    sync.Once
-	queue   *credstore.StoreQueue
+	queue   *kvstore.StoreQueue
 	running atomic.Bool
 	passDue atomic.Bool
 	// versions: the in-memory versions of the cluster's secrets, head of its chain; the
 	// local file is their copy, written by the save callback only (T25)
-	versions *credstore.VersionStore
+	versions *kvstore.VersionStore
 	// file: the versions' local file (the secret_kv-config plugin's): a standby loads it
 	// again when the config pull changes it (rule 11)
-	file *credstore.FileBinding
+	file *localfile.FileBinding
 	// apply gives the servers a credential that changed; nil: the cluster's own setters
 	apply func(key string)
 
@@ -95,10 +97,10 @@ type secretKvStores struct {
 	initTried    atomic.Int64
 }
 
-func (cluster *Cluster) storeQueue() *credstore.StoreQueue {
+func (cluster *Cluster) storeQueue() *kvstore.StoreQueue {
 	c := &cluster.secretKv
 	c.once.Do(func() {
-		c.queue = credstore.NewStoreQueue(func() int { return cluster.Conf.SecretKvQueueLimit })
+		c.queue = kvstore.NewStoreQueue(func() int { return cluster.Conf.SecretKvQueueLimit })
 		c.behind = map[string]string{}
 		c.passed = map[string]bool{}
 		c.pinnedPaths = map[string]bool{}
@@ -126,19 +128,19 @@ func (cluster *Cluster) secretFolders(key string) []string {
 	case isDatabaseSecretKey(key):
 		for _, srv := range cluster.Servers {
 			if srv != nil {
-				out = append(out, credstore.KindDatabases+"/"+secretServerName(srv))
+				out = append(out, kvstore.KindDatabases+"/"+secretServerName(srv))
 			}
 		}
 	case proxySecretKeys[key] != "":
 		for _, prx := range cluster.Proxies {
 			if prx != nil && prx.GetType() == proxySecretKeys[key] {
-				out = append(out, credstore.KindProxies+"/"+prx.GetName())
+				out = append(out, kvstore.KindProxies+"/"+prx.GetName())
 			}
 		}
 	default:
 		if _, ok := config.ArchiveSecretName(key); ok {
 			if a := cluster.Conf.AttachedArchive(); a != "" {
-				out = append(out, credstore.KindArchives+"/"+a)
+				out = append(out, kvstore.KindArchives+"/"+a)
 			}
 		}
 	}
@@ -166,12 +168,12 @@ func (cluster *Cluster) secretKeys() []string {
 }
 
 // selfVersion is a version this instance writes now.
-func (cluster *Cluster) selfVersion(value string) credstore.Version {
-	return credstore.Version{Value: value, At: time.Now().UTC(), By: cluster.Conf.ArbitrationSasUniqueId}
+func (cluster *Cluster) selfVersion(value string) kvstore.Version {
+	return kvstore.Version{Value: value, At: time.Now().UTC(), By: cluster.Conf.ArbitrationSasUniqueId}
 }
 
 // CopySecret hands one version of a secret of an object of the cluster to every active
-// store: kind is credstore.Kind*, object the database server, proxy, app or archive name, key
+// store: kind is kvstore.Kind*, object the database server, proxy, app or archive name, key
 // the setting's name, value plain. The credential chain writes through it; the proxy, app and
 // orchestrator writers (CreateSecretKeyValue*, k8sPatchSecretValues) will. Never blocks.
 func (cluster *Cluster) CopySecret(kind, object, key, value string) {
@@ -180,18 +182,18 @@ func (cluster *Cluster) CopySecret(kind, object, key, value string) {
 
 // queueVersions queues a version of key under folders for entry ("" every active store) and
 // starts the worker. Nothing on a standby monitor: it records versions in its own file only.
-func (cluster *Cluster) queueVersions(entry, key string, folders []string, ver credstore.Version, compare bool) {
+func (cluster *Cluster) queueVersions(entry, key string, folders []string, ver kvstore.Version, compare bool) {
 	if !cluster.IsActive() || ver.Value == "" || len(folders) == 0 {
 		return
 	}
-	var items []credstore.StoreItem
+	var items []kvstore.StoreItem
 	for _, e := range cluster.Conf.SecretKvActive() {
 		if entry != "" && e.Name != entry {
 			continue
 		}
 		space := cluster.Conf.SecretKvFolder(e, cluster.Name)
 		for _, f := range folders {
-			items = append(items, credstore.StoreItem{Entry: e.Name, Path: space + "/" + f, Key: key, Version: ver, Compare: compare})
+			items = append(items, kvstore.StoreItem{Entry: e.Name, Path: space + "/" + f, Key: key, Version: ver, Compare: compare})
 		}
 	}
 	if len(items) == 0 {
@@ -203,7 +205,7 @@ func (cluster *Cluster) queueVersions(entry, key string, folders []string, ver c
 
 // onCredentialChange is the credential chain's hook, outside its lock: each version the
 // version store just made goes to every vault entry, with its time and writer.
-func (cluster *Cluster) onCredentialChange(changes []credstore.Change) {
+func (cluster *Cluster) onCredentialChange(changes []kvstore.Change) {
 	vs := cluster.versionStore()
 	for _, ch := range changes {
 		ver, ok := vs.Latest(ch.Key)
@@ -218,20 +220,20 @@ func (cluster *Cluster) startSecretStores() {
 	cluster.secretRunner().Start()
 }
 
-func (cluster *Cluster) storeTimeout() credstore.Timeout {
-	return credstore.Timeout(time.Duration(cluster.Conf.SecretKvWriteTimeout) * time.Second)
+func (cluster *Cluster) storeTimeout() kvstore.Timeout {
+	return kvstore.Timeout(time.Duration(cluster.Conf.SecretKvWriteTimeout) * time.Second)
 }
 
-func (cluster *Cluster) vaultStore(e config.SecretKvConfig) *credstore.VaultKV {
-	return credstore.NewVaultKV(credstore.VaultSettingsFromEntry(cluster.Conf, e), nil)
+func (cluster *Cluster) vaultStore(e config.SecretKvConfig) *kvvault.VaultKV {
+	return kvvault.NewVaultKV(kvvault.VaultSettingsFromEntry(cluster.Conf, e), nil)
 }
 
-// secretRunner is the cluster's store worker (credstore.StoreRunner, the same for the server):
+// secretRunner is the cluster's store worker (kvstore.StoreRunner, the same for the server):
 // the full pass when one is due, then the queue, a failed store tried again after
 // secret-kv-retry-interval.
-func (cluster *Cluster) secretRunner() *credstore.StoreRunner {
+func (cluster *Cluster) secretRunner() *kvstore.StoreRunner {
 	c := &cluster.secretKv
-	return &credstore.StoreRunner{
+	return &kvstore.StoreRunner{
 		Queue:    cluster.storeQueue(),
 		Writer:   cluster.secretStoreWriter,
 		Timeout:  cluster.storeTimeout,
@@ -256,7 +258,7 @@ func (cluster *Cluster) secretRunner() *credstore.StoreRunner {
 
 // secretStoreWriter is entry's sink: the reserved orchestrator sink (OpenSVC sec / K8s
 // Secret) or an active vault entry; nil when it has none.
-func (cluster *Cluster) secretStoreWriter(name string) credstore.StoreWriter {
+func (cluster *Cluster) secretStoreWriter(name string) kvstore.StoreWriter {
 	if name == orchestratorStoreEntry {
 		if ow := cluster.orchestratorStoreWriter(); ow != nil {
 			return ow
@@ -290,11 +292,11 @@ func (cluster *Cluster) setStoreBehind(entry, why string) {
 
 // localVersion is this instance's current version of key: the version store's, else the
 // cache's value (the starting value) with no time, any stored version newer.
-func (cluster *Cluster) localVersion(key string) credstore.Version {
+func (cluster *Cluster) localVersion(key string) kvstore.Version {
 	if v, ok := cluster.versionStore().Latest(key); ok {
 		return v
 	}
-	return credstore.Version{Value: cluster.Conf.Secrets.Get(key).Value}
+	return kvstore.Version{Value: cluster.Conf.Secrets.Get(key).Value}
 }
 
 // secretFullPass reads the current version of every secret in every active store: a database
@@ -317,12 +319,12 @@ func (cluster *Cluster) secretFullPass() {
 	ctx := context.Background()
 	timeout := time.Duration(cluster.storeTimeout())
 	if timeout <= 0 {
-		timeout = credstore.DefaultStoreWriteTimeout
+		timeout = kvstore.DefaultStoreWriteTimeout
 	}
 	// one sign-in per store and pass
 	type conn struct {
 		e      config.SecretKvConfig
-		kv     *credstore.VaultKV
+		kv     *kvvault.VaultKV
 		client *vault.Client
 	}
 	var conns []conn
@@ -347,7 +349,7 @@ func (cluster *Cluster) secretFullPass() {
 			entry  string
 			space  string
 			folder string
-			ver    credstore.Version
+			ver    kvstore.Version
 			found  bool
 		}
 		var reads []read
@@ -374,7 +376,7 @@ func (cluster *Cluster) secretFullPass() {
 			}
 			space := cluster.Conf.SecretKvFolder(e, cluster.Name)
 			for _, folder := range cluster.secretFolders(key) {
-				it := credstore.StoreItem{Entry: e.Name, Path: space + "/" + folder, Key: key}
+				it := kvstore.StoreItem{Entry: e.Name, Path: space + "/" + folder, Key: key}
 				rctx, cancel := context.WithTimeout(ctx, timeout)
 				ver, found, err := kv.ReadItem(rctx, client, it, "")
 				cancel()
@@ -423,7 +425,7 @@ func splitUser(credential string) (string, string) {
 // version store takes it with its own time and writer (no new version), the chain's cache
 // reads it, the save writes the file, and the servers get it. A key pinned to a Vault path
 // in a file is left to its path (rule 12).
-func (cluster *Cluster) applyStoreWinner(key string, winner credstore.Version, from string) {
+func (cluster *Cluster) applyStoreWinner(key string, winner kvstore.Version, from string) {
 	c := &cluster.secretKv
 	c.mu.Lock()
 	pinnedPath := c.pinnedPaths[key]
@@ -510,7 +512,7 @@ func (cluster *Cluster) seedVaultPathSecrets() {
 			continue
 		}
 		if err := chain.Set(key, value); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModVault, config.LvlWarn, "Credential store %s: %s read at %s, not stored: %s", e.Name, key, path, credstore.Reason(err))
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModVault, config.LvlWarn, "Credential store %s: %s read at %s, not stored: %s", e.Name, key, path, kvstore.Reason(err))
 			cluster.Conf.Secrets.Set(key, config.Secret{Value: value})
 			continue
 		}
@@ -571,14 +573,14 @@ func (cluster *Cluster) keepCurrentCredentialInConfig(key string) {
 
 // versionStore is the cluster's version store, made once (a reload keeps it) and filled from
 // the local file when versioning is on.
-func (cluster *Cluster) versionStore() *credstore.VersionStore {
+func (cluster *Cluster) versionStore() *kvstore.VersionStore {
 	cluster.storeQueue()
 	c := &cluster.secretKv
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.versions == nil {
-		c.versions = credstore.NewVersionStore(func() *config.Config { return cluster.Conf }, isVersionedKey, cluster.versionsKeepError, cluster.Save)
-		c.file = &credstore.FileBinding{DataDir: func() string { return cluster.Conf.WorkingDir }, Scope: credstore.ClusterScope(cluster.Name), Loaded: cluster.handOverServerVersions}
+		c.versions = kvstore.NewVersionStore(func() *config.Config { return cluster.Conf }, isVersionedKey, cluster.versionsKeepError, cluster.Save)
+		c.file = &localfile.FileBinding{DataDir: func() string { return cluster.Conf.WorkingDir }, Scope: kvstore.ClusterScope(cluster.Name), Loaded: cluster.handOverServerVersions}
 		if cluster.Conf != nil && cluster.Conf.IsMonitoringSecretVersioningEnabled() {
 			if err := c.file.LoadInto(c.versions); err != nil {
 				// never overwritten until read: each save tries again (FileBinding.Save)
@@ -598,7 +600,7 @@ func (cluster *Cluster) isServerSecret(key string) bool {
 // in this cluster's file, at each load of the file. The server writes them to its own file
 // first; only then is this cluster's file written without them (at the next save). When the
 // server could not write them, they stay here: a rotation is never in no file.
-func (cluster *Cluster) handOverServerVersions(vs *credstore.VersionStore) {
+func (cluster *Cluster) handOverServerVersions(vs *kvstore.VersionStore) {
 	g := cluster.ServerGlobals
 	if g == nil || g.ServerSecrets == nil || g.ServerSecrets.Held == nil || g.AdoptServerVersions == nil {
 		return
@@ -654,7 +656,7 @@ func (cluster *Cluster) writeSecretVersionFile() error {
 	// F9 whatever the order of events: a version kept in memory without the key (a vault read
 	// with versioning off, versioning then turned on) is encrypted once the key is there, and
 	// never written before.
-	return cluster.secretKv.file.Save(vs, credstore.LooksEncrypted, credstore.AutoPrune(cluster.Conf))
+	return cluster.secretKv.file.Save(vs, kvstore.LooksEncrypted, localfile.AutoPrune(cluster.Conf))
 }
 
 // CheckSecretKvStores runs at each tick on the active monitor: the full pass at start, for a
@@ -741,7 +743,7 @@ func (cluster *Cluster) CheckSecretKvStores() {
 	if dropsUnresolved {
 		limit := cluster.Conf.SecretKvQueueLimit
 		if limit <= 0 {
-			limit = credstore.DefaultStoreQueueLimit
+			limit = kvstore.DefaultStoreQueueLimit
 		}
 		cluster.SecurityStateMachine.AddState("WARN0272", state.State{ErrType: "WARNING", ErrFrom: "SECURITY",
 			ErrDesc: fmt.Sprintf(clusterError["WARN0272"], drops, limit)})
@@ -761,7 +763,7 @@ func (cluster *Cluster) rotateWithVaultEngine(e config.SecretKvConfig) error {
 		return err
 	}
 	users := []struct{ key, user string }{{"db-servers-credential", cluster.GetDbUser()}, {"replication-credential", cluster.GetRplUser()}}
-	var changes []credstore.Change
+	var changes []kvstore.Change
 	rotated := map[string]bool{}
 	for _, u := range users {
 		if !rotated[u.user] {
@@ -776,7 +778,7 @@ func (cluster *Cluster) rotateWithVaultEngine(e config.SecretKvConfig) error {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Password rotation: credential store %s: database/static-creds/%s not read: %s", e.Name, u.user, err)
 			return err
 		}
-		changes = append(changes, credstore.Change{Key: u.key, Value: value})
+		changes = append(changes, kvstore.Change{Key: u.key, Value: value})
 	}
 	if err := cluster.CredentialChain().SetAll(changes...); err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Password rotation: Vault rotated the passwords, repman could not store them: %s", err)
@@ -822,14 +824,14 @@ func (cluster *Cluster) startingValueEncrypted(raw string) (string, bool) {
 // ChainAtStart is the credential chain a start builds for this cluster from the files on disk
 // (#2227 rule 1b): started is the config the start loads, the version store is filled from
 // the local file as at a start. It leaves the running cluster as it is.
-func (cluster *Cluster) ChainAtStart(started *config.Config) *credstore.Chain {
-	vs := credstore.NewVersionStore(func() *config.Config { return started }, isVersionedKey, nil, nil)
+func (cluster *Cluster) ChainAtStart(started *config.Config) *kvstore.Chain {
+	vs := kvstore.NewVersionStore(func() *config.Config { return started }, isVersionedKey, nil, nil)
 	if started.IsMonitoringSecretVersioningEnabled() {
 		if file, err := loadSecretVersionStore(SecretVersionStorePath(started.WorkingDir, cluster.Name)); err == nil {
 			vs.Load(file)
 		}
 	}
-	return credstore.NewVersionedChain(started, nil, vs)
+	return kvstore.NewVersionedChain(started, nil, vs)
 }
 
 // SecretVersionsInFile are the values (decrypted, for a test's comparison only) the local
@@ -849,7 +851,7 @@ func (cluster *Cluster) SecretVersionsInFile(key string) ([]string, error) {
 // SecretKvRead reads key under a database server's folder in an active vault entry: for a
 // test's comparison only.
 func (cluster *Cluster) SecretKvRead(e config.SecretKvConfig, server, key string) (string, bool, error) {
-	return cluster.SecretKvReadObject(e, credstore.KindDatabases, server, key)
+	return cluster.SecretKvReadObject(e, kvstore.KindDatabases, server, key)
 }
 
 // SecretKvReadObject reads key under an object's folder (<kind>/<object>: databases/<server>,
@@ -858,7 +860,7 @@ func (cluster *Cluster) SecretKvReadObject(e config.SecretKvConfig, kind, object
 	kv := cluster.vaultStore(e)
 	timeout := time.Duration(cluster.storeTimeout())
 	if timeout <= 0 {
-		timeout = credstore.DefaultStoreWriteTimeout
+		timeout = kvstore.DefaultStoreWriteTimeout
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*timeout)
 	defer cancel()
@@ -866,7 +868,7 @@ func (cluster *Cluster) SecretKvReadObject(e config.SecretKvConfig, kind, object
 	if err != nil {
 		return "", false, err
 	}
-	it := credstore.StoreItem{Path: cluster.Conf.SecretKvFolder(e, cluster.Name) + "/" + kind + "/" + object, Key: key}
+	it := kvstore.StoreItem{Path: cluster.Conf.SecretKvFolder(e, cluster.Name) + "/" + kind + "/" + object, Key: key}
 	v, found, err := kv.ReadItem(ctx, client, it, "")
 	return v.Value, found, err
 }
@@ -912,7 +914,7 @@ func (cluster *Cluster) ReadVaultsAtStart() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	newest := map[string]credstore.Version{}
+	newest := map[string]kvstore.Version{}
 	engine := map[string]bool{}
 	from := map[string]string{}
 	for _, e := range entries {
@@ -934,14 +936,14 @@ func (cluster *Cluster) ReadVaultsAtStart() {
 					cluster.setStoreBehind(e.Name, fmt.Sprintf("read at start: database/static-creds/%s: %s", user, err))
 					continue
 				}
-				newest[key], engine[key], from[key] = credstore.Version{Value: value, At: at}, true, e.Name
+				newest[key], engine[key], from[key] = kvstore.Version{Value: value, At: at}, true, e.Name
 				continue
 			}
 			if engine[key] {
 				continue
 			}
 			for _, folder := range cluster.secretFolders(key) {
-				it := credstore.StoreItem{Entry: e.Name, Path: space + "/" + folder, Key: key}
+				it := kvstore.StoreItem{Entry: e.Name, Path: space + "/" + folder, Key: key}
 				ver, found, err := kv.ReadItem(ctx, client, it, "")
 				if err != nil {
 					cluster.setStoreBehind(e.Name, fmt.Sprintf("read at start: %s/%s: %s", it.Path, key, err))
@@ -1014,7 +1016,7 @@ func AppendSecretVersionFile(path, key, hashValue string, by int) error {
 	at := time.Now().UTC()
 	if len(versions) > 0 {
 		n = versions[len(versions)-1].Version + 1
-		at = credstore.AfterLast(at, versions[len(versions)-1].At())
+		at = kvstore.AfterLast(at, versions[len(versions)-1].At())
 	}
 	store[key] = append(versions, secretVersion{Version: n, HashValue: hashValue, RotatedAt: at.UTC().Format(time.RFC3339Nano), WrittenBy: by})
 	return writeSecretVersionStoreAtomic(path, store)
@@ -1063,16 +1065,16 @@ func (cluster *Cluster) PruneSecretHistory(key string, dryRun bool, by string) (
 	// read before the store's lock (the chain may read the store): the filter below only
 	// compares, under the lock, so a version recorded meanwhile is never lost (Prune)
 	held, current := vs.Holds(key), cluster.Conf.GetDecryptedValue(key)
-	before, after := vs.Prune(key, dryRun, func(versions []credstore.FileVersion) []credstore.FileVersion {
+	before, after := vs.Prune(key, dryRun, func(versions []kvstore.FileVersion) []kvstore.FileVersion {
 		if held {
-			pruned, _, _ := credstore.PruneVersions(map[string][]credstore.FileVersion{key: versions}, 1)
+			pruned, _, _ := localfile.PruneVersions(map[string][]kvstore.FileVersion{key: versions}, 1)
 			return pruned[key]
 		}
 		// versions is oldest first: last is the latest. A latest version that does not decrypt
 		// to the current value (or does not decrypt at all) is not kept: the history fails
 		// closed, the next reconcile records the current value again.
 		if last := versions[len(versions)-1]; cluster.Conf.DecryptSecretValue(key, last.HashValue) == current {
-			return []credstore.FileVersion{last}
+			return []kvstore.FileVersion{last}
 		}
 		return nil
 	})
@@ -1093,8 +1095,8 @@ func (cluster *Cluster) PruneSecretHistory(key string, dryRun bool, by string) (
 // under every shard proxy. The others are the instance's (the API admin password, the system
 // API key, the API auth header): never copied (rule 6).
 var orchestratorSecretKind = map[string]string{
-	"MYSQL_ROOT_PASSWORD":      credstore.KindDatabases,
-	"SHARDPROXY_ROOT_PASSWORD": credstore.KindProxies,
+	"MYSQL_ROOT_PASSWORD":      kvstore.KindDatabases,
+	"SHARDPROXY_ROOT_PASSWORD": kvstore.KindProxies,
 }
 
 // reportOrchestratorSecret is what an orchestrator writer calls once it set a secret (rule 7):
@@ -1107,23 +1109,23 @@ func (cluster *Cluster) reportOrchestratorSecret(object, key, value string) {
 	if object != "env" {
 		// an app secret is written where the entry holds another value only (#2306): the save
 		// already versioned it, and a provisioning that sets an unchanged value makes no version
-		cluster.queueVersions("", key, []string{credstore.KindApps + "/" + object}, cluster.selfVersion(value), true)
+		cluster.queueVersions("", key, []string{kvstore.KindApps + "/" + object}, cluster.selfVersion(value), true)
 		return
 	}
 	// keep the orchestrator secret current through the version queue (#2356), with its one-deep
 	// _OLD history, instead of only the bespoke write: the DB root and shard proxy passwords.
 	cluster.queueOrchestrator(key, value)
 	switch orchestratorSecretKind[key] {
-	case credstore.KindDatabases:
+	case kvstore.KindDatabases:
 		for _, srv := range cluster.Servers {
 			if srv != nil {
-				cluster.CopySecret(credstore.KindDatabases, secretServerName(srv), key, value)
+				cluster.CopySecret(kvstore.KindDatabases, secretServerName(srv), key, value)
 			}
 		}
-	case credstore.KindProxies:
+	case kvstore.KindProxies:
 		for _, prx := range cluster.Proxies {
 			if prx != nil && prx.GetType() == config.ConstProxySpider {
-				cluster.CopySecret(credstore.KindProxies, prx.GetName(), key, value)
+				cluster.CopySecret(kvstore.KindProxies, prx.GetName(), key, value)
 			}
 		}
 	}
@@ -1132,7 +1134,7 @@ func (cluster *Cluster) reportOrchestratorSecret(object, key, value string) {
 // IsAppSecretVersionKey reports whether key is an app secret's key in the version store
 // (apps/<app name>/<key>, #2306), not a setting of the cluster's config.
 func IsAppSecretVersionKey(key string) bool {
-	return strings.HasPrefix(key, credstore.KindApps+"/")
+	return strings.HasPrefix(key, kvstore.KindApps+"/")
 }
 
 // appSecretValues are an app's secrets (rule 6) by their key in the stores, each value in
@@ -1204,7 +1206,7 @@ func (cluster *Cluster) versionAppSecrets() {
 		if app == nil {
 			continue
 		}
-		folder := credstore.KindApps + "/" + app.Name
+		folder := kvstore.KindApps + "/" + app.Name
 		for key, plain := range cluster.appSecretValues(app) {
 			vkey := folder + "/" + key
 			// Latest decrypts with DecryptSecretValue, which splits a stored value on ',' and
@@ -1234,7 +1236,7 @@ func (cluster *Cluster) queueAppSecrets() {
 		if app == nil {
 			continue
 		}
-		folder := credstore.KindApps + "/" + app.Name
+		folder := kvstore.KindApps + "/" + app.Name
 		for key, plain := range cluster.appSecretValues(app) {
 			ver := cluster.selfVersion(plain)
 			if last, ok := vs.Latest(folder + "/" + key); ok && last.Value == plain {
@@ -1366,12 +1368,12 @@ func (cluster *Cluster) RemoveSecretKv(name string) error {
 // default (#2227 rule 1).
 func (cluster *Cluster) initialSource(key string) string {
 	if _, ok := cluster.Conf.GetImmuableFlag(key); ok {
-		return credstore.SourcePinned
+		return kvstore.SourcePinned
 	}
 	if _, ok := cluster.Conf.GetDynamicFlag(key); ok {
-		return credstore.SourceDynamic
+		return kvstore.SourceDynamic
 	}
-	return credstore.SourceDefault
+	return kvstore.SourceDefault
 }
 
 // EnsureMarketplaceVaults gives a Cloud18-registered cluster the entries of the marketplace's

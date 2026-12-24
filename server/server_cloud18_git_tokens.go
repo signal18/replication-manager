@@ -6,7 +6,7 @@ package server
 
 import (
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // The git tokens of an instance registered through Cloud18 (#2159) have one owner
@@ -28,9 +28,9 @@ func (repman *ReplicationManager) keepCloud18GitTokens(conf *config.Config, main
 	inForce := conf == repman.Conf && repman.gitTokensInForce(main, pull)
 	conf.SetCloud18GitTokens(main, pull, expires)
 	if conf == repman.Conf && !inForce {
-		changes := []credstore.Change{{Key: "git-acces-token", Value: main}}
+		changes := []kvstore.Change{{Key: "git-acces-token", Value: main}}
 		if pull != "" {
-			changes = append(changes, credstore.Change{Key: "git-pull-access-token", Value: pull})
+			changes = append(changes, kvstore.Change{Key: "git-pull-access-token", Value: pull})
 		}
 		repman.serverSecrets.setMu.Lock()
 		err := repman.CredentialChain().SetAll(changes...)

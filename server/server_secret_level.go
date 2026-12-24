@@ -10,14 +10,15 @@ import (
 	"sync"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
+	"github.com/signal18/replication-manager/plugins/kvstore/localfile"
 )
 
 // The server level of the credential stores (CREDENTIAL_STORES.md "Two levels"): every secret
 // whose setting is tagged scope:"server" is the instance's. It has one version store and one
 // local file for the instance, <datadir>/secret_store.json, written by the server's save
 // callback (T25) and pushed with default.toml; every cluster reads it from the server's chain
-// (credstore.ServerLevel), never keeps its own copy.
+// (kvstore.ServerLevel), never keeps its own copy.
 
 // serverSecretKeys are the secrets tagged scope:"server".
 var serverSecretKeys = func() map[string]bool {
@@ -41,8 +42,8 @@ var errNoServerVersionedStore = errors.New("no store keeps the server secrets' v
 // serverSecrets is the server level's version store and its file.
 type serverSecrets struct {
 	mu       sync.Mutex
-	versions *credstore.VersionStore
-	file     *credstore.FileBinding
+	versions *kvstore.VersionStore
+	file     *localfile.FileBinding
 	// writeMu orders the file's writes: a save exporting an older state never writes after a
 	// rotation's write of a newer one
 	writeMu sync.Mutex
@@ -60,13 +61,13 @@ func (repman *ReplicationManager) serverVersionsKeepError() error {
 
 // serverVersionStore is the server secrets' version store, its file loaded at the first use
 // when versioning is on.
-func (repman *ReplicationManager) serverVersionStore() *credstore.VersionStore {
+func (repman *ReplicationManager) serverVersionStore() *kvstore.VersionStore {
 	s := &repman.serverSecrets
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.versions == nil {
-		s.versions = credstore.NewVersionStore(func() *config.Config { return repman.Conf }, isServerSecretKey, repman.serverVersionsKeepError, repman.Save)
-		s.file = &credstore.FileBinding{DataDir: func() string { return repman.Conf.WorkingDir }, Scope: credstore.ServerScope()}
+		s.versions = kvstore.NewVersionStore(func() *config.Config { return repman.Conf }, isServerSecretKey, repman.serverVersionsKeepError, repman.Save)
+		s.file = &localfile.FileBinding{DataDir: func() string { return repman.Conf.WorkingDir }, Scope: kvstore.ServerScope()}
 		if repman.Conf != nil && repman.Conf.IsMonitoringSecretVersioningEnabled() {
 			if err := s.file.LoadInto(s.versions); err != nil {
 				repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlWarn, "Server credential versions: %s not read: %s", s.file.Path(), err)
@@ -77,8 +78,8 @@ func (repman *ReplicationManager) serverVersionStore() *credstore.VersionStore {
 }
 
 // serverSecretLevel is the store a cluster's chain reads the server secrets from.
-func (repman *ReplicationManager) serverSecretLevel() *credstore.ServerLevel {
-	return &credstore.ServerLevel{Chain: repman.CredentialChain, Held: isServerSecretKey}
+func (repman *ReplicationManager) serverSecretLevel() *kvstore.ServerLevel {
+	return &kvstore.ServerLevel{Chain: repman.CredentialChain, Held: isServerSecretKey}
 }
 
 // writeServerSecretFile writes the server's local file when a version changed, encrypted only
@@ -93,7 +94,7 @@ func (repman *ReplicationManager) writeServerSecretFile() error {
 	vs := repman.serverVersionStore()
 	repman.serverSecrets.writeMu.Lock()
 	defer repman.serverSecrets.writeMu.Unlock()
-	if err := repman.serverSecrets.file.Save(vs, credstore.LooksEncrypted, credstore.AutoPrune(repman.Conf)); err != nil {
+	if err := repman.serverSecrets.file.Save(vs, kvstore.LooksEncrypted, localfile.AutoPrune(repman.Conf)); err != nil {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModConfigLoad, config.LvlErr, "Failed to persist the server secret versions %s: %v", repman.serverSecrets.file.Path(), err)
 		return err
 	}
@@ -127,8 +128,8 @@ func (repman *ReplicationManager) reloadServerVersionsFromPeer() {
 // file: the newest is the current one, so a rotation made before the upgrade stays in force.
 // The server's file is written at once: a cluster drops its copy only once it is there. True
 // when a version was added.
-func (repman *ReplicationManager) adoptServerVersions(file map[string][]credstore.FileVersion) (bool, error) {
-	kept := map[string][]credstore.FileVersion{}
+func (repman *ReplicationManager) adoptServerVersions(file map[string][]kvstore.FileVersion) (bool, error) {
+	kept := map[string][]kvstore.FileVersion{}
 	for key, versions := range file {
 		if gitTokenKeys[key] {
 			// a cluster recorded the git tokens only as a side copy, never as their owner: an
@@ -160,16 +161,16 @@ func (repman *ReplicationManager) adoptServerVersions(file map[string][]credstor
 // False when a cluster's file could not be read: a rotation it holds is unknown, so the value
 // in a config file must not be taken over it.
 func (repman *ReplicationManager) adoptClusterServerVersions() bool {
-	local := credstore.LocalFile{DataDir: repman.Conf.WorkingDir}
+	local := localfile.LocalFile{DataDir: repman.Conf.WorkingDir}
 	all := true
 	for _, name := range repman.ClusterList {
 		if name == "" {
 			continue
 		}
-		file, err := local.Load(credstore.ClusterScope(name))
+		file, err := local.Load(kvstore.ClusterScope(name))
 		if err != nil {
 			all = false
-			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Server credential versions: %s not read: %s", local.Path(credstore.ClusterScope(name)), err)
+			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Server credential versions: %s not read: %s", local.Path(kvstore.ClusterScope(name)), err)
 			continue
 		}
 		if _, err := repman.adoptServerVersions(file); err != nil {
@@ -182,7 +183,7 @@ func (repman *ReplicationManager) adoptClusterServerVersions() bool {
 // adoptServerVersionsFromCluster is the cluster's hand-over at each load of its file: a cluster
 // loaded after the start (added, or its file restored or read again) may bring a newer version,
 // which every cluster then reads. Asynchronous: the cluster holds its store's lock.
-func (repman *ReplicationManager) adoptServerVersionsFromCluster(file map[string][]credstore.FileVersion) error {
+func (repman *ReplicationManager) adoptServerVersionsFromCluster(file map[string][]kvstore.FileVersion) error {
 	added, err := repman.adoptServerVersions(file)
 	if added {
 		go repman.applyServerSecrets()

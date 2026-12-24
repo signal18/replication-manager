@@ -11,7 +11,7 @@ import (
 	"fmt"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 )
 
@@ -355,7 +355,7 @@ func (u *unsupportedOrchestrator) RemoveNamespace(NamespaceDescription) error {
 
 // Secrets: the cluster's shared secret is a writer answering ErrOrchestratorNotSupported, never
 // nil; a server-level store is not supported.
-func (u *unsupportedOrchestrator) Secrets(n NamespaceDescription) (credstore.StoreWriter, error) {
+func (u *unsupportedOrchestrator) Secrets(n NamespaceDescription) (kvstore.StoreWriter, error) {
 	if n.Plugin == "" {
 		return &notSupportedStore{orch: u.orch}, nil
 	}
@@ -421,7 +421,7 @@ type notSupportedStore struct {
 	orch OrchestratorInfo
 }
 
-func (s *notSupportedStore) WriteAll(_ context.Context, items []credstore.StoreItem, _ credstore.Timeout) ([]credstore.StoreItem, error) {
+func (s *notSupportedStore) WriteAll(_ context.Context, items []kvstore.StoreItem, _ kvstore.Timeout) ([]kvstore.StoreItem, error) {
 	return items, notSupported("SecretStore.WriteAll", s.orch)
 }
 

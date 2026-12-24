@@ -13,7 +13,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // TestAppSecretVersions is the real-cluster regtest of the app secret versions (#2306, #2227
@@ -134,7 +134,7 @@ func (regtest *RegTest) appSecretVersions(cl *cluster.Cluster, withVault bool) b
 		for _, e := range vaults {
 			deadline := time.Now().Add(60 * time.Second)
 			for {
-				held, found, err := cl.SecretKvReadObject(e, credstore.KindApps, rtAppSecretHost, key)
+				held, found, err := cl.SecretKvReadObject(e, kvstore.KindApps, rtAppSecretHost, key)
 				if err == nil && found && held == value {
 					break
 				}

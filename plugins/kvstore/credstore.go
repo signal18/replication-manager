@@ -12,7 +12,7 @@
 // This package holds the interface, the chain and the stores of the internal
 // secret_kv-config plugin (PinnedConfig, DynamicConfig). The external plugins
 // (secret_kv-localstore, secret_kv-vault) come in later steps of #2075.
-package credstore
+package kvstore
 
 import (
 	"errors"

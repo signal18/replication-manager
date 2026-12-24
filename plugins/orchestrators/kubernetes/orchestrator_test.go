@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -67,7 +67,7 @@ func (testUnsupported) CreateNamespace(orchestrators.NamespaceDescription) error
 func (testUnsupported) RemoveNamespace(orchestrators.NamespaceDescription) error {
 	return ns("RemoveNamespace")
 }
-func (testUnsupported) Secrets(orchestrators.NamespaceDescription) (credstore.StoreWriter, error) {
+func (testUnsupported) Secrets(orchestrators.NamespaceDescription) (kvstore.StoreWriter, error) {
 	return nil, ns("Secrets")
 }
 func (testUnsupported) FreePort(orchestrators.NamespaceDescription) (string, error) {
@@ -109,14 +109,14 @@ type testCredentials struct {
 	header, jobsKey  string
 }
 
-func (c testCredentials) StoreItem(key, value string) credstore.StoreItem {
-	return credstore.StoreItem{Entry: "orchestrator", Key: key, Version: credstore.Version{Value: value, At: time.Now()}}
+func (c testCredentials) StoreItem(key, value string) kvstore.StoreItem {
+	return kvstore.StoreItem{Entry: "orchestrator", Key: key, Version: kvstore.Version{Value: value, At: time.Now()}}
 }
-func (c testCredentials) StoreTimeout() credstore.Timeout { return credstore.Timeout(5 * time.Second) }
-func (c testCredentials) Report(key, _ string)            { *c.reported = append(*c.reported, key) }
-func (c testCredentials) Queue(key, _ string)             { *c.queued = append(*c.queued, key) }
-func (c testCredentials) AuthHeader() string              { return c.header }
-func (c testCredentials) JobsKey() string                 { return c.jobsKey }
+func (c testCredentials) StoreTimeout() kvstore.Timeout { return kvstore.Timeout(5 * time.Second) }
+func (c testCredentials) Report(key, _ string)          { *c.reported = append(*c.reported, key) }
+func (c testCredentials) Queue(key, _ string)           { *c.queued = append(*c.queued, key) }
+func (c testCredentials) AuthHeader() string            { return c.header }
+func (c testCredentials) JobsKey() string               { return c.jobsKey }
 
 type testRig struct {
 	o                       *Orchestrator

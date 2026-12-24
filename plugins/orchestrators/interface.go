@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // The orchestrator interface has two levels and nothing per kind
@@ -113,7 +113,7 @@ type Namespace interface {
 	// Secrets is the namespace's secret as a store writer: the cluster's shared secret (never
 	// nil: a backend without one returns a writer whose every method answers
 	// ErrOrchestratorNotSupported), or a server-level store of n.Plugin.
-	Secrets(n NamespaceDescription) (credstore.StoreWriter, error)
+	Secrets(n NamespaceDescription) (kvstore.StoreWriter, error)
 	// FreePort is a free TCP port on the host the services run on, for a service a plan adds.
 	// ErrOrchestratorNotSupported: the backend places the services itself.
 	FreePort(n NamespaceDescription) (string, error)

@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // Where an API user's password lives: the instance's list (api-credentials, shared by every
@@ -69,7 +69,7 @@ func (cluster *Cluster) CanRotateAPIUserPassword(user string) error {
 		return nil
 	}
 	if err := cluster.CredentialChain().CanSet(apiUserListKey(scope)); err != nil {
-		return fmt.Errorf("%s cannot take a new value here: %s", apiUserListKey(scope), credstore.Reason(err))
+		return fmt.Errorf("%s cannot take a new value here: %s", apiUserListKey(scope), kvstore.Reason(err))
 	}
 	return nil
 }
@@ -118,7 +118,7 @@ func (cluster *Cluster) SetAPIUserPassword(user, scope, pass string) error {
 		return err
 	}
 	if scope == APIUserScopeInstance {
-		return credstore.ErrServerSecret
+		return kvstore.ErrServerSecret
 	}
 	key := apiUserListKey(scope)
 	list, found := config.APIUserListWithPassword(cluster.Conf.GetDecryptedValue(key), user, pass)
@@ -126,7 +126,7 @@ func (cluster *Cluster) SetAPIUserPassword(user, scope, pass string) error {
 		return ErrAPIUserUnknown
 	}
 	if err := cluster.CredentialChain().Set(key, list); err != nil {
-		return fmt.Errorf("%s not changed: %s", key, credstore.Reason(err))
+		return fmt.Errorf("%s not changed: %s", key, kvstore.Reason(err))
 	}
 	cluster.MarkSecretVersionStoreDirty()
 	cluster.LoadAPIUsers()
@@ -138,7 +138,7 @@ func (cluster *Cluster) SetAPIUserPassword(user, scope, pass string) error {
 // one cluster's settings.
 func (cluster *Cluster) SetCredential(key, value string) error {
 	if cluster.isServerSecret(key) {
-		return fmt.Errorf("%s: %w", key, credstore.ErrServerSecret)
+		return fmt.Errorf("%s: %w", key, kvstore.ErrServerSecret)
 	}
 	return cluster.CredentialChain().Set(key, value)
 }

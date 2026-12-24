@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/s18log"
 )
@@ -324,12 +324,12 @@ func (cluster *Cluster) AddSeededProxy(prx string, srv string, port string, user
 // proxysql-password secrets (GetProxysqlUser), written through the credential chain so they
 // survive a restart. A chain that refuses the change leaves them set in memory only.
 func (cluster *Cluster) setAddedProxysqlCredential(user string, password string) {
-	var changes []credstore.Change
+	var changes []kvstore.Change
 	if user != "" {
-		changes = append(changes, credstore.Change{Key: "proxysql-user", Value: user})
+		changes = append(changes, kvstore.Change{Key: "proxysql-user", Value: user})
 	}
 	if password != "" {
-		changes = append(changes, credstore.Change{Key: "proxysql-password", Value: password})
+		changes = append(changes, kvstore.Change{Key: "proxysql-password", Value: password})
 	}
 	if err := cluster.CredentialChain().SetAll(changes...); err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModProxySQL, config.LvlWarn, "ProxySQL login of the added proxy kept in memory only, the credential chain refused it: %s", err)

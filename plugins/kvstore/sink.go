@@ -2,20 +2,18 @@
 // Copyright 2017-2026 SIGNAL18 CLOUD SAS
 // This source code is licensed under the GNU General Public License, version 3.
 
-package orchestrators
+package kvstore
 
 import (
 	"context"
 	"errors"
 	"strings"
-	"time"
-
-	"github.com/signal18/replication-manager/config/credstore"
 )
 
-// The rules every orchestrator secret sink follows (the OpenSVC sec object, the Kubernetes
-// Secret): one-deep history, the skip of an unchanged key, one budget per call, the key an item
-// is written under.
+// The rules every secret sink follows (the OpenSVC sec object, the Kubernetes Secret: a
+// StoreWriter an orchestrator's Namespace.Secrets returns): one-deep history, the skip of an
+// unchanged key, one budget per call, the key an item is written under. They are the family's,
+// so every sink shares them, whichever package holds the backend's client (README.md).
 
 // OldKeySuffix gives the flat orchestrator secret a one-deep history: during a rotation the
 // superseded value is copied to <KEY>_OLD before <KEY> takes the new value. Bounded on purpose
@@ -42,17 +40,13 @@ func OldAndSkip(key, newVal, curVal string, curKnown bool) (skip, writeOld bool)
 // under the caller's context: the HTTP request itself carries the deadline, so a dead agent ends
 // the call, no goroutine is left behind, and a timed-out write cannot land later (F2,
 // T18). Shared by every sink.
-func CallContext(parent context.Context, timeout credstore.Timeout) (context.Context, context.CancelFunc) {
-	d := time.Duration(timeout)
-	if d <= 0 {
-		d = time.Duration(credstore.DefaultStoreWriteTimeout)
-	}
-	return context.WithTimeout(parent, d)
+func CallContext(parent context.Context, timeout Timeout) (context.Context, context.CancelFunc) {
+	return timeout.Context(parent)
 }
 
 // StoreKey is the key an item is written under in the object: <item.Path>_<item.Key> for a
 // server entry (prefixed), item.Key otherwise.
-func StoreKey(prefixed bool, it credstore.StoreItem) string {
+func StoreKey(prefixed bool, it StoreItem) string {
 	if prefixed {
 		return it.PrefixedKey()
 	}

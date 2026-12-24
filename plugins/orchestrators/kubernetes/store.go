@@ -8,14 +8,13 @@ import (
 	"context"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
-	"github.com/signal18/replication-manager/plugins/orchestrators"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kclient "k8s.io/client-go/kubernetes"
 )
 
-// Store is a Kubernetes Secret as a write-only copy sink (credstore.StoreWriter, #2356), the twin
+// Store is a Kubernetes Secret as a write-only copy sink (kvstore.StoreWriter, #2356), the twin
 // of OpenSVC's for a Kubernetes-orchestrated cluster. Same contract: the version queue drives it,
 // it never reads a credential back as a Chain source (CREDENTIAL_STORES.md rule 7), ReadCurrent is
 // for the WARN0275 drift reconciliation only, and a rotation keeps a one-deep <KEY>_OLD history.
@@ -29,23 +28,23 @@ type Store struct {
 	// Prefixed: the key written is <item.Path>_<item.Key> (a server entry), else item.Key.
 	Prefixed bool
 	// Timeout is the store timeout of the drift read.
-	Timeout func() credstore.Timeout
+	Timeout func() kvstore.Timeout
 }
 
-// compile-time check: Store is a credstore.StoreWriter.
-var _ credstore.StoreWriter = (*Store)(nil)
+// compile-time check: Store is a kvstore.StoreWriter.
+var _ kvstore.StoreWriter = (*Store)(nil)
 
 // ReadCurrent reads the value the Secret holds for key, for the drift reconciliation only. The
 // Secret's read side is Data (decoded bytes), StringData being write-only.
 func (s *Store) ReadCurrent(key string) (value string, ok bool, err error) {
 	if s.Prefixed {
-		return "", false, orchestrators.ErrPrefixedReadCurrent
+		return "", false, kvstore.ErrPrefixedReadCurrent
 	}
 	client, err := s.Backend.clientOrConnect()
 	if err != nil {
 		return "", false, err
 	}
-	ctx, cancel := orchestrators.CallContext(context.Background(), s.Timeout())
+	ctx, cancel := kvstore.CallContext(context.Background(), s.Timeout())
 	defer cancel()
 	sec, err := client.CoreV1().Secrets(s.Namespace).Get(ctx, s.Secret, metav1.GetOptions{})
 	if err != nil {
@@ -62,7 +61,7 @@ func (s *Store) ReadCurrent(key string) (value string, ok bool, err error) {
 // timeout. A key whose stored value already equals the new one is skipped (no redundant patch, no
 // spurious _OLD); for a key whose value changed it also writes <KEY>_OLD = the superseded value
 // (one-deep history, read from the Secret's Data). A failed patch requeues every item.
-func (s *Store) WriteAll(ctx context.Context, items []credstore.StoreItem, timeout credstore.Timeout) ([]credstore.StoreItem, error) {
+func (s *Store) WriteAll(ctx context.Context, items []kvstore.StoreItem, timeout kvstore.Timeout) ([]kvstore.StoreItem, error) {
 	client, err := s.Backend.clientOrConnect()
 	if err != nil {
 		return items, err
@@ -72,11 +71,11 @@ func (s *Store) WriteAll(ctx context.Context, items []credstore.StoreItem, timeo
 
 // WriteWith is WriteAll on a given client. It is the only writer of the Secret's keys that keeps
 // <KEY>_OLD: the rotation goes through it too, a direct patch first would leave nothing to save.
-func (s *Store) WriteWith(ctx context.Context, client kclient.Interface, items []credstore.StoreItem, timeout credstore.Timeout) ([]credstore.StoreItem, error) {
+func (s *Store) WriteWith(ctx context.Context, client kclient.Interface, items []kvstore.StoreItem, timeout kvstore.Timeout) ([]kvstore.StoreItem, error) {
 	// current values, once, for the _OLD slot and the unchanged-skip (best effort: an absent
 	// Secret means no current value, so everything is written)
 	// one budget for the read and the patch, as on OpenSVC
-	bctx, cancel := orchestrators.CallContext(ctx, timeout)
+	bctx, cancel := kvstore.CallContext(ctx, timeout)
 	defer cancel()
 	var cur map[string][]byte
 	if sec, gerr := client.CoreV1().Secrets(s.Namespace).Get(bctx, s.Secret, metav1.GetOptions{}); gerr == nil && sec != nil {
@@ -89,19 +88,19 @@ func (s *Store) WriteWith(ctx context.Context, client kclient.Interface, items [
 	}
 	values := make(map[string]string, len(items))
 	for _, it := range items {
-		key, val := orchestrators.StoreKey(s.Prefixed, it), it.Version.Value
+		key, val := kvstore.StoreKey(s.Prefixed, it), it.Version.Value
 		curVal, curKnown := "", false
 		if cur != nil {
 			if b, present := cur[key]; present {
 				curVal, curKnown = string(b), true
 			}
 		}
-		skip, writeOld := orchestrators.OldAndSkip(key, val, curVal, curKnown)
+		skip, writeOld := kvstore.OldAndSkip(key, val, curVal, curKnown)
 		if skip {
 			continue // already current: skip the redundant patch (and _OLD)
 		}
 		if writeOld {
-			values[key+orchestrators.OldKeySuffix] = curVal
+			values[key+kvstore.OldKeySuffix] = curVal
 		}
 		values[key] = val
 	}

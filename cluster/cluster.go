@@ -38,10 +38,10 @@ import (
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/cluster/nbc"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
 	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/plugins/alerts"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	"github.com/signal18/replication-manager/plugins/logs"
 	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/router/maxscale"
@@ -638,10 +638,10 @@ type Cluster struct {
 	// single-flight per app).
 	AppRefreshSkippedCount int `json:"appRefreshSkippedCount" groups:"web"`
 	// credChain is the cluster's credential store chain (#2075): CredentialChain
-	credChain               *credstore.Chain `json:"-"`
-	credChainMu             sync.Mutex       `json:"-"`
-	secretVersionStoreMu    sync.Mutex       `json:"-"`
-	secretVersionStoreDirty bool             `json:"-"`
+	credChain               *kvstore.Chain `json:"-"`
+	credChainMu             sync.Mutex     `json:"-"`
+	secretVersionStoreMu    sync.Mutex     `json:"-"`
+	secretVersionStoreDirty bool           `json:"-"`
 	// secretKv: the versions written to the credential store entries (#2227)
 	secretKv secretKvStores `json:"-"`
 	// certificates: the background completion of the generated TLS set (WARN0318, #2360)
@@ -2369,15 +2369,15 @@ type ClusterSLAState struct {
 // CredentialChain is the cluster's credential store chain (#2075): every credential is read
 // and written through it. It is built for the current Conf, and built again when a reload
 // replaces Conf.
-func (cluster *Cluster) CredentialChain() *credstore.Chain {
+func (cluster *Cluster) CredentialChain() *kvstore.Chain {
 	cluster.credChainMu.Lock()
 	defer cluster.credChainMu.Unlock()
 	if cluster.credChain == nil || cluster.credChain.Conf() != cluster.Conf {
 		// the version store first: the config keeps the starting value (#2227 rule 1)
-		cluster.credChain = credstore.NewVersionedChain(cluster.Conf, cluster.Save, cluster.versionStore())
+		cluster.credChain = kvstore.NewVersionedChain(cluster.Conf, cluster.Save, cluster.versionStore())
 		if cluster.ServerGlobals != nil && cluster.ServerGlobals.ServerSecrets != nil {
 			// the server secrets first: the server's, never a cluster's own copy
-			cluster.credChain = credstore.NewClusterChain(cluster.Conf, cluster.Save, cluster.ServerGlobals.ServerSecrets, cluster.versionStore())
+			cluster.credChain = kvstore.NewClusterChain(cluster.Conf, cluster.Save, cluster.ServerGlobals.ServerSecrets, cluster.versionStore())
 		}
 		// each change is a version in every active store, queued after the chain's lock (#2227)
 		cluster.credChain.OnSet(cluster.onCredentialChange)

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 )
 
@@ -42,7 +42,7 @@ func (o *Orchestrator) Domain(n orchestrators.NamespaceDescription) (string, err
 
 // Secrets: the cluster's env secret, or system/sec/repman reached through this cluster's agent
 // for the server level (n.Plugin), whose namespace is the server level's own.
-func (o *Orchestrator) Secrets(n orchestrators.NamespaceDescription) (credstore.StoreWriter, error) {
+func (o *Orchestrator) Secrets(n orchestrators.NamespaceDescription) (kvstore.StoreWriter, error) {
 	if n.Plugin == "" {
 		return o.seam.Namespace.Store(o.seam.Cluster.ClusterName(), EnvObject), nil
 	}

@@ -18,7 +18,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // UserRotateForm names the user whose password is rotated.
@@ -206,7 +206,7 @@ func (repman *ReplicationManager) rotateAPIUserPassword(cl *cluster.Cluster, use
 			}
 		}
 		if err := repman.CredentialChain().CanSet(apiCredentialsKey); err != nil {
-			return nil, fmt.Errorf("%w: %s cannot take a new value: %s", errRotateRefused, apiCredentialsKey, credstore.Reason(err))
+			return nil, fmt.Errorf("%w: %s cannot take a new value: %s", errRotateRefused, apiCredentialsKey, kvstore.Reason(err))
 		}
 	}
 	pass, err := cl.GeneratePasswordLength(rotatedPasswordLength)
@@ -377,7 +377,7 @@ func (repman *ReplicationManager) setInstanceUserPassword(user, pass string) err
 		if errors.Is(err, errServerSecretNotPersisted) {
 			return err
 		}
-		return fmt.Errorf("%s not changed: %s", apiCredentialsKey, credstore.Reason(err))
+		return fmt.Errorf("%s not changed: %s", apiCredentialsKey, kvstore.Reason(err))
 	}
 	return nil
 }

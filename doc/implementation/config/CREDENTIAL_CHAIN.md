@@ -4,7 +4,7 @@ Design: `CREDENTIAL_STORES.md`. This note covers what step 1 built: the interfac
 internal `secret_kv-config` plugin and the chain, with every runtime setter moved onto it.
 It fixes #2017 (`TestTagChangeKeepsRuntimeCredentials`).
 
-## Package `config/credstore`
+## Package `plugins/kvstore`
 
 - `CredentialStore`: `Name`, `Get`, `Set`, `CanSet`, `Versioned`, `Generates`.
 - `PinnedConfig` reads `ImmuableFlagMap` (the files repman never writes) and refuses every
@@ -122,7 +122,7 @@ no chain lock.
 
 ## Tests
 
-- `config/credstore/credstore_test.go`: read order, set survives refresh, refusals and their
+- `plugins/kvstore/credstore_test.go`: read order, set survives refresh, refusals and their
   reason, scopes, concurrent setters (`-race`), a save event re-entering the chain (fails on
   a deadlock after 5 s), a store failing midway through `SetAll` (nothing changed).
 - `cluster/cluster_credstore_test.go`: set → tag → save → reload from `[saved-<cluster>]`.

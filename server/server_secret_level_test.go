@@ -18,8 +18,9 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
+	"github.com/signal18/replication-manager/plugins/kvstore"
+	"github.com/signal18/replication-manager/plugins/kvstore/localfile"
 )
 
 const serverLevelACL = "admin:cluster db proxy prov global grant show,ops:cluster db show"
@@ -81,7 +82,7 @@ func TestServerLevelRotation(t *testing.T) {
 		if _, err := cl.GetAPIUser("ops", "second"); err == nil {
 			t.Fatalf("%s: the old password still logs in", cl.Name)
 		}
-		if err := cl.CredentialChain().Set(apiCredentialsKey, "admin:x"); !errors.Is(err, credstore.ErrServerSecret) {
+		if err := cl.CredentialChain().Set(apiCredentialsKey, "admin:x"); !errors.Is(err, kvstore.ErrServerSecret) {
 			t.Fatalf("%s: a cluster changed a server secret: %v", cl.Name, err)
 		}
 	}
@@ -151,17 +152,17 @@ func TestServerLevelFanOut(t *testing.T) {
 		if got := cl.Conf.GetDecryptedValue("mail-smtp-password"); got != "smtp-1" || cl.Conf.MailSMTPPassword != "smtp-1" {
 			t.Fatalf("%s does not use the new value", cl.Name)
 		}
-		if cl.CredentialChain().Source("mail-smtp-password") != credstore.SourceServer {
+		if cl.CredentialChain().Source("mail-smtp-password") != kvstore.SourceServer {
 			t.Fatalf("%s: source %q", cl.Name, cl.CredentialChain().Source("mail-smtp-password"))
 		}
-		if err := cl.SetCredential("mail-smtp-password", "smtp-2"); !errors.Is(err, credstore.ErrServerSecret) {
+		if err := cl.SetCredential("mail-smtp-password", "smtp-2"); !errors.Is(err, kvstore.ErrServerSecret) {
 			t.Fatalf("%s: a cluster's setting changed a server secret: %v", cl.Name, err)
 		}
 	}
 	if n := repman.serverVersionStore().Count("mail-smtp-password"); n != 1 {
 		t.Fatalf("%d server versions", n)
 	}
-	if file, err := (credstore.LocalFile{DataDir: repman.Conf.WorkingDir}).Load(credstore.ServerScope()); err != nil || len(file["mail-smtp-password"]) != 1 {
+	if file, err := (localfile.LocalFile{DataDir: repman.Conf.WorkingDir}).Load(kvstore.ServerScope()); err != nil || len(file["mail-smtp-password"]) != 1 {
 		t.Fatalf("the server's file is not written at once: %v", err)
 	}
 }
@@ -234,16 +235,16 @@ func TestServerLevelAdoptsClusterVersionsAtUpgrade(t *testing.T) {
 	conf := serverLevelConf(dir, "admin:first,ops:second")
 	conf.ImmuableFlagMap[apiCredentialsKey] = "admin:first,ops:second"
 	before := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
-	old := map[string][]credstore.FileVersion{
+	old := map[string][]kvstore.FileVersion{
 		apiCredentialsKey:       {{Version: 1, HashValue: conf.GetEncryptedString("admin:first,ops:Rotated-old"), RotatedAt: before}},
 		"db-servers-credential": {{Version: 1, HashValue: conf.GetEncryptedString("root:db"), RotatedAt: before}},
 	}
-	local := credstore.LocalFile{DataDir: dir}
+	local := localfile.LocalFile{DataDir: dir}
 	for _, name := range []string{"c1", "c2"} {
 		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := local.Write(credstore.ClusterScope(name), old); err != nil {
+		if err := local.Write(kvstore.ClusterScope(name), old); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -272,7 +273,7 @@ func TestServerLevelAdoptsClusterVersionsAtUpgrade(t *testing.T) {
 	if err := cl.ReconcileSecretVersionStore(); err != nil {
 		t.Fatal(err)
 	}
-	file, err := local.Load(credstore.ClusterScope("c1"))
+	file, err := local.Load(kvstore.ClusterScope("c1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,7 @@ func TestServerLevelTakeoverWithAnUnreadClusterFile(t *testing.T) {
 	dir := t.TempDir()
 	conf := serverLevelConf(dir, "admin:first,ops:second")
 	conf.ImmuableFlagMap[apiCredentialsKey] = "admin:first,ops:second"
-	path := (credstore.LocalFile{DataDir: dir}).Path(credstore.ClusterScope("c1"))
+	path := (localfile.LocalFile{DataDir: dir}).Path(kvstore.ClusterScope("c1"))
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -320,11 +321,11 @@ func TestServerLevelHandOverKeptWhenTheServerFileIsNotWritten(t *testing.T) {
 	dir := t.TempDir()
 	conf := serverLevelConf(dir, "admin:first,ops:second")
 	before := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
-	local := credstore.LocalFile{DataDir: dir}
+	local := localfile.LocalFile{DataDir: dir}
 	if err := os.MkdirAll(filepath.Join(dir, "c1"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := local.Write(credstore.ClusterScope("c1"), map[string][]credstore.FileVersion{
+	if err := local.Write(kvstore.ClusterScope("c1"), map[string][]kvstore.FileVersion{
 		apiCredentialsKey: {{Version: 1, HashValue: conf.GetEncryptedString("admin:first,ops:Rotated-old"), RotatedAt: before}},
 	}); err != nil {
 		t.Fatal(err)
@@ -341,7 +342,7 @@ func TestServerLevelHandOverKeptWhenTheServerFileIsNotWritten(t *testing.T) {
 	cl.CredentialChain().Refresh()
 	cl.MarkSecretVersionStoreDirty()
 	cl.ReconcileSecretVersionStore()
-	file, err := local.Load(credstore.ClusterScope("c1"))
+	file, err := local.Load(kvstore.ClusterScope("c1"))
 	if err != nil {
 		t.Fatal(err)
 	}

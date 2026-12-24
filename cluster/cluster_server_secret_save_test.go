@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // F9 guard: a server secret the global settings fan out (ApplyServerSecret puts its clear value
@@ -29,10 +29,10 @@ func TestApplyServerSecretSavesNoClearValue(t *testing.T) {
 	for k, v := range values {
 		server.DynamicFlagMap[k] = server.EncryptSecretValue(v)
 	}
-	serverChain := credstore.NewConfigChain(server, nil)
+	serverChain := kvstore.NewConfigChain(server, nil)
 	serverChain.Refresh()
-	cl.ServerGlobals = &ServerGlobals{ServerSecrets: &credstore.ServerLevel{
-		Chain: func() *credstore.Chain { return serverChain },
+	cl.ServerGlobals = &ServerGlobals{ServerSecrets: &kvstore.ServerLevel{
+		Chain: func() *kvstore.Chain { return serverChain },
 		Held:  func(k string) bool { _, ok := values[k]; return ok },
 	}}
 	cl.credChain = nil // built with the server level, as at start

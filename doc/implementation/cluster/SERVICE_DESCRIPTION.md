@@ -459,7 +459,7 @@ Done on develop, each step with the goldens byte-identical (cluster/testdata/ren
   stop, restart, freeze, unfreeze, abort, clear, the pull policy refresh, the unprovision, one
   method each for every kind (service.go; the values asked to the agent only when needed, the
   running node and the collector API's agent, come through a handle so the calls keep their
-  order); the secret store (store.go, the shared sink rules in plugins/orchestrators/store.go);
+  order); the secret store (store.go, the shared sink rules in plugins/kvstore/sink.go);
   the keyword writes, pg update and volume resize (resize.go); the growth of a pushed
   definition's volume objects (volume_push.go); one CreateAndProvision and one PushDefinition
   (provision.go); the namespace level, its env secret and config, the nodes, the terminal

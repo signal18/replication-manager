@@ -11,9 +11,8 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/opensvc"
-	"github.com/signal18/replication-manager/plugins/orchestrators"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
@@ -33,18 +32,18 @@ const orchestratorEnvObject = "env"
 
 // The rules every orchestrator sink follows (plugins/orchestrators/store.go): the one-deep
 // history, the skip of an unchanged key, one budget per call, the key of an item.
-const oldKeySuffix = orchestrators.OldKeySuffix
+const oldKeySuffix = kvstore.OldKeySuffix
 
 var (
-	orchestratorOldAndSkip  = orchestrators.OldAndSkip
-	orchestratorCallContext = orchestrators.CallContext
-	storeKey                = orchestrators.StoreKey
+	orchestratorOldAndSkip  = kvstore.OldAndSkip
+	orchestratorCallContext = kvstore.CallContext
+	storeKey                = kvstore.StoreKey
 )
 
 // orchestratorStore is a cluster's orchestrator secret as a write-only copy sink: the version
 // queue drives WriteAll; ReadCurrent serves the WARN0275 drift reconciliation only (rule 7).
 type orchestratorStore interface {
-	credstore.StoreWriter
+	kvstore.StoreWriter
 	ReadCurrent(key string) (value string, ok bool, err error)
 }
 
@@ -76,13 +75,13 @@ func (cluster *Cluster) queueOrchestrator(key, value string) {
 	if cluster.orchestratorStoreWriter() == nil {
 		return
 	}
-	cluster.storeQueue().Push(credstore.StoreItem{Entry: orchestratorStoreEntry, Key: key, Version: cluster.selfVersion(value)})
+	cluster.storeQueue().Push(kvstore.StoreItem{Entry: orchestratorStoreEntry, Key: key, Version: cluster.selfVersion(value)})
 	cluster.startSecretStores()
 }
 
 // errPrefixedReadCurrent: a server entry's writer keys each item by its Path; the drift read
 // takes a bare key, so it is the cluster sink's only.
-var errPrefixedReadCurrent = orchestrators.ErrPrefixedReadCurrent
+var errPrefixedReadCurrent = kvstore.ErrPrefixedReadCurrent
 
 // errServerStoreOrchestrator: the cluster a server entry names is not on that entry's
 // orchestrator.
@@ -94,7 +93,7 @@ var errServerStoreOrchestrator = errors.New("the cluster named by the server cre
 // under <item.Path>_<item.Key>, the Path being the instance's name (config.
 // ServerOrchestratorKeyPrefix). The server secrets never enter the cluster's own env secret,
 // its queue or its states: the server level drives this writer.
-func (cluster *Cluster) ServerOrchestratorStore(plugin, namespace string) (credstore.StoreWriter, error) {
+func (cluster *Cluster) ServerOrchestratorStore(plugin, namespace string) (kvstore.StoreWriter, error) {
 	switch plugin {
 	case config.ConstSecretKvPluginOpenSVC, config.ConstSecretKvPluginKubernetes:
 		// the backend of the cluster writes its own plugin's store (Secrets of the server level)

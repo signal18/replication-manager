@@ -23,12 +23,12 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	git_https "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/plugins/logs"
-	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
 	"github.com/signal18/replication-manager/peer"
+	"github.com/signal18/replication-manager/plugins/kvstore/vault"
+	"github.com/signal18/replication-manager/plugins/logs"
+	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/utils/githelper"
 	"github.com/signal18/replication-manager/utils/meethelper"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -457,7 +457,7 @@ func (repman *ReplicationManager) InitGitConfig(conf *config.Config) error {
 
 		if conf.IsVaultUsed() && conf.IsPath(conf.GitAccesToken) {
 			// the server's own Vault, through the one Vault code (#2227)
-			vkv := credstore.NewVaultKV(credstore.VaultSettingsFromConfig(conf), nil)
+			vkv := vault.NewVaultKV(vault.VaultSettingsFromConfig(conf), nil)
 			ctx := context.Background()
 			conn, err := vkv.Connect(ctx)
 			if err != nil {
