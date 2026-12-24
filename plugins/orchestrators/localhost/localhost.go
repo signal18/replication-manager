@@ -5,9 +5,9 @@
 // Package localhost is the localhost orchestrator backend: the services are processes on the
 // monitor's own host. A database server is a mysqld started from the configured binaries on the
 // configuration the configurator rendered; a proxy runs its own process (the proxy's capability).
-// It imports no cluster package: the cluster's adapter (cluster/orchestrator_localhost.go) gives
-// it the description, the server's files and a handle of the service
-// (doc/implementation/cluster/SERVICE_DESCRIPTION.md section 8).
+// It imports no cluster package: Orchestrator implements the Service (orchestrator.go), and the
+// cluster's seam (cluster/orchestrator_seam_localhost.go) gives it its settings, the server's files
+// and the handles of the services (doc/implementation/cluster/SERVICE_DESCRIPTION.md section 8).
 package localhost
 
 import (
