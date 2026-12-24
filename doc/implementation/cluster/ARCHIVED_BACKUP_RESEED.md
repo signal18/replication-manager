@@ -401,9 +401,12 @@ returned before the drop in that case and left the schema, and the next run stop
 reported as a topology condition and the drop reaches it when it resumes. Whatever remains is listed under `cleanup` or
 `topology`, with the server. When the schema already exists at the start, the refusal describes what is there (tables,
 columns of `edge`, rows, creation time) and whether that has the shape of the fixture; the shape is not ownership, so the
-run does not drop it: its owner preserves it and removes it, and the run is repeated. The result carries `stage`
-(`PREFLIGHT`: the run ended before it changed anything; `EXECUTED`: after the first change), next to the terminal restore
-outcome.
+run does not drop it: its owner preserves it and removes it, and the run is repeated. The result carries `stage`, set
+on the first line of the run: `PREFLIGHT` while nothing durable has been changed (the preflight only reads; the run's
+in-memory settings are changed and put back), `EXECUTED` from before the preservation of what the first backup would
+replace, which is the first action that writes. `SETUP_INVALID` alone does not say which: a failed restore control also
+ends as `SETUP_INVALID`, with the stage `EXECUTED`. A run that ended in its preflight reports no `cleanup` and no
+`topology` entry of its own (the configured repository is compared only when it was read).
 
 `testReseedExplicitBackupIDMydumper` runs the older-backup scenario (S4) with real mydumper backups. It skips before
 any change when the mydumper and myloader the product uses are not installed or the product reads no mydumper version.

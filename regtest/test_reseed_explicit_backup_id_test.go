@@ -706,7 +706,39 @@ func TestEidStageIsReported(t *testing.T) {
 			t.Errorf("%q must appear once in the run and its report", want)
 		}
 	}
-	if strings.Index(s, `r.stage = "PREFLIGHT"`) > strings.Index(s, "if !r.preflight() ||") || strings.Index(s, `r.stage = "EXECUTED"`) < strings.Index(s, "if !r.preflight() ||") {
-		t.Error("the stage is PREFLIGHT before the preflight and EXECUTED only after it and the preservation passed")
+	at := func(sub string) int { return strings.Index(s, sub) }
+	// PREFLIGHT is the first thing run() does, EXECUTED comes after the preflight passed and BEFORE the preservation writes files
+	if !(at("func (r *eidRun) run() bool {") < at(`r.stage = "PREFLIGHT"`) && at(`r.stage = "PREFLIGHT"`) < at("saved := eidReadSettings(cl.Conf)") &&
+		at("saved := eidReadSettings(cl.Conf)") < at("if !r.preflight() {") && at("if !r.preflight() {") < at(`r.stage = "EXECUTED"`) &&
+		at(`r.stage = "EXECUTED"`) < at("if !r.preserveReplaced() {")) {
+		t.Error("the stage is PREFLIGHT from the first line of run, and EXECUTED only after the preflight passed and before the preservation")
+	}
+	// the preflight itself writes nothing: no statement that changes data or a file, no job request
+	pf := s[at("func (r *eidRun) preflight() bool {"):]
+	pf = pf[:strings.Index(pf, "\n}\n")]
+	for _, w := range []string{"eidExec(", "os.Remove", "os.Mkdir", "os.WriteFile", "os.Create", "os.OpenFile", "r.request(", "r.explicit(", "ReseedFromBackupID", "r.seedTable(", "r.restoreSettings(", "Conf.Set"} {
+		if strings.Contains(pf, w) {
+			t.Errorf("preflight() must stay read only, it contains %s", w)
+		}
+	}
+}
+
+func TestEidConfiguredRepoChanged(t *testing.T) {
+	cases := []struct {
+		name          string
+		old           string
+		before, after int
+		want          bool
+	}{
+		{"read, unchanged", "/r", 3, 3, false},
+		{"read, a snapshot appeared", "/r", 3, 4, true},
+		{"read, a snapshot disappeared", "/r", 3, 2, true},
+		{"read, the folder is gone (-1)", "/r", 3, -1, true},
+		{"never read: the run ended in its preflight (the count was never taken)", "", 0, -1, false},
+	}
+	for _, c := range cases {
+		if got := eidConfiguredRepoChanged(c.old, c.before, c.after); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }

@@ -741,6 +741,10 @@ func (r *eidRun) registerCopy(name, from string, marker int, label string) (*bac
 // ---- the run
 
 func (r *eidRun) run() bool {
+	// the stage is set first: every path through the run has one. PREFLIGHT = nothing durable has been changed: the only
+	// changes are the in-memory settings below, put back by conclude (and by the deferred restore); EXECUTED from the
+	// first action that writes anything (the preservation of what the first backup would replace, then every scenario)
+	r.stage = "PREFLIGHT"
 	cl := r.cl
 	e := r.edgeRun
 	// the settings as found, before anything is changed, so that every way out restores them: a
@@ -765,11 +769,13 @@ func (r *eidRun) run() bool {
 	cl.Conf.AutorejoinMysqldump, cl.Conf.AutorejoinLogicalBackup, cl.Conf.AutorejoinPhysicalBackup = false, false, false
 	cl.Conf.AutorejoinZFSFlashback, cl.Conf.AutorejoinFlashback, cl.Conf.AutorejoinForceRestore = false, false, false
 
-	r.stage = "PREFLIGHT"
-	if !r.preflight() || !r.preserveReplaced() {
+	if !r.preflight() {
 		return r.conclude()
 	}
-	r.stage = "EXECUTED"
+	r.stage = "EXECUTED" // before the preservation: it copies files, and a failure half way leaves copies
+	if !r.preserveReplaced() {
+		return r.conclude()
+	}
 	if r.format == config.ConstBackupLogicalTypeMydumper {
 		r.scenarioMydumper()
 		return r.conclude()
@@ -3059,6 +3065,13 @@ func (r *eidRun) associate(scenario string, id int64, j *eidJob, verification st
 // archiveAccounting is the final account of the archives: every record of the catalogue with its archive references
 // and whether its original is removed, the snapshots of the run's own repository, and the snapshot files of the
 // cluster's configured repository before and after (the run never writes to it: a difference is reported).
+// eidConfiguredRepoChanged is whether the cluster's configured repository holds another number of snapshot files than
+// when the run started. A run that ended before it read the repository (oldRepo "") has nothing to compare: it reports no
+// change instead of comparing a count it never took with -1.
+func eidConfiguredRepoChanged(oldRepo string, before, after int) bool {
+	return oldRepo != "" && after != before
+}
+
 func (r *eidRun) archiveAccounting() {
 	cl := r.cl
 	var recs []map[string]any
@@ -3088,8 +3101,8 @@ func (r *eidRun) archiveAccounting() {
 	}
 	r.note("archive_accounting", map[string]any{"records": recs, "run_repo": r.repo, "run_repo_snapshots": runSnaps,
 		"configured_repo": r.oldRepo, "configured_repo_snapshots_before": r.oldRepoSnapshots, "configured_repo_snapshots_after": after,
-		"configured_repo_unchanged": after == r.oldRepoSnapshots})
-	if after != r.oldRepoSnapshots {
+		"configured_repo_unchanged": !eidConfiguredRepoChanged(r.oldRepo, r.oldRepoSnapshots, after)})
+	if eidConfiguredRepoChanged(r.oldRepo, r.oldRepoSnapshots, after) {
 		r.cleanup = append(r.cleanup, fmt.Sprintf("the configured repository %s holds %d snapshot files, it held %d when the run started: the run never writes to it", r.oldRepo, after, r.oldRepoSnapshots))
 	}
 }
