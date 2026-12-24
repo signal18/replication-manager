@@ -115,7 +115,7 @@ type hangingOrch struct {
 func (h hangingOrch) Name() string { return "slow" }
 func (h hangingOrch) Type() string { return "opensvc" }
 func (h hangingOrch) Check() error { <-h.release; return nil }
-func (h hangingOrch) ServiceInstances(string) ([]cluster.ServiceInstance, error) {
+func (h hangingOrch) Instances(cluster.ServiceDescription) ([]cluster.ServiceInstance, error) {
 	<-h.release
 	return nil, nil
 }
