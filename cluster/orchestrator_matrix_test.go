@@ -130,7 +130,7 @@ var matrixBackends = []string{
 // matrixFiles are the adapter files of each backend: a backend that embeds another adapter
 // declares its methods in both.
 var matrixFiles = map[string][]string{
-	config.ConstOrchestratorOpenSVC:    {"orchestrator_opensvc.go"},
+	config.ConstOrchestratorOpenSVC:    {"orchestrator_seam_opensvc.go", "../plugins/orchestrators/opensvc/orchestrator.go", "../plugins/orchestrators/opensvc/orchestrator_provision.go", "../plugins/orchestrators/opensvc/orchestrator_refresh.go", "../plugins/orchestrators/opensvc/orchestrator_namespace.go"},
 	config.ConstOrchestratorKubernetes: {"orchestrator_k8s.go"},
 	config.ConstOrchestratorOnPremise:  {"orchestrator_onpremise.go"},
 	config.ConstOrchestratorLocalhost:  {"orchestrator_localhost.go"},
@@ -161,7 +161,8 @@ var methodsNotReturningError = map[string]bool{
 	"Secrets": true, "InitCredentials": true, "DefaultContainer": true, "RunsJobsContainer": true,
 }
 
-// declaredMethods are the methods an adapter file declares on its receiver type.
+// declaredMethods are the methods an adapter file declares on its receiver type; a method whose
+// body only hands the call to the backend's not-supported answers (seam.Unsupported) is not one.
 func declaredMethods(t *testing.T, file string) map[string]bool {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -172,7 +173,7 @@ func declaredMethods(t *testing.T, file string) map[string]bool {
 	methods := map[string]bool{}
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv == nil {
+		if !ok || fn.Recv == nil || forwardsToUnsupported(fn) {
 			continue
 		}
 		methods[fn.Name.Name] = true
@@ -184,6 +185,27 @@ func matrixCluster(t *testing.T, orchestrator string) *Cluster {
 	t.Helper()
 	conf := &config.Config{ProvOrchestrator: orchestrator}
 	return &Cluster{Name: "matrix", Conf: conf}
+}
+
+// forwardsToUnsupported: the method's body is "return <x>.Unsupported.<its name>(...)".
+func forwardsToUnsupported(fn *ast.FuncDecl) bool {
+	if fn.Body == nil || len(fn.Body.List) != 1 {
+		return false
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return false
+	}
+	call, ok := ret.Results[0].(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != fn.Name.Name {
+		return false
+	}
+	inner, ok := sel.X.(*ast.SelectorExpr)
+	return ok && inner.Sel.Name == "Unsupported"
 }
 
 func TestOrchestratorMatrix(t *testing.T) {

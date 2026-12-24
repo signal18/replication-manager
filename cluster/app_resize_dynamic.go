@@ -7,8 +7,6 @@
 package cluster
 
 import (
-	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -36,11 +34,6 @@ import (
 // after; a shrink reloads the smaller configuration first and moves the cap after. A grow
 // whose cap cannot move live keeps the configuration and arms the reprovision.
 
-const (
-	appReloadCommandVariable = "APP_RELOAD_COMMAND"
-	appReloadTask            = "task#reload"
-)
-
 // ErrAppLiveResize: the last live resize of the app failed (APPERR011).
 const ErrAppLiveResize = "APPERR011"
 
@@ -62,20 +55,6 @@ func appInstanceNodes(app *App) (nodes []string, anyNode bool) {
 		return app.GetAppAgents(), true
 	}
 	return app.GetAppAgents(), false
-}
-
-// appOnNodes runs fn on each node: every node must succeed, or at least one when anyNode.
-func appOnNodes(nodes []string, anyNode bool, fn func(node string) error) error {
-	var errs []error
-	for _, node := range nodes {
-		if err := fn(node); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", node, err))
-		}
-	}
-	if anyNode && len(errs) < len(nodes) {
-		return nil
-	}
-	return errors.Join(errs...)
 }
 
 // appReloadSandboxCommand is the command of the reload task under a sandbox runtime: the
@@ -107,13 +86,6 @@ func appReloadCommand(app *App) string {
 	}
 	return ""
 }
-
-// ErrAppNoReload: the app's template has no reload command (APP_RELOAD_COMMAND).
-var ErrAppNoReload = errors.New("its template has no " + appReloadCommandVariable)
-
-// ErrAppNoReloadTask: the app's service was written before its template had a reload command
-// (update-opensvc-template or a reprovision adds its task#reload).
-var ErrAppNoReloadTask = errors.New("its service has no " + appReloadTask + " yet (update-opensvc-template or a reprovision adds it)")
 
 // AppCanReload: the app's template has a reload command (the menu's Reload is offered).
 func AppCanReload(app *App) bool { return appReloadCommand(app) != "" }

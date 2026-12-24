@@ -34,10 +34,12 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/orchestrator_k8s.go":       131, // #2696: the backend moved to plugins/orchestrators/kubernetes; what is left is the thin wrappers keeping the K8S*/k8s* names the API, the server package and the tests call
 	"cluster/orchestrator_localhost.go": 1,   // the database stop no longer calls the on-premise one (plugins/orchestrators/onpremise); #2696: the backend in plugins/orchestrators/localhost
 	"cluster/orchestrator_onpremise.go": 5,   // the database services moved to plugins/orchestrators/onpremise (section 17); the proxy services and onPremiseServices remain
-	"cluster/orchestrator_opensvc.go":   108, // +50: the rest of prov_opensvc*.go folded into the adapter, the files deleted (#2696); +2: Provision and Uprovision of a server (moved from prov_opensvc_db_node.go); +7: the app maps, their marker, the config refresh, the app pg cap and reload, moved from prov_opensvc_app*.go (#2696); +3: the agent connection and the backend of the lifecycle actions (#2696, moved from prov_opensvc.go); +2: RenderDatabaseServiceDefinition, AppInstanceNodes (the action workflow's OpenSVC cases moved into the adapter); +1: AppServiceStopped; +1: AppConfigCurrent; +1: RemoveDatabaseBootstrapOption (#2636); +1: ServiceInstances (Vigie's state of a cluster); +4: the pool lists and the backend wrappers of the proxy and app renders (#2696, the render functions moved out of prov_opensvc_*.go)
 	"cluster/orchestrator_proxmox.go":   2,   // step 3b: its Type(); the delivered orchestrator-proxmox of the VM creation
 	"cluster/orchestrator_registry.go":  12,  // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
 	"cluster/orchestrator_script.go":    1,   // the script contract: the client's executable for type script, a delivered one otherwise
+
+	// step 3b: the OpenSVC backend implements the Service (plugins/orchestrators/opensvc Orchestrator); its seam keeps the names the API and the tests call
+	"cluster/orchestrator_seam_opensvc.go": 17,
 	// the backends themselves, until they move behind the adapters
 	"cluster/prov_onpremise_prx.go": 4, // #2628: the shard proxy paths call the database functions that send nothing; section 17: through onPremiseServices
 	"cluster/host_session.go":       2, // section 17: the SSH session of every backend (OnPremiseGetSSHKey, OnPremiseConnect), cluster/hostsession

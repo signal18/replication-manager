@@ -146,10 +146,13 @@ func TestK8SParity_ProvisioningEndsLikeOpenSVC(t *testing.T) {
 	if strings.Contains(body, "= h.WaitStarted()") || strings.Contains(body, "if err := h.WaitStarted()") {
 		t.Error("OpenSVC ignores the result of WaitDatabaseStart: so must Kubernetes")
 	}
-	osvc := readSource(t, "orchestrator_opensvc.go")
-	i := strings.Index(osvc, "func (cluster *Cluster) OpenSVCProvisionDatabaseService(")
-	tail := osvc[i : i+3000]
-	if !strings.Contains(tail, "\tcluster.WaitDatabaseStart(s)\n\n\treturn nil") {
+	osvc := readSource(t, "../plugins/orchestrators/opensvc/orchestrator_provision.go")
+	i := strings.Index(osvc, "func (o *Orchestrator) ProvisionDatabase(")
+	if i < 0 {
+		t.Fatal("OpenSVC's ProvisionDatabase not found")
+	}
+	tail := osvc[i:min(i+3000, len(osvc))]
+	if !strings.Contains(tail, "\th.WaitStarted()\n\treturn nil") || !strings.Contains(readSource(t, "orchestrator_seam_opensvc.go"), "func (h openSVCDatabase) WaitStarted()     { h.cluster.WaitDatabaseStart(h.server) }") {
 		t.Error("OpenSVC's provisioning no longer ends with an unchecked WaitDatabaseStart: re-check Kubernetes")
 	}
 	prov := readSource(t, "prov.go")

@@ -347,7 +347,7 @@ func TestOpenSVCRemoveGaleraBootstrapCommandV3(t *testing.T) {
 	svc := cl.OpenSVCConnect()
 	svc.SetV3()
 
-	if err := cl.openSVCRemoveGaleraBootstrapCommandV3(svc, server); err != nil {
+	if err := cl.openSVC().RemoveGaleraBootstrapOption(svc, cl.openSVCDatabaseOf(server)); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 	conf, _, writes := agent.state()
@@ -364,7 +364,7 @@ func TestOpenSVCRemoveGaleraBootstrapCommandV3(t *testing.T) {
 	}
 
 	// nothing left to remove: no write
-	if err := cl.openSVCRemoveGaleraBootstrapCommandV3(svc, server); err != nil {
+	if err := cl.openSVC().RemoveGaleraBootstrapOption(svc, cl.openSVCDatabaseOf(server)); err != nil {
 		t.Fatalf("second remove: %v", err)
 	}
 	if _, _, writes = agent.state(); writes != 1 {
@@ -373,7 +373,7 @@ func TestOpenSVCRemoveGaleraBootstrapCommandV3(t *testing.T) {
 
 	// an operator's own command is left alone
 	agent.set(strings.Replace(galeraBootstrappedServiceConfig, "command = --wsrep_new_cluster", "command = --skip-slave-start", 1))
-	if err := cl.openSVCRemoveGaleraBootstrapCommandV3(svc, server); err != nil {
+	if err := cl.openSVC().RemoveGaleraBootstrapOption(svc, cl.openSVCDatabaseOf(server)); err != nil {
 		t.Fatalf("remove with an operator's command: %v", err)
 	}
 	if conf, _, writes = agent.state(); writes != 1 || osvcbackend.ConfigValue(conf, "container#db", "command") != "--skip-slave-start" {
@@ -383,7 +383,7 @@ func TestOpenSVCRemoveGaleraBootstrapCommandV3(t *testing.T) {
 	// off Galera: nothing read
 	cl.Conf.TopologyTarget = config.TopoMasterSlave
 	_, reads, _ := agent.state()
-	if err := cl.openSVCRemoveGaleraBootstrapCommandV3(svc, server); err != nil {
+	if err := cl.openSVC().RemoveGaleraBootstrapOption(svc, cl.openSVCDatabaseOf(server)); err != nil {
 		t.Fatalf("remove off Galera: %v", err)
 	}
 	if _, after, _ := agent.state(); after != reads {

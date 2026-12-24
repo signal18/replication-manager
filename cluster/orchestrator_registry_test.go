@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 )
 
 // A flat configuration (prov-orchestrator and the orchestrator's keys at cluster level) and
@@ -157,12 +158,12 @@ func TestOrchestratorNotSupportedWraps(t *testing.T) {
 	if err.Error() != want {
 		t.Fatalf("got %q, want %q", err.Error(), want)
 	}
-	wrapped := openSVCNotSupported(ErrOpenSVCAbortNotSupported)
+	wrapped := osvcbackend.NotSupportedAPI(ErrOpenSVCAbortNotSupported)
 	if !errors.Is(wrapped, ErrOrchestratorNotSupported) || !errors.Is(wrapped, ErrOpenSVCAbortNotSupported) {
 		t.Fatalf("the OpenSVC abort refusal must be both sentinels: %v", wrapped)
 	}
 	other := errors.New("daemon down")
-	if openSVCNotSupported(other) != other {
+	if osvcbackend.NotSupportedAPI(other) != other {
 		t.Fatal("an ordinary error must pass through unchanged")
 	}
 }

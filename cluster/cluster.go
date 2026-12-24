@@ -552,17 +552,15 @@ type Cluster struct {
 	SlavesConnected        int
 	clog                   *clog.Logger `json:"-"`
 	*ClusterGraphite
-	VersionsMap            *config.VersionsMap
-	SessionManager         *tty.SessionManager `json:"-"`
-	SysBenchTpcMResults    []SysBenchTpcResultPerMinute
-	SysbenchHistory        SysbenchLog        `json:"sysbenchHistory"  groups:"web"`
-	OpenSVCStats           atomic.Value       `json:"-"`
-	OrchestratorVersion    string             `json:"-"`
-	orchestratorVersionMu  sync.RWMutex       `json:"-"`
-	lastOrchestratorProbe  time.Time          `json:"-"`
-	opensvcPoolInfoCache   []opensvc.PoolInfo `json:"-"`
-	opensvcPoolInfoCacheAt time.Time          `json:"-"`
-	opensvcPoolInfoCacheMu sync.RWMutex       `json:"-"`
+	VersionsMap           *config.VersionsMap
+	SessionManager        *tty.SessionManager `json:"-"`
+	SysBenchTpcMResults   []SysBenchTpcResultPerMinute
+	SysbenchHistory       SysbenchLog      `json:"sysbenchHistory"  groups:"web"`
+	OpenSVCStats          atomic.Value     `json:"-"`
+	OrchestratorVersion   string           `json:"-"`
+	orchestratorVersionMu sync.RWMutex     `json:"-"`
+	lastOrchestratorProbe time.Time        `json:"-"`
+	opensvcPoolInfoCache  openSVCPoolCache `json:"-"`
 	// k8sNodeHostnameLabels caches node.Name -> the node's "kubernetes.io/hostname"
 	// label value, captured during K8SGetNodes' nodes/list so Kubernetes
 	// Deployment NodeSelector placement doesn't need a per-node nodes/get call.

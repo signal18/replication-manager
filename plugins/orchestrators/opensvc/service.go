@@ -35,6 +35,25 @@ type ActionSettings struct {
 	// V3ProvisionDelay is the pause between the creation of a v3 object and its provision
 	// (prov-opensvc-v3-provision-delay).
 	V3ProvisionDelay int
+	// SphinxAgents are the agents of the Sphinx proxies (prov-sphinx-agents).
+	SphinxAgents string
+	// ClusterOrchestrator is the orchestrator type the cluster's services are dispatched on.
+	ClusterOrchestrator string
+	// ProvType is the database services' container runtime (prov-db-service-type).
+	ProvType string
+	// DBImage is the database image of the cluster's release (prov-db-image).
+	DBImage string
+	// DBDockerRunArgsLimit: the container cap is the docker run args' (prov-db-docker-run-args-limit).
+	DBDockerRunArgsLimit bool
+	// Cores and Mem are the database container's plan (prov-db-cpu-cores, prov-db-memory).
+	Cores string
+	Mem   string
+	// NetCNI: the services get the CNI network (prov-net-cni); OrchestratorCluster is the
+	// orchestrator's cluster name (prov-orchestrator-cluster), its DNS domain.
+	NetCNI              bool
+	OrchestratorCluster string
+	// CollectorHost is the agent's address (prov-host).
+	CollectorHost string
 }
 
 // Backend drives the services of one cluster on its agent, through one connection.

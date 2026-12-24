@@ -210,9 +210,10 @@ func renderGoldenActionCases() []RenderGoldenCase {
 	osvc("db-stop-placed", nil, func(cl *Cluster) { cl.OpenSVCStopDatabaseService(cl.Servers[1]) })
 	osvc("db-restart", pinned, func(cl *Cluster) { cl.OpenSVCRestartDatabaseService(cl.Servers[1], "", "") })
 	osvc("db-config-update", pinned, func(cl *Cluster) { cl.OpenSVCUpdateDatabaseServiceConfig(cl.Servers[1], true) })
-	osvc("db-resize-cpu", pinned, func(cl *Cluster) { cl.openSVCResizeCPU(cl.Servers[1]) })
+	osvc("db-resize-cpu", pinned, func(cl *Cluster) { cl.openSVC().ResizeCPU(cl.openSVCDatabaseOf(cl.Servers[1])) })
 	osvc("db-resize-pgcap", func(c *config.Config) { pinned(c); c.ProvDBDockerRunArgsLimit = false }, func(cl *Cluster) {
-		cl.openSVCApplyPGKeywords(cl.Servers[1], cl.openSVCDesiredPGCap(cl.Servers[1]))
+		h := cl.openSVCDatabaseOf(cl.Servers[1])
+		cl.openSVC().ApplyPGKeywords(h, h.DesiredPGCap())
 	})
 	proxy := func(cl *Cluster) DatabaseProxy {
 		p := newTestKindProxy(cl, config.ConstProxySqlproxy, func(b *Proxy) {

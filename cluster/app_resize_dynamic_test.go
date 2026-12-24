@@ -209,7 +209,7 @@ func TestAppInstanceNodes(t *testing.T) {
 		}
 		return nil
 	}
-	if appOnNodes([]string{"n1", "n2"}, true, fail) != nil || appOnNodes([]string{"n1", "n2"}, false, fail) == nil {
+	if osvcbackend.OnNodes([]string{"n1", "n2"}, true, fail) != nil || osvcbackend.OnNodes([]string{"n1", "n2"}, false, fail) == nil {
 		t.Fatal("anyNode: one success is enough; otherwise every node")
 	}
 }
