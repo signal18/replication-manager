@@ -2,7 +2,7 @@
 // Copyright 2017-2026 SIGNAL18 CLOUD SAS
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+package alerts
 
 import (
 	"fmt"
@@ -17,16 +17,16 @@ import (
 )
 
 // The lock of the alert channels (doc/implementation/cluster/ALERT_CHANNELS.md): an alert is
-// sent by the channels of the registry only, through cluster.dispatchAlert. A send line is
-// a call that fires a Slack or Pushover hook (a logging method on LogSlack or LogPushover),
-// a call to the senders the channels wrap (EmailMessage, sendMsTeams), a call to the old
-// direct senders (BashScriptAlert, PostMeetMessage), a run of alert-script, or a use of one
-// of the new backends' clients (alertmanager.New, telegram.New).
+// sent by the channels of the registry only, through Registry.Dispatch (cluster.dispatchAlert).
+// A send line is a call that fires a Slack or Pushover hook (a logging method on LogSlack or
+// LogPushover, or on GetLogSlack() / GetLogPushover()), a call to the senders the channels wrap
+// (EmailMessage, sendMsTeams), a call to the old direct senders (BashScriptAlert,
+// PostMeetMessage), a run of alert-script, or a use of one of the new backends' clients
+// (alertmanager.New, telegram.New).
 //
-// Unlike the orchestrator lock, nothing is allowed outside the channel files: the migration
-// is done in one step. The configuration calls (LogSlack.Activate, SetURL, IsHookActive...)
-// are not sends.
-var alertSendAllowedPrefix = "cluster/alert_channel_"
+// Nothing is allowed outside the channel packages (plugins/alerts/<name>). The configuration
+// calls (LogSlack.Activate, SetURL, IsHookActive...) are not sends.
+var alertSendAllowedPrefix = "plugins/alerts/"
 
 var alertHookSendMethods = map[string]bool{
 	"WithFields": true, "WithField": true, "WithTime": true, "WithError": true,
@@ -52,6 +52,13 @@ func alertSendLines(t *testing.T, path string) map[int]string {
 	isField := func(e ast.Expr, names ...string) bool {
 		var name string
 		switch x := e.(type) {
+		case *ast.CallExpr: // the view's getters: GetLogSlack(), GetLogPushover()
+			for _, n := range names {
+				if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Get"+n {
+					return true
+				}
+			}
+			return false
 		case *ast.SelectorExpr:
 			name = x.Sel.Name
 		case *ast.Ident:
@@ -100,13 +107,23 @@ func alertSendLines(t *testing.T, path string) map[int]string {
 }
 
 func TestNoAlertSendOutsideRegistry(t *testing.T) {
-	root, err := filepath.Abs("..")
+	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
+	dirs := []string{"cluster", "server", "mcp", "regtest", "utils/alert", "plugins/alerts"}
+	channels, err := os.ReadDir(filepath.Join(root, "plugins/alerts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range channels {
+		if e.IsDir() {
+			dirs = append(dirs, "plugins/alerts/"+e.Name())
+		}
+	}
 	var problems []string
 	seen := 0
-	for _, dir := range []string{"cluster", "server", "mcp", "regtest", "utils/alert"} {
+	for _, dir := range dirs {
 		entries, err := os.ReadDir(filepath.Join(root, dir))
 		if err != nil {
 			t.Fatalf("read %s: %v", dir, err)
@@ -123,7 +140,7 @@ func TestNoAlertSendOutsideRegistry(t *testing.T) {
 				continue
 			}
 			for line, what := range lines {
-				problems = append(problems, fmt.Sprintf("%s:%d: %s: send the alert through cluster.dispatchAlert (an AlertChannel of alert_channel_registry.go)", rel, line, what))
+				problems = append(problems, fmt.Sprintf("%s:%d: %s: send the alert through cluster.dispatchAlert (an AlertChannel of plugins/alerts/<name>)", rel, line, what))
 			}
 		}
 	}
@@ -132,6 +149,6 @@ func TestNoAlertSendOutsideRegistry(t *testing.T) {
 		t.Error(p)
 	}
 	if seen == 0 {
-		t.Fatal("no send line found in the channel files: the pattern is wrong")
+		t.Fatal("no send line found in the channel packages: the pattern is wrong")
 	}
 }

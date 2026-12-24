@@ -23,6 +23,7 @@ import (
 
 	"github.com/dustin/go-humanize"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/alerts"
 	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/utils/alert"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -584,14 +585,14 @@ func (cluster *Cluster) CheckAlert(st state.State, resolved bool) {
 	}
 
 	if strings.Contains(cluster.Conf.MonitoringAlertTrigger, st.ErrKey) {
-		kind := AlertStateOpened
+		kind := alerts.AlertStateOpened
 		if resolved {
-			kind = AlertStateResolved
+			kind = alerts.AlertStateResolved
 		}
-		ev := AlertEvent{
+		ev := alerts.AlertEvent{
 			Kind:     kind,
 			State:    st,
-			Domain:   ConstAlertDomainHA,
+			Domain:   alerts.ConstAlertDomainHA,
 			Resolved: resolved,
 			Alert: alert.Alert{
 				Instance: cluster.GetInstanceAddress(),
@@ -608,12 +609,12 @@ func (cluster *Cluster) CheckAlert(st state.State, resolved bool) {
 
 // SendAlert sends a server state change to the alert channels.
 func (cluster *Cluster) SendAlert(a alert.Alert) error {
-	return cluster.sendAlertEvent(AlertEvent{Kind: AlertServerStateChange, Alert: a})
+	return cluster.sendAlertEvent(alerts.AlertEvent{Kind: alerts.AlertServerStateChange, Alert: a})
 }
 
 // sendAlertEvent hands a state alert to the channels (mail, script, Alertmanager, Telegram),
 // on the active monitor, outside an intervention and the alert-disable window.
-func (cluster *Cluster) sendAlertEvent(ev AlertEvent) error {
+func (cluster *Cluster) sendAlertEvent(ev alerts.AlertEvent) error {
 	if cluster.Status != ConstMonitorActif && cluster.IsDiscovered() {
 		return nil
 	}

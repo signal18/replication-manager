@@ -41,6 +41,7 @@ import (
 	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
 	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/alerts"
 	"github.com/signal18/replication-manager/plugins/logs"
 	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/router/maxscale"
@@ -532,7 +533,7 @@ type Cluster struct {
 	openSVCCert            openSVCCertState         `json:"-"`
 	Mailer                 *mailer.Mailer           `json:"-"`
 	alertChannelsOnce      sync.Once                // alertChannels(): the registry, built at first use
-	alertChannelReg        *alertChannelRegistry    // the alert channels and their queues (alert_channel_registry.go)
+	alertChannelReg        *alerts.Registry         // the alert channels and their queues (alert_channel_registry.go)
 	ResticManager          *backupmgr.ResticManager `json:"-"`
 	resolvedS3Mode         string                   // probe-resolved S3 mode during auto startup; "" if not yet probed
 	MessageChan            chan sharedlog.Message   `json:"-"`

@@ -4,24 +4,34 @@
 //          Stephane Varoqui  <svaroqui@gmail.com>
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+// Package alerts is the family of the alert channels: the AlertChannel interface, the event a
+// channel renders (AlertEvent), the registry of the channel kinds and the bounded per-channel
+// queues (Registry), and the view of the cluster a channel reads (Cluster). Each channel is a
+// package of its own under plugins/alerts/<name>, importing this package and never the cluster
+// package; plugins/alerts/builtin links them into the binary.
+//
+// Design: doc/implementation/cluster/ALERT_CHANNELS.md.
+package alerts
 
 import (
 	"context"
+	"strings"
 	"time"
 
+	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/alert"
+	"github.com/signal18/replication-manager/utils/alert/mailer"
+	"github.com/signal18/replication-manager/utils/alert/slackman"
 	"github.com/signal18/replication-manager/utils/state"
+	log "github.com/sirupsen/logrus"
 )
 
 // AlertChannel is one way of telling the operator: mail, Slack, Pushover, Teams, the alert
 // script, Prometheus Alertmanager, Telegram. The cluster holds one value per channel in its
-// registry (newAlertChannelList); every alert reaches the channels through
-// cluster.dispatchAlert, which hands each accepting channel its own bounded queue, so a dead
-// channel never stalls the monitor (F2, T18). Nothing sends an alert outside the registry:
-// TestNoAlertSendOutsideRegistry (alert_channel_dispatch_test.go).
-//
-// Design: doc/implementation/cluster/ALERT_CHANNELS.md.
+// registry (NewRegistry over NewChannels); every alert reaches the channels through
+// Registry.Dispatch, which hands each accepting channel its own bounded queue, so a dead
+// channel never stalls the monitor (F2, T18). Nothing sends an alert outside the channels:
+// TestNoAlertSendOutsideRegistry (dispatch_test.go).
 type AlertChannel interface {
 	// Name is the channel's name: one of the ConstAlertChannel* constants.
 	Name() string
@@ -36,6 +46,43 @@ type AlertChannel interface {
 	Send(ctx context.Context, ev AlertEvent) error
 	// Timeout bounds one Send.
 	Timeout() time.Duration
+}
+
+// Cluster is the cluster as an alert channel sees it: the only way a channel reaches its
+// cluster. *cluster.Cluster implements it (cluster/alert_channel_view.go). It grows only by a
+// named operation a channel needs.
+type Cluster interface {
+	// GetName is the cluster's name.
+	GetName() string
+	// GetConf is the cluster's live configuration, read at each use (a setting changed through
+	// the API applies at the next alert); a channel reads it, never writes it.
+	GetConf() *config.Config
+	LogModulePrintf(forcingLog bool, module int, level string, format string, args ...interface{}) int
+	// LogPanicToFile is deferred by each channel worker (a panic is written to the panic file).
+	LogPanicToFile(task string)
+	// GetInstanceAddress is this monitor's address, as the alerts name it.
+	GetInstanceAddress() string
+	// GetStateMachine is the HA state machine (the Alertmanager reconciliation reads it).
+	GetStateMachine() *state.StateMachine
+	// IsAlertSuppressed: an intervention or the alert-disable window holds the alerts.
+	IsAlertSuppressed() bool
+
+	// GetAlertMailRecipients are the addresses of an alert email: mail-to and the holders of
+	// alert-mail-receiver (comma separated, empty when none).
+	GetAlertMailRecipients() string
+	// GetAlertMailer is the cluster's mailer, built at first use.
+	GetAlertMailer() (*mailer.Mailer, error)
+	// RecordAlertMailSend counts a failed alert email (WARN0138), and resets the count on a
+	// success (err nil).
+	RecordAlertMailSend(err error)
+
+	// GetLogSlack holds the Slack hooks (alert-slack-url and the Cloud18 hook); nil before
+	// the cluster's logs are set up.
+	GetLogSlack() *slackman.SlackManager
+	// GetLogPushover is the logger carrying the Pushover hook; nil before set up.
+	GetLogPushover() *log.Logger
+	// GetLogrus is the cluster's own logger.
+	GetLogrus() *log.Logger
 }
 
 // The channel names, as the drop and failure states name them.
@@ -69,6 +116,16 @@ const (
 	// is active (the send-alert API, the local-login notice).
 	AlertHookMessage
 )
+
+// AlertResend is the internal event a channel with a resend cycle (Resender) gets on its own
+// queue: the alertmanager channel posts its firing set again.
+const AlertResend AlertEventKind = -1
+
+// Resender is a channel that must post again what is still firing, at its own interval
+// (Alertmanager resolves an alert it has not heard of within its resolve_timeout).
+type Resender interface {
+	ResendDue(now time.Time) bool
+}
 
 // The domains of an alert's state (T3), as the alertmanager channel labels them.
 const (
@@ -116,8 +173,8 @@ type AlertEvent struct {
 	Maintenance bool
 }
 
-// copyFields is a copy of a logrus field map: an event outlives the caller's map.
-func copyFields(m map[string]interface{}) map[string]interface{} {
+// CopyFields is a copy of a logrus field map: an event outlives the caller's map.
+func CopyFields(m map[string]interface{}) map[string]interface{} {
 	if m == nil {
 		return nil
 	}
@@ -126,4 +183,22 @@ func copyFields(m map[string]interface{}) map[string]interface{} {
 		c[k] = v
 	}
 	return c
+}
+
+// IsStateAlert: the events of the SendAlert path (mail, script, Telegram).
+func IsStateAlert(ev AlertEvent) bool {
+	return ev.Kind == AlertStateOpened || ev.Kind == AlertStateResolved || ev.Kind == AlertServerStateChange
+}
+
+// InAlertTrigger: the state code is named by monitoring-alert-trigger.
+func InAlertTrigger(conf *config.Config, code string) bool {
+	return strings.Contains(conf.MonitoringAlertTrigger, code)
+}
+
+// SendTimeout is alert-send-timeout (Pushover, Teams), 10 s when unset.
+func SendTimeout(conf *config.Config) time.Duration {
+	if t := conf.AlertSendTimeout; t > 0 {
+		return time.Duration(t) * time.Second
+	}
+	return 10 * time.Second
 }

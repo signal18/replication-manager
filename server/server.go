@@ -65,6 +65,8 @@ import (
 	"github.com/signal18/replication-manager/peer"
 
 	// the proxy implementations under plugins/proxies register their kind at init
+	// the alert channels under plugins/alerts register their kind at init
+	_ "github.com/signal18/replication-manager/plugins/alerts/builtin"
 	_ "github.com/signal18/replication-manager/plugins/monitors/builtin"
 	"github.com/signal18/replication-manager/plugins/proxies"
 	_ "github.com/signal18/replication-manager/plugins/proxies/builtin"

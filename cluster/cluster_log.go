@@ -24,6 +24,7 @@ import (
 	"github.com/signal18/replication-manager/utils/sqlmask"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/alerts"
 	"github.com/signal18/replication-manager/utils/s18log"
 	"github.com/signal18/replication-manager/utils/state"
 	log "github.com/sirupsen/logrus"
@@ -215,14 +216,14 @@ func (cluster *Cluster) LogModuleWithFieldsPrintf(forcingLog bool, module int, l
 
 			// the line as the alert channels forward it (alert_channel_chat.go): each channel's
 			// Accepts keeps its rule, the intervention check stays here
-			logLine := func(fields log.Fields, slack log.Fields) AlertEvent {
-				return AlertEvent{
-					Kind:        AlertLogLine,
+			logLine := func(fields log.Fields, slack log.Fields) alerts.AlertEvent {
+				return alerts.AlertEvent{
+					Kind:        alerts.AlertLogLine,
 					Level:       level,
 					Message:     fmt.Sprintf(cliformat, args...),
 					TeamsText:   fmt.Sprintf(format, args...),
-					Fields:      copyFields(fields),
-					SlackFields: copyFields(slack),
+					Fields:      alerts.CopyFields(fields),
+					SlackFields: alerts.CopyFields(slack),
 					Maintenance: isMaintenance,
 				}
 			}
@@ -260,7 +261,7 @@ func (cluster *Cluster) LogModuleWithFieldsPrintf(forcingLog bool, module int, l
 				printfields["channel"] = "StdOut"
 				cluster.Logrus.WithFields(printfields).Errorf(cliformat, args...)
 				if !cluster.IsIntervention {
-					pushoverFields := copyFields(printfields)
+					pushoverFields := alerts.CopyFields(printfields)
 					pushoverFields["channel"] = "Pushover"
 					cluster.dispatchAlert(logLine(pushoverFields, slackFields))
 				} else {
@@ -271,9 +272,9 @@ func (cluster *Cluster) LogModuleWithFieldsPrintf(forcingLog bool, module int, l
 				printfields["channel"] = "StdOut"
 				cluster.Logrus.WithFields(printfields).Warnf(cliformat, args...)
 				if !cluster.IsIntervention {
-					startSlack := copyFields(slackFields)
+					startSlack := alerts.CopyFields(slackFields)
 					startSlack["type"] = "start"
-					pushoverFields := copyFields(printfields)
+					pushoverFields := alerts.CopyFields(printfields)
 					pushoverFields["type"] = "start"
 					pushoverFields["channel"] = "Pushover"
 					cluster.dispatchAlert(logLine(pushoverFields, startSlack))
@@ -516,10 +517,10 @@ func (cluster *Cluster) logPrintStateTo(st state.State, resolved bool, buf *s18l
 		// the state line to the alert channels: Slack for a state of monitoring-alert-trigger,
 		// Teams for one of alert-teams-state (alert_channel_chat.go)
 		if !cluster.IsIntervention {
-			stateSlack := copyFields(slackFields)
+			stateSlack := alerts.CopyFields(slackFields)
 			stateSlack["status"] = status
-			cluster.dispatchAlert(AlertEvent{
-				Kind:        AlertStateLine,
+			cluster.dispatchAlert(alerts.AlertEvent{
+				Kind:        alerts.AlertStateLine,
 				State:       st,
 				Domain:      alertDomainOfLog(cluster, buf),
 				Resolved:    resolved,
@@ -542,13 +543,13 @@ func (cluster *Cluster) logPrintStateTo(st state.State, resolved bool, buf *s18l
 func alertDomainOfLog(cluster *Cluster, buf *s18log.HttpLog) string {
 	switch buf {
 	case &cluster.LogWorkload:
-		return ConstAlertDomainWorkload
+		return alerts.ConstAlertDomainWorkload
 	case &cluster.LogSecurity:
-		return ConstAlertDomainSecurity
+		return alerts.ConstAlertDomainSecurity
 	case &cluster.LogSchema:
-		return ConstAlertDomainSchema
+		return alerts.ConstAlertDomainSchema
 	}
-	return ConstAlertDomainHA
+	return alerts.ConstAlertDomainHA
 }
 
 func (cluster *Cluster) CopyLogs(r io.Reader, module int, level string, name string) {

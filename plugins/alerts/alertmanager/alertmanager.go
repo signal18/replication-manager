@@ -2,7 +2,8 @@
 // Copyright 2017-2026 SIGNAL18 CLOUD SAS
 // This source code is licensed under the GNU General Public License, version 3.
 
-package cluster
+// Package alertmanager is the Prometheus Alertmanager channel (v2 API).
+package alertmanager
 
 import (
 	"context"
@@ -12,11 +13,16 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/alerts"
 	"github.com/signal18/replication-manager/utils/alert/alertmanager"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
-// alertmanagerAlertChannel posts the states of monitoring-alert-trigger to Prometheus
+func init() {
+	alerts.RegisterKind(alerts.Kind{Name: alerts.ConstAlertChannelAlertmanager, Order: 60, New: func(c alerts.Cluster) alerts.AlertChannel { return New(c) }})
+}
+
+// Channel posts the states of monitoring-alert-trigger to Prometheus
 // Alertmanager (v2 API). Alertmanager wants a firing alert posted again before its
 // resolve_timeout and a cleared one posted with endsAt, so the channel keeps the firing set:
 //   - a state that opens is posted at once and joins the set;
@@ -29,8 +35,8 @@ import (
 //
 // The rate is bounded: one post per state transition (already flap-free, T5) plus one per
 // interval. The set is bounded by alert-queue-limit, the oldest dropped first.
-type alertmanagerAlertChannel struct {
-	cluster *Cluster
+type Channel struct {
+	cluster alerts.Cluster
 
 	mu         sync.Mutex
 	firing     map[string]*firingAlert // by state key (BuildStateKey)
@@ -43,37 +49,38 @@ type firingAlert struct {
 	misses int // resend rounds the state machine did not hold the state
 }
 
-func newAlertmanagerAlertChannel(cluster *Cluster) *alertmanagerAlertChannel {
-	return &alertmanagerAlertChannel{cluster: cluster, firing: map[string]*firingAlert{}}
+// New is the Alertmanager channel of c.
+func New(c alerts.Cluster) *Channel {
+	return &Channel{cluster: c, firing: map[string]*firingAlert{}}
 }
 
-func (c *alertmanagerAlertChannel) Name() string { return ConstAlertChannelAlertmanager }
+func (c *Channel) Name() string { return alerts.ConstAlertChannelAlertmanager }
 
-func (c *alertmanagerAlertChannel) Enabled() bool {
-	conf := c.cluster.Conf
+func (c *Channel) Enabled() bool {
+	conf := c.cluster.GetConf()
 	return conf.AlertAlertmanager && strings.TrimSpace(conf.AlertAlertmanagerURL) != ""
 }
 
-func (c *alertmanagerAlertChannel) Accepts(ev AlertEvent) bool {
-	return ev.Kind == AlertStateOpened || ev.Kind == AlertStateResolved
+func (c *Channel) Accepts(ev alerts.AlertEvent) bool {
+	return ev.Kind == alerts.AlertStateOpened || ev.Kind == alerts.AlertStateResolved
 }
 
-func (c *alertmanagerAlertChannel) Timeout() time.Duration {
-	if t := c.cluster.Conf.AlertAlertmanagerTimeout; t > 0 {
+func (c *Channel) Timeout() time.Duration {
+	if t := c.cluster.GetConf().AlertAlertmanagerTimeout; t > 0 {
 		return time.Duration(t) * time.Second
 	}
 	return 10 * time.Second
 }
 
-func (c *alertmanagerAlertChannel) resendInterval() time.Duration {
-	if t := c.cluster.Conf.AlertAlertmanagerResendInterval; t > 0 {
+func (c *Channel) resendInterval() time.Duration {
+	if t := c.cluster.GetConf().AlertAlertmanagerResendInterval; t > 0 {
 		return time.Duration(t) * time.Second
 	}
 	return 60 * time.Second
 }
 
-// ResendDue is true once per resend interval (alertResender).
-func (c *alertmanagerAlertChannel) ResendDue(now time.Time) bool {
+// ResendDue is true once per resend interval (alerts.Resender).
+func (c *Channel) ResendDue(now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if now.Sub(c.lastResend) < c.resendInterval() {
@@ -83,8 +90,8 @@ func (c *alertmanagerAlertChannel) ResendDue(now time.Time) bool {
 	return true
 }
 
-func (c *alertmanagerAlertChannel) client() *alertmanager.Client {
-	conf := c.cluster.Conf
+func (c *Channel) client() *alertmanager.Client {
+	conf := c.cluster.GetConf()
 	return alertmanager.New(conf.AlertAlertmanagerURL, conf.AlertAlertmanagerUser,
 		conf.GetDecryptedValue("alert-alertmanager-password"), conf.GetDecryptedValue("alert-alertmanager-bearer-token"),
 		conf.AlertAlertmanagerTLSSkipVerify, c.Timeout())
@@ -92,7 +99,7 @@ func (c *alertmanagerAlertChannel) client() *alertmanager.Client {
 
 // severity maps a state's type to the Alertmanager convention. Most states carry the type
 // "WARNING" (not config.LvlWarn): both are a warning.
-func alertSeverity(errType string) string {
+func Severity(errType string) string {
 	switch errType {
 	case config.LvlErr, "ERR":
 		return "critical"
@@ -104,16 +111,16 @@ func alertSeverity(errType string) string {
 
 // toAlertmanager is the alert of a state: its labels identify it (the same labels from the
 // active and the standby monitor, so Alertmanager deduplicates), its annotations say it.
-func (c *alertmanagerAlertChannel) toAlertmanager(st state.State, domain string, startsAt time.Time) alertmanager.Alert {
+func (c *Channel) toAlertmanager(st state.State, domain string, startsAt time.Time) alertmanager.Alert {
 	cluster := c.cluster
 	if domain == "" {
-		domain = ConstAlertDomainHA
+		domain = alerts.ConstAlertDomainHA
 	}
 	labels := map[string]string{
 		"alertname": st.ErrKey,
 		"code":      st.ErrKey,
-		"cluster":   cluster.Name,
-		"severity":  alertSeverity(st.ErrType),
+		"cluster":   cluster.GetName(),
+		"severity":  Severity(st.ErrType),
 		"domain":    domain,
 		"source":    "replication-manager",
 	}
@@ -133,21 +140,18 @@ func (c *alertmanagerAlertChannel) toAlertmanager(st state.State, domain string,
 		},
 		StartsAt: alertmanager.Timestamp(startsAt),
 	}
-	if u := cluster.Conf.APIPublicURL; strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+	if u := cluster.GetConf().APIPublicURL; strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
 		a.GeneratorURL = u
 	}
 	return a
 }
 
-func (c *alertmanagerAlertChannel) limit() int {
-	if l := c.cluster.Conf.AlertQueueLimit; l > 0 {
-		return l
-	}
-	return defaultAlertQueueLimit
+func (c *Channel) limit() int {
+	return alerts.QueueLimit(c.cluster.GetConf())
 }
 
 // addFiring puts a into the set, dropping the oldest entries over the limit. Caller holds mu.
-func (c *alertmanagerAlertChannel) addFiring(key string, a alertmanager.Alert, since time.Time) {
+func (c *Channel) addFiring(key string, a alertmanager.Alert, since time.Time) {
 	c.firing[key] = &firingAlert{alert: a, since: since}
 	for len(c.firing) > c.limit() {
 		oldest := ""
@@ -161,20 +165,20 @@ func (c *alertmanagerAlertChannel) addFiring(key string, a alertmanager.Alert, s
 	}
 }
 
-func (c *alertmanagerAlertChannel) Send(ctx context.Context, ev AlertEvent) error {
+func (c *Channel) Send(ctx context.Context, ev alerts.AlertEvent) error {
 	now := ev.Time
 	if now.IsZero() {
 		now = time.Now()
 	}
 	switch ev.Kind {
-	case AlertStateOpened:
+	case alerts.AlertStateOpened:
 		key := state.BuildStateKey(ev.State.ErrKey, ev.State.ServerUrl)
 		a := c.toAlertmanager(ev.State, ev.Domain, now)
 		c.mu.Lock()
 		c.addFiring(key, a, now)
 		c.mu.Unlock()
 		return c.client().Post(ctx, []alertmanager.Alert{a})
-	case AlertStateResolved:
+	case alerts.AlertStateResolved:
 		key := state.BuildStateKey(ev.State.ErrKey, ev.State.ServerUrl)
 		c.mu.Lock()
 		a := c.toAlertmanager(ev.State, ev.Domain, now)
@@ -185,7 +189,7 @@ func (c *alertmanagerAlertChannel) Send(ctx context.Context, ev AlertEvent) erro
 		c.mu.Unlock()
 		a.EndsAt = alertmanager.Timestamp(now)
 		return c.client().Post(ctx, []alertmanager.Alert{a})
-	case alertResend:
+	case alerts.AlertResend:
 		alerts := c.reconcile(now)
 		if len(alerts) == 0 {
 			return nil
@@ -197,16 +201,16 @@ func (c *alertmanagerAlertChannel) Send(ctx context.Context, ev AlertEvent) erro
 
 // reconcile brings the firing set in line with the state machine and returns what to post:
 // every firing alert, and the resolve of the entries the state machine dropped.
-func (c *alertmanagerAlertChannel) reconcile(now time.Time) []alertmanager.Alert {
+func (c *Channel) reconcile(now time.Time) []alertmanager.Alert {
 	cluster := c.cluster
 	SM := cluster.GetStateMachine()
-	suppressed := cluster.IsIntervention || cluster.IsAlertDisable
+	suppressed := cluster.IsAlertSuppressed()
 	open := map[string]state.State{}
 	if SM != nil {
 		// the last completed tick: the resend is queued by CheckAlertChannels right after
 		// ClearState, when CurState (GetOpenStates) is empty
 		for _, st := range SM.GetLastTickStates() {
-			if cluster.inAlertTrigger(st.ErrKey) {
+			if alerts.InAlertTrigger(cluster.GetConf(), st.ErrKey) {
 				open[state.BuildStateKey(st.ErrKey, st.ServerUrl)] = st
 			}
 		}
@@ -216,7 +220,7 @@ func (c *alertmanagerAlertChannel) reconcile(now time.Time) []alertmanager.Alert
 	if !suppressed {
 		for key, st := range open {
 			if _, ok := c.firing[key]; !ok {
-				c.addFiring(key, c.toAlertmanager(st, ConstAlertDomainHA, now), now)
+				c.addFiring(key, c.toAlertmanager(st, alerts.ConstAlertDomainHA, now), now)
 			}
 		}
 	}
@@ -252,8 +256,8 @@ func (c *alertmanagerAlertChannel) reconcile(now time.Time) []alertmanager.Alert
 	return out
 }
 
-// firingCount is the size of the firing set (tests).
-func (c *alertmanagerAlertChannel) firingCount() int {
+// FiringCount is the size of the firing set (tests).
+func (c *Channel) FiringCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.firing)
