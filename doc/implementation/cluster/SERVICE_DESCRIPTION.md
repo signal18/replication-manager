@@ -264,10 +264,33 @@ Today's methods (cluster/orchestrator.go, develop f1ba6faf0), mapped:
     image and the init container (which reads the same archive) in the service definition; SlapOS
     requests its software release. The VM backends' package installation
     (`guestPackagesScript`, cluster/prov_host_guest.go) is the same selection, OS packages kind.
-  - Today the choice is `Configurator.HostBootstrapPath(typ)`: the type string comes from the
-    caller ("mariadb"), the OS from the database tags `rpm`/`package`. The tags stay the source
-    of the OS and packaging kind when the orchestrator does not tell (no behaviour change, no new
-    setting).
+  - **Done (2026-12-24)**: `configurator.SelectDelivery(DeliveryRequest) (string, error)`
+    (cluster/configurator/delivery.go). The request is the typed `Product` (mariadb, mysql,
+    proxysql, haproxy, or an app's monitor product), the orchestrator's `orchestrators.DeliveryKind`
+    (`OrchestratorTraits.Delivery`: on-premise `none`, the VM backends (script, Proxmox)
+    `packages`, OpenSVC, Kubernetes and localhost `image`, SlapOS `software-release`; the new kind
+    `tarball` is the binary package, the image catalogue's tarball deploy method), the
+    `OsFamily` (debian, redhat), the repository (the catalogue's `DistributionOsFamily`) and the
+    version. It returns the product's directory under the on-premise tree for a host kind
+    (`package/linux` for a binary package, else `repository/<os family>`), and
+    `ErrNotDelivered` for a product without it (an app, MySQL outside debian) and for an image or a
+    software release (those stay in the description, prov_describe.go). Its table of host
+    artefacts is checked against the tree by a test, both ways.
+  - `Configurator.HostDelivery(product, kind)` fills the request from the database tags when the
+    orchestrator does not tell: `rpm` gives redhat, `package` turns a host kind into the binary
+    package; exactly what `HostBootstrapPath` did (no behaviour change, no new setting). The
+    callers (the database server's `applyDatabaseHostConfiguration`, run inside the on-premise
+    Provision through the handle's `ApplyConfiguration`, and the HAProxy and ProxySQL bootstraps)
+    give a typed product and the orchestrator's kind; a selection error is logged ERR at the
+    orchestrator module and returned (not reachable today: no app takes a host bootstrap).
+  - The start and upgrade scripts of a database server (`GetSshStartDBScript`,
+    `GetSshUpgradeDBScript`) go through the same selection. They have always taken `rpm` over
+    `package` (the bootstrap the reverse): kept as is, one line in `dbScriptURL`. Whether a
+    cluster carrying both tags should get the binary package's start script is a question for
+    the maintainer; package/linux/mariadb has no upgrade script.
+  - `guestPackagesScript` (cluster/prov_host_guest.go) is the `packages` kind of the same
+    delivery on a VM: it stays a shell switch on the guest's package manager, not folded into the
+    selection (its output would change).
   - The bootstrap scripts also start the product (`systemctl start`): that is the `Start` of the
     service, kept as it is until a separate decision.
 - **On-premise**: a service is a process on an existing host of the client. `Start`, `Stop`,
@@ -334,6 +357,9 @@ Done on develop, each step with the goldens byte-identical (cluster/testdata/ren
   proxy and app fixtures, the service paths of every backend, the agent calls and the Kubernetes
   actions of the lifecycle;
 - the configuration bootstrap on a host as a configurator step (cluster/configurator/host_bootstrap.go);
+- the delivery selection (cluster/configurator/delivery.go, section 8): one function from the
+  product, the orchestrator's delivery kind (`OrchestratorTraits.Delivery`), the OS family, the
+  repository and the version, for every host bootstrap and the database start and upgrade scripts;
 - the description types (plugins/orchestrators/service.go) and their builders
   (cluster/prov_describe.go: describeDatabase, describeProxy, describeApp, the identity ones);
 - the OpenSVC definitions of databases, proxies and apps translated by plugins/orchestrators/opensvc;
