@@ -19,6 +19,9 @@ type ruleFile struct {
 	// Mode is the collector's mode of the file: a number (755) or a string ("755", or an
 	// %%ENV%% the configurator does not resolve, kept as no mode).
 	Mode json.RawMessage `json:"mode"`
+	// Imposed: the values a database .cnf imposes for a flavor and version range (#2696,
+	// db_imposed.go); absent in every file of before.
+	Imposed []ImposedValue `json:"imposed,omitempty"`
 }
 
 // generatedMarker is what the header of a generated file says; a content that already holds it

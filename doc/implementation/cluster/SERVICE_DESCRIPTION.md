@@ -363,6 +363,24 @@ Today's methods (cluster/orchestrator.go, develop f1ba6faf0), mapped:
   (cluster/configurator/host_rulesets.go: rpm and package from the database tags, deb when neither,
   package for a binary package delivery, nothing for an image or a software release), never stored;
   every other rule matches as before.
+- **What a database server's configuration may hold depends on its release series** (decided by
+  the maintainer, 2026-12-24; CONFIGURATOR_TYPES.md, "Release-series option lists"). The
+  configuration is still one render for every backend; the render knows the server's version (the
+  monitored one, else the image's: `DBVersionEnv`) and takes two things from it:
+  - **the series' option list** (share/opensvc/variables/<flavor>-<major>.<minor>.txt, captured
+    from `--verbose --help` on the official image of the series by
+    share/scripts/capture_db_variables.sh, embedded): an option of a server group the list does
+    not name is left out, also a preserved one (then the config state WARN0394 names the server,
+    the option and the preserved source); no list for the series (Percona, a series never
+    captured): nothing is left out, CINF0045 says so; no version: nothing is left out, an INFO
+    log line. The server's own config check (dbjobs, `unknown-variable`) stays the reconciliation:
+    it still marks what a list missed (WARN0395), and an option the running server reports is
+    never left out;
+  - **the values a template imposes for a version**: a file variable's value may carry
+    `"imposed": [{"flavor", "from", "to", "section", "name", "value"}]` beside path and fmt, in the
+    tree, the export and the collector alike. A preserved value wins over an imposed one.
+  Both rules are one function, `configurator.ResolveConfigValue`: unknown to the series, never
+  written; then preserved; then imposed; then the template.
 - **On-premise**: a service is a process on an existing host of the client. `Start`, `Stop`,
   `Restart`, the upgrade script and the jobs are commands over SSH.
 - **The VM backends** (Proxmox, OpenStack, the script contract's host actions) differ from
@@ -497,6 +515,16 @@ Done on develop, each step with the goldens byte-identical (cluster/testdata/ren
 - a run on dev3 (OpenSVC, 2026-12-23, develop 2624f5ab1, after the rest of OpenSVC and
   Kubernetes): stop, start, restart, definition push and provision of the replica db3, the ProxySQL
   and an app, and the app's config push, every action answered and the service back.
+
+- the release-series option lists and the values imposed by version (2026-12-24, section 8):
+  utils/dbvariables (the lists' parser, `Knows`), tools/dbvariables and
+  share/scripts/capture_db_variables.sh (the capture, also the manual workflow
+  .github/workflows/capture-db-variables.yml, which returns the lists as an artifact),
+  cluster/configurator/db_variables.go (`SeriesVariables`, `ResolveConfigValue`, the filter of the
+  template fragments and of the preserved and delta files), db_imposed.go (`ImposedValue`),
+  cluster/srv_cnf_series.go (the facts the cluster gives the render, the config states CINF0045,
+  WARN0394, WARN0395, asserted each tick); the goldens byte-identical (no version in their
+  environment), the moduleset exports unchanged (no template imposes a value yet).
 
 Left, named, not forced into the model in this pull request: the delivery selection of section 8
 (the bootstrap runs inside the on-premise `Provision`, which is right: the orchestrator runs the

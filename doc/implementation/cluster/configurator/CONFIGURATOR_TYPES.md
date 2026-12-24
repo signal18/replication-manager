@@ -141,6 +141,56 @@ type Configurator struct {
   - API: `prov-db-config-single-file` through the settings switch; the app configurator view
     carries `singleFile`. GUI: **Config In One File** (Configs > Databases > System Resources), the
     app's Configurator tab says *one file, tags merged* or *fragments*.
+- **Release-series option lists (#2696, 24/12, `configurator/db_variables.go`).** The single-file
+  filter above learns what a server does not know only after a first check. The configurator now
+  knows it before: one list per flavor and release series (MariaDB adds no option in a patch
+  release), `share/opensvc/variables/<flavor>-<major>.<minor>.txt`, the options `mariadbd` /
+  `mysqld --verbose --help` prints on the official image of the series' latest patch, every plugin
+  of the image loaded, normalized (`config.NormalizeConfigVarName`), sorted, one per line;
+  `SOURCES.txt` records the version each list was taken from. Captured by
+  `share/scripts/capture_db_variables.sh` (one container at a time, 1 GB, removed after;
+  `go run ./tools/dbvariables` parses the print) or by the manual workflow *Capture database option
+  lists*, which returns the lists as an artifact to commit. Embedded (share/embed.go).
+  - **The version**: `DBVersionEnv`, the one `FilterOptimizerSwitch` reads (the monitored version,
+    else the image's at a first provision: `configVersion`). Its flavor and major.minor pick the
+    list (`SeriesVariables`). No version: nothing filtered, an INFO log line. No list for the
+    series (Percona, a series not captured): nothing filtered, config state CINF0045.
+  - **What is judged**: the options of the groups the server reads (`[mysqld]`, `[server]`,
+    `[mariadb]`, `[mariadbd]`, `[galera]`, and the group of its own series, `[mariadb-11.4]`); never
+    `[client]`, `[mysqldump]`, `[sst]`, `[mariabackup]` or another series' group. `skip_`,
+    `disable_`, `enable_`, `maximum_` in front of a known option, and the abbreviation of one
+    (`ignore_db_dir` for `ignore_db_dirs`: the server takes a unique prefix), are known. An option
+    the running server reports is never left out (F5). An option whose family (the word before
+    its first `_`) no option of the list shares is not judged (`List.Judges`): a plugin the
+    capture did not load (spider, rocksdb, the engines bundle, a Galera build on MySQL) or another
+    flavor's (`aria_` on MySQL); the server's own check judges it. With the default tags plus
+    wsrep, spider, myrocks, audit and defrag, the filter leaves out 32 options on MariaDB 10.6, 41
+    on 11.4 and 11.8 (the removed InnoDB ones, the MySQL-only replication and group replication
+    ones), 79 on MySQL 8.0 and 86 on 8.4 (the MariaDB-only ones of the shared templates: query
+    cache, parallel replication, gtid_domain_id, server_audit), measured 24/12.
+  - **Both modes**: each template `.cnf` is filtered when it is written (`WriteDatabaseConfigFile`,
+    after `FilterOptimizerSwitch`), the line commented out with its reason, so the fragments, the
+    single file and `check.d` agree. The deployed `01_preserved.cnf` and `02_delta.cnf` (custom.d)
+    lose the options the series does not know too.
+  - **The reconciliation stays**: the server's check (`unknown-variable`) still marks what a list
+    missed; those marks still leave the single file as before, and when the list names them the
+    config state WARN0395 says the list needs a new capture.
+  - **Values imposed by version** (`configurator/db_imposed.go`): a file variable's value may carry
+    `"imposed": [{"flavor": "MariaDB", "from": "11.4", "to": "", "section": "", "name": "...",
+    "value": "..."}]` beside `path` and `fmt` (from inclusive, to exclusive, both optional;
+    section empty: the file's server groups). The line of the option is rewritten in place (its
+    spelling kept), or added to the group. Why there: the key is one more field of the object the
+    tree's `ruleset.json` already writes as `$value`, so the tree, the export's `var_value` and the
+    collector's variable (the feed writes `var_value` as built) carry it with no change to
+    utils/moduleset or the feed, and a file without it is byte for byte the file of before
+    (`TestImposedValuesTravelInTheFileValue`). No template imposes a value yet.
+  - **Precedence, one function** (`ResolveConfigValue`, the maintainer's rule): an option the
+    series does not know is not written, whatever sets it, even the client's preserved value
+    (config state WARN0394: the server, the option, the preserved source); otherwise the preserved
+    value (server-specific or cluster-level) wins; then the imposed value; then the template's.
+  - Tests: `TestResolveConfigValue`, `TestFilterCnfBySeries`, `TestFilterPreservedBySeries`,
+    `TestImposeValues`, `TestGenerateDatabaseConfigSeriesUnfiltered` (no version, no list: the
+    render of before), `TestEmbeddedSeriesLists`, utils/dbvariables.
 
 ### Includes and tags per product (checked 09/12; app tag catalogues 09/12)
 

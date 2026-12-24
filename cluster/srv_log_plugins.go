@@ -776,6 +776,7 @@ func (cluster *Cluster) CheckLogPlugins() {
 		cluster.WorkloadRemediations = cluster.GetWorkloadRemediationPlan()
 		cluster.SchemaStates = cluster.SchemaStateMachine.GetOpenStates()
 		cluster.assertToolsVersionsConfigState()
+		cluster.assertConfigSeriesStates()
 		cluster.checkReprovDynamicResource()
 		cluster.checkAPITokenIssuers()
 		cluster.ConfigStates = cluster.ConfigStateMachine.GetOpenStates()
@@ -900,6 +901,7 @@ func (cluster *Cluster) CheckLogPlugins() {
 		workload = append(workload, s)
 	}
 	cluster.assertToolsVersionsConfigState()
+	cluster.assertConfigSeriesStates()
 	cluster.checkReprovDynamicResource()
 	cluster.checkAPITokenIssuers()
 	cluster.ConfigStates = cluster.ConfigStateMachine.GetOpenStates()

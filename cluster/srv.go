@@ -34,6 +34,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/hpcloud/tail"
 	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/backupmgr"
@@ -53,6 +54,9 @@ type ServerMonitor struct {
 	monitorPhase         atomic.Int32 // the phase of the check in flight (serverPhase*), read by CheckLate
 	lastCheck            atomic.Int32 // the outcome of the last check that reached a verdict (serverCheck*): answeredLastCheck
 	flashbackBinlogReset atomic.Pointer[flashbackBinlogReset]
+	// dbConfigResult: what the last rendering of its configuration left out or imposed (#2696,
+	// srv_cnf_series.go), asserted as config states each tick
+	dbConfigResult atomic.Pointer[configurator.DBConfigResult]
 	// the last binlog drop the flashback rejoin refused, with the guard that failed: WARN0365 for a day
 	flashbackDropRefused atomic.Pointer[flashbackDropRefusal]
 	// the last flashback rejoin stopped before RESET MASTER, its lost transactions not saved: ERR00141 for a day

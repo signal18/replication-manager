@@ -111,3 +111,49 @@ func TestHostScriptsAreTheBuildOfTheTree(t *testing.T) {
 		t.Errorf("%q %v", d, ok)
 	}
 }
+
+// A file variable's "imposed" values (#2696, cluster/configurator/db_imposed.go) are one more key
+// of its $value: the build writes them into the export's var_value, beside path and fmt (what the
+// feed gives the collector), and the decompile gives the same tree back.
+func TestImposedValuesTravelInTheFileValue(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(exports, "moduleset_mariadb.svc.mrm.db.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := Decompile(data, dir); err != nil {
+		t.Fatal(err)
+	}
+	rs := filepath.Join(dir, "rulesets", "mariadb.svc.mrm.db.cnf.generic", "ruleset.json")
+	tree, err := os.ReadFile(rs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const anchor = `"fmt": "@file:db_cnf_default_memory.cnf"`
+	if !bytes.Contains(tree, []byte(anchor)) {
+		t.Fatal("anchor not in the tree")
+	}
+	imposed := anchor + `,
+          "imposed": [{"flavor": "MariaDB", "from": "11.4", "name": "innodb_log_file_size", "value": "1G"}]`
+	if err := os.WriteFile(rs, bytes.Replace(tree, []byte(anchor), []byte(imposed), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	built, err := Build(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(built, []byte(`\"imposed\":[{\"flavor\":\"MariaDB\",\"from\":\"11.4\",\"name\":\"innodb_log_file_size\",\"value\":\"1G\"}]`)) {
+		t.Fatal("the export's var_value does not carry the imposed values")
+	}
+	again := t.TempDir()
+	if err := Decompile(built, again); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt, err := Build(again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(rebuilt, built) {
+		t.Fatal("an export with imposed values does not round trip")
+	}
+}

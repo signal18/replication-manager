@@ -835,9 +835,17 @@ func (configurator *Configurator) GenerateProxyConfig(Datadir string, ClusterDir
 	return nil
 }
 
-// unknown: the options the server's own config check found unknown (normalized names), left out of
-// the one file of the single-file mode (#1495); ignored in fragment mode, where loose_ keeps them.
-func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, ClusterDir string, RemoteBasedir string, TemplateEnv map[string]string, RepMgrVersion string, preserve bool, unknown map[string]bool) error {
+// facts: what the cluster knows of the server (DBConfigFacts, nil for none): the options its own
+// config check found unknown, left out of the one file of the single-file mode (#1495; ignored in
+// fragment mode, where loose_ keeps them), the options it reports, its preserved values. In both
+// modes the options its release series does not know are left out, and the values imposed for its
+// version set (#2696, db_variables.go); what was done is in facts.Result.
+func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, ClusterDir string, RemoteBasedir string, TemplateEnv map[string]string, RepMgrVersion string, preserve bool, facts *DBConfigFacts) error {
+	filter := configurator.newDBOptionFilter(Datadir, TemplateEnv, facts)
+	var unknown map[string]bool
+	if facts != nil {
+		unknown = facts.Unknown
+	}
 
 	type File struct {
 		Path    string `json:"path"`
@@ -868,7 +876,7 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 
 			for _, variable := range rule.Variables {
 				if variable.Class == "file" || variable.Class == "fileprop" {
-					err := configurator.WriteDatabaseConfigFile(Datadir, RemoteBasedir, TemplateEnv, RepMgrVersion, &rule, &variable)
+					err := configurator.WriteDatabaseConfigFile(Datadir, RemoteBasedir, TemplateEnv, RepMgrVersion, &rule, &variable, filter)
 					if err != nil {
 						return err
 					}
@@ -984,7 +992,7 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 			// are stripped: a delta written before #2350 (a bootstrap node's gcomm://) must not
 			// reach the node, which is often down when its config is deployed again.
 			if data, err := os.ReadFile(srcpath); err == nil {
-				if err := os.WriteFile(destpath, []byte(config.StripGaleraPerStartVariables(string(data))), 0644); err != nil {
+				if err := os.WriteFile(destpath, []byte(filter.renderPreserved(configurator, fname, config.StripGaleraPerStartVariables(string(data)))), 0644); err != nil {
 					configurator.Logger.Errorf("Failed to deploy %s: %s", fname, err)
 				}
 			}
@@ -1284,7 +1292,8 @@ func ParseVariableNamesFromCnf(cnf string) []string {
 	return names
 }
 
-func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, RemoteBasedir string, TemplateEnv map[string]string, RepMgrVersion string, rule *config.ComplianceRuleset, variable *config.ComplianceVariable) error {
+// filter: the server's option filter (newDBOptionFilter); nil filters nothing.
+func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, RemoteBasedir string, TemplateEnv map[string]string, RepMgrVersion string, rule *config.ComplianceRuleset, variable *config.ComplianceVariable, filter *dbOptionFilter) error {
 
 	var f ruleFile
 	json.Unmarshal([]byte(variable.Value), &f)
@@ -1340,6 +1349,9 @@ func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, Remote
 		var refused []string
 		if content, refused = FilterOptimizerSwitch(content, dbVersionOf(TemplateEnv)); len(refused) > 0 {
 			configurator.Logger.Infof("Config %s: optimizer_switch flags %s left out, %s refuses them", fpath, strings.Join(refused, ", "), TemplateEnv[DBVersionEnv])
+		}
+		if strings.HasSuffix(fpath, ".cnf") {
+			content = filter.render(configurator, fpath, content, f.Imposed, TemplateEnv)
 		}
 
 		if err := writeRuleFile(fpath, content, TemplateEnv["%%ENV:GENLINE%%"], f.Mode); err != nil {
