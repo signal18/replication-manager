@@ -19,3 +19,17 @@ whose value cannot be split exactly (a directory, a value with a carriage return
 
 `go run ./tools/moduleset decompile -in share/opensvc/moduleset_<name>.json` writes the tree of an
 export (to take a change made on the collector into the tree, then compare).
+
+## Feeding the collector
+
+`go run ./tools/moduleset feed -name <moduleset> -groups-like <moduleset>` writes the build of a tree
+into an OpenSVC collector: what is missing is created and attached (rulesets, variables, filtersets
+and their tag filter, child rulesets, modulesets), a variable whose value differs and a ruleset's
+type and public flag are set back to the tree's; nothing is ever deleted or detached. Every object
+gets the publication and responsible groups of the moduleset `-groups-like` (or
+`COLLECTOR_GROUPS_LIKE`) names. The connection comes from the environment only:
+
+    COLLECTOR_API        the collector's REST API root (…/init/rest/api); no default
+    COLLECTOR_USER       the collector account
+    COLLECTOR_PASSWORD   its password (never printed)
+    COLLECTOR_DRY_RUN=1  read only, log the writes it would do (BO_DRY_RUN=1 is accepted too)

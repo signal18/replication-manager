@@ -8,6 +8,10 @@
 //	moduleset build [-tree share/opensvc/modulesets] [-out share/opensvc]
 //	moduleset check [-tree ...] [-out ...]      exit 1 when an export differs from its tree
 //	moduleset decompile -in share/opensvc/moduleset_<name>.json [-tree ...]
+//	moduleset feed -name <moduleset> [-groups-like <moduleset>] [-tree ...]
+//	                  the collector from the tree: COLLECTOR_API, COLLECTOR_USER, COLLECTOR_PASSWORD,
+//	                  COLLECTOR_DRY_RUN=1 to read only; the groups from -groups-like or
+//	                  COLLECTOR_GROUPS_LIKE
 package main
 
 import (
@@ -30,6 +34,8 @@ func main() {
 	tree := fs.String("tree", "share/opensvc/modulesets", "the source tree, one directory per moduleset")
 	out := fs.String("out", "share/opensvc", "where the exports are written (moduleset_<name>.json)")
 	in := fs.String("in", "", "decompile: the export to decompile")
+	name := fs.String("name", "", "feed: the moduleset to feed the collector with")
+	groupsLike := fs.String("groups-like", os.Getenv("COLLECTOR_GROUPS_LIKE"), "feed: the moduleset whose groups every object gets")
 	fs.Parse(os.Args[2:])
 	var err error
 	switch os.Args[1] {
@@ -39,6 +45,8 @@ func main() {
 		err = build(*tree, *out, true)
 	case "decompile":
 		err = decompile(*in, *tree)
+	case "feed":
+		err = feed(*tree, *name, *groupsLike)
 	default:
 		usage()
 	}
@@ -49,7 +57,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: moduleset build|check|decompile [-tree dir] [-out dir] [-in export]")
+	fmt.Fprintln(os.Stderr, "usage: moduleset build|check|decompile|feed [-tree dir] [-out dir] [-in export] [-name moduleset] [-groups-like moduleset]")
 	os.Exit(2)
 }
 
@@ -99,4 +107,20 @@ func decompile(in, tree string) error {
 		return err
 	}
 	return moduleset.Decompile(data, dir)
+}
+
+// feed writes the build of the moduleset name into the collector the environment names.
+func feed(tree, name, groupsLike string) error {
+	if name == "" {
+		return fmt.Errorf("-name is required")
+	}
+	c, err := moduleset.CollectorFromEnv(func(s string) { fmt.Println("moduleset feed: " + s) })
+	if err != nil {
+		return err
+	}
+	data, err := moduleset.Build(filepath.Join(tree, name))
+	if err != nil {
+		return err
+	}
+	return c.Feed(data, groupsLike)
 }
