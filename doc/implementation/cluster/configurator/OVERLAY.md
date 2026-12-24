@@ -39,10 +39,32 @@ Example:
                                                        truncated at 64 KB)
       deb/init/onpremise/mariadb/bootstrap install start upgrade
       rpm/init/onpremise/mariadb/bootstrap install start upgrade
-      package/init/onpremise/mariadb/bootstrap start
+      package/linux/x86_64/init/onpremise/mariadb/bootstrap start
     share/configurator/overlay/mariadb.svc.mrm.proxy/
       deb/init/onpremise/proxysql/bootstrap install start
       ...
+
+### 2.1 The binary package needs its own tree (OS and architecture)
+
+A binary package (`package` tag, `prov-db-binary-in-tarball`) is not an OS package: the binaries
+come from a tarball made for one OS and one architecture (today one name for every server,
+`prov-db-binary-tarball-name`, default `mysql-8.0.17-macos10.14-x86_64.tar.gz`, untarred into
+`init/`; the binary is looked up under `prov-db-binary-basedir`). So its scripts and its binaries
+are chosen by OS family and architecture, not by deb/rpm:
+
+    share/configurator/overlay/mariadb.svc.mrm.db/
+      package/<os>/<arch>/init/onpremise/mariadb/bootstrap start ...
+          os:   linux | darwin              (uname -s)
+          arch: x86_64 | aarch64            (uname -m)
+
+- The OS and architecture come from the host: on-premise from the read-only `uname -sm` the SSH
+  jobs already run (cluster/srv_job_ssh_cli.go, unameToGo); a VM from its image; never guessed (an
+  unknown host gets no package tree and a config state says so).
+- The tarball itself is chosen the same way (one per product, version, OS and architecture), not
+  one name for the whole cluster. Where the tarballs live (the repository, an artefact store) is
+  to decide.
+- Today's `package/linux/<product>` scripts have no architecture level: they become
+  `package/linux/x86_64/...` (and `aarch64` when one exists).
 
 ## 3. Rules
 
@@ -93,4 +115,4 @@ orchestrator, the BO pull copy.
 
 1. Keep the decompiled tree as a read-only view, or drop it?
 2. The imposed values: in the collector's variables (as now) or as overlay files?
-3. A `stop` script beside `start` in the overlay (today the stop is an inline `systemctl stop`)?
+. The binary package: where the tarballs per product, version, OS and architecture are stored, and which ones we ship.
