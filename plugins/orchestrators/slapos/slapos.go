@@ -5,9 +5,9 @@
 // Package slapos is the SlapOS orchestrator backend. What differs on SlapOS is the delivery: the
 // software release SlapOS builds and deploys in each partition (the description's Delivery); the
 // backend deploys nothing itself. Its service lifecycle marks the service's state (the cookies the
-// common code tracks) and stops a database with a SQL shutdown. It imports no cluster package: the
-// cluster's adapter (cluster/orchestrator_slapos.go) gives it the description and a handle of the
-// service (doc/implementation/cluster/SERVICE_DESCRIPTION.md section 8).
+// common code tracks) and stops a database with a SQL shutdown. It imports no cluster package: Orchestrator
+// implements the Service (orchestrator.go), and the cluster's seam (cluster/orchestrator_seam_slapos.go)
+// gives it the handles of the services (doc/implementation/cluster/SERVICE_DESCRIPTION.md section 8).
 package slapos
 
 import (

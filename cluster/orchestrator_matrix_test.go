@@ -134,7 +134,7 @@ var matrixFiles = map[string][]string{
 	config.ConstOrchestratorKubernetes: {"orchestrator_seam_k8s.go", "../plugins/orchestrators/kubernetes/orchestrator.go"},
 	config.ConstOrchestratorOnPremise:  {"orchestrator_seam_onpremise.go", "../plugins/orchestrators/onpremise/orchestrator.go"},
 	config.ConstOrchestratorLocalhost:  {"orchestrator_seam_localhost.go", "orchestrator_seam_onpremise.go", "../plugins/orchestrators/localhost/orchestrator.go"},
-	config.ConstOrchestratorSlapOS:     {"orchestrator_slapos.go"},
+	config.ConstOrchestratorSlapOS:     {"orchestrator_seam_slapos.go", "orchestrator_seam_onpremise.go", "../plugins/orchestrators/slapos/orchestrator.go"},
 	config.ConstOrchestratorProxmox:    {"orchestrator_proxmox.go", "orchestrator_seam_onpremise.go", "../plugins/orchestrators/onpremise/orchestrator.go"},
 }
 
