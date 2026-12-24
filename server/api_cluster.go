@@ -3861,6 +3861,8 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.Conf.ProvDBConfigPreserve = !mycluster.Conf.ProvDBConfigPreserve
 	case "prov-db-config-single-file":
 		mycluster.Conf.ProvDBConfigSingleFile = !mycluster.Conf.ProvDBConfigSingleFile
+	case "prov-db-config-series-filter":
+		mycluster.Conf.ProvDBConfigSeriesFilter = !mycluster.Conf.ProvDBConfigSeriesFilter
 	case "prov-db-start-fetch-config":
 		mycluster.Conf.ProvDbStartFetchConfig = !mycluster.Conf.ProvDbStartFetchConfig
 		mycluster.CheckNeedConfigFetch()
@@ -6717,6 +6719,8 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.ProvDBConfigPreserve = applyIsActive(mycluster.Conf.ProvDBConfigPreserve, isactive)
 	case "prov-db-config-single-file":
 		mycluster.Conf.ProvDBConfigSingleFile = applyIsActive(mycluster.Conf.ProvDBConfigSingleFile, isactive)
+	case "prov-db-config-series-filter":
+		mycluster.Conf.ProvDBConfigSeriesFilter = applyIsActive(mycluster.Conf.ProvDBConfigSeriesFilter, isactive)
 	case "prov-db-start-fetch-config":
 		mycluster.Conf.ProvDbStartFetchConfig = applyIsActive(mycluster.Conf.ProvDbStartFetchConfig, isactive)
 		mycluster.CheckNeedConfigFetch()

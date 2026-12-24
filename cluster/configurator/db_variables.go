@@ -281,9 +281,14 @@ func sortedKeys[V any](m map[string]V) []string {
 // newDBOptionFilter is the option filter of one server's rendering: its version from the
 // template environment (DBVersionEnv: the monitored version, else the one of the image it is
 // deployed from), the list of its series, the cluster's facts. A version unknown renders
-// unfiltered, with an INFO log line.
+// unfiltered, with an INFO log line. prov-db-config-series-filter off: no list (every option is
+// listed, nothing left out, no series in the result: the config states are not raised), the
+// imposed values and the precedence of ResolveConfigValue otherwise unchanged.
 func (configurator *Configurator) newDBOptionFilter(datadir string, env map[string]string, facts *DBConfigFacts) *dbOptionFilter {
 	v := dbVersionOf(env)
+	if !configurator.ClusterConfig.ProvDBConfigSeriesFilter {
+		return &dbOptionFilter{version: v, facts: facts}
+	}
 	list, _ := SeriesVariables(v)
 	if facts != nil {
 		facts.Result = DBConfigResult{Series: SeriesName(v), NoList: v != nil && list == nil}

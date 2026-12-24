@@ -171,18 +171,7 @@ func TestRuleFileImposedField(t *testing.T) {
 func TestGenerateDatabaseConfigSeriesUnfiltered(t *testing.T) {
 	tags := []string{"semisync", "row", "innodb", "noquerycache", "threadpool", "slow", "pfs", "docker", "linux", "readonly", "diskmonitor", "sqlerror", "compressbinlog"}
 	gen := func(env map[string]string, facts *DBConfigFacts) string {
-		var c Configurator
-		c.SetLogger(logrus.New())
-		c.SetConfig(config.Config{ProvOrchestrator: config.ConstOrchestratorOpenSVC, ProvDBConfig: true})
-		if err := c.loadModule(TypeDB); err != nil {
-			t.Fatal(err)
-		}
-		c.SetTags(TypeDB, tags)
-		datadir := t.TempDir()
-		if err := c.GenerateDatabaseConfig(datadir, t.TempDir(), "/usr", env, "test", true, facts); err != nil {
-			t.Fatal(err)
-		}
-		return readTree(t, filepath.Join(datadir, "init/etc/mysql"))
+		return genDBConfigTree(t, tags, true, env, facts)
 	}
 	before := gen(map[string]string{}, nil)
 	facts := &DBConfigFacts{}
@@ -198,6 +187,46 @@ func TestGenerateDatabaseConfigSeriesUnfiltered(t *testing.T) {
 	}
 	if !facts.Result.NoList || facts.Result.Series != "Percona 8.0" {
 		t.Fatalf("no list: result %+v", facts.Result)
+	}
+}
+
+// genDBConfigTree renders a database configuration with tags, the series filter on or off
+// (prov-db-config-series-filter), and returns its init/etc/mysql tree.
+func genDBConfigTree(t *testing.T, tags []string, seriesFilter bool, env map[string]string, facts *DBConfigFacts) string {
+	t.Helper()
+	var c Configurator
+	c.SetLogger(logrus.New())
+	c.SetConfig(config.Config{ProvOrchestrator: config.ConstOrchestratorOpenSVC, ProvDBConfig: true, ProvDBConfigSeriesFilter: seriesFilter})
+	if err := c.loadModule(TypeDB); err != nil {
+		t.Fatal(err)
+	}
+	c.SetTags(TypeDB, tags)
+	datadir := t.TempDir()
+	if err := c.GenerateDatabaseConfig(datadir, t.TempDir(), "/usr", env, "test", true, facts); err != nil {
+		t.Fatal(err)
+	}
+	return readTree(t, filepath.Join(datadir, "init/etc/mysql"))
+}
+
+// prov-db-config-series-filter off: every series renders the configuration of before #2696 byte
+// for byte (the one of an unknown version), and the result names no series, so no config state
+// is raised; on, the same servers lose the options their series does not know.
+func TestGenerateDatabaseConfigSeriesFilterOff(t *testing.T) {
+	tags := []string{"semisync", "row", "innodb", "noquerycache", "threadpool", "slow", "pfs", "docker", "linux", "readonly", "diskmonitor", "sqlerror", "compressbinlog"}
+	before := genDBConfigTree(t, tags, false, map[string]string{}, nil)
+	for _, ver := range []string{"MariaDB 10.6.21", "MariaDB 11.4.5", "MariaDB 11.8.2", "MySQL 8.0.41", "MySQL 8.4.4"} {
+		env := map[string]string{DBVersionEnv: ver}
+		facts := &DBConfigFacts{}
+		if got := genDBConfigTree(t, tags, false, env, facts); got != before {
+			t.Errorf("%s, filter off: the rendering must be the one of before", ver)
+		}
+		if facts.Result.Series != "" || facts.Result.NoList || len(facts.Result.LeftOut) > 0 || len(facts.Result.PreservedLeftOut) > 0 {
+			t.Errorf("%s, filter off: result %+v", ver, facts.Result)
+		}
+		on := &DBConfigFacts{}
+		if got := genDBConfigTree(t, tags, true, env, on); got == before || len(on.Result.LeftOut) == 0 {
+			t.Errorf("%s, filter on: options left out expected, got %v", ver, on.Result.LeftOut)
+		}
 	}
 }
 

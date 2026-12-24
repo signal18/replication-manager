@@ -29,7 +29,7 @@ func openStates(sm *state.StateMachine) string {
 // render's result: no list (CINF0045), a preserved value left out (WARN0394), a mark the list
 // names (WARN0395).
 func TestConfigSeriesFactsAndStates(t *testing.T) {
-	cl := &Cluster{Conf: &config.Config{ProvDBConfig: true}, Name: "c1", ConfigStateMachine: new(state.StateMachine)}
+	cl := &Cluster{Conf: &config.Config{ProvDBConfig: true, ProvDBConfigSeriesFilter: true}, Name: "c1", ConfigStateMachine: new(state.StateMachine)}
 	cl.ConfigStateMachine.Init()
 	v, _ := version.NewVersionFromString("MariaDB", "11.4.5")
 	s := &ServerMonitor{URL: "db1:3306", Id: "db1", ClusterGroup: cl, VariablesMap: config.NewVariablesMap(), Observation: rdbms.Observation{DBVersion: v}}
@@ -81,5 +81,13 @@ func TestConfigSeriesFactsAndStates(t *testing.T) {
 	cl.assertConfigSeriesStates()
 	if states := openStates(cl.ConfigStateMachine); !strings.Contains(states, "CINF0045") || !strings.Contains(states, "no option list for Percona 8.0") {
 		t.Errorf("no list: CINF0045 expected\n%s", states)
+	}
+
+	// prov-db-config-series-filter off: no series state
+	cl.Conf.ProvDBConfigSeriesFilter = false
+	cl.ConfigStateMachine.Init()
+	cl.assertConfigSeriesStates()
+	if states := openStates(cl.ConfigStateMachine); states != "" {
+		t.Errorf("filter off: no series state expected\n%s", states)
 	}
 }

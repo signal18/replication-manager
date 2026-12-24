@@ -46,13 +46,13 @@ func (server *ServerMonitor) dbConfigFacts() *configurator.DBConfigFacts {
 }
 
 // assertConfigSeriesStates asserts, each tick (the config state machine is cleared every tick),
-// the config states of the last rendering of each server's configuration:
+// while prov-db-config-series-filter is on, the config states of the last rendering of each server's configuration:
 //   - CINF0045: its release series has no option list, the configuration is rendered unfiltered;
 //   - WARN0394: a preserved value left out, the series does not know the option;
 //   - WARN0395: options its own config check found unknown that the series' list names (the list
 //     missed them: the check's marks still keep them out of the single file).
 func (cluster *Cluster) assertConfigSeriesStates() {
-	if cluster.ConfigStateMachine == nil || !cluster.Conf.ProvDBConfig {
+	if cluster.ConfigStateMachine == nil || !cluster.Conf.ProvDBConfig || !cluster.Conf.ProvDBConfigSeriesFilter {
 		return
 	}
 	for _, srv := range cluster.Servers {

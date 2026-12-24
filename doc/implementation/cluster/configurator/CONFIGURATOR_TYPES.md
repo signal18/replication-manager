@@ -172,6 +172,12 @@ type Configurator struct {
     after `FilterOptimizerSwitch`), the line commented out with its reason, so the fragments, the
     single file and `check.d` agree. The deployed `01_preserved.cnf` and `02_delta.cnf` (custom.d)
     lose the options the series does not know too.
+  - **The off-switch** (T14): `prov-db-config-series-filter` (cluster scope, dynamic, on by
+    default; GUI Configs, "Config By Release Series"; API settings switch). Off: `newDBOptionFilter`
+    gives no list, so nothing is left out and the result names no series; the configuration is the
+    one of before, byte for byte (`TestGenerateDatabaseConfigSeriesFilterOff`, for 10.6, 11.4,
+    11.8, MySQL 8.0, 8.4); the imposed values and `ResolveConfigValue` are unchanged; the config
+    states CINF0045, WARN0394, WARN0395 are not raised (`assertConfigSeriesStates`).
   - **The reconciliation stays**: the server's check (`unknown-variable`) still marks what a list
     missed; those marks still leave the single file as before, and when the list names them the
     config state WARN0395 says the list needs a new capture.
