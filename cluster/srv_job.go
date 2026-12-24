@@ -1280,7 +1280,7 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 						staged = append(staged, cancelledStagedWork{task, s})
 					}
 				}
-				server.SetInReseedBackup("")
+				server.releaseUnnamedReseed()
 			}()
 			server.removeCancelledStagedWork(staged)
 			server.SetNeedRefreshJobs(true)
@@ -1293,19 +1293,23 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 		return nil
 	}
 
-	// the update of the jobs rows and the release of the reservations below are ordered against the publication of a
-	// request's job like the runtime states above (lockReseedEntryForCancel); taken before the jobs-table lock
-	// registered before the lock's release below, so that it runs after it: the staged copies of the jobs this cancel
-	// released before they started are removed with no lock held
+	// the staged copies of the jobs this cancel released before they started are removed with no lock held: registered
+	// first, so that it runs after every release below
 	var staged []cancelledStagedWork
 	defer func() { server.removeCancelledStagedWork(staged) }()
-	defer server.lockReseedEntryForCancel()()
 
+	// the connection is opened before the entry lock is taken: its wait has no deadline of its own (GetConnNoBinlog), and
+	// the lock must not be held across it, or the publication of a request's job and the end-of-job writes of a job on
+	// this server wait for a connection this cancel has not got yet
 	conn, err := server.GetConnNoBinlog(server.Conn)
 	if err != nil {
 		return fmt.Errorf("Error connecting to %s: %s", server.URL, err)
 	}
 	defer conn.Close()
+
+	// the update of the jobs rows and the release of the reservations below are ordered against the publication of a
+	// request's job like the runtime states above (lockReseedEntryForCancel); taken before the jobs-table lock
+	defer server.lockReseedEntryForCancel()()
 
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Cancelling tasks on %s as requested", server.URL)
 	//Using lock to prevent wrong reads

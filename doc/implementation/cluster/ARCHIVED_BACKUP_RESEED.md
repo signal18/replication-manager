@@ -219,16 +219,28 @@ generation is the current one:
   fetching or checking: that request meets the cancel only at its store. The three branches decide who removes a
   staged copy in the same way (`cancelReleaseReseed`, see the staged copy above) and remove it after they released
   the locks.
+  The branch for a server that is down releases, after the reservations of the tasks the cancel names, whatever else is
+  armed, as the cancel of a down server always did (`releaseUnnamedReseed`), with one exception: the reservation of a
+  request for an archived backup whose job is published and has not started stays. The reservation is what lets the
+  dispatcher start that job when the server is back, and the copy it names has no other owner than the request's job
+  or a cancel that names the task: a cancel of another task released the reservation and removed nothing, so the entry
+  stayed waiting with nothing armed, the copy stayed, and a later staging request was refused as busy. A physical reseed,
+  a state armed by name, a request that is still publishing (it removes its own copy when its store is refused), a job that
+  has started and a job with no staged copy are released as before. The jobs-table branch opens its connection before it
+  takes `reseedEntryMu`, so that the lock is not held across the wait for a connection.
 
 Lock order, as documented at the lock declarations in `cluster/srv.go`: `Cluster.stateMutex`, then
 `ServerMonitor.stateMutex`, then `reseedEntryMu`, then `reseedMutex`. `reseedMutex` is a leaf lock and is never held
 across a call that does I/O. `reseedEntryMu` is held across the guarded write itself: in API jobs mode an update of
 the in-memory task entry (and, for a remote task, the task cookie); in SQL jobs mode statements on the jobs table (the
-request's insert, the update of the entry, `closeLogicalReseedJobRow`, and the cancel's `LOCK TABLES` .. `UNLOCK TABLES`).
+request's insert, the update of the entry, `closeLogicalReseedJobRow`, and the cancel's `LOCK TABLES` .. `UNLOCK TABLES`; the
+cancel's own connection is opened before it takes the lock).
 A holder can therefore make another holder (a request, a job's end write or a cancel of the same replica) wait. The
 statements run with `JobTimeout`, but the connection they run on comes from `GetConnNoBinlog`, which takes it from the
-pool with a context that has no timeout (`db.Connx(context.Background())`): a wait for a pooled connection, taken
-under `reseedEntryMu`, is not bounded by `JobTimeout`. From the source, the calls made under `reseedEntryMu` take no
+pool with a context that has no timeout (`db.Connx(context.Background())`): a wait for a connection is not bounded by
+`JobTimeout`. The cancel no longer waits for its connection under `reseedEntryMu`. The request's insert (SQL jobs mode) and
+the end-of-job write of a job (`closeLogicalReseedJobRow`) still take their connection under it, so a stalled connection
+wait of one of them can still hold up the others of the same replica; this was not reproduced and is not bounded here. From the source, the calls made under `reseedEntryMu` take no
 `stateMutex`, and the cancel takes `reseedEntryMu` before the jobs-table lock; no lock cycle was found, and none was
 reproduced or ruled out by a run (the transitive callees were not all traced).
 
@@ -238,8 +250,14 @@ newer request reserved the task are Go tests (`srv_job_backup_prepublish_cancel_
 (a cancel, then a second request, while the first request is between its reservation and its store) were reproduced
 on the previous commit of this branch, where the first request released its reservation by task name and stored its
 entry without checking that the reservation was still its own, with the order forced by a pause between the two
-steps; they were not seen to happen without it. The Go tests call the real `JobsCancelTasks` on a replica with no connection and the monitoring
-scheduler off, which returns after `cancelledByUser`, before the jobs-table branch. The runtime runs of this change used
+steps; they were not seen to happen without it. The Go tests of the cancel above call the real `JobsCancelTasks` on a replica with no connection and the monitoring
+scheduler off, which returns after `cancelledByUser`, before the jobs-table branch. The branch for a server that is down is
+covered by `srv_job_cancel_down_ownership_test.go` (real request, dispatcher, job and cancel, both API routes, the monitoring
+scheduler on and off; the down state is set on the replica for the call, not a real failure): a cancel of another task keeps
+the published job's reservation, entry and copy and the job then runs; a cancel naming the task releases it and removes the
+copy; a started job keeps its copy; the other reservations are still released. The cancel's wait for a connection is covered by
+`srv_job_cancel_entrylock_test.go` with a connector that blocks (a simulated wait, bounded by the test): the entry lock is free
+during it. The runtime runs of this change used
 the jobs mode `api`. The jobs-table (`LOCK TABLES`) branch of the cancel, and the order in which it takes `reseedEntryMu`
 before that lock, were therefore not exercised by any Go test or run: they are reviewed from the source only. In the
 `api` runs (monitoring scheduler off) the cancel returned an error from its `LOCK TABLES` after `cancelledByUser` had
@@ -257,8 +275,8 @@ job runs leaves the copy until the job ends; a cancel that is delayed past a lat
 copy, entry and reservation alone; a cancel while a request is still publishing removes nothing; an unreadable payload, a
 foreign or missing owner file, a missing directory and a failed removal leave the copy and say so. The order is fixed by
 channels and the seams `reseedDispatchHook`, `reseedJobOwnedHook` and `reseedCancelCleanupHook`; it shows that each order
-is handled, not how often either happens. Only the cancel branch of a replica without a connection is exercised (as above);
-the jobs-table and down-server branches use the same function and are reviewed from the source.
+is handled, not how often either happens. The jobs-table branch of the cancel uses the same function and is reviewed from the source,
+except for its wait for a connection (above).
 The release by task name of the other restore callers, and the rest of the cancel and job lifecycle, are as before.
 
 ## Verification of the same artifact (on demand)

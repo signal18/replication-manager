@@ -922,6 +922,39 @@ func (server *ServerMonitor) cancelReleaseReseed(task string) *stagedArchiveBack
 	return stagedSelectionFromPayload(payload)
 }
 
+// releaseUnnamedReseed is the catch-all of the cancel of a server that is down (reseedEntryMu held by the caller, the
+// reservations of the tasks the cancel names already released by cancelReleaseReseed): whatever else is armed is released
+// too, as the cancel of a down server always did, whichever task it named.
+//
+// One reservation is left alone: the one of a request for an archived backup whose job is published and has not started
+// (the entry the request stored carries a staged copy in its payload). Its job and its copy are that request's, and the
+// reservation is what lets the dispatcher start the job once the server is back; a cancel that did not name the task must
+// not release it, because nobody would then remove the copy (cancelReleaseReseed hands it to the cancel that names the
+// task) and the entry would be left waiting with nothing armed. A cancel that names the task releases it and removes the
+// copy as before. Anything else (a physical reseed, a state armed by name, a request that is still publishing, a job that
+// has started, a job with no staged copy) is released as before.
+func (server *ServerMonitor) releaseUnnamedReseed() {
+	server.reseedMutex.Lock()
+	armed, gen := server.IsReseeding, server.reseedGen
+	published := armed != "" && !server.reseedPublishing && server.reseedJobGen != gen
+	server.reseedMutex.Unlock()
+	if published {
+		// the entry is not read under reseedMutex (as in cancelReleaseReseed); the caller holds reseedEntryMu, so a request
+		// cannot store another one in the meantime
+		if e := server.JobResults.Get(armed); e != nil && e.Payload != "" {
+			if payload, err := parseJobPayload(e.Payload); err == nil && stagedSelectionFromPayload(payload) != nil {
+				return
+			}
+		}
+	}
+	server.reseedMutex.Lock()
+	defer server.reseedMutex.Unlock()
+	if armed != "" && server.reseedGen != gen {
+		return // armed by another owner since the look above: not this cancel's to release
+	}
+	server.setInReseedBackupLocked("")
+}
+
 // removeCancelledStagedWork removes what cancelReleaseReseed returned, with no lock held, by the checks that remove a job's
 // copy (removeJobStagedWork): only the directory the payload names, when it is this flow's staging directory of that
 // backup and snapshot; what does not pass stays and is reported, and a removal that could not be observed is not reported
