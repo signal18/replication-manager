@@ -305,6 +305,7 @@ moduleset; preserved variables are never overwritten).
 Example (2026-12-24): the 15 collector exports were decompiled into the tree and rebuilt
 byte-identical, then the delivery scripts (install, bootstrap, start, upgrade) moved into
 it, so the collector, the exports and the served scripts come from one source.
+Guide: doc/implementation/cluster/configurator/MODULESET_TREE.md.
 
 **T22. Infrastructure & environment questions are answered by the infrastructure
 reference — never guessed.** Anything about the DEV or PRODUCTION infrastructure —

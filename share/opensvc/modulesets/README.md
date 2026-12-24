@@ -1,5 +1,8 @@
 # The configurator's modulesets, as source files
 
+Guide (tags, delivery scripts, version filters, precedence, getting a change to instances):
+doc/implementation/cluster/configurator/MODULESET_TREE.md.
+
 Each directory is one moduleset: `make modulesets` builds `share/opensvc/moduleset_<name>.json`
 from it, byte for byte (`tools/moduleset`, `utils/moduleset`); `make modulesets-check` fails when an
 export is not the build of its tree. Edit the tree, never the export.
