@@ -80,6 +80,43 @@ One ruleset per product, packaging and OS:
 - **To add a case** (a new OS, packaging or product): add a ruleset directory named on the pattern,
   on a filterset whose last segment is the tag, with its scripts; `make modulesets`.
 
+### 3.1 Making a filter for a specific tag (step by step)
+Example: a config fragment written only for a database cluster that has the tag `mytag`.
+
+1. **Name the filterset** `<engine>.<category>.<tag>`, e.g. `mariadb.feature.mytag`. repman matches
+   the last segment (`mytag`) with the cluster's tags; the GUI shows the tag under the category
+   (`feature`).
+2. **Declare it** in `share/opensvc/modulesets/<moduleset>/moduleset.json`, `filtersets`, so the
+   tag appears in the GUI tag catalogue (the catalogue is the list of declared filtersets). Copy an
+   existing entry (e.g. `mariadb.engine.spider`) without its `id` fields:
+
+       {"fset_stats": false, "fset_name": "mariadb.feature.mytag",
+        "filters": [{"filter": {"f_op": "=", "f_field": "tag_name", "f_value": "mytag",
+                     "f_table": "v_tags"}, "f_order": 0, "f_log_op": "AND", "filterset": null}]}
+
+3. **Create the ruleset** `rulesets/<ruleset>/ruleset.json`. Its name must contain the module's
+   render prefix: `mariadb.svc.mrm.db.cnf` (database), `mariadb.svc.mrm.proxy.cnf` (proxy),
+   `<moduleset>.cnf` (an app). E.g. `mariadb.svc.mrm.db.cnf.generic.featuremytag`, with
+   `"fset_name": "mariadb.feature.mytag"`, `"ruleset_type": "contextual"`, `"ruleset_public": false`,
+   and its variables. Two patterns exist:
+   - a **file** variable (`var_class: file`, `$value` with `path`, `fmt: @file:<name>`, optional
+     `mode`) and its content in a file next to `ruleset.json`;
+   - a **symlink** variable that links a fragment already written by the untagged generic ruleset
+     into `conf.d` (how `spider` does it: `.../etc/mysql/conf.d/01_engine_spider.cnf` →
+     `../replication-manager.d/engine_spider.cnf`).
+4. **Attach it**: add its name to its parent's `rulesets` list (e.g. `mariadb.svc.mrm.db.cnf.generic`)
+   and to the `rulesets` order in `moduleset.json`. repman renders every ruleset of the module; the
+   attachment is what the collector feed reproduces.
+5. **Build and check**: `make modulesets`, then `make modulesets-check`; commit the tree and the
+   regenerated `share/opensvc/moduleset_<moduleset>.json` together.
+6. **Use it**: add `mytag` to the cluster's tags (GUI tag catalogue, or `prov-db-tags`); the next
+   render writes the fragment, removing the tag removes it.
+
+Limits: one tag per filterset (no AND of two tags: use two rulesets); a version condition is not a
+tag (use the release-series filter or an `imposed` value, section 4). The host rulesets use
+`system.package`, which is not declared in `filtersets` (it matches, but `package` is not offered by
+the GUI catalogue, which shows the older `system.pkg` → `pkg`): a gap to close.
+
 ## 4. Filters on variables
 
 ### 4.1 Options a release series does not know
