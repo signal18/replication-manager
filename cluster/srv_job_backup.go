@@ -1565,15 +1565,23 @@ func (server *ServerMonitor) JobReseedLogicalBackupProcess(ctx context.Context, 
 	if plan.task == "" {
 		return errors.New("Logical reseed task is empty")
 	}
-	err := server.ProcessReseedLogical(plan.task)
-	// the jobs-table row the prepare inserted (SQL jobs mode) is closed with this outcome
-	server.closeLogicalReseedJobRow(plan.task, err)
+	gen, err := server.processReseedLogical(plan.task)
+	if errors.Is(err, errReseedNotPublished) {
+		// the job ran nothing: the row, if any, is not this run's to close
+		return err
+	}
+	// the jobs-table row the prepare inserted (SQL jobs mode) is closed with this outcome, unless the task was
+	// reserved again by a request while the job ran: the row, if any, is that request's
+	server.whileOwningReservation(gen, plan.task, "jobs row", func() { server.closeLogicalReseedJobRow(plan.task, err) })
 	return err
 }
 
 type JobReseedLogicalOptions struct {
 	SplitUser    *bool
 	SkipMetadata bool
+	// Staged: the backup kept only in its archive that the request fetched and checked
+	// (reseedFromArchivedBackup). The job restores that copy, with that record's metadata.
+	Staged *stagedArchiveBackup
 }
 
 func formatMysqlRestoreError(stderr string) string {
@@ -1672,6 +1680,11 @@ func (server *ServerMonitor) executeMysqlRestoreContext(ctx context.Context, rea
 	return nil
 }
 
+// reseedArmedHook is called by JobReseedLogicalBackupFromPathPrepare between the reservation of the reseed
+// task (TrySetInReseedBackup) and the publication of its payload. It exists for the tests that pause a
+// request in that interval; it is nil in production.
+var reseedArmedHook func(server *ServerMonitor, task string)
+
 func (server *ServerMonitor) JobReseedLogicalBackupFromPathWithOptions(ctx context.Context, backtype, backupPath string, opts JobReseedLogicalOptions) error {
 	_, err := server.JobReseedLogicalBackupFromPathPrepare(ctx, backtype, backupPath, opts)
 	return err
@@ -1722,15 +1735,35 @@ func (server *ServerMonitor) JobReseedLogicalBackupFromPathPrepare(ctx context.C
 		return nil, fmt.Errorf("Node %s backup tool version is not compatible with restore version.", server.URL)
 	}
 
-	if ok, currentTask := server.TrySetInReseedBackup(task); !ok {
+	// a request for a backup kept in the archive publishes its job (task entry and payload) after it armed
+	// the task: the dispatcher leaves the server alone until it has (TrySetInReseedBackupPublishing)
+	ok, currentTask, gen := server.trySetInReseedBackupGen(task, opts.Staged != nil)
+	if !ok {
 		err := fmt.Errorf("Server is in reseeding state by %s", currentTask)
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Concurrent reseed blocked: server %s already reseeding with %s, cannot start %s", server.URL, currentTask, task)
 		return nil, err
 	}
+	if opts.Staged != nil {
+		// only the request that armed the task ends its publication (a request that lost the race returned above)
+		defer server.endReseedPublishingOf(gen)
+	}
+	// the request releases its own reservation only: a cancel may have released it, and another request reserved the
+	// same task name since (#2398)
 	resetReseed := func() {
-		if server.HasReseedingState(task) {
-			server.SetInReseedBackup("")
-		}
+		server.releaseReseedOf(gen)
+	}
+
+	// test seam: nil in production. Called once the task is reserved and before the payload is built
+	// and stored, the interval in which a dispatch can see the previous task entry.
+	if hook := reseedArmedHook; hook != nil {
+		hook(server, task)
+	}
+
+	// a staged backup is never restored in point-in-time recovery: refused before the link is
+	// stopped (the request refuses it too; a server that entered it since the request)
+	if isPITR && opts.Staged != nil {
+		resetReseed()
+		return nil, fmt.Errorf("%s is in point-in-time recovery: not supported from an archived backup", server.URL)
 	}
 
 	//Delete wait logical backup cookie
@@ -1750,18 +1783,27 @@ func (server *ServerMonitor) JobReseedLogicalBackupFromPathPrepare(ctx context.C
 	}
 
 	meta := snapshotLogicalBackupMeta(master)
+	if opts.Staged != nil {
+		// the chosen record's own metadata, never the primary's last backup's
+		stagedMeta := opts.Staged.Meta
+		meta = &stagedMeta
+	}
 	splitUserOverride := opts.SplitUser != nil
 	restoreUser, splitUser, userRestoreAssessment := resolveLogicalReseedUserRestore(cluster, backtype, backupfile, meta, opts.SplitUser)
 	// Not logged here: see the matching comment in JobReseedLogicalBackupPrepare
 	// -- ProcessReseedLogical logs this same assessment at LvlInfo when it
 	// actually runs.
 	payload, err := buildLogicalReseedPayload(backtype, backupfile, splitUser, splitUserOverride, opts.SkipMetadata, isPITR, server.URL, userRestoreAssessment)
+	if err == nil && opts.Staged != nil {
+		// a server in point-in-time recovery had its link stopped above
+		payload, err = addStagedSelection(payload, opts.Staged, isPITR)
+	}
 	if err != nil {
 		resetReseed()
 		return nil, err
 	}
 
-	_, err = server.JobInsertTaskWithPayload(task, "0", cluster.Conf.MonitorAddress, payload)
+	_, err = server.storeReseedEntryHeldBy(gen, task, "0", cluster.Conf.MonitorAddress, payload)
 	if err != nil {
 		resetReseed()
 		return nil, err
@@ -2220,6 +2262,14 @@ func isDumpFooterStatement(up string) bool {
 // newline whose line happens to end in the delimiter would misparse. The source is
 // always mysqldump, so that does not occur.
 func forEachSplitdumpStatement(reader io.Reader, emit func(stmt string) error) error {
+	return forEachDumpStatement(reader, false, emit)
+}
+
+// forEachDumpStatement is forEachSplitdumpStatement; rawEnd ends a statement only at a line that
+// ends with the delimiter itself, nothing after it (the rule of myloader: the buffer ends with
+// ";\n"), as mydumper writes trigger, routine and event bodies: no DELIMITER, the statements of a
+// body end in "; " and only the last line of the object ends in ";".
+func forEachDumpStatement(reader io.Reader, rawEnd bool, emit func(stmt string) error) error {
 	br := bufio.NewReaderSize(reader, 1<<20)
 	delimiter := ";"
 	var stmt strings.Builder
@@ -2265,7 +2315,11 @@ func forEachSplitdumpStatement(reader io.Reader, emit func(stmt string) error) e
 		}
 		stmt.WriteString(body)
 
-		if strings.HasSuffix(trimmed, delimiter) {
+		end := trimmed
+		if rawEnd {
+			end = body
+		}
+		if strings.HasSuffix(end, delimiter) {
 			if err := flushStmt(); err != nil {
 				return err
 			}
@@ -2295,6 +2349,11 @@ type splitdumpExecutor struct {
 // exec: INSERT/REPLACE batch (batchSize) into exec.batch; LOCK/UNLOCK/DISABLE-KEYS
 // are dropped; everything else flushes the pending batch, then runs via exec.single.
 func planAndExecSplitdump(reader io.Reader, batchSize int, exec splitdumpExecutor) error {
+	return planAndExecStatements(forEachSplitdumpStatement, reader, batchSize, exec)
+}
+
+// planAndExecStatements is planAndExecSplitdump with the statement scanner chosen by the caller.
+func planAndExecStatements(scan func(io.Reader, func(string) error) error, reader io.Reader, batchSize int, exec splitdumpExecutor) error {
 	batch := make([]string, 0, batchSize)
 	flush := func() error {
 		if len(batch) == 0 {
@@ -2305,7 +2364,7 @@ func planAndExecSplitdump(reader io.Reader, batchSize int, exec splitdumpExecuto
 		return err
 	}
 
-	err := forEachSplitdumpStatement(reader, func(full string) error {
+	err := scan(reader, func(full string) error {
 		switch classifySplitdumpStatement(full) {
 		case splitdumpStmtSkip:
 			return nil
@@ -3153,7 +3212,7 @@ func (server *ServerMonitor) restoreSplitdumpWithMysql(ctx context.Context, back
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo,
 		"Splitdump restore sets sql_log_bin=%d for %s", sqlLogBin, server.URL)
 
-	defer server.SetInReseedBackup("")
+	defer server.releaseReseedForJob(ctx)
 
 	// Reseed progress (WARN0189): stamp the in-flight restore and its total size so
 	// a long splitdump reload shows live "<streamed> out of <total>" per tick.
@@ -3735,7 +3794,7 @@ func myLoaderGtidSet(set string) string {
 }
 
 func (server *ServerMonitor) JobReseedMyLoader(backupdir string, restoreUser bool) error {
-	return server.jobReseedMyLoader(backupdir, restoreUser, false, false)
+	return server.jobReseedMyLoader(context.Background(), backupdir, restoreUser, false, false)
 }
 
 // JobReseedMyLoaderReplica is the myloader restore of the shared logical replica reseed (ProcessReseedLogical,
@@ -3743,7 +3802,7 @@ func (server *ServerMonitor) JobReseedMyLoader(backupdir string, restoreUser boo
 // the myloader release (#2433). JobReseedMyLoader, used by the rejoin by logical backup, and the excluded
 // reseeds keep the arguments as they are.
 func (server *ServerMonitor) JobReseedMyLoaderReplica(backupdir string, restoreUser bool) error {
-	return server.jobReseedMyLoader(backupdir, restoreUser, false, true)
+	return server.jobReseedMyLoader(context.Background(), backupdir, restoreUser, false, true)
 }
 
 // JobReseedMyLoaderFromParent loads another cluster's backup (a staging cluster seeded
@@ -3751,10 +3810,11 @@ func (server *ServerMonitor) JobReseedMyLoaderReplica(backupdir string, restoreU
 // loaded and no account is replayed, so the node keeps its own root, replication and
 // monitoring accounts and the system tables of its own release, whatever the parent's.
 func (server *ServerMonitor) JobReseedMyLoaderFromParent(backupdir string) error {
-	return server.jobReseedMyLoader(backupdir, false, true, false)
+	return server.jobReseedMyLoader(context.Background(), backupdir, false, true, false)
 }
 
-func (server *ServerMonitor) jobReseedMyLoader(backupdir string, restoreUser bool, fromParent bool, replicaReseed bool) error {
+// ctx only tells which reservation the restore ends (releaseReseedForJob); the restore is not cancelled through it.
+func (server *ServerMonitor) jobReseedMyLoader(ctx context.Context, backupdir string, restoreUser bool, fromParent bool, replicaReseed bool) error {
 	cluster := server.ClusterGroup
 	if err := server.refuseColumnstoreReplicaDump(); err != nil {
 		return err
@@ -3793,7 +3853,7 @@ func (server *ServerMonitor) jobReseedMyLoader(backupdir string, restoreUser boo
 		}
 	}
 
-	defer server.SetInReseedBackup("")
+	defer server.releaseReseedForJob(ctx)
 
 	master := cluster.GetMaster()
 	if master == nil {
@@ -3879,7 +3939,7 @@ func (server *ServerMonitor) JobReseedMysqldump(ctx context.Context, backupfile 
 	}
 	cluster := server.ClusterGroup
 	var err error
-	defer server.SetInReseedBackup("")
+	defer server.releaseReseedForJob(ctx)
 	if err := cluster.checkLogicalRestoreArtifact(backupfile); err != nil {
 		return err
 	}
@@ -4486,8 +4546,12 @@ func (server *ServerMonitor) JobReseedBackupScript() error {
 // without creating it on disk. Use GetMyBackupDirectory when the directory
 // needs to exist, e.g. before writing a backup file.
 func (server *ServerMonitor) GetMyBackupDirectoryPath() string {
-	cluster := server.ClusterGroup
-	return cluster.Conf.WorkingDir + "/" + config.ConstStreamingSubDir + "/" + cluster.Name + "/" + server.Host + "_" + server.Port + "/"
+	return server.ClusterGroup.backupDirectoryPathOf(server.Host, server.Port)
+}
+
+// backupDirectoryPathOf is the backup directory of the server of this host and port, monitored or not.
+func (cluster *Cluster) backupDirectoryPathOf(host, port string) string {
+	return cluster.Conf.WorkingDir + "/" + config.ConstStreamingSubDir + "/" + cluster.Name + "/" + host + "_" + port + "/"
 }
 
 func (server *ServerMonitor) GetMyBackupDirectory() string {
@@ -7936,15 +8000,72 @@ func logicalReseedPosition(restored *splitdump.Metadata, meta *backupmgr.BackupM
 	return "", "", 0
 }
 
+// ProcessReseedLogical runs the logical reseed job of the task the replica is armed for.
 func (server *ServerMonitor) ProcessReseedLogical(task string) error {
+	_, err := server.processReseedLogical(task)
+	return err
+}
+
+// processReseedLogical is ProcessReseedLogical, and says the generation of the reservation the job ran under, for the
+// caller's own end-of-job writes (whileOwningReservation).
+func (server *ServerMonitor) processReseedLogical(task string) (uint64, error) {
+	// The payload is read first, with the generation, under the lock of the publication mark (reseedJobPayload).
+	jobPayload, gen, published := server.reseedJobPayload(task)
+	if !published {
+		// a request for an archived backup armed the task after the dispatcher looked at its gate and has not
+		// stored its job: the entry is not this job's to run, and nothing of the replica is touched
+		return gen, errReseedNotPublished
+	}
+	if hook := reseedJobOwnedHook; hook != nil {
+		hook(server, task, gen)
+	}
+	return gen, server.runLogicalReseedJob(task, gen, jobPayload)
+}
+
+// reseedJobOwnedHook is a test seam, nil in production: called by processReseedLogical once the job has read its payload
+// (and so owns the staged copy the payload names, reseedJobPayload) and before it runs.
+var reseedJobOwnedHook func(server *ServerMonitor, task string, gen uint64)
+
+func (server *ServerMonitor) runLogicalReseedJob(task string, gen uint64, jobPayload string) error {
 	cluster := server.ClusterGroup
 	master := cluster.GetMaster()
+
+	// The reservation this job runs under is the one of generation gen. A cancel releases it while the job still runs and
+	// a request can reserve the task again, and store its own job entry: the job then does not release the armed state,
+	// write the task entry or mark the reseed failed, which are that request's. Its writes are made while it owns the
+	// reservation (whileOwningReservation, which excludes the publication of a request's entry).
+	entryUpdate := func(result string, state, done int) {
+		server.whileOwningReservation(gen, task, fmt.Sprintf("entry state=%d done=%d", state, done), func() { server.JobsUpdateStateRuntimeOnly(task, result, state, done) })
+	}
+	markFailed := func(err error) {
+		server.whileOwningReservation(gen, task, "failure mark", func() { server.MarkReseedFailed(err) })
+	}
+	// The payload is read and parsed once, first: an archived backup the request fetched and staged is
+	// this job's to remove whichever way the job ends, an early refusal below included (the primary is
+	// gone, the replica is no longer armed). Only the directory the payload names, once it passes the
+	// checks of removeJobStagedWork, is removed. A payload that can not be read names no staged backup
+	// and is reported here, so an early refusal does not hide it; a job with no payload (an unstaged job)
+	// has nothing to report.
+	payload, payloadErr := parseJobPayload(jobPayload)
+	if payloadErr != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Invalid payload for %s on %s: %s; no staged backup can be identified from it", task, server.URL, payloadErr)
+	}
+	stagedBackup := stagedSelectionFromPayload(payload) // an archived backup the request fetched and checked (explicit id)
+	stagedReleased := false
+	releaseStaged := func() {
+		if !stagedReleased {
+			stagedReleased = true
+			server.removeJobStagedWork(task, stagedBackup)
+		}
+	}
+	defer releaseStaged()
+
 	if err := server.refuseColumnstoreReplicaDump(); err != nil {
 		return err
 	}
 
 	//Prevent multiple reseed
-	if !server.HasReseedingState(task) {
+	if !server.reseedHeldBy(task, gen) {
 		return fmt.Errorf("Server is not in %s state", task)
 	}
 
@@ -7978,40 +8099,55 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		return parsed, true
 	}
 
-	if taskInfo := server.JobResults.Get(task); taskInfo != nil && taskInfo.Payload != "" {
-		payload := make(map[string]string)
-		if err := json.Unmarshal([]byte(taskInfo.Payload), &payload); err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Invalid payload for %s on %s: %s", task, server.URL, err)
-		} else {
-			if v := strings.TrimSpace(payload["backup_type"]); v != "" {
-				backupType = v
-			}
-			if v := strings.TrimSpace(payload["backup_path"]); v != "" {
-				payloadBackupPath = filepath.Clean(v)
-			}
-			selectedBackupID = strings.TrimSpace(payload[reseedSelectedBackupID])
-			selectedBackupSource = strings.TrimSpace(payload[reseedSelectedBackupSource])
-			requestStopAttempted = strings.TrimSpace(payload[reseedRequestStopAttempted]) == "true"
-			if parsed, ok := parseBool(payload["split_user"]); ok {
-				splitUser = parsed
-			}
-			if parsed, ok := parseBool(payload["split_user_override"]); ok {
-				splitUserOverride = parsed
-			}
-			if parsed, ok := parseBool(payload["skip_metadata"]); ok {
-				skipMetadata = parsed
-			}
-			if parsed, ok := parseBool(payload["is_pitr"]); ok {
-				isPITR = parsed
-			}
+	if payloadErr == nil && payload != nil {
+		if v := strings.TrimSpace(payload["backup_type"]); v != "" {
+			backupType = v
+		}
+		if v := strings.TrimSpace(payload["backup_path"]); v != "" {
+			payloadBackupPath = filepath.Clean(v)
+		}
+		selectedBackupID = strings.TrimSpace(payload[reseedSelectedBackupID])
+		selectedBackupSource = strings.TrimSpace(payload[reseedSelectedBackupSource])
+		requestStopAttempted = strings.TrimSpace(payload[reseedRequestStopAttempted]) == "true"
+		if parsed, ok := parseBool(payload["split_user"]); ok {
+			splitUser = parsed
+		}
+		if parsed, ok := parseBool(payload["split_user_override"]); ok {
+			splitUserOverride = parsed
+		}
+		if parsed, ok := parseBool(payload["skip_metadata"]); ok {
+			skipMetadata = parsed
+		}
+		if parsed, ok := parseBool(payload["is_pitr"]); ok {
+			isPITR = parsed
 		}
 	}
 
 	defer func() {
-		if server.HasReseedingState(task) {
-			server.SetInReseedBackup("")
-		}
+		// the staged copy goes first: the replica is released once it is removed, as it was
+		releaseStaged()
+		server.releaseReseedOf(gen)
 	}()
+
+	// An archived backup the request chose by id and staged: restored from its copy, with its
+	// own record, or refused. Its work directory is the request's, removed when the job ends
+	// (releaseStaged, above).
+	var stagedMeta *backupmgr.BackupMetadata
+	if stagedBackup != nil {
+		rec, err := server.recheckStagedArchiveBackup(newReseedProbe(master), stagedBackup, master)
+		if err != nil {
+			server.setLogicalJobRefusal(master, err.Error(), requestStopAttempted)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before the restore: %s", server.URL, err)
+			return err
+		}
+		if rec.BackupTool != backupType {
+			err := fmt.Errorf("the request restores a %s backup, the staged record of backup %d is a %s one", backupType, rec.Id, rec.BackupTool)
+			server.setLogicalJobRefusal(master, err.Error(), requestStopAttempted)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before the restore: %s", server.URL, err)
+			return err
+		}
+		stagedMeta = rec
+	}
 
 	// A request that chose its backup (the default reseed) restores that one or refuses: the
 	// primary can have purged, or changed, since the request, and the file must still be the
@@ -8025,11 +8161,21 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	}
 
 	if cluster.Conf.BackupLoadScript != "" {
+		// A backup chosen by id from its archive, staged and checked, is restored by this job or not at
+		// all: the script is not told which backup to restore. Set after the request was accepted, it
+		// refuses here, before the link is stopped or repointed and before the script runs; the staged
+		// copy is removed with the job (the deferred removal above).
+		if stagedBackup != nil {
+			err := fmt.Errorf("backup %d is kept only in its archive and %s", stagedBackup.ID, archiveStageLoadScriptRefusal(cluster.Conf.BackupLoadScript))
+			server.setLogicalJobRefusal(master, err.Error(), requestStopAttempted)
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Logical reseed of %s refused before the restore: %s", server.URL, err)
+			return err
+		}
 		// Stamp the real start time now, before the potentially slow work below
 		// (StopSlave, pointSlaveToMaster, the restore itself). No JobInsertTask
 		// call anywhere in this function, in any scheduler state, so there is
 		// never a DB row for a logical reseed task run.
-		server.JobsUpdateStateRuntimeOnly(task, "processing", 1, 0)
+		entryUpdate("processing", 1, 0)
 
 		if !isPITR {
 			logs, err := server.ReplicationLink().Stop(LinkByReseed)
@@ -8052,11 +8198,11 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Using script from backup-load-script on %s", server.URL)
 		if err := server.JobReseedBackupScript(); err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Error reseed %s on %s: %s", backupType, server.URL, err.Error())
-			server.MarkReseedFailed(err)
-			server.JobsUpdateStateRuntimeOnly(task, err.Error(), 5, 1)
+			markFailed(err)
+			entryUpdate(err.Error(), 5, 1)
 			return err
 		}
-		server.JobsUpdateStateRuntimeOnly(task, "Reseed completed", 3, 1)
+		entryUpdate("Reseed completed", 3, 1)
 		return nil
 	}
 
@@ -8074,7 +8220,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	// (StopSlave, pointSlaveToMaster, the restore itself). No JobInsertTask
 	// call anywhere in this function, in any scheduler state, so there is
 	// never a DB row for a logical reseed task run.
-	server.JobsUpdateStateRuntimeOnly(task, "processing", 1, 0)
+	entryUpdate("processing", 1, 0)
 
 	useMaster := true
 	source := master
@@ -8092,7 +8238,11 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	}
 
 	var backupfile string
-	if payloadBackupPath != "" {
+	if stagedMeta != nil {
+		// the staged copy, checked above: never another backup, whatever the path is
+		backupfile = stagedMeta.Dest
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Using staged copy %s of backup %d for %s", backupfile, stagedMeta.Id, task)
+	} else if payloadBackupPath != "" {
 		// a request that chose its backup never resolves another one here (#2398)
 		accepted, perr := cluster.acceptLogicalPayloadPath(payloadBackupPath, selectedBackupID != "")
 		if perr != nil {
@@ -8111,7 +8261,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		}
 	}
 
-	if backupfile == "" {
+	if backupfile == "" && stagedMeta == nil {
 		bckserver := cluster.GetBackupServer()
 		if bckserver != nil && bckserver.HasBackupTypeCookie(backupType) {
 			if resolved, ok := resolveLogicalBackupPathFromMeta(bckserver, backupType); ok {
@@ -8161,6 +8311,10 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		}
 	}
 	meta := snapshotLogicalBackupMeta(source)
+	if stagedMeta != nil {
+		// the chosen record's own, matched to the staged path: never the source's last backup's
+		meta = stagedMeta
+	}
 	var splitUserOverridePtr *bool
 	if splitUserOverride {
 		// A stable copy, not &splitUser: splitUser itself is about to be
@@ -8264,8 +8418,8 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 			if server.DBVersion.IsMySQLOrPercona() && isReplicaMultipleChannelsError(pointErr) {
 				err := fmt.Errorf("reseed %s cancelled before the restore: positioning on the primary failed: %w", server.URL, pointErr)
 				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Error reseed %s on %s: %s", backupType, server.URL, err.Error())
-				server.MarkReseedFailed(err)
-				server.JobsUpdateStateRuntimeOnly(task, err.Error(), 5, 1)
+				markFailed(err)
+				entryUpdate(err.Error(), 5, 1)
 				return err
 			}
 		}
@@ -8274,7 +8428,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 	// cancellable through job-cancel/<task>: a started logical restore ran on a background
 	// context, job-cancel found nothing to cancel ("task already started") and the restore
 	// went to its end
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(withReseedGen(context.Background(), gen))
 	defer cancel()
 	server.registerJobCancel(task, cancel)
 	defer server.clearJobCancel(task)
@@ -8311,8 +8465,8 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		}
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Error reseed %s on %s: %s", backupType, server.URL, err.Error())
-			server.MarkReseedFailed(err)
-			server.JobsUpdateStateRuntimeOnly(task, err.Error(), 5, 1)
+			markFailed(err)
+			entryUpdate(err.Error(), 5, 1)
 			return err
 		}
 
@@ -8321,7 +8475,7 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 			server.ReplicationLink().Start(LinkByReseed)
 		}
 
-		server.JobsUpdateStateRuntimeOnly(task, "Reseed completed", 3, 1)
+		entryUpdate("Reseed completed", 3, 1)
 		return nil
 	}
 
@@ -8329,9 +8483,9 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 		// the managed default options are adapted on this shared replica reseed path (#2433), except a PITR and the
 		// staging refresh, whose reload also comes here
 		if isOrdinaryMyLoaderReseed(isPITR, cluster.IsRefreshStaging, cluster.IsActiveStagingServer(server)) {
-			err = server.JobReseedMyLoaderReplica(backupfile, cluster.Conf.BackupRestoreMysqlUser)
+			err = server.jobReseedMyLoader(ctx, backupfile, cluster.Conf.BackupRestoreMysqlUser, false, true)
 		} else {
-			err = server.JobReseedMyLoader(backupfile, cluster.Conf.BackupRestoreMysqlUser)
+			err = server.jobReseedMyLoader(ctx, backupfile, cluster.Conf.BackupRestoreMysqlUser, false, false)
 		}
 		// the primary's position applies to a link pointing to the primary only (law T27)
 		if err == nil && server.IsSlave && !isPITR && linkOnSource {
@@ -8351,12 +8505,12 @@ func (server *ServerMonitor) ProcessReseedLogical(task string) error {
 
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlErr, "Error reseed %s on %s: %s", backupType, server.URL, err.Error())
-			server.MarkReseedFailed(err)
-			server.JobsUpdateStateRuntimeOnly(task, err.Error(), 5, 1)
+			markFailed(err)
+			entryUpdate(err.Error(), 5, 1)
 			return err
 		}
 
-		server.JobsUpdateStateRuntimeOnly(task, "Reseed completed", 3, 1)
+		entryUpdate("Reseed completed", 3, 1)
 		return nil
 	}
 

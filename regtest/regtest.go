@@ -208,6 +208,29 @@ var tests = []string{
 	// evaluates the cluster-level WARN0111 verdict, and is it closed once the passing request has restored? It has
 	// the same applicability, fixture and settings as testReseedCoverageAfterFailover, and is not in this list either.
 	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedWarnLifetimeAfterFailover
+	// testReseedExplicitBackupID (#2398): what a logical reseed requested for a backup chosen by its ID (ReseedFromBackupID) does: the artifact
+	// it restores, a backup kept only in an archive, a chosen file gone before the job runs, a backup whose position the primary no longer serves.
+	// It restores backups on a replica, may leave it in replication error on purpose, attaches the cluster's own local archive and purges binary
+	// logs, so it is not in this list either; any other cluster is SKIP before anything is changed. Its first backup of the primary replaces nothing it
+	// did not create: a backup folder that holds anything of the tool is SETUP_INVALID (listed, nothing changed), and the run removes its own backups at its end.
+	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedExplicitBackupID
+	// testReseedExplicitBackupIDMydumper (#2398): the older-backup-in-the-archive scenario of that test with real mydumper backups and the product's
+	// myloader restore. It needs the mydumper and myloader the product uses (SKIP when they are not installed), the same declared disposable cluster, and
+	// a primary whose backup folder holds nothing of mydumper (else SETUP_INVALID: it replaces nothing it did not create, and takes no consent file);
+	// named-only, for the same reasons.
+	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedExplicitBackupIDMydumper
+	// testReseedSQLJobsMode (#2398, PR #2704): the normal path of a reseed from a chosen backup in the SQL jobs mode (scheduler-jobs-mode sql),
+	// on the replica's real jobs table: the publication of the request, the cancel's UPDATE of its row (forced and not forced, and a control that
+	// matches nothing), and the close of the row at the end of a job that runs. It sets scheduler-jobs-mode, monitoring-scheduler and monitoring-pause
+	// in memory and puts them back; it pauses the monitor for the length of the cancel steps. It restores a backup on a replica, so it is not in this
+	// list; the same declared disposable cluster, and a primary whose backup folder holds nothing of mysqldump (else SETUP_INVALID); any other cluster
+	// is SKIP before anything is changed. It simulates no stall.
+	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedSQLJobsMode
+	// testReseedExplicitBackupIDCleanupReport (#2398, PR #2704): what the explicit-ID test reports at its end about the schema it created when the
+	// DROP of that schema fails and the replica is behind. It creates and drops a schema of its own, starts no restore and takes no backup; the DROP
+	// that fails, the lag of the replica and one unreadable count are simulated (named SIMULATED in its output), the rest is read from the members.
+	// Same declared disposable cluster; named-only.
+	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedExplicitBackupIDCleanupReport
 	"testRunSysbenchTPCPerMinuteIncreaseThreads",
 	"testConfigPersistBackupOption",
 	"testCredentialPersistTagReload",

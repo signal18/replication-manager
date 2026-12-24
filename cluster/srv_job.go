@@ -126,6 +126,12 @@ WHERE table_schema = 'replication_manager_schema'
 }
 
 func (server *ServerMonitor) JobsCreateTable() error {
+	return server.JobsCreateTableBudget(nil)
+}
+
+// JobsCreateTableBudget is JobsCreateTable with a budget for the wait for the connection it opens (see connWaitBudget; nil:
+// no bound, as JobsCreateTable).
+func (server *ServerMonitor) JobsCreateTableBudget(b *connWaitBudget) error {
 	cluster := server.ClusterGroup
 	if server.IsPostgreSQLHost() {
 		// no jobs table on PostgreSQL: its sidecar is driven through the API
@@ -143,7 +149,7 @@ func (server *ServerMonitor) JobsCreateTable() error {
 	}
 	// Reset if mode switches back to sql
 	server.jobsAPIHousekeepingDone = false
-	if err := server.jobsCreateTable(); err != nil {
+	if err := server.jobsCreateTableBudget(b); err != nil {
 		cluster.SetState("WARN0153", state.State{ErrType: "WARNING", ErrDesc: fmt.Sprintf(clusterError["WARN0153"], server.URL, err), ErrFrom: "JOB"})
 	}
 
@@ -197,6 +203,10 @@ func (server *ServerMonitor) jobsDropTable() {
 }
 
 func (server *ServerMonitor) jobsCreateTable() error {
+	return server.jobsCreateTableBudget(nil)
+}
+
+func (server *ServerMonitor) jobsCreateTableBudget(b *connWaitBudget) error {
 
 	cluster := server.ClusterGroup
 	if server.IsDown() || cluster.IsInFailover() {
@@ -208,7 +218,7 @@ func (server *ServerMonitor) jobsCreateTable() error {
 		return nil
 	}
 
-	Conn, err := server.GetConnNoBinlog(server.Conn)
+	Conn, err := b.get(server, server.Conn)
 	if err != nil {
 		return fmt.Errorf("Failed to create connection: %v", err)
 	}
@@ -436,6 +446,13 @@ func (server *ServerMonitor) JobInsertTaskWithPayload(task string, port string, 
 	return server.jobInsertTask(task, port, repmanhost, &payload)
 }
 
+// JobInsertTaskWithPayloadBudget is JobInsertTaskWithPayload with a budget for the time it waits for the two connections it
+// opens in the jobs table mode (the creation of the table, then the insert): a request that stores its task entry under
+// reseedEntryMu bounds that wait (connWaitBudget). The statements keep their own JobTimeout.
+func (server *ServerMonitor) JobInsertTaskWithPayloadBudget(b *connWaitBudget, task string, port string, repmanhost string, payload string) (int64, error) {
+	return server.jobInsertTaskBudget(b, task, port, repmanhost, &payload)
+}
+
 // closeLogicalReseedJobRow closes the open jobs-table row of a logical reseed from a given
 // path, with the outcome of its run: runErr, else the result the run recorded (JobResults).
 //
@@ -464,7 +481,9 @@ func (server *ServerMonitor) closeLogicalReseedJobRow(task string, runErr error)
 	case t != nil && t.Done == 1:
 		state, result = t.State, t.Result
 	}
-	conn, err := server.GetConnNoBinlog(server.Conn)
+	// every caller holds reseedEntryMu (whileOwningReservation): the wait for the connection is bounded
+	// (reseedEntryConnWait), or a stalled dial or handshake would hold the lock of this server's cancels and publications
+	conn, err := server.newReseedEntryConnBudget().get(server, server.Conn)
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlWarn, "Can not close the %s row of %s: %s; the next reseed of the server is refused until it is closed", task, server.URL, err)
 		return
@@ -494,6 +513,10 @@ func jobOpenTaskError(task string, id int64, state int) error {
 }
 
 func (server *ServerMonitor) jobInsertTask(task string, port string, repmanhost string, payload *string) (int64, error) {
+	return server.jobInsertTaskBudget(nil, task, port, repmanhost, payload)
+}
+
+func (server *ServerMonitor) jobInsertTaskBudget(b *connWaitBudget, task string, port string, repmanhost string, payload *string) (int64, error) {
 	cluster := server.ClusterGroup
 	if cluster.InRollingRestart {
 		return 0, errors.New("In rolling restart")
@@ -559,9 +582,9 @@ func (server *ServerMonitor) jobInsertTask(task string, port string, repmanhost 
 	}
 
 	// Create jobs table if not exists yet
-	server.JobsCreateTable()
+	server.JobsCreateTableBudget(b)
 
-	conn, err := server.GetConnNoBinlog(server.Conn)
+	conn, err := b.get(server, server.Conn)
 	if err != nil {
 		return 0, fmt.Errorf("Job can't connect: %v", err)
 	}
@@ -572,8 +595,8 @@ func (server *ServerMonitor) jobInsertTask(task string, port string, repmanhost 
 	}
 
 	query := "SELECT id, task, done, state FROM replication_manager_schema.jobs WHERE id = (SELECT max(id) FROM replication_manager_schema.jobs WHERE task = '" + task + "')"
-	ctx, cancel := context.WithTimeout(context.Background(), JobTimeout)
-	rows, err := conn.QueryContext(ctx, query)
+	qctx, cancel := context.WithTimeout(context.Background(), JobTimeout)
+	rows, err := conn.QueryContext(qctx, query)
 	if err != nil {
 		cancel()
 		return 0, fmt.Errorf("Failed to retrieve data on jobs table: %v", err)
@@ -1266,18 +1289,23 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 	}
 
 	if !cluster.Conf.MonitorScheduler {
-		for _, task := range tasks {
-			server.JobsUpdateState(task, "cancelled by user", 5, 1)
-			if server.HasReseedingState(task) {
-				server.SetInReseedBackup("")
-			}
-		}
+		server.cancelledByUser(tasks)
 		cleanupRequested = true
 	}
 
 	if server.IsDown() {
 		if canCancel || force {
-			server.SetInReseedBackup("")
+			var staged []cancelledStagedWork
+			func() {
+				defer server.lockReseedEntryForCancel()()
+				for _, task := range tasks {
+					if s := server.cancelReleaseReseed(task); s != nil {
+						staged = append(staged, cancelledStagedWork{task, s})
+					}
+				}
+				server.releaseUnnamedReseed()
+			}()
+			server.removeCancelledStagedWork(staged)
 			server.SetNeedRefreshJobs(true)
 			cleanupRequested = true
 		}
@@ -1288,11 +1316,23 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 		return nil
 	}
 
+	// the staged copies of the jobs this cancel released before they started are removed with no lock held: registered
+	// first, so that it runs after every release below
+	var staged []cancelledStagedWork
+	defer func() { server.removeCancelledStagedWork(staged) }()
+
+	// the connection is opened before the entry lock is taken: its wait has no deadline of its own (GetConnNoBinlog), and
+	// the lock must not be held across it, or the publication of a request's job and the end-of-job writes of a job on
+	// this server wait for a connection this cancel has not got yet
 	conn, err := server.GetConnNoBinlog(server.Conn)
 	if err != nil {
 		return fmt.Errorf("Error connecting to %s: %s", server.URL, err)
 	}
 	defer conn.Close()
+
+	// the update of the jobs rows and the release of the reservations below are ordered against the publication of a
+	// request's job like the runtime states above (lockReseedEntryForCancel); taken before the jobs-table lock
+	defer server.lockReseedEntryForCancel()()
 
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Cancelling tasks on %s as requested", server.URL)
 	//Using lock to prevent wrong reads
@@ -1326,8 +1366,8 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 	if err == nil {
 		if aff > 0 {
 			for _, task := range tasks {
-				if server.HasReseedingState(task) {
-					server.SetInReseedBackup("")
+				if s := server.cancelReleaseReseed(task); s != nil {
+					staged = append(staged, cancelledStagedWork{task, s})
 				}
 			}
 			cleanupRequested = true

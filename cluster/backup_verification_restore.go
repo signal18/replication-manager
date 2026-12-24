@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -193,6 +192,10 @@ type backupVerificationLoad struct {
 	// whether the statements read are in one of them
 	skipSchemas map[string]bool
 	inSkipped   bool
+	notes       []string // what the load did not do, for the result
+	// the statement scanner of the files read: nil for mysqldump and splitdump files, the
+	// mydumper one for a mydumper folder
+	scan func(io.Reader, func(string) error) error
 }
 
 // logSQL logs a statement repman sends to the verification server itself (F11), and its
@@ -214,7 +217,11 @@ func (l *backupVerificationLoad) skip(why, stmt string) {
 func (l *backupVerificationLoad) run(r io.Reader, schema string) error {
 	l.schema = schema
 	l.inSkipped = l.skipSchemas[schema]
-	return planAndExecSplitdump(r, splitdumpBatchStatements, splitdumpExecutor{
+	scan := l.scan
+	if scan == nil {
+		scan = forEachSplitdumpStatement
+	}
+	return planAndExecStatements(scan, r, splitdumpBatchStatements, splitdumpExecutor{
 		batch: func(stmts []string) error {
 			if l.inSkipped {
 				return nil
@@ -499,7 +506,9 @@ func (server *ServerMonitor) loadAndCompareForVerification(ctx context.Context, 
 
 	start := time.Now()
 	var err error
-	if meta.SplitDump {
+	if meta.BackupTool == config.ConstBackupLogicalTypeMydumper {
+		err = server.loadMydumperForVerification(l, meta.Dest)
+	} else if meta.SplitDump {
 		err = server.loadSplitdumpForVerification(l, meta.Dest)
 	} else {
 		err = server.loadMysqldumpForVerification(l, meta.Dest)
@@ -508,6 +517,7 @@ func (server *ServerMonitor) loadAndCompareForVerification(ctx context.Context, 
 		return nil, nil, fmt.Errorf("test restore on %s: %w", host, err)
 	}
 	notes := []string{fmt.Sprintf("loaded into %s (%s %s) in %s", host, ver.Flavor, ver.ToString(), time.Since(start).Round(time.Second))}
+	notes = append(notes, l.notes...)
 	if l.skipped > 0 {
 		notes = append(notes, fmt.Sprintf("%d replication statement(s) not run (replication state, not data)", l.skipped))
 	}
@@ -609,17 +619,12 @@ func (server *ServerMonitor) loadSplitdumpForVerification(l *backupVerificationL
 
 func (l *backupVerificationLoad) loadFile(file, schema string) error {
 	l.path = file
-	f, err := os.Open(file)
+	rc, err := openDumpFile(file)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	r, closeGz, err := gunzipIfCompressed(f)
-	if err != nil {
-		return err
-	}
-	defer closeGz()
-	return l.run(r, schema)
+	defer rc.Close()
+	return l.run(rc, schema)
 }
 
 // compare checks the verification server against the dump: each application schema's

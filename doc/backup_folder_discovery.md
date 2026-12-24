@@ -292,8 +292,9 @@ backup and listed with the snapshots. Two options, both off unless asked:
   (`removeOriginal`): the file is deleted once its snapshot is checked to hold it, as
   [`backup-archive-remove-original`](backup_archive_remove_original.md) does
   for the backups it covers; that setting does not apply to this action. A
-  removal refused is WARN0238. A backup kept only in its archive is no longer
-  reseeded from on request.
+  removal refused is WARN0238. A backup kept only in its restic archive is
+  reseeded from on request from its own snapshot: see
+  [reseed from an archived backup](implementation/cluster/ARCHIVED_BACKUP_RESEED.md).
 - **Verify by test restore first** (`verifyRestore`, offered when
   `backup-verification-host` is set and the backup is a mysqldump, grant
   `db-restore`): the test restore runs first; the push is queued only when it

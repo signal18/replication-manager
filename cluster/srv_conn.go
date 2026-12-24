@@ -35,16 +35,26 @@ func (c *NoBinlogConn) Close() error {
 }
 
 func (server *ServerMonitor) GetConnNoBinlog(db *sqlx.DB) (*NoBinlogConn, error) {
+	return server.GetConnNoBinlogCtx(context.Background(), db)
+}
+
+// GetConnNoBinlogCtx is GetConnNoBinlog with a context for preparing the connection: obtaining it (the dial, the handshake and
+// the authentication) and the sql_log_bin=0 statement that follows. The context's end abandons either; the statement also has
+// its own JobTimeout, taken from the context's deadline when that is earlier, so the earlier of the two ends it. A connection
+// that could not be prepared is dropped from the pool (NoBinlogConn.Close) and not returned. GetConnNoBinlog passes a context
+// without a deadline: the dial then depends on the driver's connect and read timeouts only, and the statement on JobTimeout only.
+func (server *ServerMonitor) GetConnNoBinlogCtx(ctx context.Context, db *sqlx.DB) (*NoBinlogConn, error) {
 	if db == nil {
 		return nil, nil
 	}
 
-	conn, err := db.Connx(context.Background())
+	conn, err := db.Connx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("Error getting single connection, %s", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), JobTimeout)
+	// derived from the caller's context: a deadline of the caller that is earlier than JobTimeout ends the statement first
+	ctx, cancel := context.WithTimeout(ctx, JobTimeout)
 	defer cancel()
 
 	if server.DBVersion != nil && server.DBVersion.IsPostgreSQL() {

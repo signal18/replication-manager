@@ -403,10 +403,18 @@ type ServerMonitor struct {
 	// Lock ordering (to prevent deadlocks):
 	// 1. Cluster.stateMutex (highest)
 	// 2. ServerMonitor.stateMutex
-	// 3. ServerMonitor.reseedMutex (lowest - leaf lock)
+	// 3. ServerMonitor.reseedEntryMu (taken only by the publication of a reseed request's task entry, by the end-of-job
+	//    writes of a reseed job and by a user's cancel of a reseed task (lockReseedEntryForCancel, before the jobs-table
+	//    lock); nothing above holds it, and it holds reseedMutex only inside it;
+	//    the two of them that take a database connection under it wait for it with a deadline: reseedEntryConnWait)
+	// 4. ServerMonitor.reseedMutex (lowest - leaf lock)
 	//
 	// NEVER hold reseedMutex while calling external functions; copy values under lock then release.
 	reseedMutex              sync.Mutex // protects IsReseeding state from concurrent reseed operations
+	reseedPublishing         bool       // reseedMutex: the request that armed IsReseeding has not stored its job yet (see TrySetInReseedBackupPublishing)
+	reseedGen                uint64     // reseedMutex: the number of owners the armed state had on this server (a reservation, or a state armed by name); a job is bound to the one it ran under
+	reseedJobGen             uint64     // reseedMutex: the generation whose job has started, that is read its payload (and so owns the staged copy it names); the cancel of a job that has not started owns it instead
+	reseedEntryMu            sync.Mutex // excludes the publication of a request's task entry from the end-of-job writes of a job (whileOwningReservation)
 	resticReseedMutex        sync.Mutex // protects pendingResticReseed
 	pendingResticReseed      *ResticReseedRequest
 	resticReseedCleanupMutex sync.Mutex // protects resticReseedCleanup
