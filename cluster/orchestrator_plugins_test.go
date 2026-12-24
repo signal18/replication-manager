@@ -27,6 +27,7 @@ var orchestratorBackendAdapters = map[string]string{
 	"onpremise":  "cluster/orchestrator_seam_onpremise.go",
 	"opensvc":    "cluster/orchestrator_seam_opensvc.go",
 	"slapos":     "cluster/orchestrator_seam_slapos.go",
+	"script":     "cluster/orchestrator_seam_script.go",
 	"kubernetes": "cluster/orchestrator_seam_k8s.go",
 }
 

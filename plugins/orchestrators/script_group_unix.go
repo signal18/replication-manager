@@ -4,17 +4,16 @@
 
 //go:build unix
 
-package cluster
+package orchestrators
 
 import (
 	"os/exec"
 	"syscall"
 )
 
-// snapshotCmdOwnGroup runs cmd in a process group of its own, killed whole at its deadline:
-// a zfs rollback or an lvconvert started by the snapshot helper, or the children of the alert
-// script, stop with it, not only the process started.
-func snapshotCmdOwnGroup(cmd *exec.Cmd) {
+// OwnProcessGroup starts cmd in a process group of its own and makes its cancel kill the whole
+// group: the program and the children it started end at the deadline.
+func OwnProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {

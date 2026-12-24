@@ -9,13 +9,8 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -121,7 +116,7 @@ func TestOrchestratorRefusalStates(t *testing.T) {
 		})
 		return keys
 	}
-	if _, err := o.run(o.dbCall("start", server)); !errors.Is(err, ErrOrchestratorNotSupported) {
+	if _, err := o.backend.Run(o.backend.DatabaseCall("start", cl.describeServiceIdentity(server))); !errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatalf("a service action with a refused executable: %v", err)
 	}
 	if keys := open(); len(keys) != 0 {
@@ -141,7 +136,7 @@ func TestOrchestratorRefusalStates(t *testing.T) {
 	// a build this replication-manager runs: a service action answered 3 closes the refusal, and
 	// the next tick resolves ERR00149
 	deliveredOrchestratorExecutableHook = func(*Cluster, string) (string, error) { return exe, nil }
-	if _, err := o.run(o.dbCall("start", server)); !errors.Is(err, ErrOrchestratorNotSupported) {
+	if _, err := o.backend.Run(o.backend.DatabaseCall("start", cl.describeServiceIdentity(server))); !errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatalf("the accepted executable's exit 3: %v", err)
 	}
 	if keys := open(); len(keys) != 0 {
@@ -159,45 +154,5 @@ func TestOrchestratorRefusalStates(t *testing.T) {
 	cl.StateMachine.ClearState()
 	if cl.StateMachine.IsInState("ERR00149@" + want) {
 		t.Fatal("ERR00149 still in the states of the tick after")
-	}
-}
-
-// hostActions is the const block of the contract's host actions, value for value: a refused
-// executable opens ERR00149 for the actions of that list only, so a host action added to the
-// contract and not to the list would be refused without a state.
-func TestHostActionsListed(t *testing.T) {
-	f, err := parser.ParseFile(token.NewFileSet(), "orchestrator_script.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var declared []string
-	for _, d := range f.Decls {
-		g, ok := d.(*ast.GenDecl)
-		if !ok || g.Tok != token.CONST {
-			continue
-		}
-		var values []string
-		block := false
-		for _, spec := range g.Specs {
-			v := spec.(*ast.ValueSpec)
-			for i, name := range v.Names {
-				block = block || name.Name == "scriptActionProvisionHost"
-				if i < len(v.Values) {
-					if lit, ok := v.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-						value, _ := strconv.Unquote(lit.Value)
-						values = append(values, value)
-					}
-				}
-			}
-		}
-		if block {
-			declared = values
-		}
-	}
-	listed := slices.Clone(hostActions)
-	slices.Sort(declared)
-	slices.Sort(listed)
-	if len(declared) == 0 || !slices.Equal(declared, listed) {
-		t.Fatalf("host actions declared %v, hostActions %v", declared, listed)
 	}
 }

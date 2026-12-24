@@ -34,7 +34,6 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/orchestrator_seam_k8s.go": 22, // #2696 step 3c: the backend implements the Service (plugins/orchestrators/kubernetes); the seam calls it (k8sService, k8sBackend), keeps the K8S* names the API, server/ and regtest/ call, and the sensor's type check
 	"cluster/orchestrator_proxmox.go":  2,  // step 3b: its Type(); the delivered orchestrator-proxmox of the VM creation
 	"cluster/orchestrator_registry.go": 12, // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
-	"cluster/orchestrator_script.go":   1,  // the script contract: the client's executable for type script, a delivered one otherwise
 
 	// step 3b: the OpenSVC backend implements the Service (plugins/orchestrators/opensvc Orchestrator); its seam keeps the names the API and the tests call
 	"cluster/orchestrator_seam_opensvc.go": 17,

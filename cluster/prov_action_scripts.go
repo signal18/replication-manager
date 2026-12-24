@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
@@ -119,6 +120,21 @@ func (cluster *Cluster) runProvAction(a provAction, act func() error) error {
 	return err
 }
 
+// scriptTimeout is prov-orchestrator-script-timeout for provision, unprovision and the host
+// creation, a third of it for the other actions (section 4.1): the bound of the orchestrator
+// script contract's runs and of the actions' pre and post scripts.
+func (cluster *Cluster) scriptTimeout(long bool) time.Duration {
+	t := cluster.Conf.ProvOrchestratorScriptTimeout
+	if t <= 0 {
+		t = 600
+	}
+	d := time.Duration(t) * time.Second
+	if !long {
+		d /= 3
+	}
+	return d
+}
+
 // runProvActionScript runs the script of one phase of the action, if one is set. Its command line
 // is logged (F11) with the secrets masked (F10), its output logged line by line, masked; it is
 // bounded by prov-orchestrator-script-timeout (a third of it, the whole of it for provision and
@@ -147,9 +163,9 @@ func (cluster *Cluster) runProvActionScript(a provAction, phase string, actionEr
 	}
 	env := cluster.provActionScriptEnv(a, phase, actionErr)
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
-		"%s for the %s of %s: %s %s", key, a.action, a.target(), script, strings.Join(quoteArgs(logged), " "))
+		"%s for the %s of %s: %s %s", key, a.action, a.target(), script, strings.Join(orchestrators.QuoteArgs(logged), " "))
 	prefix := key + " " + a.target()
-	res := runBoundedScript(cluster.scriptTimeout(a.long), script, args, env, nil,
+	res := orchestrators.RunBoundedScript(cluster.scriptTimeout(a.long), script, args, env, nil,
 		func(line string) {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "%s: %s", prefix, line)
 		},
@@ -157,17 +173,17 @@ func (cluster *Cluster) runProvActionScript(a provAction, phase string, actionEr
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlDbg, "%s: %s", prefix, line)
 		})
 	fkey := a.target() + "@" + key
-	if res.err == nil {
+	if res.Err == nil {
 		cluster.provScriptFailures.Delete(fkey)
 		return nil
 	}
-	exit := res.exit
-	if res.timedOut {
+	exit := res.Exit
+	if res.TimedOut {
 		exit += ", prov-orchestrator-script-timeout"
 	}
-	last := res.lastErr
+	last := res.LastErr
 	if last == "" {
-		last = scriptRedactor(env)(res.err.Error())
+		last = orchestrators.ScriptRedactor(env)(res.Err.Error())
 	}
 	code := provScriptFailurePolicy[phase].state
 	text := fmt.Sprintf(clusterError[code], key, a.action, a.target(), exit, last)

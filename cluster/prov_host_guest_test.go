@@ -12,6 +12,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/manager"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -194,7 +195,7 @@ func TestHostGuestSpecAddressNamedServer(t *testing.T) {
 // The executable's output is masked for every secret of its environment, by the block's
 // secret tags as much as by the name's suffix; the other values are left as they are.
 func TestScriptRedactorSecrets(t *testing.T) {
-	redact := scriptRedactor([]string{
+	redact := orchestrators.ScriptRedactor([]string{
 		"REPLICATION_MANAGER_DB_PASSWORD=dbpass-1",
 		"REPLICATION_MANAGER_PROXMOX_API_TOKEN=root@pam!x=tok-2",
 		"REPLICATION_MANAGER_OPENSTACK_APPLICATION_CREDENTIAL=id:appsecret-3",
@@ -223,7 +224,7 @@ func TestScriptRedactorEveryBlockSecret(t *testing.T) {
 			}
 			seen[k] = true
 			env := "REPLICATION_MANAGER_" + strings.ToUpper(strings.ReplaceAll(k, "-", "_")) + "=value-of-" + k
-			if line := scriptRedactor([]string{env})("value-of-" + k); line != "*****" {
+			if line := orchestrators.ScriptRedactor([]string{env})("value-of-" + k); line != "*****" {
 				t.Errorf("%s not masked: %q", k, line)
 			}
 		}

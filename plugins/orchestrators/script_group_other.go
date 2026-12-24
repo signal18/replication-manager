@@ -4,9 +4,9 @@
 
 //go:build !unix
 
-package cluster
+package orchestrators
 
 import "os/exec"
 
-// snapshotCmdOwnGroup: no process group here, the deadline kills the program only.
-func snapshotCmdOwnGroup(cmd *exec.Cmd) {}
+// OwnProcessGroup: no process group here, the deadline kills the program only.
+func OwnProcessGroup(cmd *exec.Cmd) {}
