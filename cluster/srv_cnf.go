@@ -408,6 +408,7 @@ func (server *ServerMonitor) getDatabaseConfig(preserve bool) error {
 		cluster.Configurator.AddTag(configurator.TypeDB, "spider")
 	}
 
+	cluster.Configurator.SetDelivery(cluster.Orchestrator().Traits().Delivery)
 	err := cluster.Configurator.GenerateDatabaseConfig(server.Datadir, cluster.Conf.WorkingDir+"/"+cluster.Name, server.GetDatabaseBasedir(), server.GetEnv(), cluster.RepMgrVersion, preserve, server.unknownConfigVariables())
 	if err != nil {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Database Config generation "+server.Datadir+"/config.tar.gz error: %s", err)

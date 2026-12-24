@@ -37,6 +37,7 @@ func (proxy *Proxy) GetJanitorWeight() string {
 func (proxy *Proxy) GetProxyConfig() error {
 	cluster := proxy.ClusterGroup
 	cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlInfo, "Proxy Config generation "+proxy.Datadir+"/config.tar.gz")
+	cluster.GetConfigurator().SetDelivery(cluster.GetOrchestratorTraits().Delivery)
 	err := cluster.GetConfigurator().GenerateProxyConfig(proxy.Datadir, cluster.GetConf().WorkingDir+"/"+cluster.GetName(), proxy.GetEnv(), cluster.GetRepMgrVersion())
 	if err != nil {
 		cluster.LogModulePrintf(cluster.GetConf().Verbose, config.ConstLogModProxy, config.LvlErr, " "+proxy.Datadir+"/config.tar.gz error: %s", err)
