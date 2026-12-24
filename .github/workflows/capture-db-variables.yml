@@ -11,6 +11,10 @@ on:
         description: 'Series to capture, e.g. "mariadb:11.4 mysql:8.0" (empty: every series of the script)'
         required: false
         default: ''
+      debug:
+        description: 'Print what the servers said on stderr (non-empty to enable)'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -29,6 +33,7 @@ jobs:
       - name: Capture
         env:
           SERIES: ${{ inputs.series }}
+          CAPTURE_DEBUG: ${{ inputs.debug }}
         run: share/scripts/capture_db_variables.sh $SERIES
 
       - name: Upload the lists

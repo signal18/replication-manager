@@ -41,6 +41,7 @@ PD=$("$B" --no-defaults --verbose --help 2>/dev/null | awk "\$1==\"plugin-dir\" 
 ARGS=""
 for f in "$PD"/*.so; do [ -f "$f" ] && ARGS="$ARGS --plugin-load-add=$(basename "$f")"; done
 echo "@@PLUGINS@@"
+echo "plugin dir $PD, $(echo $ARGS | wc -w) plugins" >&2
 "$B" --no-defaults --plugin-maturity=unknown --verbose --help $ARGS 2>/dev/null || "$B" --no-defaults --verbose --help $ARGS 2>/dev/null'
 
 failed=""
@@ -74,6 +75,7 @@ for s in $SERIES; do
 		continue
 	fi
 	mv "$TMP/list" "$file"
+	[ -z "${CAPTURE_DEBUG:-}" ] || sort -u "$TMP/err" | head -40 >&2
 	echo "   $(wc -l <"$file" | tr -d ' ') options ($ver)" >&2
 	grep -v "^$flavor-$series.txt " "$OUT/SOURCES.txt" 2>/dev/null >"$TMP/sources"
 	echo "$flavor-$series.txt $image $ver" | sed 's/  */ /g' >>"$TMP/sources"
