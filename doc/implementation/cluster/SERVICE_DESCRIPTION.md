@@ -240,14 +240,36 @@ Today's methods (cluster/orchestrator.go, develop f1ba6faf0), mapped:
 - **The orchestrator's `Provision` creates where the service runs**: a VM and its packages, a
   container service, a SlapOS instance. On-premise has nothing to create: its `Provision` does
   nothing, its `Unprovision` is today's cleanup.
-- **Applying the configuration is a configurator step** ("c'est la config", the maintainer,
-  2026-12-23): fetch the configuration the configurator generated, put it in place, restart. The
-  common code runs it the same way for every backend, after the orchestrator's `Provision`.
-  On-premise and the VMs run it over SSH (the bootstrap scripts: `configurator.RunHostBootstrap`
-  and `Configurator.HostBootstrapPath`, cluster/configurator/host_bootstrap.go, for a database
-  server and for the HAProxy and ProxySQL proxies); the containers already get it from their init
-  container, which reads the same generated archive. The bootstrap is not part of any
-  orchestrator `Service`: plugins/orchestrators/onpremise has no bootstrap code.
+- **The delivery of a service: the configurator serves it, the orchestrator says which one it
+  needs** (decided by the maintainer, 2026-12-24). The configuration content is one thing for
+  every backend: the configurator renders it from the product's moduleset and the cluster's tags,
+  and repman serves it as the archive `/api/clusters/{c}/servers/{host}/{port}/config`. What
+  brings it onto the machine (and installs the product there) differs per product and per
+  orchestrator, so it is chosen, never hard-wired:
+  - **The configurator serves the delivery artefacts** of every product: today the on-premise
+    bootstrap scripts under share/dashboard/static/configurator/onpremise
+    (`repository/{debian,redhat}/<product>`, `package/linux/<product>`), the container image and
+    its init, the SlapOS software release. They are attached to the product (its monitor plugin
+    declares the product; the configurator owns its artefacts), never to a type string written in
+    the caller.
+  - **The script is chosen from four inputs**: the repository information (which product
+    repository), the orchestrator's packaging kind (docker image, OS packages from a repository,
+    binary package, SlapOS software release: the orchestrator knows which one it delivers), the OS
+    type of the host (debian or redhat family), and the product version the configurator chose.
+    One selection function in the configurator takes the four and returns the artefact, or a clear
+    "not delivered on this backend" error for a product that has none for that packaging (the
+    application products have no host bootstrap today).
+  - **The orchestrator interface knows what to do with it**: on-premise and the VMs run the
+    selected bootstrap over SSH (`configurator.RunHostBootstrap`); OpenSVC and Kubernetes put the
+    image and the init container (which reads the same archive) in the service definition; SlapOS
+    requests its software release. The VM backends' package installation
+    (`guestPackagesScript`, cluster/prov_host_guest.go) is the same selection, OS packages kind.
+  - Today the choice is `Configurator.HostBootstrapPath(typ)`: the type string comes from the
+    caller ("mariadb"), the OS from the database tags `rpm`/`package`. The tags stay the source
+    of the OS and packaging kind when the orchestrator does not tell (no behaviour change, no new
+    setting).
+  - The bootstrap scripts also start the product (`systemctl start`): that is the `Start` of the
+    service, kept as it is until a separate decision.
 - **On-premise**: a service is a process on an existing host of the client. `Start`, `Stop`,
   `Restart`, the upgrade script and the jobs are commands over SSH.
 - **The VM backends** (Proxmox, OpenStack, the script contract's host actions) differ from
@@ -380,9 +402,9 @@ Done on develop, each step with the goldens byte-identical (cluster/testdata/ren
   Kubernetes): stop, start, restart, definition push and provision of the replica db3, the ProxySQL
   and an app, and the app's config push, every action answered and the service back.
 
-Left, named, not forced into the model in this pull request: the configuration bootstrap still
-runs inside the on-premise `Provision` (through the database handle; moving it to the common
-code would change the call order); `NamespaceSecrets` as common code over `Secrets` (needs a map
+Left, named, not forced into the model in this pull request: the delivery selection of section 8
+(the bootstrap runs inside the on-premise `Provision`, which is right: the orchestrator runs the
+delivery; what is left is choosing the artefact from the four inputs instead of a type string); `NamespaceSecrets` as common code over `Secrets` (needs a map
 of the keys each backend names); `CreateNamespace` out of the provisions; `DatabaseBackend` as
 loops of the common code; the Kubernetes tests that build a cluster for their settings (about 12k
 lines) stay in cluster/.
