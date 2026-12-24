@@ -1,6 +1,6 @@
 # The jobs script talks to replication-manager through replication-manager-cli
 
-`share/scripts/dbjobs_new.sh` makes every call and every stream to replication-manager through
+`share/configurator/overlay/mariadb/generic/init/dbjobs_new` makes every call and every stream to replication-manager through
 one binary, `replication-manager-cli` (#2405). The script no longer implements the jobs protocol:
 no `openssl`, no `socat`, no HTTP written by hand, no crypto in bash.
 

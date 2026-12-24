@@ -5,7 +5,7 @@
 # backup's server configuration. The functions are cut out of the script.
 # Usage: unit_checks.sh [dbjobs_new.sh]
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SCRIPT="${1:-$HERE/../../dbjobs_new.sh}"
+SCRIPT="${1:-$HERE/../../../configurator/overlay/mariadb/generic/init/dbjobs_new}"
 fails=0
 check() { if eval "$2"; then echo "PASS $1"; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
 fn() { sed -n "/^$1() {/,/^}/p" "$SCRIPT"; }

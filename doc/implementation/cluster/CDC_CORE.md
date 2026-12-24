@@ -1258,7 +1258,7 @@ live table, not partitioned, its table made by this process); the live stream ke
    `needs/cpimport`, then `receive-task/cpimport` answers `RECEIVER_PORT=<port>
    CPIMPORT_ARGS=<base64>` (the token, the database, the table, then `wire.CpimportArgs()`). The
    port is kept out of the sender ports while armed. A request the plugin drops is withdrawn.
-3. dbjobs (`share/scripts/dbjobs_new.sh`, `run_cpimport`): a preflight (cpimport in the image or the
+3. dbjobs (`share/configurator/overlay/mariadb/generic/init/dbjobs_new`, `run_cpimport`): a preflight (cpimport in the image or the
    engines bundle's ColumnStore, `/etc/columnstore/Columnstore.xml`, `/dev/shm` of 1 GB or more, the
    DBRM controller 8616 and the WriteEngineServer 8630), then `exec 4<>/dev/tcp/<repman>/<port>`, the
    token written first, and `cpimport -s '\t' -E '"' -e 0 -r 4 -w 8 <db> <table> <&4`. It
@@ -2236,7 +2236,7 @@ The ColumnStore destination stays open source, maintained as a community destina
 - `plugins/replication/columnstore/main.go`: the ColumnStore destination.
 - `plugins/replication/cdc/cpimport.go`, `cluster/cluster_replplugin_cpimport.go`: the cpimport loader
   of ColumnStore versions (the plugin's receiver, repman's task), `run_cpimport` in
-  `share/scripts/dbjobs_new.sh`.
+  `share/configurator/overlay/mariadb/generic/init/dbjobs_new`.
 - `plugins/replication/cdc/sortkey.go`: the sort key of a version (each init part sorted, bounded,
   WARN0385); `wire.SortKeyRefusal` the engines that take it.
 - `plugins/replication/innodb/main.go`: the InnoDB destination.

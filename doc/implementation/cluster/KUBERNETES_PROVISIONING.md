@@ -368,7 +368,7 @@ setting.
 
 ### dbjobs sidecar
 
-A second container, `<server>-dbjobs`, runs `share/scripts/dbjobs_new.sh`
+A second container, `<server>-dbjobs`, runs `share/configurator/overlay/mariadb/generic/init/dbjobs_new`
 (backups, optimize, config refresh, log collection) — same image as the DB
 container, matching OpenSVC's own jobs container, and unconditional (no
 gating flag, since OpenSVC creates its own jobs container unconditionally

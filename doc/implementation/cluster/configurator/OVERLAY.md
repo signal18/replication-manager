@@ -1,8 +1,9 @@
-# The configurator overlay (design for review, 24/12/2026)
+# The configurator overlay (approved 24/12/2026)
 
-Status: **design, not coded.** To be read by the maintainer before any code. It replaces the
-"the moduleset tree in repman is the reference" direction of the same day (law T21 text and
-MODULESET_TREE.md sections 1 to 3 must be rewritten once this is approved).
+Status: **approved and coded** for the engine (build of the links, check, render, embedding) and
+the jobs script; the host bootstrap scripts wait for the decisions of section 8. It replaced the
+"the moduleset tree in repman is the reference" direction of the same day (law T21 and
+MODULESET_TREE.md rewritten).
 
 ## 1. What a server gets
 
@@ -106,7 +107,7 @@ stay different, e.g. dbjobs while the collector truncates it).
   served apart, outside the archive. They move to `overlay/mariadb/<deb|rpm|package/...>/bootstrap/<arch>/`;
   the host fetches them from the archive (the small entry bootstrap stays served, to download the
   archive).
-- **The dbjobs script**, `share/scripts/dbjobs_new.sh`, written in Go at a hard-coded path in the
+- **The dbjobs script** (done), `share/scripts/dbjobs_new.sh`, written in Go at a hard-coded path in the
   middle of the render (cluster/configurator/configurator.go, "Override the dbjobs_new script"): it
   moves to `overlay/mariadb/generic/init/dbjobs_new`, the Go special case removed.
 
@@ -130,3 +131,51 @@ orchestrator, the BO pull copy.
 1. ~~Keep the decompiled tree as a read-only view, or drop it?~~ Kept, read-only; its files appear in the overlay as symbolic links (24/12).
 2. The imposed values: in the collector's variables (as now) or as overlay files?
 . The binary package: where the tarballs per product, version, OS and architecture are stored, and which ones we ship.
+
+## 8. Implementation (24/12) and what waits
+
+- `utils/moduleset/overlay.go`: the branch of an overlay path (`SplitOverlayPath`: the longest
+  leading directories naming a ruleset, then a first archive directory, one the moduleset writes
+  into or `bootstrap`), the entries a ruleset writes (`TreeEntries`), the build and check of the
+  links and of the manifest (`BuildOverlay`). The host scripts' rulesets (`*.cnf.host.*`) get no
+  branch: they are to leave the export.
+- `share/configurator/overlay.txt`, the manifest: mode, ruleset, path in the archive, source (and a
+  link's target) of every real entry. The binary embeds `share/configurator/`; `go:embed` keeps
+  neither the modes nor the symbolic links, the manifest carries both.
+- `cluster/configurator/overlay.go`: the render. Database: where the jobs script was written (after
+  the root checksum, so the archive is unchanged); proxy: before the archive; app: among its files.
+  The server's architecture is `DBConfigFacts.Arch` (nothing fills it yet: no bootstrap/ entry
+  exists).
+- The variables without a content file of their own (13: post_bootstrap, the .pem files) get one
+  from the decompile, empty when the collector has no content (the directories have none to link;
+  dbjobs_new, cut by the collector, does not parse and has none: the overlay's file is there).
+
+### 8.1 The host bootstrap scripts: what does not work as written (to decide)
+
+1. **The proxies' moduleset has no deb, rpm or package branch** (its branches: haproxy,
+   proxysql.default, proxysql.readwritesplit, proxysql.pgsql, masterslave, ...). The HAProxy and
+   ProxySQL scripts have no `<deb|rpm|package/...>/bootstrap/<arch>/` to go to. They are the same
+   for every OS (the served copies are identical byte for byte), so `proxy/haproxy/bootstrap/<arch>/`
+   and `proxy/proxysql/default/bootstrap/<arch>/` would do, if that is the choice.
+2. **MariaDB and MySQL share the database moduleset**: `mariadb/deb/bootstrap/x86_64/bootstrap` can
+   hold one of the two (today repository/debian/mariadb and repository/debian/mysql). A product level
+   (`bootstrap/<arch>/<product>/`) or the MySQL ones dropped (the gap list says no server uses them).
+3. **The branch filters do not match the delivery's tags**: `cnf.package` is on `system.pkg` (tag
+   `pkg`) while the delivery uses `package`; `cnf.deb` needs a `deb` tag, which a cluster rarely has
+   (debian is the default, no tag says it; the host rulesets matched an implied `deb`). As written,
+   an on-premise debian server would get no bootstrap from `deb/`, a binary package none from
+   `package/`. Either the implied tags of the delivery also select the overlay's `bootstrap/`
+   branches (`deb`, `rpm`, `package` as the host rulesets had them, with `package` matching
+   `system.pkg`), or the collector's filters change.
+4. Until decided, the host scripts stay where 24/12 put them (rulesets `*.cnf.host.*` of the
+   exports, the served tree their build).
+
+### 8.2 The two hand edits of 24/12 still in the exports
+
+The exports are the collector's except two edits of 24/12, held: the host scripts' rulesets
+(section 8.1) and the typo renames (filterset `mariadb.engine.backhole` renamed `blackhole`, filter
+values `blachole`, `loggeneral`, `no128rowmaxsize` changed to `blackhole`, `general`,
+`no128krowmaxsize`). Reverting the renames to the collector's names changes the archive of a server
+with the `blackhole` tag (its `conf.d/01_engine_blackhole.cnf` link goes: the Go rename of a stored
+`backhole` tag to `blackhole` then matches no filterset), so they stay until the collector carries
+them, then a re-export.

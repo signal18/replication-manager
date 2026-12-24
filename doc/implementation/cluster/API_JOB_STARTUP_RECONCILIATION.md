@@ -61,7 +61,7 @@ never had a cookie.
 
 The HTTP 404 mentioned in #1690 turned out to have its own root cause,
 separate from the Go-side reconciliation above, fixed in the same pass in
-`share/scripts/dbjobs_new.sh`. `report_job_state()`'s caller built its result
+`share/configurator/overlay/mariadb/generic/init/dbjobs_new`. `report_job_state()`'s caller built its result
 in `local api_job_result="done"`, but that line runs in the top-level `JOBS`
 loop, not inside a function — `local` outside a function prints `local: can
 only be used in a function` and does not assign. The script has no `set -e`,
@@ -92,7 +92,7 @@ equivalent for `state=1` (processing) — a SQL-mode DB log job
 but never wrote its completion row stayed visibly `Running` forever, same
 symptom as the API-mode case.
 
-Two contributing causes, both in `share/scripts/dbjobs_new.sh`:
+Two contributing causes, both in `share/configurator/overlay/mariadb/generic/init/dbjobs_new`:
 - `doneJob()`'s final completion `UPDATE` was backgrounded (`&`), with
   nothing after it — `remove_run_lockdir`, the next loop iteration, or script
   exit — waiting for it to land. If the process group got reaped at that

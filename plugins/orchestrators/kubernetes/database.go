@@ -667,7 +667,7 @@ func (b *Backend) DatabaseDeployment(d orchestrators.ServiceDescription, port in
 							Env:          append([]apiv1.EnvVar{b.rootPasswordEnv()}, DBAllocatorEnv(db)...),
 							VolumeMounts: dbVolumeMounts,
 						},
-						// dbjobs sidecar: runs share/scripts/dbjobs_new.sh (backups, optimize, config
+						// dbjobs sidecar: runs share/configurator/overlay/mariadb/generic/init/dbjobs_new (backups, optimize, config
 						// refresh), fetched pre-resolved as part of the same archive the init container
 						// already applies. Same pod as the DB container, so no netns sharing needed
 						// (unlike OpenSVC's own jobs container) -- Kubernetes pods share network by

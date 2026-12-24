@@ -101,6 +101,12 @@ func decompileRuleset(r Value, dir string) error {
 		vars.Items[i].Set("var_value", split)
 	}
 	r.Set("variables", vars)
+	for i, file := range inlineFiles(vars) {
+		raw, _ := vars.Items[i].Get("var_value")
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(inlineContent(raw.Text)), 0o644); err != nil {
+			return err
+		}
+	}
 	return os.WriteFile(filepath.Join(dir, rulesetFile), Encode(r, treeStyle), 0o644)
 }
 

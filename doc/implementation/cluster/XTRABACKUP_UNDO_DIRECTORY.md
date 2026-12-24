@@ -19,7 +19,7 @@ images; a custom image was not tested.
 
 ## Change
 
-`share/scripts/dbjobs_new.sh`: `xtrabackup_undo_args` asks the running server for `@@version` and `@@innodb_undo_directory`
+`share/configurator/overlay/mariadb/generic/init/dbjobs_new`: `xtrabackup_undo_args` asks the running server for `@@version` and `@@innodb_undo_directory`
 and fills the array `XB_UNDO_ARGS` with `--innodb-undo-directory=<value>` for 8.0 and 8.4 only; the `xtrabackup --backup`
 command of the `xtrabackup` job gets `"${XB_UNDO_ARGS[@]}"`.
 

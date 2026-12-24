@@ -3,7 +3,7 @@
 # run one scenario in a throwaway mariadb:<version> container.
 # Usage: run_mariadb.sh <version> [scenario] [dbjobs_new.sh]
 HERE="$(cd "$(dirname "$0")" && pwd)"
-VER="$1"; SCEN="${2:-keep-schema}"; SCRIPT="${3:-$HERE/../../dbjobs_new.sh}"
+VER="$1"; SCEN="${2:-keep-schema}"; SCRIPT="${3:-$HERE/../../../configurator/overlay/mariadb/generic/init/dbjobs_new}"
 mkdir -p "$HERE/.work"
 WORK="$(mktemp -d "$HERE/.work/mariadb.XXXX")"; mkdir -p "$WORK/out"; chmod 777 "$WORK/out"
 # Every helper partialRestore needs lives between pr_log() and jobsCheck(), plus db_owner().

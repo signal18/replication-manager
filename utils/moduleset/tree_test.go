@@ -58,33 +58,42 @@ func TestQuote(t *testing.T) {
 	}
 }
 
-// The exports in share/opensvc are the build of their tree (share/opensvc/modulesets, make
-// modulesets): every moduleset of the tree builds its export identical, and every export has
-// its tree.
-func TestExportsAreTheBuildOfTheTree(t *testing.T) {
+// The tree share/opensvc/modulesets is the decompile of the collector's exports (make modulesets):
+// every export decompiles into its directory file for file, and every directory has its export.
+func TestTreeIsTheDecompileOfTheExports(t *testing.T) {
 	tree := filepath.Join(exports, "modulesets")
-	names, err := Names(tree)
-	if err != nil || len(names) == 0 {
-		t.Fatalf("no moduleset tree under %s (%v)", tree, err)
-	}
-	have := map[string]bool{}
-	for _, name := range names {
-		have[name] = true
-		built, err := Build(filepath.Join(tree, name))
-		if err != nil {
-			t.Errorf("%s: %s", name, err)
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(exports, "moduleset_"+name+".json"))
-		if err != nil || !bytes.Equal(built, data) {
-			t.Errorf("share/opensvc/moduleset_%s.json is not the build of its tree (make modulesets)", name)
-		}
-	}
 	files, _ := filepath.Glob(filepath.Join(exports, "moduleset_*.json"))
+	have := map[string]bool{}
 	for _, f := range files {
 		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "moduleset_"), ".json")
-		if !have[name] {
-			t.Errorf("%s has no tree under share/opensvc/modulesets", filepath.Base(f))
+		have[name] = true
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		if err := Decompile(data, dir); err != nil {
+			t.Fatal(err)
+		}
+		filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, _ := filepath.Rel(dir, p)
+			want, _ := os.ReadFile(p)
+			if got, err := os.ReadFile(filepath.Join(tree, name, rel)); err != nil || !bytes.Equal(got, want) {
+				t.Errorf("share/opensvc/modulesets/%s/%s is not the decompile of its export (make modulesets)", name, rel)
+			}
+			return nil
+		})
+	}
+	names, err := Names(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		if !have[n] {
+			t.Errorf("share/opensvc/modulesets/%s has no export", n)
 		}
 	}
 }

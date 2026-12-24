@@ -3,7 +3,7 @@
 The DBU resource sensor measures a database's **actually consumed** system
 resources — memory, CPU, IO, disk — at the cgroup v2 level (not from SQL, never
 on the client DB's CPU). The thin shell sensor `collect_dbu` (in
-`share/scripts/dbjobs_new.sh`) reads the raw counters and pushes them to repman,
+`share/configurator/overlay/mariadb/generic/init/dbjobs_new`) reads the raw counters and pushes them to repman,
 which derives the DBU (normalise / pivot over the four axes / binding axis). It
 runs once per `dbjobs_new` invocation (~60s), fail-soft: any missing piece just
 skips the push.

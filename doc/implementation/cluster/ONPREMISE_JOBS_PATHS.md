@@ -3,7 +3,7 @@
 ## Context
 
 With `prov-orchestrator = "onpremise"`, `onpremise-ssh = true` and `scheduler-jobs-ssh = true`, replication-manager
-runs `share/scripts/dbjobs_new.sh` on the database host over SSH, as the user of `onpremise-ssh-credential`. Sites
+runs `share/configurator/overlay/mariadb/generic/init/dbjobs_new` on the database host over SSH, as the user of `onpremise-ssh-credential`. Sites
 that forbid root SSH use a regular user (in the `mysql` group, owner of `<datadir>/.system/jobs`). Such a host has
 none of the container layout the script was written for, and that user cannot create a directory under `/`.
 

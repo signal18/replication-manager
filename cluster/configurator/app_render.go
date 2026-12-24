@@ -14,6 +14,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
+	"github.com/signal18/replication-manager/utils/moduleset"
 )
 
 // The rendering of an app type's files (CONFIGURATOR_TYPES.md section 5): the rulesets of the
@@ -23,7 +24,7 @@ import (
 // (APP_CONFIGURATOR_SCRIPT), the start command of its template running it before the engine.
 
 // AppPathPrefix is the path prefix of an app's files in a moduleset: the app's own root.
-const AppPathPrefix = "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%"
+const AppPathPrefix = moduleset.AppPathPrefix
 
 // AppTokenRe matches a token of a moduleset variable.
 var AppTokenRe = regexp.MustCompile(`%%ENV:[A-Z0-9_]+%%`)
@@ -114,6 +115,24 @@ func (configurator *Configurator) RenderAppFiles(t string, env map[string]string
 		}
 		sort.Strings(tokens)
 		return nil, nil, fmt.Errorf("moduleset %s uses tokens an app does not provide: %s", m.Moduleset, strings.Join(tokens, ", "))
+	}
+	// the overlay's files (overlay.go): a file of the same path replaced, else added; an app has no
+	// link and no host bootstrap
+	overlay, _, err := configurator.overlayEntries(t, env, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, e := range overlay {
+		if e.target != "" {
+			continue
+		}
+		file := AppFile{Path: "/" + e.archive, Content: e.content}
+		if i, ok := at[file.Path]; ok {
+			files[i] = file
+		} else {
+			at[file.Path] = len(files)
+			files = append(files, file)
+		}
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	tags := make([]string, 0, len(applied))

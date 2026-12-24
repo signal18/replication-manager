@@ -1776,7 +1776,7 @@ func TestJobBackupDBLog_SQLMode_StillOpensReceiver(t *testing.T) {
 // TestPhysicalBackupCookie_QueueMariabackup_OnlyMariabackupNeedsFires is the
 // core regression for the xtrabackup/mariabackup cookie split: dbjobs_new.sh
 // polls CheckTaskNeeded("xtrabackup") before CheckTaskNeeded("mariabackup")
-// (JOBS array order in share/scripts/dbjobs_new.sh). Before the split, both
+// (JOBS array order in share/configurator/overlay/mariadb/generic/init/dbjobs_new). Before the split, both
 // task names shared one cookie, so the xtrabackup poll could claim a task
 // that was actually queued as mariabackup. Queuing mariabackup here must
 // leave the xtrabackup "needs" check false and the mariabackup one true.

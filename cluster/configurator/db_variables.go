@@ -92,6 +92,9 @@ type DBConfigFacts struct {
 	// and its image tag names no version: latest), not one the series filter may judge by: the
 	// configuration is rendered as with no version, and rendered again once it is known.
 	VersionGuessed bool
+	// Arch: the server's architecture (uname -m: x86_64, aarch64), "" when unknown: the overlay's
+	// bootstrap/<arch>/ of that architecture only, none when unknown (overlay.go).
+	Arch string
 
 	// Result: what the rendering did, filled by GenerateDatabaseConfig.
 	Result DBConfigResult

@@ -1,6 +1,6 @@
 # partialRestore test harness
 
-Exercises `partialRestore()` from `share/scripts/dbjobs_new.sh` against real
+Exercises `partialRestore()` from `share/configurator/overlay/mariadb/generic/init/dbjobs_new` against real
 servers in throwaway Docker containers: a real physical backup, a real
 `--prepare --export`, then the hot restore, verified by per-table
 `CHECKSUM TABLE` against the backup-time values and by checks on views,

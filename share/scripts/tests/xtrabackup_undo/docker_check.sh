@@ -16,7 +16,7 @@
 set -u
 command -v docker >/dev/null || { echo "FAIL: docker is required"; exit 2; }
 cd "$(dirname "$0")/../../../.." || exit 2
-SCRIPT=share/scripts/dbjobs_new.sh
+SCRIPT=share/configurator/overlay/mariadb/generic/init/dbjobs_new
 P=xbu_$$; PW=pw; fail=0; ran=0
 for arg in "$@"; do
   case "$arg" in *:percona/percona-xtrabackup:*) ;; *) echo "usage: docker_check.sh [server-image:percona/percona-xtrabackup:<tag> ...], got '$arg'" >&2; exit 2 ;; esac

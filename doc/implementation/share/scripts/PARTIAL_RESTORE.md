@@ -1,6 +1,6 @@
 # Physical reseed and flashback: partial restore
 
-`partialRestore()` in `share/scripts/dbjobs_new.sh` applies a physical backup
+`partialRestore()` in `share/configurator/overlay/mariadb/generic/init/dbjobs_new` applies a physical backup
 (mariabackup or xtrabackup) to a database server **while that server keeps
 running**. It serves the physical reseed (`reseedmariabackup`,
 `reseedxtrabackup`) and flashback (`flashbackmariabackup`,

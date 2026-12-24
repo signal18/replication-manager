@@ -47,12 +47,13 @@ react:
 repos:
 	./scripts/updaterepo.sh
 
-# modulesets builds share/opensvc/moduleset_<name>.json from their source tree
-# share/opensvc/modulesets/<name> (tools/moduleset, share/opensvc/modulesets/README.md);
-# modulesets-check fails when an export is not the build of its tree. A nightly build would
-# run modulesets-check, then the collector feed (later, on the maintainer's word).
+# modulesets decompiles the collector's exports share/opensvc/moduleset_<name>.json (never edited
+# here) into their read-only copy share/opensvc/modulesets/<name>, and writes the links and the
+# manifest of the configurator overlay share/configurator/overlay (tools/moduleset,
+# doc/implementation/cluster/configurator/OVERLAY.md); modulesets-check fails when either is not
+# what modulesets writes.
 modulesets:
-	go run ./tools/moduleset build
+	go run ./tools/moduleset decompile
 
 modulesets-check:
 	go run ./tools/moduleset check

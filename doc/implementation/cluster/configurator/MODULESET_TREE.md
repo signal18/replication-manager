@@ -1,39 +1,70 @@
-# The moduleset tree: templates, delivery scripts, tags and filters
+# The modulesets, their decompiled copy and the overlay: templates, delivery scripts, tags and filters
 
 The guide for anyone who changes a configurator template or a product's delivery script: where it
 lives, how a server gets it, and how tags and version filters choose what a server gets.
-The rule behind it is law T21 (doc/implementation/DEVELOPMENT_LAWS.md).
-Tree format and commands: share/opensvc/modulesets/README.md.
+The rule behind it is law T21 (doc/implementation/DEVELOPMENT_LAWS.md); the overlay's design is
+OVERLAY.md. Tree format and commands: share/opensvc/modulesets/README.md.
 Rendering details: CONFIGURATOR_TYPES.md. Delivery design: doc/implementation/cluster/SERVICE_DESCRIPTION.md section 8.
 
-## 1. One source
+## 1. Two sources: the collector, then the overlay
 
-Every configurator moduleset lives as source files under `share/opensvc/modulesets/<moduleset>/`:
-the config fragments, the products' delivery scripts, file properties and filtersets.
+1. **The collector** (the OpenSVC compliance) is the base and the knowledge base. Its moduleset
+   exports, `share/opensvc/moduleset_*.json`, are embedded in the binary. They are edited in the
+   collector and exported from it, never by hand in this repository.
+2. **The overlay**, `share/configurator/overlay/`, is where a change arrives by a commit or a pull
+   request, without access to the collector: a file added to a server's archive, or a file of the
+   collector replaced. Signal18 later loads the contributions it accepts into the collector, and the
+   overlay copy goes away (OVERLAY.md section 4).
+
+Generated, never edited by hand (`make modulesets`; `make modulesets-check` fails when they are not
+what it writes, and can run on every build):
+
+| Generated | From | What for |
+|---|---|---|
+| `share/opensvc/modulesets/<moduleset>/` | the decompile of the export | a read-only copy to read, grep, and see in git what changed in the collector |
+| the symbolic links of `share/configurator/overlay/` | the decompiled copy | each branch directory shows what the collector writes there |
+| `share/configurator/overlay.txt` | the overlay's real files and links | the manifest the render applies (the embedded binary has neither the modes nor the links of git) |
+| `share/dashboard/static/configurator/onpremise/` | the host scripts' rulesets of the copy | the served host scripts (until they move to the overlay, section 2) |
 
     share/opensvc/modulesets/<moduleset>/moduleset.json            modulesets, filtersets, ruleset order
     share/opensvc/modulesets/<moduleset>/rulesets/<ruleset>/ruleset.json   filterset, variables (path, mode, fmt)
     share/opensvc/modulesets/<moduleset>/rulesets/<ruleset>/<file>         a file variable's content, as is
 
-Three things are built from it, never edited by hand:
+**To change a template:** on the collector, then export it into `share/opensvc/moduleset_<name>.json`
+and `make modulesets`; commit the export and the regenerated files together. **Without the
+collector:** put the file in the overlay (OVERLAY.md section 2), `make modulesets`, commit.
 
-| Built | By | Used by |
-|---|---|---|
-| `share/opensvc/moduleset_*.json` (the exports, embedded in the binary) | `make modulesets` | the configurator of every instance |
-| `share/dashboard/static/configurator/onpremise/<packaging>/<os>/<product>/` (the served host scripts) | `make modulesets` | hosts that download a bootstrap |
-| the collector's rulesets | `go run ./tools/moduleset feed`, release build only | the collector |
+### 1.1 The overlay
 
-`make modulesets-check` fails when an export or a served script is not the build of the tree; it
-can run on every build. A change made on the collector is drift: `go run ./tools/moduleset
-decompile -in <export>` writes it as a tree, compare it, bring it in with a commit.
+    share/configurator/overlay/<top>/<branch...>/<path in the archive>
 
-**To change a template or a script:** edit the file in the tree, run `make modulesets`, commit the
-tree and the regenerated files together, in a commit or a pull request like any code. No collector
-access is needed: a contributor or a partner fixes a product's delivery the same way.
+- `<top>`: `mariadb` (mariadb.svc.mrm.db), `proxy` (mariadb.svc.mrm.proxy), the product of an app
+  moduleset (`valkey` = valkey.svc.mrm.db, ...).
+- `<branch...>`: a ruleset of the moduleset without its `<moduleset>.cnf` prefix, one directory per
+  dot: `generic/`, `generic/enginespider/`, `deb/ssl/`, `package/deb/`, `proxysql/default/`,
+  `haproxy/`. A file directly under `<top>` belongs to the root ruleset `<moduleset>.cnf`.
+- Then the file's path in the archive: `etc/...`, `init/...`, `data/...`, and `bootstrap/<arch>/...`
+  (x86_64, aarch64), the one directory the compliance has not.
+- In every branch, the symbolic links to the decompiled copy's files are what the collector writes
+  there; a ruleset's own symbolic link (`conf.d/01_x.cnf -> ../replication-manager.d/x.cnf`) is
+  that same link. A **real file** at a link's path replaces the collector's file; a real file
+  elsewhere adds one; a real symbolic link adds a link (an activation link goes in the branch whose
+  filter activates it). The build never touches a real file; a directory naming no branch is
+  refused.
+- At render (`cluster/configurator/overlay.go`), after the moduleset: a branch applies when its
+  ruleset applies as the render writes its files and every filtered ancestor matches a tag in force;
+  `bootstrap/<arch>/` for the server's architecture only (none when unknown); `%%ENV%%` substituted;
+  0755 when executable in git, else 0644. An app gets the overlay's files among its files.
+- Today the overlay holds `mariadb/generic/init/dbjobs_new` (the full jobs script; the collector's
+  copy is truncated at 64 KB).
 
 ## 2. The delivery scripts
 
-One ruleset per product, packaging and OS:
+**Pending.** They are to move to the overlay's `bootstrap/<arch>/` (OVERLAY.md section 5); the
+layout waits for the maintainer's choice (OVERLAY.md section 7). Until then they stay as written on
+24/12: rulesets of the exports that the collector does not have yet (with the typo renames of the
+same day, one of the two hand edits the exports still carry, OVERLAY.md section 8.2). One ruleset
+per product, packaging and OS:
 `<moduleset>.cnf.host.<packaging>.<os>.<product>`.
 
 | Ruleset (`packaging.os.product`) | Filterset | Scripts |
@@ -77,40 +108,29 @@ One ruleset per product, packaging and OS:
 | image (OpenSVC, Kubernetes, localhost), software release (SlapOS) | nothing | none |
 
 - Every other ruleset matches exactly as before: only the tags set on the cluster.
-- **To add a case** (a new OS, packaging or product): add a ruleset directory named on the pattern,
-  on a filterset whose last segment is the tag, with its scripts; `make modulesets`.
+- **To add a case** (a new OS, packaging or product): waits for the move to the overlay (section 2).
 
 ### 3.1 Making a filter for a specific tag (step by step)
-Example: a config fragment written only for a database cluster that has the tag `mytag`.
+Example: a config fragment written only for a database cluster that has the tag `mytag`. Filtersets
+and rulesets are the collector's: this is done on the collector, then exported.
 
 1. **Name the filterset** `<engine>.<category>.<tag>`, e.g. `mariadb.feature.mytag`. repman matches
    the last segment (`mytag`) with the cluster's tags; the GUI shows the tag under the category
-   (`feature`).
-2. **Declare it** in `share/opensvc/modulesets/<moduleset>/moduleset.json`, `filtersets`, so the
-   tag appears in the GUI tag catalogue (the catalogue is the list of declared filtersets). Copy an
-   existing entry (e.g. `mariadb.engine.spider`) without its `id` fields:
-
-       {"fset_stats": false, "fset_name": "mariadb.feature.mytag",
-        "filters": [{"filter": {"f_op": "=", "f_field": "tag_name", "f_value": "mytag",
-                     "f_table": "v_tags"}, "f_order": 0, "f_log_op": "AND", "filterset": null}]}
-
-3. **Create the ruleset** `rulesets/<ruleset>/ruleset.json`. Its name must contain the module's
-   render prefix: `mariadb.svc.mrm.db.cnf` (database), `mariadb.svc.mrm.proxy.cnf` (proxy),
-   `<moduleset>.cnf` (an app). E.g. `mariadb.svc.mrm.db.cnf.generic.featuremytag`, with
-   `"fset_name": "mariadb.feature.mytag"`, `"ruleset_type": "contextual"`, `"ruleset_public": false`,
-   and its variables. Two patterns exist:
-   - a **file** variable (`var_class: file`, `$value` with `path`, `fmt: @file:<name>`, optional
-     `mode`) and its content in a file next to `ruleset.json`;
+   (`feature`). Every filterset of the export is in the GUI tag catalogue.
+2. **Create the ruleset** on the collector. Its name must contain the module's render prefix:
+   `mariadb.svc.mrm.db.cnf` (database), `mariadb.svc.mrm.proxy.cnf` (proxy), `<moduleset>.cnf` (an
+   app). E.g. `mariadb.svc.mrm.db.cnf.generic.featuremytag`, contextual, on the filterset, attached
+   to its parent (`mariadb.svc.mrm.db.cnf.generic`). Two patterns exist:
+   - a **file** variable (path, mode, content);
    - a **symlink** variable that links a fragment already written by the untagged generic ruleset
      into `conf.d` (how `spider` does it: `.../etc/mysql/conf.d/01_engine_spider.cnf` →
      `../replication-manager.d/engine_spider.cnf`).
-4. **Attach it**: add its name to its parent's `rulesets` list (e.g. `mariadb.svc.mrm.db.cnf.generic`)
-   and to the `rulesets` order in `moduleset.json`. repman renders every ruleset of the module; the
-   attachment is what the collector feed reproduces.
-5. **Build and check**: `make modulesets`, then `make modulesets-check`; commit the tree and the
-   regenerated `share/opensvc/moduleset_<moduleset>.json` together.
-6. **Use it**: add `mytag` to the cluster's tags (GUI tag catalogue, or `prov-db-tags`); the next
+3. **Export** it into `share/opensvc/moduleset_<moduleset>.json`, `make modulesets`, commit.
+4. **Use it**: add `mytag` to the cluster's tags (GUI tag catalogue, or `prov-db-tags`); the next
    render writes the fragment, removing the tag removes it.
+
+A new file for an existing tag needs no collector: a real file in the tag's overlay branch
+(section 1.1). A new tag needs its filterset, which only the collector makes.
 
 Limits: one tag per filterset (no AND of two tags: use two rulesets); a version condition is not a
 tag (use the release-series filter or an `imposed` value, section 4). The host rulesets use
@@ -160,17 +180,19 @@ the export and the collector feed. An unknown version gets nothing imposed.
 
 ## 5. Getting a change to instances
 
-- **Release:** the build embeds the exports; the release build feeds the collector
-  (`go run ./tools/moduleset feed -name <moduleset> -groups-like <moduleset>`, additive only, never
-  deletes or detaches; connection from `COLLECTOR_API`, `COLLECTOR_USER`, `COLLECTOR_PASSWORD`;
-  `COLLECTOR_DRY_RUN=1` reads only). Never from a nightly.
+- **Release:** the build embeds the exports and the overlay.
 - **Our own instances before a release:** an instance prefers the back office's pull copy of a
-  moduleset over the embedded one and applies a new one after its accept (CRC). Fix the tree on
-  develop and `make modulesets`; the back office delivers the built export as the pull copy to named
-  instances only, never to every paid instance (on-premise clients get release snapshots). The next
-  release carries the fix and feeds the collector.
-- Before changing a moduleset on a branch, check that no other open branch changes the same tree
-  (`git diff origin/develop...origin/<branch> -- share/opensvc/modulesets/<moduleset>`).
+  moduleset over the embedded one and applies a new one after its accept (CRC). The back office
+  delivers the collector's new export as the pull copy to named instances only, never to every paid
+  instance (on-premise clients get release snapshots). An overlay change reaches an instance with
+  its binary (the nightly for the marketplace).
+- The collector feed (`go run ./tools/moduleset feed -name <moduleset> -groups-like <moduleset>`:
+  additive, never deletes or detaches; connection from `COLLECTOR_API`, `COLLECTOR_USER`,
+  `COLLECTOR_PASSWORD`; `COLLECTOR_DRY_RUN=1` reads only) is optional and wired into no build: the
+  collector is edited directly, contributions are loaded into it by Signal18.
+- A branch that commits an export first checks that no other open branch commits the same export
+  (`git diff origin/develop...origin/<branch> -- share/opensvc/moduleset_<moduleset>.json`): the
+  file is replaced whole at each export.
 
 ## 6. Gaps
 

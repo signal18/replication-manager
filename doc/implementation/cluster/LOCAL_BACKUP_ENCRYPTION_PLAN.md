@@ -203,7 +203,7 @@ the temporary directory afterward.
 
 ## Physical backup command compatibility
 
-`share/scripts/dbjobs_new.sh` uses explicit long-form connection options for
+`share/configurator/overlay/mariadb/generic/init/dbjobs_new` uses explicit long-form connection options for
 physical backup tools:
 
 ```sh
@@ -231,7 +231,7 @@ The following checks pass:
 ```sh
 go test ./utils/backupmgr -count=1 -run 'Test(Encrypt|OpenDecryptedFile|MaterializeDecryptedDirectory|HMAC|OpenSSLCLI|RepmanDecrypts)'
 go test -tags server ./cluster -count=1
-bash -n share/scripts/dbjobs_new.sh
+bash -n share/configurator/overlay/mariadb/generic/init/dbjobs_new
 git diff --check
 ```
 

@@ -497,7 +497,7 @@ server's config → raise that server's resources within the plan; once every se
 climbs to the plan envelope → cap up; when all fall back under → cap down.
 
 **Measurement source & window (defines what "consumed" means).** Consumption comes from the DBU
-sensor `share/scripts/dbjobs_new.sh` → `collect_dbu`, which runs **once per dbjobs_new invocation,
+sensor `share/configurator/overlay/mariadb/generic/init/dbjobs_new` → `collect_dbu`, which runs **once per dbjobs_new invocation,
 ~60 s cadence**, inside each DB container. It reads the database cgroup and pushes to
 `/api/clusters/<c>/servers/<h>/<p>/dbu`:
 - **CPU & IO = the MEAN rate over the ~60 s window** (differential of cgroup `cpu.stat`
