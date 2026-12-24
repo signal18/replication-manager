@@ -48,6 +48,7 @@ func (o *proxmoxOrchestrator) Type() string { return config.ConstOrchestratorPro
 func (o *proxmoxOrchestrator) Traits() OrchestratorTraits {
 	t := o.onPremiseOrchestrator.Traits()
 	t.HasHost = true
+	t.Delivery = orchestrators.DeliveryPackages
 	return t
 }
 

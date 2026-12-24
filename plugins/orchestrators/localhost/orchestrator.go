@@ -94,6 +94,7 @@ func (o *Orchestrator) Traits() orchestrators.OrchestratorTraits {
 		HostIsLocal:        true,
 		// the processes render and apply their configuration at each start
 		StartAppliesConfig: true,
+		Delivery:           orchestrators.DeliveryImage,
 	}
 }
 

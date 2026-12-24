@@ -662,18 +662,13 @@ func (configurator *Configurator) GetProxyDiskSize() string {
 	return configurator.ClusterConfig.ProvProxDisk
 }
 
+// GetSshStartDBScript is the start script of a database server on its host: the
+// onpremise-ssh-start-db-script setting, else the configurator's (dbScriptURL).
 func (configurator *Configurator) GetSshStartDBScript() string {
-	dbtype := "mariadb"
 	if configurator.ClusterConfig.OnPremiseSSHStartDbScript != "" {
 		return configurator.ClusterConfig.OnPremiseSSHStartDbScript
 	}
-	if configurator.HaveTag(TypeDB, "rpm") {
-		return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/repository/redhat/" + dbtype + "/start"
-	}
-	if configurator.HaveTag(TypeDB, "package") {
-		return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/package/linux/" + dbtype + "/start"
-	}
-	return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/repository/debian/" + dbtype + "/start"
+	return configurator.dbScriptURL("start")
 }
 
 // GetActiveDBOsFamily returns the OS family (apt/yum) matching the cluster's active DB tags.
@@ -707,16 +702,11 @@ func isContainerOrchestrator(orchestrator string) bool {
 		orchestrator == config.ConstOrchestratorKubernetes
 }
 
+// GetSshUpgradeDBScript is the upgrade script of a database server on its host: the
+// onpremise-ssh-upgrade-db-script setting, else the configurator's (dbScriptURL).
 func (configurator *Configurator) GetSshUpgradeDBScript() string {
-	dbtype := "mariadb"
 	if configurator.ClusterConfig.OnPremiseSSHUpgradeDbScript != "" {
 		return configurator.ClusterConfig.OnPremiseSSHUpgradeDbScript
 	}
-	if configurator.HaveTag(TypeDB, "rpm") {
-		return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/repository/redhat/" + dbtype + "/upgrade"
-	}
-	if configurator.HaveTag(TypeDB, "package") {
-		return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/package/linux/" + dbtype + "/upgrade"
-	}
-	return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/repository/debian/" + dbtype + "/upgrade"
+	return configurator.dbScriptURL("upgrade")
 }

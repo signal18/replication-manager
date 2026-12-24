@@ -21,23 +21,8 @@ import (
 // the common code runs it after the orchestrator's provision (SERVICE_DESCRIPTION.md section 8).
 // A container gets the same archive through its init container.
 
-// HostBootstrapPath is the bootstrap of a service type (mariadb, proxysql, haproxy) under
-// static/configurator/onpremise: repository/debian/<type>, repository/redhat/<type> with the
-// rpm database tag, package/linux/<type> with the package tag. One path: the rpm and package
-// variants used to be appended to the debian command instead of replacing it.
-func (configurator *Configurator) HostBootstrapPath(typ string) string {
-	path := "repository/debian/" + typ
-	if configurator.HaveTag(TypeDB, "rpm") {
-		path = "repository/redhat/" + typ
-	}
-	if configurator.HaveTag(TypeDB, "package") {
-		path = "package/linux/" + typ
-	}
-	return path
-}
-
 // RunHostBootstrap runs, on the host client is connected to, the bootstrap of path
-// (HostBootstrapPath), the one way for a database server and a proxy: the bootstrap is downloaded
+// (SelectDelivery, the product's directory), the one way for a database server and a proxy: the bootstrap is downloaded
 // from replication-manager by the command command(path) builds (the main URL, then the DR ones),
 // and run with the environment env (the service's GetSshEnv). The environment and the command go
 // to one shell, on its input: exported in a first session, it was gone in the session that ran the

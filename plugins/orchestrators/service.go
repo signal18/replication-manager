@@ -35,6 +35,9 @@ const (
 	DeliveryImage DeliveryKind = "image"
 	// DeliveryPackages: the product's repositories and packages, installed on a new VM.
 	DeliveryPackages DeliveryKind = "packages"
+	// DeliveryTarball: a binary package of the product, OS independent (the image catalogue's
+	// tarball deploy method, the package database tag).
+	DeliveryTarball DeliveryKind = "tarball"
 	// DeliverySoftwareRelease: a SlapOS software release, built and deployed by SlapOS.
 	DeliverySoftwareRelease DeliveryKind = "software-release"
 )

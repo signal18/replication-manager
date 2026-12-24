@@ -18,10 +18,16 @@ import (
 // runs after the orchestrator's provision, which on-premise creates nothing and on a VM backend
 // creates the VM (SERVICE_DESCRIPTION.md section 8).
 
-// onPremiseBootstrapPath is the bootstrap of a service type under the cluster's database tags
-// (Configurator.HostBootstrapPath).
-func (cluster *Cluster) onPremiseBootstrapPath(typ string) string {
-	return cluster.Configurator.HostBootstrapPath(typ)
+// onPremiseBootstrapPath is the host bootstrap of product the configurator selects
+// (configurator.SelectDelivery) for the orchestrator's delivery kind, the database tags filling the
+// OS family and the binary package the orchestrator does not tell. A product without one (an app)
+// is a clear error, logged at the orchestrator module.
+func (cluster *Cluster) onPremiseBootstrapPath(product configurator.Product) (string, error) {
+	path, err := configurator.SelectDelivery(cluster.Configurator.HostDelivery(product, cluster.Orchestrator().Traits().Delivery))
+	if err != nil {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise provisioning: %s", err)
+	}
+	return path, err
 }
 
 // onPremiseRunBootstrap runs the bootstrap of path on the host client is connected to
@@ -46,6 +52,10 @@ func (cluster *Cluster) applyDatabaseHostConfiguration(server *ServerMonitor) er
 		return err
 	}
 	defer client.Close()
+	path, err := cluster.onPremiseBootstrapPath(configurator.ProductMariaDB)
+	if err != nil {
+		return err
+	}
 	redact := func(out string) string { return cluster.redactGuestOutput(server, out) }
-	return cluster.onPremiseRunBootstrap(client, server.URL, server.GetSshEnv(), cluster.onPremiseBootstrapPath("mariadb"), redact)
+	return cluster.onPremiseRunBootstrap(client, server.URL, server.GetSshEnv(), path, redact)
 }

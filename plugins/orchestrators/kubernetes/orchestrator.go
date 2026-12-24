@@ -166,6 +166,7 @@ func (o *Orchestrator) Traits() orchestrators.OrchestratorTraits {
 		DefinitionReplaces:  true,
 		// a PVC keeps the owner its storage class gives it without prov-db-volume-uid
 		VolumeOwnedByStorage: true,
+		Delivery:             orchestrators.DeliveryImage,
 	}
 }
 

@@ -99,15 +99,22 @@ func TestHaproxyBootstrapScript(t *testing.T) {
 // The tags select one bootstrap path: debian by default, redhat with rpm, package with package.
 func TestOnPremiseBootstrapPath(t *testing.T) {
 	cl := &Cluster{Conf: &config.Config{}}
-	if got := cl.onPremiseBootstrapPath(config.ConstProxyHaproxy); got != "repository/debian/haproxy" {
+	path := func(p configurator.Product) string {
+		got, err := cl.onPremiseBootstrapPath(p)
+		if err != nil {
+			t.Fatalf("%s: %s", p, err)
+		}
+		return got
+	}
+	if got := path(configurator.ProductHaproxy); got != "repository/debian/haproxy" {
 		t.Fatalf("default: %q", got)
 	}
 	cl.Configurator.AddTag(configurator.TypeDB, "rpm")
-	if got := cl.onPremiseBootstrapPath(config.ConstProxyHaproxy); got != "repository/redhat/haproxy" {
+	if got := path(configurator.ProductHaproxy); got != "repository/redhat/haproxy" {
 		t.Fatalf("rpm: %q", got)
 	}
 	cl.Configurator.AddTag(configurator.TypeDB, "package")
-	if got := cl.onPremiseBootstrapPath("mariadb"); got != "package/linux/mariadb" {
+	if got := path(configurator.ProductMariaDB); got != "package/linux/mariadb" {
 		t.Fatalf("package: %q", got)
 	}
 }

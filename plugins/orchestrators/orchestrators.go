@@ -97,6 +97,10 @@ type OrchestratorTraits struct {
 	AlwaysProvisioned             bool `json:"alwaysProvisioned"`             // the services exist before replication-manager (the client's hosts): a cluster is provisioned as soon as it is declared, cluster_has.go IsProvisioned
 	HasServiceConfigKeys          bool `json:"hasServiceConfigKeys"`          // each service has config keys its containers read (AppConfigKey): srv_job_postgres.go
 	RunsInPartition               bool `json:"runsInPartition"`               // each service runs in its own partition: it binds its host's address and keeps its data and configuration under the partition's directory (srv_cnf.go, srv_get.go, prx_get.go, app_get.go)
+	// Delivery is how the backend brings a product onto where the service runs: the delivery
+	// artefact the configurator selects for it (configurator.SelectDelivery). Empty: not said, the
+	// database tags decide as on-premise.
+	Delivery DeliveryKind `json:"delivery"`
 }
 
 // ServiceLayout is where a service keeps its data, configuration, binaries and socket, and

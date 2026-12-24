@@ -65,7 +65,8 @@ func (b *Backend) Name() string { return b.name }
 func (b *Backend) Type() string { return config.ConstOrchestratorOnPremise }
 
 func (b *Backend) Traits() orchestrators.OrchestratorTraits {
-	return orchestrators.OrchestratorTraits{HostBySSH: true, UpgradesByScript: true, AlwaysProvisioned: true}
+	return orchestrators.OrchestratorTraits{HostBySSH: true, UpgradesByScript: true, AlwaysProvisioned: true,
+		Delivery: orchestrators.DeliveryNone}
 }
 
 // connect opens the SSH connection to db's host for a provisioning or a script.

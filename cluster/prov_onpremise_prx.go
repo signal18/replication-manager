@@ -11,6 +11,7 @@ import (
 	"fmt"
 
 	"github.com/helloyi/go-sshclient"
+	"github.com/signal18/replication-manager/cluster/configurator"
 )
 
 // OnPremiseProvisionBootsrapProxy runs the on-premise bootstrap of a proxy on its host
@@ -21,7 +22,10 @@ import (
 // secrets masked (F10). It replaces a command line that carried the password in clear and the
 // public API URL (api-public-url) instead of the one the database hosts already reach.
 func (cluster *Cluster) OnPremiseProvisionBootsrapProxy(server DatabaseProxy, client *sshclient.Client) error {
-	path := cluster.onPremiseBootstrapPath(server.GetType())
+	path, err := cluster.onPremiseBootstrapPath(configurator.Product(server.GetType()))
+	if err != nil {
+		return err
+	}
 	redact := func(out string) string { return cluster.redactGuestSecrets(out, server.GetPass()) }
 	if err := cluster.onPremiseRunBootstrap(client, server.GetURL(), server.GetSshEnv(), path, redact); err != nil {
 		return fmt.Errorf("OnPremise bootstrap of %s via SSH (%s): %w", server.GetURL(), path, err)

@@ -25,7 +25,8 @@ func (b *Backend) Name() string { return b.name }
 func (b *Backend) Type() string { return config.ConstOrchestratorSlapOS }
 
 func (b *Backend) Traits() orchestrators.OrchestratorTraits {
-	return orchestrators.OrchestratorTraits{HasImage: true, RunsInPartition: true}
+	return orchestrators.OrchestratorTraits{HasImage: true, RunsInPartition: true,
+		Delivery: orchestrators.DeliverySoftwareRelease}
 }
 
 // Nodes: the partitions are SlapOS's, none is listed.

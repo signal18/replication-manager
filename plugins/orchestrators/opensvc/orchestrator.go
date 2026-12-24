@@ -169,6 +169,7 @@ func (o *Orchestrator) Traits() orchestrators.OrchestratorTraits {
 		// the rolling upgrade pushes each definition first (update-opensvc-template)
 		DefinitionPushedBeforeRestart: true,
 		HasServiceConfigKeys:          true,
+		Delivery:                      orchestrators.DeliveryImage,
 	}
 }
 

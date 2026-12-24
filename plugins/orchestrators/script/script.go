@@ -193,6 +193,7 @@ func (o *Orchestrator) Type() string { return o.seam.Type }
 func (o *Orchestrator) Traits() orchestrators.OrchestratorTraits {
 	t := o.Orchestrator.Traits()
 	t.HasHost = true
+	t.Delivery = orchestrators.DeliveryPackages
 	return t
 }
 
