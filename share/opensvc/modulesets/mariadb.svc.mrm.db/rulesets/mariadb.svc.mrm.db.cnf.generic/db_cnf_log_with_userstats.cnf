@@ -1,0 +1,5 @@
+# mariadb_command: SET GLOBAL userstat=1;
+# mariadb_default: SET GLOBAL userstat=0;
+
+[mariadb]
+userstat = 1

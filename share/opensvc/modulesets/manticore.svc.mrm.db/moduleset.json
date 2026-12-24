@@ -1,0 +1,169 @@
+{
+  "$style": {
+    "indent": "\t",
+    "itemSep": ", ",
+    "keySep": ": ",
+    "ascii": true,
+    "finalNewline": true
+  },
+  "modulesets": [
+    {
+      "modules": [],
+      "rulesets": [
+        "manticore.svc.mrm.db.cnf"
+      ],
+      "modset_name": "manticore.svc.mrm.db.cnf",
+      "modulesets": [],
+      "publications": [
+        "replication-manager"
+      ],
+      "id": 369,
+      "responsibles": [
+        "replication-manager"
+      ]
+    },
+    {
+      "modules": [],
+      "rulesets": [
+        "manticore.svc.mrm.db.cnf"
+      ],
+      "modset_name": "manticore.svc.mrm.db",
+      "modulesets": [
+        "manticore.svc.mrm.db.cnf"
+      ],
+      "publications": [
+        "replication-manager"
+      ],
+      "id": 370,
+      "responsibles": [
+        "replication-manager"
+      ]
+    }
+  ],
+  "filtersets": [
+    {
+      "fset_stats": false,
+      "id": 439,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "columnar",
+            "f_table": "v_tags",
+            "id": 395
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "manticore.storage.columnar"
+    },
+    {
+      "fset_stats": false,
+      "id": 440,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "rowwise",
+            "f_table": "v_tags",
+            "id": 396
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "manticore.storage.rowwise"
+    },
+    {
+      "fset_stats": false,
+      "id": 441,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "notextsearch",
+            "f_table": "v_tags",
+            "id": 397
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "manticore.text.notextsearch"
+    },
+    {
+      "fset_stats": false,
+      "id": 442,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nofastfetch",
+            "f_table": "v_tags",
+            "id": 398
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "manticore.docstore.nofastfetch"
+    },
+    {
+      "fset_stats": false,
+      "id": 443,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "compression",
+            "f_table": "v_tags",
+            "id": 399
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "manticore.docstore.compression"
+    },
+    {
+      "fset_stats": false,
+      "id": 446,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "slowlog",
+            "f_table": "v_tags",
+            "id": 401
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "manticore.log.slowlog"
+    }
+  ],
+  "rulesets": [
+    "manticore.svc.mrm.db.cnf.generic",
+    "manticore.svc.mrm.db.cnf",
+    "manticore.svc.mrm.db.cnf.ddlcolumnar",
+    "manticore.svc.mrm.db.cnf.ddlrowwise",
+    "manticore.svc.mrm.db.cnf.ddlnotextsearch",
+    "manticore.svc.mrm.db.cnf.ddlnofastfetch",
+    "manticore.svc.mrm.db.cnf.ddlcompression",
+    "manticore.svc.mrm.db.cnf.slowlog"
+  ]
+}

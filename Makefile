@@ -26,7 +26,7 @@ SERVER_LDFLAGS = -X github.com/signal18/replication-manager/server.Version=$(VER
 .PHONY: all bin server non-cgo tar react osc osc-bin osc-basedir \
         tst tst-basedir pro pro-bin pro-basedir cli arb emb \
         plugins plugin-keys plugin-sigs plugins-enterprise plugin-push plugin-repo-init plugins-clean \
-        clean proto repos
+        clean proto repos modulesets modulesets-check
 
 all: cli bin arb
 
@@ -46,6 +46,16 @@ react:
 # build — run it in CI/release or manually. Mirrors the BO generate-docker-repos.sh.
 repos:
 	./scripts/updaterepo.sh
+
+# modulesets builds share/opensvc/moduleset_<name>.json from their source tree
+# share/opensvc/modulesets/<name> (tools/moduleset, share/opensvc/modulesets/README.md);
+# modulesets-check fails when an export is not the build of its tree. A nightly build would
+# run modulesets-check, then the collector feed (later, on the maintainer's word).
+modulesets:
+	go run ./tools/moduleset build
+
+modulesets-check:
+	go run ./tools/moduleset check
 
 # The one server binary. The dashboard is embedded, so react comes first.
 server: react

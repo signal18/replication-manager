@@ -1,0 +1,44 @@
+{
+  "fset_name": null,
+  "ruleset_name": "mariadb.svc.env",
+  "variables": [
+    {
+      "var_author": "replication-manager replication-manager@signal18.io",
+      "var_class": "raw",
+      "var_value": "999",
+      "var_updated": "2018-04-09 15:30:18",
+      "var_name": "mysql_gid",
+      "id": 5893
+    },
+    {
+      "var_author": "replication-manager replication-manager@signal18.io",
+      "var_class": "raw",
+      "var_value": "999",
+      "var_updated": "2018-04-09 15:30:18",
+      "var_name": "mysql_uid",
+      "id": 5894
+    },
+    {
+      "var_author": "replication-manager replication-manager@signal18.io",
+      "var_class": "raw",
+      "var_value": "660",
+      "var_updated": "2018-04-09 15:30:18",
+      "var_name": "cnf_perms",
+      "id": 5895
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [
+    "mariadb.svc.basedir",
+    "mariadb.svc.env.osx",
+    "mariadb.svc.env.linux"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1001,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

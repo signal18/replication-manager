@@ -1,0 +1,24 @@
+[mysqld]
+disabled_storage_engines="MyISAM,BLACKHOLE,FEDERATED,ARCHIVE,MEMORY"
+log_slave_updates=ON
+loose_binlog_format=ROW
+loose_master_info_repository=TABLE
+loose_relay_log_info_repository=TABLE
+loose_transaction_write_set_extraction=XXHASH64
+loose_gtid_mode = ON
+loose_enforce_gtid_consistency = ON
+loose_binlog_checksum = NONE           # Not needed from 8.0.21
+plugin_load_add ='group_replication.so'
+loose_group_replication_group_name = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+loose_group_replication_start_on_boot = off
+#loose_group_replication_local_address = "s2:33061"
+loose_group_replication_local_address = "%%ENV:SVC_CONF_ENV_GROUP_REPLICATION_LOCAL_ADDRESS%%"
+#group_replication_group_seeds = "s1:33061,s2:33061,s3:33061"
+loose_group_replication_group_seeds = "%%ENV:SVC_CONF_ENV_GCOMM%%"
+loose-group_replication_ip_whitelist = "%%ENV:SVC_CONF_ENV_GROUP_REPLICATION_WHITELIST%%"
+bind-address = "%%ENV:SERVER_HOST%%"
+report_host = "%%ENV:SERVER_HOST%%"
+loose_group_replication_bootstrap_group = off
+loose_group_replication_single_primary_mode = ON
+# mutual exclusive for write everywhere 
+# loose-group_replication_enforce_update_everywhere_checks = ON

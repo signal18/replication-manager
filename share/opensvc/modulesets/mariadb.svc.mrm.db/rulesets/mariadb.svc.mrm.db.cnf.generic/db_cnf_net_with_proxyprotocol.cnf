@@ -1,0 +1,5 @@
+# mariadb_command: set global proxy_protocol_networks='*';
+# mariadb_default: set global proxy_protocol_networks='';
+
+[mariadb]
+loose_proxy_protocol_networks = *

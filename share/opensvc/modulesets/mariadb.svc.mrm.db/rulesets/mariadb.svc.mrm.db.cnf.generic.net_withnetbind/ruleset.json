@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.network.bind",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.net_withnetbind",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/99_with_net_bind.cnf\",\"target\":\"../replication-manager.d/with_net_bind.cnf\"}",
+      "var_updated": "2024-07-29 19:00:25",
+      "var_name": "db_link_withnetbind",
+      "id": 6122
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1080,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

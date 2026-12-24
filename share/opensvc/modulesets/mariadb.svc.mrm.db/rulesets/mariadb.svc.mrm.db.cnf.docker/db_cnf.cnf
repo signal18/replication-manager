@@ -1,0 +1,5 @@
+[mysqld]
+!includedir /etc/mysql/conf.d
+!includedir /etc/mysql/custom.d
+
+

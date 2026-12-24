@@ -1,0 +1,19 @@
+# mariadb_documentation: https://mariadb.com/kb/en/replication-and-binary-log-system-variables/#slave_parallel_mode
+# mariadb_version: 10.1
+# mariabd_command: STOP ALL SLAVES; SET GLOBAL slave_parallel_mode = conservative; START ALL SLAVES; 
+# mariadb_default: STOP ALL SLAVES; SET GLOBAL slave_parallel_mode = conservative; START ALL SLAVES; 
+
+
+[mariadb]
+loose_slave_parallel_mode = conservative
+
+[mysqld-5.7]
+slave-parallel-type=LOGICAL_CLOCK
+slave_parallel_workers= %%ENV:NODES_CPU_CORES%%
+ 
+
+[mysqld-8.0]
+transaction-write-set-extraction=XXHASH64
+slave_preserve_commit_order=on
+slave_parallel_type=LOGICAL_CLOCK
+slave_parallel_workers= %%ENV:NODES_CPU_CORES%%

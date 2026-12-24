@@ -1,0 +1,24 @@
+# mariadb_command: INSTALL SONAME 'ha_tidesdb';
+[mariadb]
+plugin-load-add=ha_tidesdb.so
+plugin-maturity=beta                                   # required: TideSQL is beta, a stable server accepts gamma and above only
+
+# data on the database volume, never next to it (default <datadir>/../tidesdb_data
+# is outside /var/lib/mysql, so outside the volume: lost on container recreation)
+loose_tidesdb_data_home_dir=/var/lib/mysql/.system/tidesdb
+
+# memory: from the configurator share "tidesdb" of prov-db-memory-shared-pct
+loose_tidesdb_block_cache_size=%%ENV:SVC_CONF_ENV_TIDESDB_CACHE_SIZE%%M
+loose_tidesdb_memtable_write_buffer_size=%%ENV:SVC_CONF_ENV_TIDESDB_WRITE_BUFFER_SIZE%%M
+
+# background work: from the plan's cores
+loose_tidesdb_flush_threads=%%ENV:SVC_CONF_ENV_TIDESDB_FLUSH_THREADS%%
+loose_tidesdb_compaction_threads=%%ENV:SVC_CONF_ENV_TIDESDB_COMPACTION_THREADS%%
+
+# durability: every commit synced, like innodb_flush_log_at_trx_commit=1
+loose_tidesdb_memtable_sync_mode=FULL
+
+# logs: the default TRACE writes everything
+loose_tidesdb_log_level=WARN
+loose_tidesdb_log_to_file=ON
+loose_tidesdb_log_truncation_at=24M

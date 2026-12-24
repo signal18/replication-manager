@@ -1,0 +1,8 @@
+# mariadb_command: SET GLOBAL read_only = 1;
+# mariadb_default: SET GLOBAL read_only = 0;
+
+# mysql_command: SET GLOBAL read_only = 1;
+# mysql_default: SET GLOBAL read_only = 0;
+
+[mysqld]
+read_only = 1  

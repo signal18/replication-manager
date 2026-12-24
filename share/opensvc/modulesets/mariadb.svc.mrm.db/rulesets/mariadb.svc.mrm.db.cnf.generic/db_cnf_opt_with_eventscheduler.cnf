@@ -1,0 +1,7 @@
+#mysql_version: 5.0.1
+#mariadb_version: 5.1.1
+#mariadb_command: SET GLOBAL event_scheduler=ON;
+#mysql_command: SET GLOBAL event_scheduler=ON;
+
+[mysqld]
+event_scheduler=ON

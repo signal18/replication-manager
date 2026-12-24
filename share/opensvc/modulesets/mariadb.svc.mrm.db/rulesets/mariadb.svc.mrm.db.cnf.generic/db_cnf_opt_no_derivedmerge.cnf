@@ -1,0 +1,9 @@
+# mariadb_command: SET GLOBAL optimizer_switch ='derived_merge=off';
+# mariadb_default: SET GLOBAL optimizer_switch ='derived_merge=on';
+# mariadb_documentation: https://mariadb.com/kb/en/derived-table-merge-optimization/
+
+# mysql_command: SET GLOBAL optimizer_switch ='derived_merge=off';
+# mysql_default: SET GLOBAL optimizer_switch ='derived_merge=on';
+
+[mariadb]
+optimizer_switch ='derived_merge=off'

@@ -1,0 +1,69 @@
+{
+  "$style": {
+    "indent": "\t",
+    "itemSep": ", ",
+    "keySep": ": ",
+    "ascii": true,
+    "finalNewline": true
+  },
+  "modulesets": [
+    {
+      "modules": [],
+      "rulesets": [
+        "php.svc.mrm.db.cnf"
+      ],
+      "modset_name": "php.svc.mrm.db.cnf",
+      "modulesets": [],
+      "publications": [
+        "replication-manager"
+      ],
+      "id": 365,
+      "responsibles": [
+        "replication-manager"
+      ]
+    },
+    {
+      "modules": [],
+      "rulesets": [
+        "php.svc.mrm.db.cnf"
+      ],
+      "modset_name": "php.svc.mrm.db",
+      "modulesets": [
+        "php.svc.mrm.db.cnf"
+      ],
+      "publications": [
+        "replication-manager"
+      ],
+      "id": 366,
+      "responsibles": [
+        "replication-manager"
+      ]
+    }
+  ],
+  "filtersets": [
+    {
+      "fset_stats": false,
+      "id": 434,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "status",
+            "f_table": "v_tags",
+            "id": 390
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "php.monitor.status"
+    }
+  ],
+  "rulesets": [
+    "php.svc.mrm.db.cnf.generic",
+    "php.svc.mrm.db.cnf",
+    "php.svc.mrm.db.cnf.monitorstatus"
+  ]
+}

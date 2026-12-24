@@ -1,0 +1,7 @@
+# mariadb_version: 10.3.0
+# mariadb_documentation: https://mariadb.com/kb/en/lateral-derived-optimization/
+# mariadb_command: SET GLOBAL optimizer_switch='split_materialized=off';
+# mariadb_default: SET GLOBAL optimizer_switch='split_materialized=on';
+
+[mariadb]
+optimizer_switch='split_materialized=off'

@@ -1,0 +1,20 @@
+{
+  "fset_name": null,
+  "ruleset_name": "elasticsearch.svc.mrm.db.cnf",
+  "variables": [],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [
+    "elasticsearch.svc.mrm.db.cnf.generic",
+    "elasticsearch.svc.mrm.db.cnf.ddlkeywordonly",
+    "elasticsearch.svc.mrm.db.cnf.ddlnoindexnumerics",
+    "elasticsearch.svc.mrm.db.cnf.ddlbestcompression"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1198,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

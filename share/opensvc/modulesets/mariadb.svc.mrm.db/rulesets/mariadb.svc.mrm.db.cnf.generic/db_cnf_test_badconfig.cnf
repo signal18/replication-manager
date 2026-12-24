@@ -1,0 +1,3 @@
+[mysqld]
+this_does_not_exist = 1
+loose_this_also_does_not_exist = 1

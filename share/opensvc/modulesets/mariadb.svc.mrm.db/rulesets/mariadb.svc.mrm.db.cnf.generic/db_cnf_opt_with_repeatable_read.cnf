@@ -1,0 +1,12 @@
+# mariadb_documentation: https://mariadb.com/kb/en/set-transaction/
+# mariadb_command: SET GLOBAL TRANSACTION ISOLATION LEVEL REPEATABLE READ; SET GLOBAL innodb_snapshot_isolation = OFF;
+# mysql_command: SET GLOBAL TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+# mariadb_default: SET GLOBAL innodb_snapshot_isolation = OFF;
+# mysql_default: SET GLOBAL TRANSACTION ISOLATION LEVEL READ COMMITTED;
+
+# Mariadb 10.6+
+[mysqld]
+transaction-isolation = REPEATABLE-READ
+
+[mariadbd]
+loose_innodb_snapshot_isolation = OFF

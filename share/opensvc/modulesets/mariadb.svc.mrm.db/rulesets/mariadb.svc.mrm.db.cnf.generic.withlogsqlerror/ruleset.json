@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.log.sqlerror",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.withlogsqlerror",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/99_with_log_sqlerror.cnf\",\"target\":\"../replication-manager.d/with_log_sqlerror.cnf\"}",
+      "var_updated": "2024-07-29 19:08:53",
+      "var_name": "db_link_logsqlerror",
+      "id": 5975
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1020,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

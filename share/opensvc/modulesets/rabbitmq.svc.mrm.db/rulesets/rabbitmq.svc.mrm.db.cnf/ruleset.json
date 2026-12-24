@@ -1,0 +1,19 @@
+{
+  "fset_name": null,
+  "ruleset_name": "rabbitmq.svc.mrm.db.cnf",
+  "variables": [],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [
+    "rabbitmq.svc.mrm.db.cnf.generic",
+    "rabbitmq.svc.mrm.db.cnf.diskguard",
+    "rabbitmq.svc.mrm.db.cnf.quorum"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1206,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

@@ -1,0 +1,2 @@
+[mysqld]
+loose-skip-relay-log-purge

@@ -1,0 +1,13 @@
+# mariadb_version: 10.1.0  
+# mariadb_documentation: https://mariadb.com/kb/en/innodb-page-compression/
+# mariadb_command: SET GLOBAL innodb_compression_default=1;SET GLOBAL innodb_compression_algorithm=bzip2;/*!100205 SET GLOBAL innodb_use_fallocate = 1*/;/*!100204 SET GLOBAL innodb_use_trim = 1*/;/*!100209 SET GLOBAL innodb_mtflush_threads = 16 */;SET GLOBAL  innodb_page_cleaners=16;
+
+[mariadb]
+loose_innodb_compression_default=1
+loose_innodb_compression_algorithm=bzip2
+loose_innodb_use_fallocate = 1 # mariadb_deprecated: 10.2.5
+
+
+loose_innodb_use_trim = 1 # mariadb_deprecated: 10.2.4
+loose_innodb_mtflush_threads = 16 # mariadb_deprecated 10.2.9
+loose_innodb_page_cleaners=16 # mariadb_deprecated 10.5.1

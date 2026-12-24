@@ -1,0 +1,11 @@
+# mariadb_version: 5.3.0 
+# mysql_version: 5.6.0 
+# mariadb_documentation: https://mariadb.com/kb/en/firstmatch-strategy/
+# mariadb_command: SET GLOBAL optimizer_switch='firstmatch=on';
+# mariadb_default: SET GLOBAL optimizer_switch='firstmatch=off';
+
+# mysql_command: SET GLOBAL optimizer_switch='firstmatch=on';
+# mysql_default: SET GLOBAL optimizer_switch='firstmatch=off';
+
+[mariadb]
+optimizer_switch ='firstmatch=on'

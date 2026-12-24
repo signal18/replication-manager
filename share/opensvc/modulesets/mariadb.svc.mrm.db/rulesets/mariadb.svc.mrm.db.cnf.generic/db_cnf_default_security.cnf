@@ -1,0 +1,34 @@
+# SECURITY
+# --------
+
+# mariadb_command: SET GLOBAL connect_timeout = 10;SET GLOBAL sql_mode = 'NO_ENGINE_SUBSTITUTION,STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER';SET GLOBAL local_infile = 0;SET GLOBAL max_connect_errors = 1000000;
+
+# mysql_command:SET GLOBAL sysdate_is_now = 1;SET GLOBAL connect_timeout = 10;SET GLOBAL sql_mode = 'NO_ENGINE_SUBSTITUTION,STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER';SET GLOBAL local_infile = 0;SET GLOBAL max_connect_errors = 1000000;
+
+[mysqld]
+# Disabling symbolic-links is recommended to prevent assorted security risks
+# symbolic-links = 0
+sysdate_is_now = 1
+connect_timeout = 10
+
+sql_mode = NO_ENGINE_SUBSTITUTION,STRICT_TRANS_TABLES
+local_infile = 0
+max_connect_errors = 1000000
+# pam_use_cleartext_plugin = ON 
+# secure_auth = 1
+skip_show_database = 1
+
+[mysqld-5.5]
+sql_mode = NO_ENGINE_SUBSTITUTION,STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER
+[mysqld-5.6]
+sql_mode = NO_ENGINE_SUBSTITUTION,STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER
+[mysqld-5.7]
+sql_mode = NO_ENGINE_SUBSTITUTION,STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER
+[mysqld-8.0]
+# NO_AUTO_CREATE_USER deprecated, load data infile to upload directory
+default-authentication-plugin = mysql_native_password
+secure-file-priv = ""
+default_authentication_plugin=mysql_native_password
+
+[mariadb]
+sql_mode = NO_ENGINE_SUBSTITUTION,STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER

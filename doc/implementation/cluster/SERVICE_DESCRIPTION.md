@@ -293,6 +293,28 @@ Today's methods (cluster/orchestrator.go, develop f1ba6faf0), mapped:
     selection (its output would change).
   - The bootstrap scripts also start the product (`systemctl start`): that is the `Start` of the
     service, kept as it is until a separate decision.
+- **The modulesets are source files in the repository** (2026-12-24): share/opensvc/modulesets/<moduleset>
+  holds each moduleset as a tree (moduleset.json; rulesets/<ruleset>/ruleset.json, the ruleset's
+  type, public flag, filterset, children and variables; one file per file variable's content, a cnf
+  fragment or a script, as it is). `make modulesets` (tools/moduleset, utils/moduleset) builds
+  share/opensvc/moduleset_<name>.json from it byte for byte, `make modulesets-check` fails on an
+  export that is not the build of its tree (TestExportsAreTheBuildOfTheTree), and the round trip of
+  every export is tested (TestRoundTrip). The reason, in the maintainer's words: a contributor fixes
+  or adds a product's configuration or delivery script with a normal pull request on the public
+  repository, without access to the collector; the build feeds the collector from the tree. A
+  contributor's script follows the same tag hierarchy (a ruleset's filterset is the tag it is written
+  for) and is covered by the tree's tests. The feed of the collector from the tree, its environment
+  (COLLECTOR_API, COLLECTOR_USER, COLLECTOR_PASSWORD, a dry-run switch) and the host scripts'
+  rulesets come next; until then the collector is fed as before and its export decompiled
+  (`go run ./tools/moduleset decompile`) to take a change made there into the tree.
+- **A file rule's mode and a script's interpreter** (2026-12-24): the configurator applies a file
+  rule's numeric mode (755: an executable in config.tar.gz; an unresolved `%%ENV%%` or 0 is no mode)
+  and writes the generated header on the second line of a `#!` script. The host scripts' rulesets
+  (`<moduleset>.cnf.host.<packaging>.<os>.<product>`, files at `init/host/<product>/<action>`) are
+  matched against the tags in force plus the ones the orchestrator's delivery implies
+  (cluster/configurator/host_rulesets.go: rpm and package from the database tags, deb when neither,
+  package for a binary package delivery, nothing for an image or a software release), never stored;
+  every other rule matches as before.
 - **On-premise**: a service is a process on an existing host of the client. `Start`, `Stop`,
   `Restart`, the upgrade script and the jobs are commands over SSH.
 - **The VM backends** (Proxmox, OpenStack, the script contract's host actions) differ from

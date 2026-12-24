@@ -1,0 +1,22 @@
+# LOGS
+# ---- 
+
+# mariadb_command: SET GLOBAL log_warnings = 2;SET GLOBAL log_slow_verbosity='query_plan,explain'; SET GLOBAL slow_query_log = 1;SET GLOBAL log_slow_admin_statements = 1;SET GLOBAL log_slow_slave_statements = 1;SET GLOBAL long_query_time = 10;SET GLOBAL innodb_print_all_deadlocks = 1;SET GLOBAL log_output='FILE';
+
+# mysql_command: SET GLOBAL slow_query_log = 1;SET GLOBAL log_slow_admin_statements = 1;SET GLOBAL log_slow_slave_statements = 1;SET GLOBAL long_query_time = 10;SET GLOBAL innodb_print_all_deadlocks = 1;SET GLOBAL log_output='FILE';
+
+[mariadb]
+log_slow_verbosity=query_plan,explain 
+log_warnings = 2 
+
+[mysqld]
+
+slow_query_log = 1
+log_slow_admin_statements = 1
+log_slow_slave_statements = 1
+long_query_time = 10
+innodb_print_all_deadlocks = 1
+
+
+
+

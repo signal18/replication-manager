@@ -1,0 +1,9 @@
+# mariadb_documentation: https://mariadb.com/kb/en/set-transaction/
+# mariadb_command: SET GLOBAL TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+# mysql_command: SET GLOBAL TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+# mariadb_default: SET GLOBAL TRANSACTION ISOLATION LEVEL READ COMMITTED;
+# mysql_default: SET GLOBAL TRANSACTION ISOLATION LEVEL READ COMMITTED;
+
+
+[mysqld]
+transaction-isolation = SERIALIZABLE

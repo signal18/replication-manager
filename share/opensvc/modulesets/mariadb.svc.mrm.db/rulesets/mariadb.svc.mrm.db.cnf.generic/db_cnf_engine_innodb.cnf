@@ -1,0 +1,68 @@
+# INNODB
+# ------
+# mariadb_command: SET GLOBAL innodb_adaptive_hash_index=0;SET GLOBAL innodb_buffer_pool_size = %%ENV:SVC_CONF_ENV_INNODB_BUFFER_POOL_SIZE%%*1024*1024;SET GLOBAL innodb_io_capacity = %%ENV:CHECKPOINTIOPS%%;SET GLOBAL innodb_io_capacity_max = %%ENV:SVC_CONF_ENV_MAX_IOPS%%;SET GLOBAL innodb_max_dirty_pages_pct = %%ENV:SVC_CONF_ENV_INNODB_MAX_DIRTY_PAGE_PCT%%;SET GLOBAL innodb_max_dirty_pages_pct_lwm = %%ENV:SVC_CONF_ENV_INNODB_MAX_DIRTY_PAGE_PCT_LWM%%;SET GLOBAL innodb_flush_neighbors = 1;EXECUTE IMMEDIATE IF(@@innodb_buffer_pool_instances=%%ENV:IBPINSTANCES%%,"SELECT 'Unchanged innodb_buffer_pool_instances'", "SET GLOBAL innodb_buffer_pool_instances =%%ENV:IBPINSTANCES%%"); EXECUTE IMMEDIATE IF(@@innodb_read_io_threads=%%ENV:SVC_CONF_ENV_INNODB_READ_IO_THREADS%%,"SELECT 'Unchanged innodb_read_io_threads'", "SET GLOBAL innodb_read_io_threads = %%ENV:SVC_CONF_ENV_INNODB_READ_IO_THREADS%%");EXECUTE IMMEDIATE IF(@@innodb_write_io_threads=%%ENV:SVC_CONF_ENV_INNODB_WRITE_IO_THREADS%%,"SELECT 'Unchanged innodb_write_io_threads'", "SET GLOBAL innodb_write_io_threads = %%ENV:SVC_CONF_ENV_INNODB_WRITE_IO_THREADS%%");EXECUTE IMMEDIATE  IF(@@innodb_log_buffer_size=%%ENV:SVC_CONF_ENV_INNODB_LOG_BUFFER_SIZE%%*1024*1024,"SELECT 'Unchanged innodb_log_buffer_size'", "SET GLOBAL innodb_log_buffer_size = %%ENV:SVC_CONF_ENV_INNODB_LOG_BUFFER_SIZE%%*1024*1024");SET GLOBAL innodb_thread_concurrency = 0;EXECUTE IMMEDIATE  IF(@@innodb_autoinc_lock_mode=2,"SELECT 'Unchanged innodb_autoinc_lock_mode'", "SET GLOBAL innodb_autoinc_lock_mode=2");SET GLOBAL innodb_stats_on_metadata = 0;SET GLOBAL innodb_buffer_pool_dump_at_shutdown = 1;EXECUTE IMMEDIATE  IF(@@innodb_buffer_pool_load_at_startup=1,"SELECT 'Unchanged innodb_buffer_pool_load_at_startup'", "SET GLOBAL innodb_buffer_pool_load_at_startup=1");EXECUTE IMMEDIATE  IF(@@innodb_open_files=16384,"SELECT 'Unchanged innodb_open_files'", "SET GLOBAL innodb_open_files=16384");EXECUTE IMMEDIATE  IF(@@innodb_purge_threads=%%ENV:SVC_CONF_ENV_INNODB_PURGE_THREADS%%,"SELECT 'Unchanged innodb_purge_threads'", "SET GLOBAL innodb_purge_threads = %%ENV:SVC_CONF_ENV_INNODB_PURGE_THREADS%%");SET GLOBAL innodb_concurrency_tickets = 5000;SET GLOBAL innodb_print_all_deadlocks = 1; EXECUTE IMMEDIATE  IF(@@innodb_large_prefix=1 OR @@innodb_large_prefix IS NULL,"SELECT 'Unchanged innodb_large_prefix'", "SET GLOBAL innodb_large_prefix = 1"); EXECUTE IMMEDIATE  IF(@@innodb_file_format='barracuda' OR @@innodb_file_format IS NULL,"SELECT 'Unchanged barracuda'", "SET GLOBAL innodb_file_format='barracuda'");SET GLOBAL innodb_default_row_format=dynamic;
+
+[mysqld-5.5]
+loose_innodb_file_format = barracuda
+[mysqld-5.6]
+loose_innodb_file_format = barracuda
+[mysqld-5.7]
+innodb_file_format = barracuda
+#deprecated in 5.8
+
+[mariadb]
+#innodb_buffer_pool_populate=0
+[mariadb 5.5]
+innodb_file_format = barracuda
+[mariadb 10.0]
+loose_innodb_file_format = barracuda
+
+[mariadb 10.1]
+loose_innodb_default_row_format=dynamic
+loose_innodb_file_format = barracuda
+
+[mariadb 10.2]
+loose_innodb_lock_schedule_algorithm=fcfs
+loose_innodb_file_format = barracuda
+
+[mariadb 10.3]
+loose_innodb-page-cleaners= %%ENV:NODES_CPU_CORES%%
+
+[mysqld]
+transaction-isolation = READ-COMMITTED
+default_storage_engine = InnoDB
+loose_innodb_buffer_pool_size = %%ENV:SVC_CONF_ENV_INNODB_BUFFER_POOL_SIZE%%M
+loose_innodb_buffer_pool_instances = %%ENV:SVC_CONF_ENV_INNODB_BUFFER_POOL_INSTANCES%%
+loose_innodb_read_io_threads = %%ENV:SVC_CONF_ENV_INNODB_READ_IO_THREADS%%
+loose_innodb_write_io_threads = %%ENV:SVC_CONF_ENV_INNODB_WRITE_IO_THREADS%%
+loose_innodb_io_capacity = %%ENV:CHECKPOINTIOPS%%
+loose_innodb_io_capacity_max = %%ENV:SVC_CONF_ENV_MAX_IOPS%%
+loose_innodb_max_dirty_pages_pct = %%ENV:SVC_CONF_ENV_INNODB_MAX_DIRTY_PAGE_PCT%%
+loose_innodb_max_dirty_pages_pct_lwm = %%ENV:SVC_CONF_ENV_INNODB_MAX_DIRTY_PAGE_PCT_LWM%%
+loose_innodb_log_file_size = %%ENV:SVC_CONF_ENV_INNODB_LOG_FILE_SIZE%%M
+# innodb_log_buffer_size change Crash 10.2.14
+loose_innodb_log_buffer_size = %%ENV:SVC_CONF_ENV_INNODB_LOG_BUFFER_SIZE%%M
+loose_innodb_purge_threads = %%ENV:SVC_CONF_ENV_INNODB_PURGE_THREADS%%
+loose_innodb_lru_flush_size = %%ENV:SVC_CONF_ENV_INNODB_LRU_FLUSH_SIZE%%
+loose_innodb_adaptive_hash_index = 0
+loose_innodb_file_per_table= 1
+loose_innodb_log_files_in_group = 1
+loose_innodb_flush_neighbors = 1
+loose_innodb_thread_concurrency = 0
+loose_innodb_flush_method = O_DIRECT
+#loose_innodb_undo_tablespaces = 4
+loose_innodb_autoinc_lock_mode = 2
+loose_innodb_stats_on_metadata = 0
+loose_innodb_buffer_pool_dump_at_shutdown = 1
+loose_innodb_buffer_pool_load_at_startup = 1
+loose_innodb_open_files = 16384
+loose_innodb_concurrency_tickets = 5000
+loose_innodb_print_all_deadlocks = 1
+# innodb_monitor_enable = all // cost perf
+loose_innodb_rollback_on_timeout = 1
+loose_innodb_force_primary_key = 1
+
+[mariadb 10.4]
+loose_innodb_large_prefix = 1
+loose_innodb_file_format = barracuda
+loose_innodb_default_row_format=dynamic

@@ -1,0 +1,36 @@
+{
+  "fset_name": "rabbitmq.queues.quorum",
+  "ruleset_name": "rabbitmq.svc.mrm.db.cnf.quorum",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/rabbitmq/conf.d/91-cloud18-quorum.conf",
+          "fmt": "@file:rabbitmq_quorum_conf.conf"
+        }
+      },
+      "var_updated": "2026-12-09 16:30:14",
+      "var_name": "rabbitmq_quorum_conf",
+      "id": 6413
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1230,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

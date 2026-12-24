@@ -1,0 +1,4 @@
+# mariadb_command: INSTALL SONAME 'ha_sphinx';
+
+[mariadb]
+plugin_load_add=ha_sphinx

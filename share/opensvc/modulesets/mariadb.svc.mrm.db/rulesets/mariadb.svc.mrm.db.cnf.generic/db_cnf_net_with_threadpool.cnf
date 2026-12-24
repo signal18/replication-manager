@@ -1,0 +1,12 @@
+# THREAD POOL
+# -----------
+
+# mariadb_command: EXECUTE IMMEDIATE IF(@@thread_handling='pool-of-threads', "SELECT 'Unchanged thread_handling'","SET GLOBAL thread_handling = 'pool-of-threads'");EXECUTE IMMEDIATE IF(@@thread_pool_size=%%ENV:SVC_CONF_ENV_MAX_CORES%%, "SELECT 'Unchanged thread_pool_size'","SET GLOBAL thread_pool_size = %%ENV:SVC_CONF_ENV_MAX_CORES%%");
+# mariadb_default: EXECUTE IMMEDIATE IF(@@thread_handling='one-thread-per-connection', "SELECT 'Unchanged thread_handling'","SET GLOBAL thread_handling = 'one-thread-per-connection'");
+
+[mariadb]
+
+thread_handling = pool-of-threads
+thread_pool_size = %%ENV:SVC_CONF_ENV_MAX_CORES%%
+extra_port = 3307
+extra_max_connections = 10

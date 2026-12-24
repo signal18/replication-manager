@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.charset.bm4cs",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.withcharsetmb4cs",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/50_with_charset_utf8bm4cs.cnf\",\"target\":\"../replication-manager.d/with_charset_utf8bm4cs.cnf\"}",
+      "var_updated": "2024-07-29 19:08:09",
+      "var_name": "db_link_charsetmb4cs",
+      "id": 6125
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1082,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

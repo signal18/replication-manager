@@ -1,0 +1,20 @@
+{
+  "fset_name": null,
+  "ruleset_name": "valkey.svc.mrm.db.cnf",
+  "variables": [],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [
+    "valkey.svc.mrm.db.cnf.generic",
+    "valkey.svc.mrm.db.cnf.slowlog",
+    "valkey.svc.mrm.db.cnf.cache",
+    "valkey.svc.mrm.db.cnf.persistent"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1204,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

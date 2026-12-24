@@ -1,0 +1,24 @@
+{
+  "fset_name": null,
+  "ruleset_name": "mariadb.svc.basedir.darwin",
+  "variables": [
+    {
+      "var_author": "replication-manager replication-manager@signal18.io",
+      "var_class": "raw",
+      "var_value": "/svc/%%ENV:SERVICES_SVCNAME%%",
+      "var_updated": "2018-04-09 15:30:18",
+      "var_name": "base_dir",
+      "id": 5891
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 999,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

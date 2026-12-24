@@ -1,0 +1,5 @@
+# mariadb_command: SET GLOBAL innodb_flush_method = O_DSYNC;
+# mysql_command: SET GLOBAL innodb_flush_method = O_DSYNC;
+
+[mysqld]
+innodb_flush_method = O_DSYNC

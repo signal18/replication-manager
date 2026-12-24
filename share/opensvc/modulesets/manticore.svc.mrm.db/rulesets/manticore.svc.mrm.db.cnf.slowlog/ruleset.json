@@ -1,0 +1,36 @@
+{
+  "fset_name": "manticore.log.slowlog",
+  "ruleset_name": "manticore.svc.mrm.db.cnf.slowlog",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/manticoresearch/manticore.conf",
+          "fmt": "@file:manticore_slowlog_conf.conf"
+        }
+      },
+      "var_updated": "2026-12-09 11:34:35",
+      "var_name": "manticore_slowlog_conf",
+      "id": 6401
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1219,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

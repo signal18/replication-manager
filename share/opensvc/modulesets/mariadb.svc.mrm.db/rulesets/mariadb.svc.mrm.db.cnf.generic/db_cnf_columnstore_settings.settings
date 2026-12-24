@@ -1,0 +1,4 @@
+# Columnstore.xml settings set by the ColumnStore image at each start (mcsSetConfig <Section> <Key> <Value>)
+# the columnstore share of prov-db-memory-shared-pct: block cache 2/3, joins and aggregations 1/3
+#%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%DBBC NumBlocksPct %%ENV:SVC_CONF_ENV_COLUMNSTORE_CACHE_SIZE%%M
+#%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%HashJoin TotalUmMemory %%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%M

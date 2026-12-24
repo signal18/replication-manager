@@ -1,0 +1,8 @@
+# mariadb_command: SET GLOBAL log_output='TABLE';
+# mariadb_default: SET GLOBAL log_output='FILE';
+
+# mysql_command: SET GLOBAL log_output='TABLE';
+# mysql_default: SET GLOBAL log_output='FILE';
+
+[mysqld]
+log_output=TABLE

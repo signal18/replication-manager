@@ -220,3 +220,18 @@ func styleOfValue(v Value) (Style, error) {
 	err := json.Unmarshal(Encode(v, Style{ItemSep: ",", KeySep: ":"}), &s)
 	return s, err
 }
+
+// Names are the modulesets of the source tree at tree: its directories holding a moduleset.json.
+func Names(tree string) ([]string, error) {
+	entries, err := os.ReadDir(tree)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, e := range entries {
+		if _, err := os.Stat(filepath.Join(tree, e.Name(), modulesetFile)); e.IsDir() && err == nil {
+			names = append(names, e.Name())
+		}
+	}
+	return names, nil
+}

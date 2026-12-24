@@ -1,0 +1,11 @@
+# mariadb_version: 5.3.0 
+# mysql_version: 5.6.0 
+# mariadb_documentation: https://mariadb.com/kb/en/semi-join-materialization-strategy/
+# mariadb_command: SET GLOBAL optimizer_switch='materialization=off';
+# mariadb_default: SET GLOBAL optimizer_switch='materialization=on';
+
+# mysql_command: SET GLOBAL optimizer_switch='materialization=off';
+# mysql_default: SET GLOBAL optimizer_switch='materialization=on';
+
+[mariadb]
+optimizer_switch ='materialization=off'

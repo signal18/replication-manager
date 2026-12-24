@@ -1,0 +1,7 @@
+# mariadb_version: 10.3.18 
+# mariadb_documentation: https://mariadb.com/kb/en/conversion-of-big-in-predicates-into-subqueries/
+# mariadb_command: SET GLOBAL in_predicate_conversion_threshold=0;
+# mariadb_default: SET GLOBAL in_predicate_conversion_threshold=1000;
+ 
+[mariadb]
+loose_in_predicate_conversion_threshold=0

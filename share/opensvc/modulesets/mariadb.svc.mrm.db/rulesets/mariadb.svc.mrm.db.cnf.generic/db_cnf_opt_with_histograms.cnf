@@ -1,0 +1,8 @@
+# mariadb_version: 10.0.3
+# mariadb_documentaion: https://mariadb.com/kb/en/histogram-based-statistics/
+# mariadb_command: SET GLOBAL optimizer_use_condition_selectivity=4;SET GLOBAL analyze_sample_percentage = 20;
+# mariadb_default: SET GLOBAL optimizer_use_condition_selectivity=1; SET GLOBAL analyze_sample_percentage = 100;
+
+[mariadb]
+loose_optimizer_use_condition_selectivity = 4 
+loose_analyze_sample_percentage = 20  

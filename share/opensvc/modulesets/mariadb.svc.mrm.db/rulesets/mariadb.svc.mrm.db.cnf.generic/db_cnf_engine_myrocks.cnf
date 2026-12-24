@@ -1,0 +1,39 @@
+# mariadb_command: INSTALL SONAME 'ha_myrocks';
+
+[mariadb]
+plugin-load-add=ha_rocksdb.so
+loose_rocksdb_max_open_files=-1
+loose_rocksdb_base_background_compactions=1
+loose_rocksdb_max_background_compactions=8
+loose_rocksdb_max_total_wal_size=4G
+loose_rocksdb_max_background_flushes=4
+# background flushes and compactions together (the three lines above are not variables of MariaDB's MyRocks: ignored); 16 measured on a 128-core analytic child (09/12)
+loose_rocksdb_max_background_jobs=16
+loose_rocksdb_block_size=16384
+loose_rocksdb_block_cache_size=%%ENV:SVC_CONF_ENV_ROCKSDB_CACHE_SIZE%%M
+loose_rocksdb_table_cache_numshardbits=6
+
+# rate limiter
+loose_rocksdb_bytes_per_sync=4194304
+loose_rocksdb_wal_bytes_per_sync=4194304
+loose_rocksdb_rate_limiter_bytes_per_sec=104857600 #100MB/s
+
+# triggering compaction if there are many sequential deletes
+loose_rocksdb_compaction_sequential_deletes_count_sd=1
+loose_rocksdb_compaction_sequential_deletes=199999
+loose_rocksdb_compaction_sequential_deletes_window=200000
+
+# read free replication
+#rocksdb_rpl_lookup_rows=0
+
+# From benchmark 
+#rocksdb_default_cf_options="write_buffer_size=256m;target_file_size_base=32m;max_bytes_for_level_base=512m;max_write_buffer_number=4;level0_file_num_compaction_trigger=4;level0_slowdown_writes_trigger=20;level0_stop_writes_trigger=30;max_write_buffer_number=4;block_based_table_factory={cache_index_and_filter_blocks=1;filter_policy=bloomfilter:10:false;whole_key_filtering=0};level_compaction_dynamic_level_bytes=true;optimize_filters_for_hits=true;memtable_prefix_bloom_size_ratio=0.05;prefix_extractor=capped:12;compaction_pri=kMinOverlappingRatio;compression=kZSTD;bottommost_compression=kZSTD;compression_opts=-14:1:0"
+
+
+# level-0 slowdown/stop at 40/64 (10/15 stalled the writes of a bulk load, 09/12)
+loose_rocksdb_default_cf_options=write_buffer_size=128m;target_file_size_base=32m;max_bytes_for_level_base=512m;level0_file_num_compaction_trigger=4;level0_slowdown_writes_trigger=40;level0_stop_writes_trigger=64;max_write_buffer_number=4;compression_per_level=kLZ4Compression;bottommost_compression=kZSTD;compression_opts=-14:1:0;block_based_table_factory={cache_index_and_filter_blocks=1;filter_policy=bloomfilter:10:false;whole_key_filtering=0};level_compaction_dynamic_level_bytes=true;optimize_filters_for_hits=true;memtable_prefix_bloom_size_ratio=0.05;prefix_extractor=capped:12;compaction_pri=kMinOverlappingRatio
+
+loose_rocksdb_override_cf_options=cf_link_pk={prefix_extractor=capped:20};rev:cf_link_id1_type={prefix_extractor=capped:20}
+ 
+loose_rocksdb_allow_concurrent_memtable_write=1
+loose_rocksdb_enable_write_thread_adaptive_yield=1

@@ -1,0 +1,36 @@
+{
+  "fset_name": "memcached.memory.largeitems",
+  "ruleset_name": "memcached.svc.mrm.db.cnf.largeitems",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-sizing.env",
+          "fmt": "@file:memcached_largeitems_env.env"
+        }
+      },
+      "var_updated": "2026-12-09 16:29:52",
+      "var_name": "memcached_largeitems_env",
+      "id": 6410
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1227,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

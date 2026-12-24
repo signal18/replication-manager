@@ -1,0 +1,36 @@
+{
+  "fset_name": "postgres.storage.walsizing",
+  "ruleset_name": "postgres.svc.mrm.db.cnf.walsizing",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/postgresql/replication-manager.d/03_wal.conf",
+          "fmt": "@file:pg_cnf_wal_sizing.conf"
+        }
+      },
+      "var_updated": "2026-12-08 16:06:23",
+      "var_name": "pg_cnf_wal_sizing",
+      "id": 6400
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1217,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

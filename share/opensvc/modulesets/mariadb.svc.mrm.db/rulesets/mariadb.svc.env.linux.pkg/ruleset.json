@@ -1,0 +1,32 @@
+{
+  "fset_name": "system.pkg",
+  "ruleset_name": "mariadb.svc.env.linux.pkg",
+  "variables": [
+    {
+      "var_author": "replication-manager replication-manager@signal18.io",
+      "var_class": "raw",
+      "var_value": "mysql",
+      "var_updated": "2018-04-09 15:30:18",
+      "var_name": "mysql_gid",
+      "id": 5900
+    },
+    {
+      "var_author": "replication-manager replication-manager@signal18.io",
+      "var_class": "raw",
+      "var_value": "mysql",
+      "var_updated": "2018-04-09 15:30:18",
+      "var_name": "mysql_uid",
+      "id": 5901
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1005,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

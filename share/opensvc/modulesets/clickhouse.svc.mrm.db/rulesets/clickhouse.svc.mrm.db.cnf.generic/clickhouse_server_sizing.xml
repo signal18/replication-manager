@@ -1,0 +1,10 @@
+<!-- sized from the app plan by replication-manager: the server's memory and caches, in bytes -->
+<clickhouse>
+    <max_server_memory_usage>%%ENV:SVC_CONF_ENV_CLICKHOUSE_MAX_SERVER_MEMORY%%</max_server_memory_usage>
+    <mark_cache_size>%%ENV:SVC_CONF_ENV_CLICKHOUSE_MARK_CACHE%%</mark_cache_size>
+    <index_mark_cache_size>%%ENV:SVC_CONF_ENV_CLICKHOUSE_INDEX_MARK_CACHE%%</index_mark_cache_size>
+    <uncompressed_cache_size>%%ENV:SVC_CONF_ENV_CLICKHOUSE_UNCOMPRESSED_CACHE%%</uncompressed_cache_size>
+    <query_cache>
+        <max_size_in_bytes>%%ENV:SVC_CONF_ENV_CLICKHOUSE_QUERY_CACHE%%</max_size_in_bytes>
+    </query_cache>
+</clickhouse>

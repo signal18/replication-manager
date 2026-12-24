@@ -1,0 +1,9 @@
+# mariadb_command: SET GLOBAL innodb_flush_neighbors = 0;SET GLOBAL innodb_change_buffering=none;SET GLOBAL innodb_log_write_ahead_size=4096; 
+# mysql_command: SET GLOBAL innodb_flush_neighbors = 0;SET GLOBAL innodb_change_buffering=none;SET GLOBAL innodb_log_write_ahead_size=4096;
+# mariadb_default: SET GLOBAL innodb_flush_neighbors = 1;SET GLOBAL innodb_change_buffering=all;SET GLOBAL innodb_log_write_ahead_size=8192;
+# mysql_default: SET GLOBAL innodb_flush_neighbors = 1;SET GLOBAL innodb_change_buffering=all;SET GLOBAL innodb_log_write_ahead_size=8192;
+
+[mysqld]
+loose_innodb_flush_neighbors = 0
+loose_innodb_change_buffering=none
+loose_innodb_log_write_ahead_size=4096

@@ -1,0 +1,8 @@
+@ mariadb_command: EXECUTE IMMEDIATE IF(@@log_bin=0,"SELECT 'Unchanged log_bin'",  "SET GLOBAL log_bin=0");
+@ mariadb_default: EXECUTE IMMEDIATE IF(@@log_bin=1,"SELECT 'Unchanged log_bin'",  "SET GLOBAL log_bin=1");
+
+@ mysql_command: SET GLOBAL log_bin=0;
+@ mysql_default: SET GLOBAL log_bin=1;
+
+[mysqld]
+skip-log-bin

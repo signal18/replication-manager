@@ -1,0 +1,2747 @@
+{
+  "$style": {
+    "indent": "    ",
+    "itemSep": ",",
+    "keySep": ": ",
+    "ascii": false,
+    "finalNewline": true
+  },
+  "modulesets": [
+    {
+      "modules": [],
+      "rulesets": [],
+      "modset_name": "mariadb.svc.mrm.db",
+      "modulesets": [
+        "mariadb.svc.mrm.db.cnf"
+      ],
+      "publications": [
+        "replication-manager"
+      ],
+      "id": 350,
+      "responsibles": [
+        "replication-manager"
+      ]
+    },
+    {
+      "modules": [
+        {
+          "autofix": false,
+          "modset_mod_name": "mariadb.svc.mrm.db.cnf"
+        }
+      ],
+      "rulesets": [
+        "mariadb.svc.mrm.db.cnf"
+      ],
+      "modset_name": "mariadb.svc.mrm.db.cnf",
+      "modulesets": [],
+      "publications": [
+        "replication-manager"
+      ],
+      "id": 351,
+      "responsibles": [
+        "replication-manager"
+      ]
+    }
+  ],
+  "filtersets": [
+    {
+      "fset_stats": false,
+      "id": 268,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "os_name",
+            "f_value": "linux",
+            "f_table": "nodes",
+            "id": 214
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "system.linux"
+    },
+    {
+      "fset_stats": false,
+      "id": 269,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "os_name",
+            "f_value": "darwin",
+            "f_table": "nodes",
+            "id": 215
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "system.osx"
+    },
+    {
+      "fset_stats": false,
+      "id": 270,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "res_type",
+            "f_value": "container.docker",
+            "f_table": "resmon",
+            "id": 216
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "system.docker"
+    },
+    {
+      "fset_stats": false,
+      "id": 271,
+      "filters": [
+        {
+          "filter": null,
+          "f_order": 0,
+          "f_log_op": "AND NOT",
+          "filterset": "system.docker"
+        }
+      ],
+      "fset_name": "system.pkg"
+    },
+    {
+      "fset_stats": false,
+      "id": 272,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "semisync",
+            "f_table": "v_tags",
+            "id": 217
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.semisync"
+    },
+    {
+      "fset_stats": false,
+      "id": 273,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "innodb",
+            "f_table": "v_tags",
+            "id": 218
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.innodb"
+    },
+    {
+      "fset_stats": false,
+      "id": 274,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noquerycache",
+            "f_table": "v_tags",
+            "id": 219
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.network.noquerycache"
+    },
+    {
+      "fset_stats": false,
+      "id": 275,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "threadpool",
+            "f_table": "v_tags",
+            "id": 220
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.network.threadpool"
+    },
+    {
+      "fset_stats": false,
+      "id": 276,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "audit",
+            "f_table": "v_tags",
+            "id": 265
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.audit"
+    },
+    {
+      "fset_stats": false,
+      "id": 278,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "loggeneral",
+            "f_table": "v_tags",
+            "id": 223
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.general"
+    },
+    {
+      "fset_stats": false,
+      "id": 279,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "sqlerror",
+            "f_table": "v_tags",
+            "id": 267
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.sqlerror"
+    },
+    {
+      "fset_stats": false,
+      "id": 280,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "tokudb",
+            "f_table": "v_tags",
+            "id": 225
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.tokudb"
+    },
+    {
+      "fset_stats": false,
+      "id": 281,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "spider",
+            "f_table": "v_tags",
+            "id": 226
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.spider"
+    },
+    {
+      "fset_stats": false,
+      "id": 282,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "myrocks",
+            "f_table": "v_tags",
+            "id": 227
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.myrocks"
+    },
+    {
+      "fset_stats": false,
+      "id": 283,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "multidomains",
+            "f_table": "v_tags",
+            "id": 228
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.multidomains"
+    },
+    {
+      "fset_stats": false,
+      "id": 284,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "mysqlgtid",
+            "f_table": "v_tags",
+            "id": 229
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mysql.replication.mysqlgtid"
+    },
+    {
+      "fset_stats": false,
+      "id": 285,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nologslaveupdates",
+            "f_table": "v_tags",
+            "id": 230
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.nologslaveupdates"
+    },
+    {
+      "fset_stats": false,
+      "id": 286,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "smallredolog",
+            "f_table": "v_tags",
+            "id": 231
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.smallredolog"
+    },
+    {
+      "fset_stats": false,
+      "id": 287,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "wsrep",
+            "f_table": "v_tags",
+            "id": 232
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.wsrep"
+    },
+    {
+      "fset_stats": false,
+      "id": 289,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "pfs",
+            "f_table": "v_tags",
+            "id": 233
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        },
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "logpfs",
+            "f_table": "v_tags",
+            "id": 246
+          },
+          "f_order": 1,
+          "f_log_op": "OR",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.pfs"
+    },
+    {
+      "fset_stats": false,
+      "id": 290,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "ssl",
+            "f_table": "v_tags",
+            "id": 234
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.security.ssl"
+    },
+    {
+      "fset_stats": false,
+      "id": 291,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "sphinx",
+            "f_table": "v_tags",
+            "id": 235
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.sphinx"
+    },
+    {
+      "fset_stats": false,
+      "id": 292,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nodoublewrite",
+            "f_table": "v_tags",
+            "id": 236
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.nodoublewrite"
+    },
+    {
+      "fset_stats": false,
+      "id": 293,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "compressbinlog",
+            "f_table": "v_tags",
+            "id": 237
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.compressbinlog"
+    },
+    {
+      "fset_stats": false,
+      "id": 294,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "lowercasetable",
+            "f_table": "v_tags",
+            "id": 238
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.lowercasetable"
+    },
+    {
+      "fset_stats": false,
+      "id": 295,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nodurable",
+            "f_table": "v_tags",
+            "id": 239
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.nodurable"
+    },
+    {
+      "fset_stats": false,
+      "id": 296,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "sqlmodeunstrict",
+            "f_table": "v_tags",
+            "id": 240
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.sqlmodeunstrict"
+    },
+    {
+      "fset_stats": false,
+      "id": 297,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "sqlmodeoracle",
+            "f_table": "v_tags",
+            "id": 241
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.sqlmodeoracle"
+    },
+    {
+      "fset_stats": false,
+      "id": 301,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noodirect",
+            "f_table": "v_tags",
+            "id": 244
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.noodirect"
+    },
+    {
+      "fset_stats": false,
+      "id": 302,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noautocommit",
+            "f_table": "v_tags",
+            "id": 245
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.noautocommit"
+    },
+    {
+      "fset_stats": false,
+      "id": 303,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "userstats",
+            "f_table": "v_tags",
+            "id": 269
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.userstats"
+    },
+    {
+      "fset_stats": false,
+      "id": 304,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "readonly",
+            "f_table": "v_tags",
+            "id": 248
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.security.readonly"
+    },
+    {
+      "fset_stats": false,
+      "id": 305,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "eits",
+            "f_table": "v_tags",
+            "id": 249
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.eits"
+    },
+    {
+      "fset_stats": false,
+      "id": 306,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "autodefrag",
+            "f_table": "v_tags",
+            "id": 250
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.autodefrag"
+    },
+    {
+      "fset_stats": false,
+      "id": 307,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "metadatalocks",
+            "f_table": "v_tags",
+            "id": 266
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.metadatalocks"
+    },
+    {
+      "fset_stats": false,
+      "id": 308,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "keyfileencrypt",
+            "f_table": "v_tags",
+            "id": 280
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.security.keyfileencrypt"
+    },
+    {
+      "fset_stats": false,
+      "id": 309,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "compresstables",
+            "f_table": "v_tags",
+            "id": 254
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.compresstables"
+    },
+    {
+      "fset_stats": false,
+      "id": 310,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "oqgraph",
+            "f_table": "v_tags",
+            "id": 272
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.oqgraph"
+    },
+    {
+      "fset_stats": false,
+      "id": 311,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "connect",
+            "f_table": "v_tags",
+            "id": 271
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.connect"
+    },
+    {
+      "fset_stats": false,
+      "id": 312,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "ssd",
+            "f_table": "v_tags",
+            "id": 273
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.ssd"
+    },
+    {
+      "fset_stats": false,
+      "id": 313,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "zfs",
+            "f_table": "v_tags",
+            "id": 274
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.zfs"
+    },
+    {
+      "fset_stats": false,
+      "id": 315,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "pwdchecksimple",
+            "f_table": "v_tags",
+            "id": 276
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.security.pwdchecksimple"
+    },
+    {
+      "fset_stats": false,
+      "id": 316,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "pwdcheckcracklib",
+            "f_table": "v_tags",
+            "id": 277
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.security.pwdcheckcracklib"
+    },
+    {
+      "fset_stats": false,
+      "id": 317,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "blachole",
+            "f_table": "v_tags",
+            "id": 278
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.backhole"
+    },
+    {
+      "fset_stats": false,
+      "id": 319,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "resolvdns",
+            "f_table": "v_tags",
+            "id": 284
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.network.resolvdns"
+    },
+    {
+      "fset_stats": false,
+      "id": 320,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "proxyprotocol",
+            "f_table": "v_tags",
+            "id": 282
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.network.proxyprotocol"
+    },
+    {
+      "fset_stats": false,
+      "id": 323,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "logtotable",
+            "f_table": "v_tags",
+            "id": 286
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.logtotable"
+    },
+    {
+      "fset_stats": false,
+      "id": 327,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "diskmonitor",
+            "f_table": "v_tags",
+            "id": 288
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.diskmonitor"
+    },
+    {
+      "fset_stats": false,
+      "id": 328,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "gtidstrict",
+            "f_table": "v_tags",
+            "id": 289
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.gtidstrict"
+    },
+    {
+      "fset_stats": false,
+      "id": 329,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "localinfile",
+            "f_table": "v_tags",
+            "id": 291
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.security.localinfile"
+    },
+    {
+      "fset_stats": false,
+      "id": 330,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noicp",
+            "f_table": "v_tags",
+            "id": 292
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.noicp"
+    },
+    {
+      "fset_stats": false,
+      "id": 331,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nobinlog",
+            "f_table": "v_tags",
+            "id": 293
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.nobinlog"
+    },
+    {
+      "fset_stats": false,
+      "id": 332,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noslavestart",
+            "f_table": "v_tags",
+            "id": 294
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.noslavestart"
+    },
+    {
+      "fset_stats": false,
+      "id": 333,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nodeadlockdetect",
+            "f_table": "v_tags",
+            "id": 295
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.nodeadlockdetect"
+    },
+    {
+      "fset_stats": false,
+      "id": 334,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "bind",
+            "f_table": "v_tags",
+            "id": 296
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.network.bind"
+    },
+    {
+      "fset_stats": false,
+      "id": 335,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "bm4ci",
+            "f_table": "v_tags",
+            "id": 297
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.charset.bm4ci"
+    },
+    {
+      "fset_stats": false,
+      "id": 337,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "bm4cs",
+            "f_table": "v_tags",
+            "id": 298
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.charset.bm4cs"
+    },
+    {
+      "fset_stats": false,
+      "id": 338,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "utf8ci",
+            "f_table": "v_tags",
+            "id": 299
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.charset.utf8ci"
+    },
+    {
+      "fset_stats": false,
+      "id": 339,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "utf8cs",
+            "f_table": "v_tags",
+            "id": 300
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.charset.utf8cs"
+    },
+    {
+      "fset_stats": false,
+      "id": 340,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nestedjoin",
+            "f_table": "v_tags",
+            "id": 301
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.nestedjoin"
+    },
+    {
+      "fset_stats": false,
+      "id": 341,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "hashjoin",
+            "f_table": "v_tags",
+            "id": 302
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.hashjoin"
+    },
+    {
+      "fset_stats": false,
+      "id": 343,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nointoexists",
+            "f_table": "v_tags",
+            "id": 304
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.nointoexists"
+    },
+    {
+      "fset_stats": false,
+      "id": 344,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noderivedmerge",
+            "f_table": "v_tags",
+            "id": 305
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.noderivedmerge"
+    },
+    {
+      "fset_stats": false,
+      "id": 345,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noderivedwithkeys",
+            "f_table": "v_tags",
+            "id": 306
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.noderivedwithkeys"
+    },
+    {
+      "fset_stats": false,
+      "id": 346,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "firstmatch",
+            "f_table": "v_tags",
+            "id": 307
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.firstmatch"
+    },
+    {
+      "fset_stats": false,
+      "id": 347,
+      "filters": [],
+      "fset_name": "mariadb.optimizer.extendedkeys"
+    },
+    {
+      "fset_stats": false,
+      "id": 348,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "loosescan",
+            "f_table": "v_tags",
+            "id": 308
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.loosescan"
+    },
+    {
+      "fset_stats": false,
+      "id": 351,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "subquerycache",
+            "f_table": "v_tags",
+            "id": 311
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.subquerycache"
+    },
+    {
+      "fset_stats": false,
+      "id": 352,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nomrr",
+            "f_table": "v_tags",
+            "id": 312
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.nomrr"
+    },
+    {
+      "fset_stats": false,
+      "id": 353,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noouterjoincache",
+            "f_table": "v_tags",
+            "id": 313
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.noouterjoincache"
+    },
+    {
+      "fset_stats": false,
+      "id": 354,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "semijoincache",
+            "f_table": "v_tags",
+            "id": 314
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.semijoincache"
+    },
+    {
+      "fset_stats": false,
+      "id": 355,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "notableelimination",
+            "f_table": "v_tags",
+            "id": 315
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.notableelimination"
+    },
+    {
+      "fset_stats": false,
+      "id": 356,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "s3",
+            "f_table": "v_tags",
+            "id": 316
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.s3"
+    },
+    {
+      "fset_stats": false,
+      "id": 357,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "mroonga",
+            "f_table": "v_tags",
+            "id": 317
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.mroonga"
+    },
+    {
+      "fset_stats": false,
+      "id": 358,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "utctime",
+            "f_table": "v_tags",
+            "id": 318
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.utctime"
+    },
+    {
+      "fset_stats": false,
+      "id": 359,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nohandshake",
+            "f_table": "v_tags",
+            "id": 319
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.charset.nohandshake"
+    },
+    {
+      "fset_stats": false,
+      "id": 360,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "readcommitted",
+            "f_table": "v_tags",
+            "id": 320
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.readcommitted"
+    },
+    {
+      "fset_stats": false,
+      "id": 362,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "idempotent",
+            "f_table": "v_tags",
+            "id": 322
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.idempotent"
+    },
+    {
+      "fset_stats": false,
+      "id": 363,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "row",
+            "f_table": "v_tags",
+            "id": 323
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.row"
+    },
+    {
+      "fset_stats": false,
+      "id": 364,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "statement",
+            "f_table": "v_tags",
+            "id": 324
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.statement"
+    },
+    {
+      "fset_stats": false,
+      "id": 365,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "lossyconv",
+            "f_table": "v_tags",
+            "id": 325
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.lossyconv"
+    },
+    {
+      "fset_stats": false,
+      "id": 366,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "ed25519",
+            "f_table": "v_tags",
+            "id": 326
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.security.ed25519"
+    },
+    {
+      "fset_stats": false,
+      "id": 367,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "sequence",
+            "f_table": "v_tags",
+            "id": 327
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.sequence"
+    },
+    {
+      "fset_stats": false,
+      "id": 368,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "mcs",
+            "f_table": "v_tags",
+            "id": 328
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.mcs"
+    },
+    {
+      "fset_stats": false,
+      "id": 369,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nointosubquery",
+            "f_table": "v_tags",
+            "id": 329
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.nointosubquery"
+    },
+    {
+      "fset_stats": false,
+      "id": 370,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nobloomfilter",
+            "f_table": "v_tags",
+            "id": 330
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.nobloomfilter"
+    },
+    {
+      "fset_stats": false,
+      "id": 371,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nodcp",
+            "f_table": "v_tags",
+            "id": 331
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.nodcp"
+    },
+    {
+      "fset_stats": false,
+      "id": 372,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noecp",
+            "f_table": "v_tags",
+            "id": 332
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.noecp"
+    },
+    {
+      "fset_stats": false,
+      "id": 373,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noscp",
+            "f_table": "v_tags",
+            "id": 333
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.noscp"
+    },
+    {
+      "fset_stats": false,
+      "id": 374,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nohcp",
+            "f_table": "v_tags",
+            "id": 334
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.nohcp"
+    },
+    {
+      "fset_stats": false,
+      "id": 375,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nolateralderived",
+            "f_table": "v_tags",
+            "id": 335
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.nolateralderived"
+    },
+    {
+      "fset_stats": false,
+      "id": 376,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "imsi",
+            "f_table": "v_tags",
+            "id": 336
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.imsi"
+    },
+    {
+      "fset_stats": false,
+      "id": 377,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "trustfunctioncreators",
+            "f_table": "v_tags",
+            "id": 337
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.trustfunctioncreators"
+    },
+    {
+      "fset_stats": false,
+      "id": 378,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nobind",
+            "f_table": "v_tags",
+            "id": 338
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.network.nobind"
+    },
+    {
+      "fset_stats": false,
+      "id": 379,
+      "filters": [],
+      "fset_name": "mariadb.disk.relayspacelimit"
+    },
+    {
+      "fset_stats": false,
+      "id": 381,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "optimistic",
+            "f_table": "v_tags",
+            "id": 340
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.optimistic"
+    },
+    {
+      "fset_stats": false,
+      "id": 382,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "serialize",
+            "f_table": "v_tags",
+            "id": 341
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.serialize"
+    },
+    {
+      "fset_stats": false,
+      "id": 383,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "minimal",
+            "f_table": "v_tags",
+            "id": 342
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.minimal"
+    },
+    {
+      "fset_stats": false,
+      "id": 385,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noadaptatiiveflush",
+            "f_table": "v_tags",
+            "id": 343
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.noadaptatiiveflush"
+    },
+    {
+      "fset_stats": false,
+      "id": 386,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "histograms",
+            "f_table": "v_tags",
+            "id": 344
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.histograms"
+    },
+    {
+      "fset_stats": false,
+      "id": 387,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "readdirty",
+            "f_table": "v_tags",
+            "id": 345
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.readdirty"
+    },
+    {
+      "fset_stats": false,
+      "id": 388,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "readsnapshot",
+            "f_table": "v_tags",
+            "id": 346
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.readsnapshot"
+    },
+    {
+      "fset_stats": false,
+      "id": 389,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "readserialized",
+            "f_table": "v_tags",
+            "id": 347
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.readserialized"
+    },
+    {
+      "fset_stats": false,
+      "id": 390,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nowarnings",
+            "f_table": "v_tags",
+            "id": 348
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.nowarnings"
+    },
+    {
+      "fset_stats": false,
+      "id": 391,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "aggressive",
+            "f_table": "v_tags",
+            "id": 349
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.aggressive"
+    },
+    {
+      "fset_stats": false,
+      "id": 394,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nologslowqueries",
+            "f_table": "v_tags",
+            "id": 351
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.nologslowqueries"
+    },
+    {
+      "fset_stats": false,
+      "id": 396,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nologslowslavequeries",
+            "f_table": "v_tags",
+            "id": 352
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.nologslowslavequeries"
+    },
+    {
+      "fset_stats": false,
+      "id": 397,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nologslowddlqueries",
+            "f_table": "v_tags",
+            "id": 354
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.nologslowddlqueries"
+    },
+    {
+      "fset_stats": false,
+      "id": 398,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nologdeadlocks",
+            "f_table": "v_tags",
+            "id": 355
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.nologdeadlocks"
+    },
+    {
+      "fset_stats": false,
+      "id": 399,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nologslavestatement",
+            "f_table": "v_tags",
+            "id": 356
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.nologslavestatement"
+    },
+    {
+      "fset_stats": false,
+      "id": 400,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nosyncbinlog",
+            "f_table": "v_tags",
+            "id": 357
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.nosyncbinlog"
+    },
+    {
+      "fset_stats": false,
+      "id": 401,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "archive",
+            "f_table": "v_tags",
+            "id": 358
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.archive"
+    },
+    {
+      "fset_stats": false,
+      "id": 402,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "deb",
+            "f_table": "v_tags",
+            "id": 359
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "system.deb"
+    },
+    {
+      "fset_stats": false,
+      "id": 403,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "rpm",
+            "f_table": "v_tags",
+            "id": 360
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "system.rpm"
+    },
+    {
+      "fset_stats": false,
+      "id": 404,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "trace",
+            "f_table": "v_tags",
+            "id": 361
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.trace"
+    },
+    {
+      "fset_stats": false,
+      "id": 406,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noauth",
+            "f_table": "v_tags",
+            "id": 363
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.security.noauth"
+    },
+    {
+      "fset_stats": false,
+      "id": 407,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "interleave",
+            "f_table": "v_tags",
+            "id": 364
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.memory.interleave"
+    },
+    {
+      "fset_stats": false,
+      "id": 408,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "splitundolog",
+            "f_table": "v_tags",
+            "id": 365
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.splitundolog"
+    },
+    {
+      "fset_stats": false,
+      "id": 409,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nosplitpath",
+            "f_table": "v_tags",
+            "id": 366
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.nosplitpath"
+    },
+    {
+      "fset_stats": false,
+      "id": 413,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "grouprep",
+            "f_table": "v_tags",
+            "id": 371
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mysql.replication.grouprep"
+    },
+    {
+      "fset_stats": false,
+      "id": 414,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noalter2phase",
+            "f_table": "v_tags",
+            "id": 372
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.noalter2phase"
+    },
+    {
+      "fset_stats": false,
+      "id": 415,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "noforcepk",
+            "f_table": "v_tags",
+            "id": 373
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.noforcepk"
+    },
+    {
+      "fset_stats": false,
+      "id": 419,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "notmpdisk",
+            "f_table": "v_tags",
+            "id": 375
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.disk.notmpdisk"
+    },
+    {
+      "fset_stats": false,
+      "id": 420,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "wsrepgtid",
+            "f_table": "v_tags",
+            "id": 376
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.wsrepgtid"
+    },
+    {
+      "fset_stats": false,
+      "id": 421,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "logmutex",
+            "f_table": "v_tags",
+            "id": 377
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.logmutex"
+    },
+    {
+      "fset_stats": false,
+      "id": 422,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "loglatch",
+            "f_table": "v_tags",
+            "id": 378
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.log.loglatch"
+    },
+    {
+      "fset_stats": false,
+      "id": 423,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "repeatableread",
+            "f_table": "v_tags",
+            "id": 379
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.repeatableread"
+    },
+    {
+      "fset_stats": false,
+      "id": 424,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "strictssl",
+            "f_table": "v_tags",
+            "id": 380
+          },
+          "f_order": 1,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.security.strictssl"
+    },
+    {
+      "fset_stats": false,
+      "id": 425,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "pwdcheckreuse",
+            "f_table": "v_tags",
+            "id": 381
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.security.pwdcheckreuse"
+    },
+    {
+      "fset_stats": false,
+      "id": 426,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "badconfig",
+            "f_table": "v_tags",
+            "id": 382
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.test.badconfig"
+    },
+    {
+      "fset_stats": false,
+      "id": 427,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "no128rowmaxsize",
+            "f_table": "v_tags",
+            "id": 383
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.no128krowmaxsize"
+    },
+    {
+      "fset_stats": false,
+      "id": 430,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "tidesdb",
+            "f_table": "v_tags",
+            "id": 386
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.tidesdb"
+    },
+    {
+      "fset_stats": false,
+      "id": 431,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "inmemory",
+            "f_table": "v_tags",
+            "id": 387
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.memory.inmemory"
+    },
+    {
+      "fset_stats": false,
+      "id": 432,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "duckdb",
+            "f_table": "v_tags",
+            "id": 388
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.duckdb"
+    },
+    {
+      "fset_stats": false,
+      "id": 433,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "analytic",
+            "f_table": "v_tags",
+            "id": 389
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.optimizer.analytic"
+    }
+  ],
+  "rulesets": [
+    "mariadb.svc.mrm.db.cnf",
+    "mariadb.svc.basedir",
+    "mariadb.svc.basedir.darwin",
+    "mariadb.svc.basedir.not.darwin",
+    "mariadb.svc.env",
+    "mariadb.svc.env.osx",
+    "mariadb.svc.env.linux",
+    "mariadb.svc.env.osx.pkg",
+    "mariadb.svc.env.linux.pkg",
+    "mariadb.svc.mrm.db.cnf.docker",
+    "mariadb.svc.mrm.db.cnf.package",
+    "mariadb.svc.mrm.db.cnf.generic",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withsemisync",
+    "mariadb.svc.mrm.db.cnf.generic.engineinnodb",
+    "mariadb.svc.mrm.db.cnf.generic.ent_withthreadpool",
+    "mariadb.svc.mrm.db.cnf.generic.net_noquerycache",
+    "mariadb.svc.mrm.db.cnf.generic.disk_withinnodbpagecompression",
+    "mariadb.svc.mrm.db.cnf.generic.enginespider",
+    "mariadb.svc.mrm.db.cnf.generic.enginetokudb",
+    "mariadb.svc.mrm.db.cnf.generic.enginerocksdb",
+    "mariadb.svc.mrm.db.cnf.generic.withloggeneral",
+    "mariadb.svc.mrm.db.cnf.generic.withlogmetadatalock",
+    "mariadb.svc.mrm.db.cnf.generic.withlogaudit",
+    "mariadb.svc.mrm.db.cnf.generic.withlogsqlerror",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withmultidomains",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withmysqlgtid",
+    "mariadb.svc.mrm.db.cnf.generic.rep_nologslaveupdates",
+    "mariadb.svc.mrm.db.cnf.generic.disk_withsmallredolog",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withwsrep",
+    "mariadb.svc.mrm.db.cnf.generic.opt_noautocommit",
+    "mariadb.svc.mrm.db.cnf.generic.withlogpfs",
+    "mariadb.svc.mrm.db.cnf.docker.secssl",
+    "mariadb.svc.mrm.db.cnf.package.ssl",
+    "mariadb.svc.mrm.db.cnf.generic.enginesphinx",
+    "mariadb.svc.mrm.db.cnf.generic.disk_withcompressbinlog",
+    "mariadb.svc.mrm.db.cnf.generic.disk_nodoublewrite",
+    "mariadb.svc.mrm.db.cnf.generic.disk_withlowercasetable",
+    "mariadb.svc.mrm.db.cnf.generic.disk_nodurable",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withsqlmodeoracle",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withsqlmodeunstrict",
+    "mariadb.svc.mrm.db.cnf.generic.withloguserstats",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withreadonly",
+    "mariadb.svc.mrm.db.cnf.generic.opt_witheits",
+    "mariadb.svc.mrm.db.cnf.generic.disk_noodirect",
+    "mariadb.svc.mrm.db.cnf.generic.disk_withdefrag",
+    "mariadb.svc.mrm.db.cnf.generic.engineblackhole",
+    "mariadb.svc.mrm.db.cnf.generic.engineoqgraph",
+    "mariadb.svc.mrm.db.cnf.generic.engineconnect",
+    "mariadb.svc.mrm.db.cnf.generic.sec_withcheckpwdsimple",
+    "mariadb.svc.mrm.db.cnf.generic.sec_withcheckpwdcracklib",
+    "mariadb.svc.mrm.db.cnf.generic.disk_withssd",
+    "mariadb.svc.mrm.db.cnf.generic.disk_withzfs",
+    "mariadb.svc.mrm.db.cnf.generic.sec_withkeyfileencrypt",
+    "mariadb.svc.mrm.db.cnf.generic.net_withresolvdns",
+    "mariadb.svc.mrm.db.cnf.generic.net_withproxyprotocol",
+    "mariadb.svc.mrm.db.cnf.generic.withlogtable",
+    "mariadb.svc.mrm.db.cnf.generic.disk_withdiskmonitor",
+    "mariadb.svc.mrm.db.cnf.generic.sec_withssl",
+    "mariadb.svc.mrm.db.cnf.generic.charset_nohandshake",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withgtidstrict",
+    "mariadb.svc.mrm.db.cnf.generic.sec_withlocalinfile",
+    "mariadb.svc.mrm.db.cnf.generic.opt_noicp",
+    "mariadb.svc.mrm.db.cnf.generic.rep_nobinlog",
+    "mariadb.svc.mrm.db.cnf.generic.rep_noslavestart",
+    "mariadb.svc.mrm.db.cnf.generic.opt_nodeadlockdetect",
+    "mariadb.svc.mrm.db.cnf.generic.net_withnetbind",
+    "mariadb.svc.mrm.db.cnf.generic.withcharsetmb4ci",
+    "mariadb.svc.mrm.db.cnf.generic.withcharsetmb4cs",
+    "mariadb.svc.mrm.db.cnf.generic.withcharsetutf8cs",
+    "mariadb.svc.mrm.db.cnf.generic.withcharsetutf8ci",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withhashjoin",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withnestedjoin",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withfirstmatch",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withsemijoincache",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withloosescan",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withextendedkeys",
+    "mariadb.svc.mrm.db.cnf.generic.opt_noderivedmerge",
+    "mariadb.svc.mrm.db.cnf.generic.opt_notableelimination",
+    "mariadb.svc.mrm.db.cnf.generic.opt_nosemijoin",
+    "mariadb.svc.mrm.db.cnf.generic.opt_noderivedwithkeys",
+    "mariadb.svc.mrm.db.cnf.generic.opt_nointoexists",
+    "mariadb.svc.mrm.db.cnf.generic.opt_nomaterialization",
+    "mariadb.svc.mrm.db.cnf.generic.opt_nomrr",
+    "mariadb.svc.mrm.db.cnf.generic.opt_noouterjoincache",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withsubquerycache",
+    "mariadb.svc.mrm.db.cnf.generic.engines3",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withutctime",
+    "mariadb.svc.mrm.db.cnf.generic.enginemroonga",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withreadcommitted",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withlossyconv",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withidempotent",
+    "mariadb.svc.mrm.db.cnf.package.deb",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withrow",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withstatement",
+    "mariadb.svc.mrm.db.cnf.generic.enginemcs",
+    "mariadb.svc.mrm.db.cnf.generic.sec_withed25519",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withsequence",
+    "mariadb.svc.mrm.db.cnf.generic.opt_noecp",
+    "mariadb.svc.mrm.db.cnf.generic.opt_noscp",
+    "mariadb.svc.mrm.db.cnf.generic.opt_nohcp",
+    "mariadb.svc.mrm.db.cnf.generic.opt_nodcp",
+    "mariadb.svc.mrm.db.cnf.generic.opt_nointosubquery",
+    "mariadb.svc.mrm.db.cnf.generic.opt_nolateralderived",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withimsi",
+    "mariadb.svc.mrm.db.cnf.generic.opt_nobloomfilter",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withtrustfunctioncreators",
+    "mariadb.svc.mrm.db.cnf.generic.net_nobind",
+    "mariadb.svc.mrm.db.cnf.generic.disk_withrelayspacelimit",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withoptimistic",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withserialize",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withminimal",
+    "mariadb.svc.mrm.db.cnf.generic.disk_noadaptativeflush",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withhistograms",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withreadsnapshot",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withreaddirty",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withreadserialized",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withaggressive",
+    "mariadb.svc.mrm.db.cnf.generic.log_nodeadlocks",
+    "mariadb.svc.mrm.db.cnf.generic.log_noslowqueries",
+    "mariadb.svc.mrm.db.cnf.generic.log_noslowddlqueries",
+    "mariadb.svc.mrm.db.cnf.generic.log_noslowslavequeries",
+    "mariadb.svc.mrm.db.cnf.generic.log_nowarnings",
+    "mariadb.svc.mrm.db.cnf.generic.rep_nologslavestatement",
+    "mariadb.svc.mrm.db.cnf.generic.rep_nosyncbinlog",
+    "mariadb.svc.mrm.db.cnf.generic.enginearchive",
+    "mariadb.svc.mrm.db.cnf.package.rpm",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withtrace",
+    "mariadb.svc.mrm.db.cnf.generic.sec_noauth",
+    "mariadb.svc.mrm.db.cnf.generic.mem_withinterleave",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withrowminimal",
+    "mariadb.svc.mrm.db.cnf.generic.disk_withsplitundolog",
+    "mariadb.svc.mrm.db.cnf.generic.disk_nosplitpath",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withgrouprep",
+    "mariadb.svc.mrm.db.cnf.generic.rep_noalter2phase",
+    "mariadb.svc.mrm.db.cnf.generic.opt_noforcepk",
+    "mariadb.svc.mrm.db.cnf.rpm",
+    "mariadb.svc.mrm.db.cnf.rpm.ssl",
+    "mariadb.svc.mrm.db.cnf.deb",
+    "mariadb.svc.mrm.db.cnf.deb.ssl",
+    "mariadb.svc.mrm.db.cnf.generic.disk_noatmpdisk",
+    "mariadb.svc.mrm.db.cnf.generic.rep_withwsrepgtid",
+    "mariadb.svc.mrm.db.cnf.generic.withlogmutex",
+    "mariadb.svc.mrm.db.cnf.generic.withloglatch",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withrepeatableread",
+    "mariadb.svc.mrm.db.cnf.generic.sec_withstrictssl",
+    "mariadb.svc.mrm.db.cnf.generic.sec_withcheckpwdreuse",
+    "mariadb.svc.mrm.db.cnf.generic.test_badconfig",
+    "mariadb.svc.mrm.db.cnf.generic.rep_no128krowmaxsize",
+    "mariadb.svc.mrm.db.cnf.generic.enginetidesdb",
+    "mariadb.svc.mrm.db.cnf.generic.mem_withinmemory",
+    "mariadb.svc.mrm.db.cnf.generic.engineduckdb",
+    "mariadb.svc.mrm.db.cnf.generic.opt_withanalytic"
+  ]
+}

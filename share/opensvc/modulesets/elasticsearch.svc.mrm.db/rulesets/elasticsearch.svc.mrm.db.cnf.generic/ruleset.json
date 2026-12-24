@@ -1,0 +1,36 @@
+{
+  "fset_name": null,
+  "ruleset_name": "elasticsearch.svc.mrm.db.cnf.generic",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/usr/share/elasticsearch/config/jvm.options.d/cloud18-heap.options",
+          "fmt": "@file:es_jvm_heap.options"
+        }
+      },
+      "var_updated": "2026-12-08 09:09:38",
+      "var_name": "es_jvm_heap",
+      "id": 6391
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1197,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

@@ -1,0 +1,5 @@
+# mariadb_command: SET GLOBAL join_cache_level = 2;
+# mariadb_default: SET GLOBAL join_cache_level = 6;
+
+[mariadb]
+join_cache_level = 2

@@ -1,0 +1,13 @@
+# mariadb_version: 10.1.1  
+# mariadb_documentation: https://mariadb.com/kb/en/defragmenting-innodb-tablespaces/
+# mariadb_command: SET GLOBAL innodb_defragment = ON;SET GLOBAL innodb_defragment_fill_factor = 0.9;SET GLOBAL innodb_defragment_fill_factor_n_recs = 20;SET GLOBAL innodb_defragment_frequency = 40;SET GLOBAL innodb_defragment_n_pages = 7;SET GLOBAL innodb_defragment_stats_accuracy = 0;
+# mariadb_default: SET GLOBAL innodb_defragment = 0;
+
+
+[mariadb]
+loose_innodb_defragment = ON
+loose_innodb_defragment_fill_factor = 0.9
+loose_innodb_defragment_fill_factor_n_recs = 20
+loose_innodb_defragment_frequency = 40
+loose_innodb_defragment_n_pages = 7
+loose_innodb_defragment_stats_accuracy = 0

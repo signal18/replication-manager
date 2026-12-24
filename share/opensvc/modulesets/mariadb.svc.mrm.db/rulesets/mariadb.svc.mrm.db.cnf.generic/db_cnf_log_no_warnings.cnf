@@ -1,0 +1,5 @@
+# mariadb_command: SET GLOBAL log_warnings = 1;
+# mariadb_default: ET GLOBAL log_warnings = 2;
+
+[mariadb]
+log_warnings = 1

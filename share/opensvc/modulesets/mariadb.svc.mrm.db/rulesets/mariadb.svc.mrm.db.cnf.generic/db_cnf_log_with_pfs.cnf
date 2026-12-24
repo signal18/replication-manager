@@ -1,0 +1,13 @@
+[mysqld]
+loose_performance_schema
+loose_performance_schema_instrument="events_statements_history_long=ON"
+performance_schema_consumer_events_statements_history=ON
+loose_performance_schema_consumer_events_statements_history_long=ON
+loose_performance_schema_consumer_events_statements_current=ON 
+loose_performance_schema_max_sql_text_length=%%ENV:SVC_CONF_ENV_PFS_DIGEST_LENGTH%% 
+# MySQL only                                                                                                      
+loose_performance_schema_max_digest_text_length=%%ENV:SVC_CONF_ENV_PFS_DIGEST_LENGTH%%  
+
+[mariadb]
+# MariaDB 10.0.21+
+loose_performance_schema_max_digest_length=%%ENV:SVC_CONF_ENV_PFS_DIGEST_LENGTH%% 

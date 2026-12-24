@@ -1,0 +1,335 @@
+{
+  "$style": {
+    "indent": "    ",
+    "itemSep": ",",
+    "keySep": ": ",
+    "ascii": true,
+    "finalNewline": true
+  },
+  "modulesets": [
+    {
+      "modules": [],
+      "rulesets": [],
+      "modset_name": "mariadb.svc.mrm.proxy",
+      "modulesets": [
+        "mariadb.svc.mrm.proxy.cnf"
+      ],
+      "publications": [
+        "replication-manager"
+      ],
+      "id": 352,
+      "responsibles": [
+        "replication-manager"
+      ]
+    },
+    {
+      "modules": [
+        {
+          "autofix": false,
+          "modset_mod_name": "mariadb.svc.mrm.proxy.cnf"
+        }
+      ],
+      "rulesets": [
+        "mariadb.svc.mrm.proxy.cnf"
+      ],
+      "modset_name": "mariadb.svc.mrm.proxy.cnf",
+      "modulesets": [],
+      "publications": [
+        "replication-manager"
+      ],
+      "id": 353,
+      "responsibles": [
+        "replication-manager"
+      ]
+    }
+  ],
+  "filtersets": [
+    {
+      "fset_stats": false,
+      "id": 268,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "os_name",
+            "f_value": "linux",
+            "f_table": "nodes",
+            "id": 214
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "system.linux"
+    },
+    {
+      "fset_stats": false,
+      "id": 269,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "os_name",
+            "f_value": "darwin",
+            "f_table": "nodes",
+            "id": 215
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "system.osx"
+    },
+    {
+      "fset_stats": false,
+      "id": 270,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "res_type",
+            "f_value": "container.docker",
+            "f_table": "resmon",
+            "id": 216
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "system.docker"
+    },
+    {
+      "fset_stats": false,
+      "id": 271,
+      "filters": [
+        {
+          "filter": null,
+          "f_order": 0,
+          "f_log_op": "AND NOT",
+          "filterset": "system.docker"
+        }
+      ],
+      "fset_name": "system.pkg"
+    },
+    {
+      "fset_stats": false,
+      "id": 287,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "wsrep",
+            "f_table": "v_tags",
+            "id": 232
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.wsrep"
+    },
+    {
+      "fset_stats": false,
+      "id": 291,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "sphinx",
+            "f_table": "v_tags",
+            "id": 235
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.engine.sphinx"
+    },
+    {
+      "fset_stats": false,
+      "id": 298,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "masterslave",
+            "f_table": "v_tags",
+            "id": 242
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.masterslave"
+    },
+    {
+      "fset_stats": false,
+      "id": 299,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "multimaster",
+            "f_table": "v_tags",
+            "id": 243
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "mariadb.replication.multimaster"
+    },
+    {
+      "fset_stats": false,
+      "id": 321,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "nonetworkcompress",
+            "f_table": "v_tags",
+            "id": 321
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "proxy.backend.nonetworkcompress"
+    },
+    {
+      "fset_stats": false,
+      "id": 322,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "readonmaster",
+            "f_table": "v_tags",
+            "id": 285
+          },
+          "f_order": 1,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "proxy.route.readonmaster"
+    },
+    {
+      "fset_stats": false,
+      "id": 325,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "readwritesplit",
+            "f_table": "v_tags",
+            "id": 287
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "proxy.route.readwritesplit"
+    },
+    {
+      "fset_stats": false,
+      "id": 361,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "ssl",
+            "f_table": "v_tags",
+            "id": 234
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "proxy.frontend.ssl"
+    },
+    {
+      "fset_stats": false,
+      "id": 428,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "pgsql",
+            "f_table": "v_tags",
+            "id": 384
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "proxy.backend.pgsql"
+    },
+    {
+      "fset_stats": false,
+      "id": 429,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "pgsqlrwsplit",
+            "f_table": "v_tags",
+            "id": 385
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "proxy.route.pgsqlrwsplit"
+    }
+  ],
+  "rulesets": [
+    "mariadb.svc.basedir",
+    "mariadb.svc.basedir.darwin",
+    "mariadb.svc.basedir.not.darwin",
+    "mariadb.svc.env",
+    "mariadb.svc.env.osx",
+    "mariadb.svc.env.linux",
+    "mariadb.svc.env.osx.pkg",
+    "mariadb.svc.env.linux.pkg",
+    "mariadb.svc.mrm.proxy.cnf",
+    "mariadb.svc.mrm.proxy.cnf.haproxy",
+    "mariadb.svc.mrm.proxy.cnf.masterslave",
+    "mariadb.svc.mrm.proxy.cnf.wsrep",
+    "mariadb.svc.mrm.proxy.cnf.multimaster",
+    "mariadb.svc.mrm.proxy.cnf.sphinx",
+    "mariadb.svc.mrm.proxy.cnf.sphinx.cron",
+    "mariadb.svc.mrm.proxy.cnf.proxysql.readwritesplit",
+    "mariadb.svc.mrm.proxy.cnf.proxysql.default",
+    "mariadb.svc.mrm.proxy.cnf.readonmaster",
+    "mariadb.svc.mrm.proxy.cnf.usessl",
+    "mariadb.svc.mrm.proxy.cnf.nonetworkcompress",
+    "mariadb.svc.mrm.proxy.cnf.wsrep.pinloki",
+    "mariadb.svc.mrm.proxy.cnf.masterslave.pinloki",
+    "mariadb.svc.mrm.proxy.cnf.multimaster.pinloki",
+    "mariadb.svc.mrm.proxy.cnf.proxysql.pgsql",
+    "mariadb.svc.mrm.proxy.cnf.proxysql.pgsql.rwsplit"
+  ]
+}

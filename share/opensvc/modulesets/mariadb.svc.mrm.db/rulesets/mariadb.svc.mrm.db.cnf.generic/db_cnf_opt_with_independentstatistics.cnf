@@ -1,0 +1,11 @@
+# mariadb_version: 10.0.1 
+# mariadb_documentation: https://mariadb.com/kb/en/engine-independent-table-statistics/
+# mariadb_command: SET GLOBAL optimizer_use_condition_selectivity = 3; SET GLOBAL histogram_size = 255;SET GLOBAL use_stat_tables = 2;
+# mariadb_default: SET GLOBAL optimizer_use_condition_selectivity = 1;
+
+[mariadb]
+optimizer_use_condition_selectivity = 3
+# for histogram
+# optimizer_use_condition_selectivity = 4 
+histogram_size = 255 
+use_stat_tables = 2

@@ -1,0 +1,5 @@
+# mariadb_command: STOP ALL SLAVES; SET GLOBAL slave_parallel_mode = aggressive; START ALL SLAVES; 
+# mariadb_default: STOP ALL SLAVES; SET GLOBAL slave_parallel_mode = conservative; START ALL SLAVES; 
+
+[mariadb]
+loose_slave_parallel_mode = aggressive

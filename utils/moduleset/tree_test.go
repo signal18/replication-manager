@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -54,5 +55,36 @@ func TestQuote(t *testing.T) {
 	}
 	if got := string(Encode(v, Style{})); got != "\"é\\u0001\\\"\\\\\\n😀~\x7f\"" {
 		t.Errorf("utf-8: %s", got)
+	}
+}
+
+// The exports in share/opensvc are the build of their tree (share/opensvc/modulesets, make
+// modulesets): every moduleset of the tree builds its export identical, and every export has
+// its tree.
+func TestExportsAreTheBuildOfTheTree(t *testing.T) {
+	tree := filepath.Join(exports, "modulesets")
+	names, err := Names(tree)
+	if err != nil || len(names) == 0 {
+		t.Fatalf("no moduleset tree under %s (%v)", tree, err)
+	}
+	have := map[string]bool{}
+	for _, name := range names {
+		have[name] = true
+		built, err := Build(filepath.Join(tree, name))
+		if err != nil {
+			t.Errorf("%s: %s", name, err)
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(exports, "moduleset_"+name+".json"))
+		if err != nil || !bytes.Equal(built, data) {
+			t.Errorf("share/opensvc/moduleset_%s.json is not the build of its tree (make modulesets)", name)
+		}
+	}
+	files, _ := filepath.Glob(filepath.Join(exports, "moduleset_*.json"))
+	for _, f := range files {
+		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "moduleset_"), ".json")
+		if !have[name] {
+			t.Errorf("%s has no tree under share/opensvc/modulesets", filepath.Base(f))
+		}
 	}
 }

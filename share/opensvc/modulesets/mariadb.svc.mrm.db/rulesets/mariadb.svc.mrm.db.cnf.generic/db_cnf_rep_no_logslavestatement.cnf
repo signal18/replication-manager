@@ -1,0 +1,12 @@
+# mariadb_command: EXECUTE IMMEDIATE IF(@@replicate_annotate_row_events=0,"SELECT 'Unchanged replicate_annotate_row_events'", "SET GLOBAL replicate_annotate_row_events = 0");EXECUTE IMMEDIATE IF(@@binlog_annotate_row_events=0,"SELECT 'Unchanged binlog_annotate_row_events'", "SET GLOBAL binlog_annotate_row_events = 0");
+# mariadb_default: EXECUTE IMMEDIATE IF(@@replicate_annotate_row_events=1,"SELECT 'Unchanged replicate_annotate_row_events'", "SET GLOBAL replicate_annotate_row_events = 1");EXECUTE IMMEDIATE IF(@@binlog_annotate_row_events=1,"SELECT 'Unchanged binlog_annotate_row_events'", "SET GLOBAL binlog_annotate_row_events = 1");
+
+# mysql_command: SET GLOBAL binlog_rows_query_log_events = 0;
+# mysql_default: SET GLOBAL binlog_rows_query_log_events = 1;
+
+[mysqld]
+loose_binlog_rows_query_log_events = 0
+
+[mariadb]
+loose_replicate_annotate_row_events = 0
+loose_binlog_annotate_row_events = 0

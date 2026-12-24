@@ -1,0 +1,36 @@
+{
+  "fset_name": null,
+  "ruleset_name": "memcached.svc.mrm.db.cnf.generic",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-sizing.env",
+          "fmt": "@file:memcached_sizing_env.env"
+        }
+      },
+      "var_updated": "2026-12-08 09:10:08",
+      "var_name": "memcached_sizing_env",
+      "id": 6393
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1201,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

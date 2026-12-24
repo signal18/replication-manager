@@ -1,0 +1,48 @@
+{
+  "fset_name": "mariadb.security.ssl",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.deb.ssl",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/01_with_sec_ssl.cnf\",\"target\":\"../replication-manager.d/with_sec_ssl.cnf\"}",
+      "var_updated": "2024-08-02 05:32:23",
+      "var_name": "db_link_ssl",
+      "id": 6329
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/ssl/ca-cert.pem\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"ref\":\"safe://%%ENV:SVC_CONF_ENV_SAFE_SSL_CA_UUID%%\"}",
+      "var_updated": "2024-08-02 05:32:23",
+      "var_name": "db_cnf_sslca",
+      "id": 6330
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/ssl/server-cert.pem\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"ref\":\"safe://%%ENV:SVC_CONF_ENV_SAFE_SSL_CERT_UUID%%\"}",
+      "var_updated": "2024-08-02 05:32:23",
+      "var_name": "db_cnf_sslcert",
+      "id": 6331
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/ssl/server-key.pem\",\"mode\":\"%%ENV:CNF_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\",\"ref\":\"safe://%%ENV:SVC_CONF_ENV_SAFE_SSL_KEY_UUID%%\"}",
+      "var_updated": "2024-08-02 05:32:23",
+      "var_name": "db_cnf_sslkey",
+      "id": 6332
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1164,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

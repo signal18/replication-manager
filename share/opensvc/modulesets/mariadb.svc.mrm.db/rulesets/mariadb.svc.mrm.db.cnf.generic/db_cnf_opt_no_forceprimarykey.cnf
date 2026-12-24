@@ -1,0 +1,7 @@
+# mariadb_command: SET GLOBAL innodb_force_primary_key = OFF;
+# mysql_command: SET GLOBAL innodb_force_primary_key = OFF;
+# mariadb_default:SET GLOBAL innodb_force_primary_key = ON;
+# mysql_default:SET GLOBAL innodb_force_primary_key = ON;
+
+[mysqld]
+loose_innodb_force_primary_key = 0

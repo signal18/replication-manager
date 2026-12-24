@@ -1,0 +1,19 @@
+{
+  "fset_name": null,
+  "ruleset_name": "memcached.svc.mrm.db.cnf",
+  "variables": [],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [
+    "memcached.svc.mrm.db.cnf.generic",
+    "memcached.svc.mrm.db.cnf.largeitems",
+    "memcached.svc.mrm.db.cnf.manyconnections"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1202,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

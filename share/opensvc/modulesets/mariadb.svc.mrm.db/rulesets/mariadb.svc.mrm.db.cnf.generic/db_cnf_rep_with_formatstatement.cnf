@@ -1,0 +1,8 @@
+# mariadb_command: set global binlog_format='STATEMENT';
+# mariadb_default: set global binlog_format='MIXED';
+
+# mysql_command: set global binlog_format='STATEMENT';
+# mysql_default: set global binlog_format='MIXED';
+
+[mysqld]
+loose_binlog_format=STATEMENT

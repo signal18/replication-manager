@@ -1,0 +1,24 @@
+{
+  "fset_name": "proxy.backend.nonetworkcompress",
+  "ruleset_name": "mariadb.svc.mrm.proxy.cnf.nonetworkcompress",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "raw",
+      "var_value": "",
+      "var_updated": "2020-05-29 12:29:39",
+      "var_name": "nonetworkcompress",
+      "id": 6180
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1108,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

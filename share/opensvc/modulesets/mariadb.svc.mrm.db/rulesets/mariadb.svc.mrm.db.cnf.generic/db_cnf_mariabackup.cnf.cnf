@@ -1,0 +1,2 @@
+[mariabackup]
+databases-exclude="./.system"

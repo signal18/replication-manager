@@ -1,0 +1,4 @@
+# mariadb_command: INSTALL SONAME 'oqgraph';
+
+[mariadb]
+plugin_load_add=oqgraph

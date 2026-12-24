@@ -1,0 +1,2 @@
+[mysqld]
+relay_log_space_limit=%%ENV:SVC_CONF_ENV_RELAY_SPACE_LIMT%% 

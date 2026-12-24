@@ -1,0 +1,35 @@
+{
+  "$style": {
+    "indent": "    ",
+    "itemSep": ",",
+    "keySep": ": ",
+    "ascii": true,
+    "finalNewline": true
+  },
+  "modulesets": [
+    {
+      "modules": [
+        {
+          "autofix": false,
+          "modset_mod_name": "mariadb.node.opensvc"
+        }
+      ],
+      "rulesets": [
+        "mariadb.node.opensvc"
+      ],
+      "modset_name": "mariadb.node.opensvc",
+      "modulesets": [],
+      "publications": [
+        "MariaDB"
+      ],
+      "id": 15,
+      "responsibles": [
+        "MariaDB"
+      ]
+    }
+  ],
+  "filtersets": [],
+  "rulesets": [
+    "mariadb.node.opensvc"
+  ]
+}

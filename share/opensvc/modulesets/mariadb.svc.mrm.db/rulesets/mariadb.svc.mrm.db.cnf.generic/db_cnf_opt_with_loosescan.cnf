@@ -1,0 +1,11 @@
+# mariadb_version: 5.3
+# mariadb_documentation: https://mariadb.com/kb/en/loosescan-strategy/
+# mariadb_command: SET GLOBAL optimizer_switch='loosescan=on';
+# mariadb_default: SET GLOBAL optimizer_switch='loosescan=off';
+
+# mysql_version: 5.6
+# mysql_command: SET GLOBAL optimizer_switch='loosescan=on';
+# mysql_default: SET GLOBAL optimizer_switch='loosescan=off';
+
+[mariadb]
+optimizer_switch ='loosescan=on'

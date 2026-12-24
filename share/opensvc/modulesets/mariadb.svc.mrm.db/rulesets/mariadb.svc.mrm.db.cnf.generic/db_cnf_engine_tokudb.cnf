@@ -1,0 +1,6 @@
+# mariadb_command: INSATLL SONAME 'ha_tokudb';SET GLOBAL tokudb_cache_size=%%ENV:SVC_CONF_ENV_TOKUDB_CACHE_SIZE%%*1024*1024;SET GLOBAL tokudb_prelock_empty=0;
+
+[mysqld]
+plugin_load_add=ha_tokudb
+loose_tokudb_cache_size=%%ENV:SVC_CONF_ENV_TOKUDB_CACHE_SIZE%%M
+loose_tokudb_prelock_empty=0

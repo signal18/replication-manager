@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.log.loglatch",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.withloglatch",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/01_with_log_latch.cnf\",\"target\":\"../replication-manager.d/with_log_latch.cnf\"}",
+      "var_updated": "2025-04-17 12:39:25",
+      "var_name": "db_link_pfs",
+      "id": 6351
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1171,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

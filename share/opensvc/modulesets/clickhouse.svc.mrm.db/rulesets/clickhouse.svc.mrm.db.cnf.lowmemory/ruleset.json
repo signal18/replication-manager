@@ -1,0 +1,56 @@
+{
+  "fset_name": "clickhouse.memory.lowmemory",
+  "ruleset_name": "clickhouse.svc.mrm.db.cnf.lowmemory",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/clickhouse-server/config.d/zzz-cloud18-lowmemory.xml",
+          "fmt": "@file:clickhouse_lowmemory_config.xml"
+        }
+      },
+      "var_updated": "2026-12-09 16:29:06",
+      "var_name": "clickhouse_lowmemory_config",
+      "id": 6403
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/clickhouse-server/users.d/zzz-cloud18-lowmemory.xml",
+          "fmt": "@file:clickhouse_lowmemory_profile.xml"
+        }
+      },
+      "var_updated": "2026-12-09 16:29:07",
+      "var_name": "clickhouse_lowmemory_profile",
+      "id": 6404
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1221,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

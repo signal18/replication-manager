@@ -1,0 +1,36 @@
+{
+  "fset_name": null,
+  "ruleset_name": "manticore.svc.mrm.db.cnf.generic",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/manticoresearch/manticore.conf",
+          "fmt": "@file:manticore_searchd_conf.conf"
+        }
+      },
+      "var_updated": "2026-12-08 16:35:51",
+      "var_name": "manticore_searchd_conf",
+      "id": 6390
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1195,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

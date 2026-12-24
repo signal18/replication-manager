@@ -1,0 +1,11 @@
+<!-- sized from the app plan by replication-manager: one query's memory and threads, in bytes; GROUP BY and ORDER BY spill to disk past the external limit -->
+<clickhouse>
+    <profiles>
+        <default>
+            <max_memory_usage>%%ENV:SVC_CONF_ENV_CLICKHOUSE_MAX_QUERY_MEMORY%%</max_memory_usage>
+            <max_threads>%%ENV:SVC_CONF_ENV_CLICKHOUSE_MAX_THREADS%%</max_threads>
+            <max_bytes_before_external_group_by>%%ENV:SVC_CONF_ENV_CLICKHOUSE_EXTERNAL_SPILL%%</max_bytes_before_external_group_by>
+            <max_bytes_before_external_sort>%%ENV:SVC_CONF_ENV_CLICKHOUSE_EXTERNAL_SPILL%%</max_bytes_before_external_sort>
+        </default>
+    </profiles>
+</clickhouse>

@@ -1,0 +1,1 @@
+svcmgr -s %%ENV:SERVICES_SVCNAME%% docker exec -i %%ENV:SERVICES_SVCNAME%%.container.2001 /bin/sh -c "indexer --all --rotate"

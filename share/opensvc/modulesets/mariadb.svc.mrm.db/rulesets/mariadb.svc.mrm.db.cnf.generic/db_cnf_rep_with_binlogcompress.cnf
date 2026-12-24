@@ -1,0 +1,5 @@
+# mariadb_command: set global log_bin_compress=1;
+# mariadb_default: set global log_bin_compress=0;
+
+[mariadb]
+loose_log_bin_compress=1

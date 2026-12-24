@@ -1,0 +1,5 @@
+# mariadb_command: SET GLOBAL lower_case_table_names = 1;
+# mysql_command: SET GLOBAL lower_case_table_names = 1;
+
+[mysqld]
+lower_case_table_names = 1

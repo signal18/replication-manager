@@ -1,0 +1,7 @@
+# mariadb_command: SET GLOBAL slow_query_log = 0;
+# mysql_command: SET GLOBAL slow_query_log = 0;
+# mariadb_default: SET GLOBAL slow_query_log = 1;
+# mysql_default: SET GLOBAL slow_query_log = 1;
+
+[mysqld]
+slow_query_log = 0

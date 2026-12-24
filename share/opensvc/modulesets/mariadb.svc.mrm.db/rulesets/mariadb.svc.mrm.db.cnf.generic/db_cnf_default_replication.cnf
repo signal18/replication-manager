@@ -1,0 +1,34 @@
+# REPLICATION
+# -----------  
+
+# mariadb_command: SET GLOBAL server_id=%%ENV:SVC_CONF_ENV_SERVER_ID%%;EXECUTE IMMEDIATE IF(@@relay_log_space_limit=0,"SELECT 'Unchanged relay_log_space_limit'" ,"SET GLOBAL relay_log_space_limit = 0");SET GLOBAL binlog_format = MIXED;SET GLOBAL binlog_checksum = 1; SET GLOBAL binlog_cache_size = 1*1024*1024;SET GLOBAL binlog_stmt_cache_size = 1*1024*1024;SET GLOBAL expire_logs_days = %%ENV:SVC_CONF_ENV_EXPIRE_LOG_DAYS%%;SET GLOBAL sync_binlog = 1;EXECUTE IMMEDIATE IF(@@report_host='host_%%ENV:SVC_CONF_ENV_SERVER_ID%%',"SELECT 'Unchanged report_host'", "SET GLOBAL report_host='host_%%ENV:SVC_CONF_ENV_SERVER_ID%%'");EXECUTE IMMEDIATE IF(@@log_slave_updates=1,"SELECT 'Unchanged log_slave_updates'","SET GLOBAL log_slave_updates = ON");SET GLOBAL log_bin_trust_function_creators = ON;SET GLOBAL slave_type_conversions = 'ALL_NON_LOSSY';EXECUTE IMMEDIATE IF(@@replicate_annotate_row_events=1,"SELECT 'Unchanged replicate_annotate_row_events'", "SET GLOBAL replicate_annotate_row_events = 1");EXECUTE IMMEDIATE IF(@@binlog_annotate_row_events=1,"SELECT 'Unchanged binlog_annotate_row_events'", "SET GLOBAL binlog_annotate_row_events = 1");SET GLOBAL gtid_domain_id =  %%ENV:SVC_CONF_ENV_DOMAIN_ID%%;STOP SLAVE; SET GLOBAL slave_parallel_mode = conservative;SET GLOBAL slave_domain_parallel_threads = %%ENV:SVC_CONF_ENV_SLAVE_DOMAIN_PARALLEL_THREADS%%;SET GLOBAL slave_parallel_threads = %%ENV:SVC_CONF_ENV_SLAVE_PARALLEL_THREADS%%;SET GLOBAL slave_parallel_max_queued =2*1024*1024;/*!100800 SET GLOBAL  binlog_alter_two_phase=1*/;SET GLOBAL binlog_row_event_max_size = 131072  ;START SLAVE;
+
+# mysql_command: SET GLOBAL server_id=%%ENV:SVC_CONF_ENV_SERVER_ID%%;SET GLOBAL relay_log_space_limit = 0;SET GLOBAL binlog_format = MIXED;SET GLOBAL binlog_checksum = 1;SET GLOBAL binlog_cache_size = 1*1024*1024;SET GLOBAL binlog_stmt_cache_size = 1*1024*1024;SET GLOBAL expire_logs_days = %%ENV:SVC_CONF_ENV_EXPIRE_LOG_DAYS%%;SET GLOBAL sync_binlog = 1;SET GLOBAL report_host='host_%%ENV:SVC_CONF_ENV_SERVER_ID%%';SET GLOBAL log_slave_updates = ON;SET GLOBAL log_bin_trust_function_creators = ON;SET GLOBAL binlog_rows_query_log_events = 1;SET GLOBAL slave_type_conversions = 'ALL_NON_LOSSY';SET GLOBAL replicate_annotate_row_events = 1;SET GLOBAL binlog_annotate_row_events = 1;SET GLOBAL gtid_domain_id =  %%ENV:SVC_CONF_ENV_DOMAIN_ID%%;SET GLOBAL slave_parallel_mode = conservative;SET GLOBAL slave_domain_parallel_threads = %%ENV:SVC_CONF_ENV_SLAVE_DOMAIN_PARALLEL_THREADS%%;SET GLOBAL slave_parallel_threads = %%ENV:SVC_CONF_ENV_SLAVE_PARALLEL_THREADS%%;SET GLOBAL slave_parallel_max_queued =2*1024*1024;SET GLOBAL binlog_row_event_max_size = 131072; 
+
+[mysqld]
+loose_server_id = %%ENV:SVC_CONF_ENV_SERVER_ID%%
+loose_relay_log_space_limit = 0
+loose_binlog_format = MIXED
+loose_binlog_checksum = 1
+loose_binlog_cache_size = 1M
+loose_binlog_stmt_cache_size = 1M
+loose_expire_logs_days = %%ENV:SVC_CONF_ENV_EXPIRE_LOG_DAYS%% 
+loose_sync_binlog = 1
+loose_report_host='host_%%ENV:SVC_CONF_ENV_SERVER_ID%%'
+loose_log_slave_updates = ON
+loose_log_bin_trust_function_creators = ON
+loose_binlog_rows_query_log_events = 1
+loose_binlog_row_event_max_size = 131072 
+
+[mariadb]
+loose_slave_type_conversions = 'ALL_NON_LOSSY'
+loose_replicate_annotate_row_events = 1
+loose_binlog_annotate_row_events = 1
+#loose_gtid-strict-mode = 1
+loose_gtid_domain_id =  %%ENV:SVC_CONF_ENV_DOMAIN_ID%%
+loose_slave_parallel_mode = conservative
+loose_slave_domain_parallel_threads = %%ENV:SVC_CONF_ENV_SLAVE_DOMAIN_PARALLEL_THREADS%%
+loose_slave_parallel_threads = %%ENV:SVC_CONF_ENV_SLAVE_PARALLEL_THREADS%%
+loose_slave_parallel_max_queued =2M
+# 10.8
+loose_binlog_alter_two_phase = 1

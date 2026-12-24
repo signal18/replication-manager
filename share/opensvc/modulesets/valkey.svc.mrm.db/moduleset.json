@@ -1,0 +1,109 @@
+{
+  "$style": {
+    "indent": "\t",
+    "itemSep": ", ",
+    "keySep": ": ",
+    "ascii": true,
+    "finalNewline": true
+  },
+  "modulesets": [
+    {
+      "modules": [],
+      "rulesets": [
+        "valkey.svc.mrm.db.cnf"
+      ],
+      "modset_name": "valkey.svc.mrm.db.cnf",
+      "modulesets": [],
+      "publications": [
+        "replication-manager"
+      ],
+      "id": 377,
+      "responsibles": [
+        "replication-manager"
+      ]
+    },
+    {
+      "modules": [],
+      "rulesets": [
+        "valkey.svc.mrm.db.cnf"
+      ],
+      "modset_name": "valkey.svc.mrm.db",
+      "modulesets": [
+        "valkey.svc.mrm.db.cnf"
+      ],
+      "publications": [
+        "replication-manager"
+      ],
+      "id": 378,
+      "responsibles": [
+        "replication-manager"
+      ]
+    }
+  ],
+  "filtersets": [
+    {
+      "fset_stats": false,
+      "id": 458,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "slowlog",
+            "f_table": "v_tags",
+            "id": 401
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "valkey.log.slowlog"
+    },
+    {
+      "fset_stats": false,
+      "id": 459,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "cache",
+            "f_table": "v_tags",
+            "id": 410
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "valkey.persistence.cache"
+    },
+    {
+      "fset_stats": false,
+      "id": 460,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "persistent",
+            "f_table": "v_tags",
+            "id": 411
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "valkey.persistence.persistent"
+    }
+  ],
+  "rulesets": [
+    "valkey.svc.mrm.db.cnf.generic",
+    "valkey.svc.mrm.db.cnf",
+    "valkey.svc.mrm.db.cnf.slowlog",
+    "valkey.svc.mrm.db.cnf.cache",
+    "valkey.svc.mrm.db.cnf.persistent"
+  ]
+}

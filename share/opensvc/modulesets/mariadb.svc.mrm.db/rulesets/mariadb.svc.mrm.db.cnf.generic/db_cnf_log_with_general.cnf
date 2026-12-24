@@ -1,0 +1,9 @@
+# mariadb_command: SET GLOBAL general_log=1;
+# mariadb_default: SET GLOBAL general_log=0;
+
+# mysql_command: SET GLOBAL general_log=1;
+# mysql_default: SET GLOBAL general_log=0;
+
+[mysqld]
+general_log=1
+

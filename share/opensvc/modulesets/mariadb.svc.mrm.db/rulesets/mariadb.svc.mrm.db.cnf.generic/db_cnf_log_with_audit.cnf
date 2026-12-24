@@ -1,0 +1,22 @@
+### MariaDB Audit Plugin ###
+# mariadb_command: INSTALL SONAME 'server_audit'; SET GLOBAL server_audit_events = 'CONNECT,QUERY,TABLE,QUERY_DDL,QUERY_DML_NO_SELECT';SET GLOBAL server_audit_logging = ON ;SET GLOBAL server_audit_output_type = SYSLOG;SET GLOBAL server_audit_query_log_limit = 1024;SET GLOBAL server_audit_syslog_facility = LOG_USER ;SET GLOBAL server_audit_syslog_ident = 'mysql-server_auditing';
+# mariadb_default: SET GLOBAL server_audit_logging = 0;
+
+[mysqld]
+plugin_load_add ="server_audit.so"
+loose_server_audit  = FORCE_PLUS_PERMANENT
+loose_server_audit_events = CONNECT,QUERY,TABLE,QUERY_DDL,QUERY_DML_NO_SELECT
+loose_server_audit_logging = ON
+loose_server_audit_output_type = SYSLOG
+loose_server_audit_query_log_limit = 1024
+loose_server_audit_syslog_facility = LOG_USER
+loose_server_audit_syslog_ident = mysql-server_auditing
+loose_server_audit_syslog_priority = LOG_INFO
+
+# server_audit_excl_users = exclude,users,here
+# server_audit_incl_users = include,users,here
+
+# server_audit_file_rotate_now = OFF
+# server_audit_file_rotate_size = 100000
+# server_audit_file_rotations  = 9
+#server_audit_syslog_infod =

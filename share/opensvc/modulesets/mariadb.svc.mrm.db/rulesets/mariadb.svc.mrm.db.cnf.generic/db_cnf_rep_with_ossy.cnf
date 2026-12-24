@@ -1,0 +1,5 @@
+# mariadb_command: SET GLOBAL loose_slave_type_conversions='ALL_NON_LOSSY,ALL_LOSSY';
+# mariadb_default: SET GLOBAL loose_slave_type_conversions='ALL_NON_LOSSY';
+
+[mysqld]
+loose_slave_type_conversions='ALL_NON_LOSSY,ALL_LOSSY'

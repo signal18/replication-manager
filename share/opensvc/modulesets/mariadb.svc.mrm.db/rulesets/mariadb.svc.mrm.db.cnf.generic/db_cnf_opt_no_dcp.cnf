@@ -1,0 +1,7 @@
+# mariabd_version: 10.2.2
+# mariadb_command: SET GLOBAL optimizer_switch='condition_pushdown_for_derived=off';
+# mariadb_default: SET GLOBAL optimizer_switch='condition_pushdown_for_derived=on';
+# mariadb_documentation: https://mariadb.com/kb/en/condition-pushdown-into-derived-table-optimization/
+ 
+[mariadb]
+optimizer_switch='condition_pushdown_for_derived=off'

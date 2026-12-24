@@ -1,0 +1,5 @@
+# mariadb_command: SET SQL_MODE='ORACLE';
+# mariadb_default: SET SQL_MODE='STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION';
+
+[mariadb-10.3]
+sql_mode='oracle'

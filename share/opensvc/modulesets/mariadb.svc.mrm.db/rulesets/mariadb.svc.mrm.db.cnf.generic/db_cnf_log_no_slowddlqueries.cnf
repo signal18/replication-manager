@@ -1,0 +1,5 @@
+# mariadb_command: SET GLOBAL log_slow_admin_statements = 0;
+# mariadb_default: SET GLOBAL log_slow_admin_statements = 1;
+
+[mariadb]
+log_slow_admin_statements = 0

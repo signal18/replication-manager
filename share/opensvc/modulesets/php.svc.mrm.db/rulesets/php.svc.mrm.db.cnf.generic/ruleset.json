@@ -1,0 +1,56 @@
+{
+  "fset_name": null,
+  "ruleset_name": "php.svc.mrm.db.cnf.generic",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/php/8.4/fpm/pool.d/zzz-cloud18-sizing.conf",
+          "fmt": "@file:php_fpm_pool_sizing.conf"
+        }
+      },
+      "var_updated": "2026-12-08 15:45:22",
+      "var_name": "php_fpm_pool_sizing",
+      "id": 6381
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/php/8.4/fpm/conf.d/zzz-cloud18-sizing.ini",
+          "fmt": "@file:php_ini_sizing.ini"
+        }
+      },
+      "var_updated": "2026-11-23 13:30:02",
+      "var_name": "php_ini_sizing",
+      "id": 6382
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1189,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

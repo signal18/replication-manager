@@ -1,0 +1,7 @@
+# mariadb_command: EXECUTE IMMEDIATE IF(@@skip_name_resolve=0,"SELECT 'Unchanged skip_name_resolve'", "SET GLOBAL skip_name_resolve = 0");
+# mariadb_default: set global EXECUTE IMMEDIATE IF(@@skip_name_resolve=1,"SELECT 'Unchanged skip_name_resolve'", "SET GLOBAL skip_name_resolve = 1");
+# mysql_command: set global SET GLOBAL skip_name_resolve=0;
+# mysql_default: set global SET GLOBAL skip_name_resolve=1;
+
+[mysqld]
+skip_name_resolve=off
