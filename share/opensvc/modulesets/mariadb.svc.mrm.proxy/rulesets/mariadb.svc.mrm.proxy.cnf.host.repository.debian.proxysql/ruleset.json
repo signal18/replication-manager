@@ -1,0 +1,63 @@
+{
+  "fset_name": "system.deb",
+  "ruleset_name": "mariadb.svc.mrm.proxy.cnf.host.repository.debian.proxysql",
+  "variables": [
+    {
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/host/proxysql/bootstrap",
+          "mode": 755,
+          "fmt": "@file:bootstrap"
+        }
+      },
+      "var_name": "bootstrap"
+    },
+    {
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/host/proxysql/start",
+          "mode": 755,
+          "fmt": "@file:start"
+        }
+      },
+      "var_name": "start"
+    },
+    {
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/host/proxysql/install",
+          "mode": 755,
+          "fmt": "@file:install"
+        }
+      },
+      "var_name": "install"
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": []
+}

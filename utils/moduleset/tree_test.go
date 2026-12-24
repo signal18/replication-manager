@@ -88,3 +88,26 @@ func TestExportsAreTheBuildOfTheTree(t *testing.T) {
 		}
 	}
 }
+
+// The served host scripts (share/dashboard/static/configurator/onpremise) are the build of the
+// host scripts' rulesets of the tree, file for file, and every script is a 755 file variable at
+// init/host/<product>/.
+func TestHostScriptsAreTheBuildOfTheTree(t *testing.T) {
+	differ, err := BuildHostScripts(filepath.Join(exports, "modulesets"), "../../share/dashboard/static/configurator/onpremise", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range differ {
+		t.Errorf("not the build of the moduleset tree (make modulesets): %s", d)
+	}
+	files, err := HostScripts(filepath.Join(exports, "modulesets"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no host script (%v)", err)
+	}
+	if _, ok := HostScriptDir("mariadb.svc.mrm.db.cnf.deb"); ok {
+		t.Error("a cnf ruleset taken for a host scripts' one")
+	}
+	if d, ok := HostScriptDir("mariadb.svc.mrm.proxy.cnf.host.repository.redhat.haproxy"); !ok || d != "repository/redhat/haproxy" {
+		t.Errorf("%q %v", d, ok)
+	}
+}

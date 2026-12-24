@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"regexp"
@@ -17,7 +18,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
+	"github.com/signal18/replication-manager/share"
 	"github.com/signal18/replication-manager/utils/misc"
 	"golang.org/x/crypto/ssh"
 )
@@ -728,28 +732,22 @@ const (
 )
 
 // guestPackagesScript is the shell script that installs, in a guest repman created, what the
-// on-premise bootstrap of the service needs and a template made from a plain cloud image lacks:
-// wget (the bootstrap is downloaded with it), and the service's package (the bootstrap
-// configures the service, it does not install it): mariadb-server for a database server, with
-// its service disabled and the distribution's my.cnf removed (the bootstrap writes its own and
-// never replaces one it did not write); proxysql or haproxy for a proxy. Only what is missing is
-// installed: a template that has them (made by hand, as documented) costs nothing. It writes its
-// exit code in marker (the caller polls it: an SSH session is bounded by
-// db-servers-connect-timeout, an installation is not).
-func guestPackagesScript(kind string, proxyType string, marker string) string {
-	var need string
-	switch {
-	case kind == hostKindDatabase:
-		need = `command -v mysql_install_db >/dev/null 2>&1 || command -v mariadb-install-db >/dev/null 2>&1 || { need="$need mariadb-server"; fresh_db=1; }`
-	case proxyType == config.ConstProxySqlproxy:
-		need = `command -v proxysql >/dev/null 2>&1 || { need="$need proxysql"; proxysql_repo=1; }`
-	case proxyType == config.ConstProxyHaproxy:
-		need = `command -v haproxy >/dev/null 2>&1 || need="$need haproxy"`
-	}
+// on-premise bootstrap of the service needs and a template made from a plain cloud image lacks.
+// Its first lines and the package manager part are replication-manager's (wget, with which the
+// bootstrap is downloaded; apt-get or dnf; the ProxySQL repository, ProxySQL being in no
+// distribution's archive); the product part is the product's install script of the moduleset
+// tree (init/host/<product>/install, guestInstallFragment): what the product needs (mariadb-server
+// for a database server, with the distribution's my.cnf removed and the allocator library of
+// jemalloc; proxysql; haproxy), and after_install, which enables the product's unit so that it
+// starts again at each boot of the guest. Only what is missing is installed: a template that has
+// them (made by hand, as documented) costs nothing. It writes its exit code in marker (the caller
+// polls it: an SSH session is bounded by db-servers-connect-timeout, an installation is not).
+func guestPackagesScript(fragment string, jemalloc string, marker string) string {
 	return fmt.Sprintf(`rm -f %[1]s; nohup sh -c '(
 set -e
 export DEBIAN_FRONTEND=noninteractive
 need=""; fresh_db=""; proxysql_repo=""
+jemalloc="%[5]s"
 command -v wget >/dev/null 2>&1 || need="$need wget"
 %[2]s
 if [ -n "$need" ]; then
@@ -769,11 +767,47 @@ if [ -n "$need" ]; then
     echo "cannot install$need: no apt-get (or dnf, without proxysql) in the guest; put them in the template" >&2; exit 1
   fi
 fi
-if [ -n "$fresh_db" ]; then
-  systemctl disable --now mariadb 2>/dev/null || systemctl disable --now mysql 2>/dev/null || true
-  rm -f /etc/mysql/my.cnf
-fi
-); echo $? > %[1]s' > /var/log/repman-guest-packages.log 2>&1 &`, marker, need, proxysqlAptKey, proxysqlAptRepository)
+after_install
+); echo $? > %[1]s' > /var/log/repman-guest-packages.log 2>&1 &`, marker, strings.TrimRight(fragment, "\n"), proxysqlAptKey, proxysqlAptRepository, jemalloc)
+}
+
+// shellWord: a value put between double quotes of a script holds only these characters.
+var shellWord = regexp.MustCompile(`^[A-Za-z0-9._/+-]*$`)
+
+// guestInstallFragment is the product part of the guest installation of t (the install script of
+// the moduleset tree, as served: dashboard/static/configurator/onpremise/repository/<os family>/
+// <product>/install, the OS family of the database tags; OS packages, whatever the package tag),
+// its #! line and its comments left out, and the allocator preload it installs the library of (a
+// database server's, when it is a plain library name or path).
+func (cluster *Cluster) guestInstallFragment(t HostTarget) (string, string, error) {
+	product := configurator.ProductMariaDB
+	jemalloc := ""
+	if t.Proxy != nil {
+		product = configurator.Product(t.Proxy.GetType())
+	} else if preload, _ := cluster.GetDBAllocatorEnv(); shellWord.MatchString(preload) {
+		jemalloc = preload
+	}
+	r := cluster.Configurator.HostDelivery(product, orchestrators.DeliveryPackages)
+	r.Kind = orchestrators.DeliveryPackages
+	dir, err := configurator.SelectDelivery(r)
+	if err != nil {
+		return "", "", err
+	}
+	data, err := fs.ReadFile(share.EmbededDbModuleFS, "dashboard/static/configurator/onpremise/"+dir+"/install")
+	if err != nil {
+		return "", "", fmt.Errorf("%w: no install script of %s (%s)", configurator.ErrNotDelivered, product, err)
+	}
+	var lines []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			lines = append(lines, l)
+		}
+	}
+	fragment := strings.Join(lines, "\n")
+	if strings.Contains(fragment, "'") {
+		return "", "", fmt.Errorf("the install script of %s holds a single quote", product)
+	}
+	return fragment, jemalloc, nil
 }
 
 // prepareCreatedGuest installs in the guest of a VM repman just created what the on-premise
@@ -781,12 +815,12 @@ fi
 // prov-db-host-reboot-timeout of the creation). The command is logged (F11); it carries no
 // secret.
 func (cluster *Cluster) prepareCreatedGuest(ctx context.Context, t HostTarget, address string) error {
-	proxyType := ""
-	if t.Proxy != nil {
-		proxyType = t.Proxy.GetType()
+	fragment, jemalloc, err := cluster.guestInstallFragment(t)
+	if err != nil {
+		return fmt.Errorf("the packages of %s not installed: %w", t.URL(), err)
 	}
 	marker := "/run/repman-guest-packages.rc"
-	script := guestPackagesScript(t.Kind(), proxyType, marker)
+	script := guestPackagesScript(fragment, jemalloc, marker)
 	cluster.logHostVM(config.LvlInfo, "installing in the guest of %s what its on-premise bootstrap needs, when missing: %s", t.URL(), script)
 	if _, err := hostGuestRun(cluster, address, script); err != nil {
 		return fmt.Errorf("the packages of %s not installed (SSH: %w)", t.URL(), err)

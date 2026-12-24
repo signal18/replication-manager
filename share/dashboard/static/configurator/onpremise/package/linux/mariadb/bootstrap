@@ -65,6 +65,21 @@ get $REPLICATION_MANAGER_URL/api/clusters/$REPLICATION_MANAGER_CLUSTER_NAME/serv
 if [ $? -eq 0 ]; then
 	mkdir /bootstrap
 	cat config.tar.gz  | tar xzvf - -C /bootstrap
+	# An action asked (REPLICATION_MANAGER_ACTION: start, upgrade, install) runs the archive's own
+	# script of it (init/host/mariadb/<action>, the scripts built with this configuration); the
+	# bootstrap itself is this script, of the same build, and goes on below.
+	if [ -n "$REPLICATION_MANAGER_ACTION" ] && [ "$REPLICATION_MANAGER_ACTION" != "bootstrap" ]; then
+		action="/bootstrap/init/host/mariadb/$REPLICATION_MANAGER_ACTION"
+		rc=1
+		if [ -f "$action" ]; then
+			bash "$action"
+			rc=$?
+		else
+			echo "bootstrap: no $REPLICATION_MANAGER_ACTION in the configuration archive" >&2
+		fi
+		rm -rf config.tar.gz /bootstrap
+		exit $rc
+	fi
 	chown -R mysql:mysql /bootstrap
 	mkdir -p /var/lib/replication-manager/$REPLICATION_MANAGER_CLUSTER_NAME/$REPLICATION_MANAGER_HOST_NAME_$REPLICATION_MANAGER_HOST_PORT
 	cp -rpn /bootstrap/* /var/lib/replication-manager/$REPLICATION_MANAGER_CLUSTER_NAME/$REPLICATION_MANAGER_HOST_NAME_$REPLICATION_MANAGER_HOST_PORT/

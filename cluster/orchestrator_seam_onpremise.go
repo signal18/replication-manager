@@ -205,12 +205,14 @@ func (h onPremiseHost) HaveDBTag(tag string) bool {
 	return h.cluster.Configurator.HaveTag(configurator.TypeDB, tag)
 }
 
-func (h onPremiseHost) StartDatabaseScript() string {
-	return h.cluster.Configurator.GetSshStartDBScript()
+func (h onPremiseHost) StartDatabaseScript(db orchestrators.Database) string {
+	server, _ := db.(*ServerMonitor)
+	return h.cluster.hostScript(server, "start", h.cluster.Conf.OnPremiseSSHStartDbScript, h.cluster.Configurator.GetSshStartDBScript())
 }
 
-func (h onPremiseHost) UpgradeDatabaseScript() string {
-	return h.cluster.Configurator.GetSshUpgradeDBScript()
+func (h onPremiseHost) UpgradeDatabaseScript(db orchestrators.Database) string {
+	server, _ := db.(*ServerMonitor)
+	return h.cluster.hostScript(server, "upgrade", h.cluster.Conf.OnPremiseSSHUpgradeDbScript, h.cluster.Configurator.GetSshUpgradeDBScript())
 }
 
 // RedactGuestOutput: every Database the seam hands the backend is a *ServerMonitor.

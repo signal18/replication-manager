@@ -68,12 +68,43 @@ get $REPLICATION_MANAGER_URL/api/clusters/$REPLICATION_MANAGER_CLUSTER_NAME/serv
 if [ $? -eq 0 ]; then
 	mkdir /bootstrap
 	cat config.tar.gz  | tar xzvf - -C /bootstrap
+	# An action asked (REPLICATION_MANAGER_ACTION: start, upgrade, install) runs the archive's own
+	# script of it (init/host/mariadb/<action>, the scripts built with this configuration); the
+	# bootstrap itself is this script, of the same build, and goes on below.
+	if [ -n "$REPLICATION_MANAGER_ACTION" ] && [ "$REPLICATION_MANAGER_ACTION" != "bootstrap" ]; then
+		action="/bootstrap/init/host/mariadb/$REPLICATION_MANAGER_ACTION"
+		rc=1
+		if [ -f "$action" ]; then
+			bash "$action"
+			rc=$?
+		else
+			echo "bootstrap: no $REPLICATION_MANAGER_ACTION in the configuration archive" >&2
+		fi
+		rm -rf config.tar.gz /bootstrap
+		exit $rc
+	fi
 	rm -rf  /var/lib/mysql
   mkdir -p /var/lib/mysql
 	chown -R mysql:mysql  /var/lib/mysql
   chown -R mysql:mysql /bootstrap/data/.system
 	cp -rpn /bootstrap/data/.system /var/lib/mysql
 	write_cnf /etc/mysql
+	# The allocator of the database (prov-db-docker-jemalloc-preload, MALLOC_ARENA_MAX from
+	# prov-cores): a systemd drop-in, written only when the library is on the host (a guest
+	# replication-manager created installs it; a host of the client keeps what it has).
+	JEMALLOC_CONF=/bootstrap/init/host/mariadb/jemalloc.conf
+	if [ -f "$JEMALLOC_CONF" ]; then
+		lib=$(sed -n 's/^Environment=LD_PRELOAD=//p' "$JEMALLOC_CONF")
+		if [ -z "$lib" ]; then
+			echo "bootstrap: no allocator preload (prov-db-docker-jemalloc-preload is empty)"
+		elif ldconfig -p 2>/dev/null | grep -q "$lib" || [ -e "$lib" ]; then
+			mkdir -p /etc/systemd/system/mariadb.service.d
+			cp "$JEMALLOC_CONF" /etc/systemd/system/mariadb.service.d/jemalloc.conf
+			systemctl daemon-reload
+		else
+			echo "bootstrap: $lib is not on the host: the database keeps its default allocator"
+		fi
+	fi
 	rm -rf config.tar.gz
 	rm -rf  /bootstrap
 fi

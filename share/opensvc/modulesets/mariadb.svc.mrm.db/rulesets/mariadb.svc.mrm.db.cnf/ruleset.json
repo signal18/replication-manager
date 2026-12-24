@@ -10,7 +10,11 @@
     "mariadb.svc.mrm.db.cnf.generic",
     "mariadb.svc.mrm.db.cnf.package",
     "mariadb.svc.mrm.db.cnf.rpm",
-    "mariadb.svc.mrm.db.cnf.deb"
+    "mariadb.svc.mrm.db.cnf.deb",
+    "mariadb.svc.mrm.db.cnf.host.repository.debian.mariadb",
+    "mariadb.svc.mrm.db.cnf.host.repository.debian.mysql",
+    "mariadb.svc.mrm.db.cnf.host.repository.redhat.mariadb",
+    "mariadb.svc.mrm.db.cnf.host.package.linux.mariadb"
   ],
   "publications": [
     "replication-manager"

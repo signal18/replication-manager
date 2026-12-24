@@ -2742,6 +2742,10 @@
     "mariadb.svc.mrm.db.cnf.generic.enginetidesdb",
     "mariadb.svc.mrm.db.cnf.generic.mem_withinmemory",
     "mariadb.svc.mrm.db.cnf.generic.engineduckdb",
-    "mariadb.svc.mrm.db.cnf.generic.opt_withanalytic"
+    "mariadb.svc.mrm.db.cnf.generic.opt_withanalytic",
+    "mariadb.svc.mrm.db.cnf.host.repository.debian.mariadb",
+    "mariadb.svc.mrm.db.cnf.host.repository.debian.mysql",
+    "mariadb.svc.mrm.db.cnf.host.repository.redhat.mariadb",
+    "mariadb.svc.mrm.db.cnf.host.package.linux.mariadb"
   ]
 }

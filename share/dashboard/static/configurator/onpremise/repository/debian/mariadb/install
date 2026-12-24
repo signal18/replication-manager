@@ -1,0 +1,19 @@
+#!/bin/sh
+# The product part of the installation of MariaDB in a guest replication-manager created (a VM
+# backend; never on a host of the client). replication-manager runs it inside its own installer
+# (prepareCreatedGuest): after its first lines (set -e; need, the packages to install; fresh_db;
+# proxysql_repo; jemalloc, the allocator preload of prov-db-docker-jemalloc-preload; wget when
+# missing), before the installation of need with apt-get or dnf, which then calls after_install.
+# It holds no single quote: it runs inside a single-quoted sh -c.
+command -v mysql_install_db >/dev/null 2>&1 || command -v mariadb-install-db >/dev/null 2>&1 || { need="$need mariadb-server"; fresh_db=1; }
+if [ -n "$jemalloc" ] && ! ldconfig -p 2>/dev/null | grep -q "$jemalloc"; then
+  if command -v apt-get >/dev/null 2>&1; then need="$need libjemalloc2"; else need="$need jemalloc"; fi
+fi
+after_install() {
+  if [ -n "$fresh_db" ]; then
+    systemctl disable --now mariadb 2>/dev/null || systemctl disable --now mysql 2>/dev/null || true
+    rm -f /etc/mysql/my.cnf
+  fi
+  # started again at each boot of the guest; its bootstrap starts it the first time
+  systemctl enable mariadb 2>/dev/null || systemctl enable mysql 2>/dev/null || true
+}

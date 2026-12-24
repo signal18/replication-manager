@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 )
 
@@ -128,28 +129,93 @@ func TestProxyHostSuffix(t *testing.T) {
 	}
 }
 
-// The packages script installs only what is missing, per kind, and is valid shell.
+// guestInstall is the guest installation script of a database server (Proxy nil) or of a proxy
+// of type typ, for a cluster with the allocator preload preload and the database tags tags.
+func guestInstall(t *testing.T, typ string, preload string, tags ...string) string {
+	t.Helper()
+	cl := &Cluster{Name: "c1", Conf: &config.Config{ProvDBDockerJemallocPreload: preload, ProvCores: "4"}}
+	for _, tag := range tags {
+		cl.Configurator.AddTag(configurator.TypeDB, tag)
+	}
+	target := HostTarget{}
+	if typ != "" {
+		target.Proxy = newTestKindProxy(cl, typ, func(b *Proxy) { *b = Proxy{Type: typ, Name: "prx1", ClusterGroup: cl} })
+	}
+	fragment, jemalloc, err := cl.guestInstallFragment(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return guestPackagesScript(fragment, jemalloc, "/run/m.rc")
+}
+
+// The packages script installs only what is missing, per product, enables the product at boot,
+// and is valid shell; the product part is the tree's install script, the redhat one identical.
 func TestGuestPackagesScript(t *testing.T) {
-	for kind, want := range map[string]string{
-		hostKindDatabase:          "mariadb-server",
-		config.ConstProxySqlproxy: proxysqlAptRepository,
-		config.ConstProxyHaproxy:  "haproxy",
+	for typ, want := range map[string][]string{
+		"":                        {"mariadb-server", "libjemalloc2", `jemalloc="libjemalloc.so.2"`, "systemctl enable mariadb", "rm -f /etc/mysql/my.cnf"},
+		config.ConstProxySqlproxy: {proxysqlAptRepository, `need="$need proxysql"`, "systemctl enable proxysql"},
+		config.ConstProxyHaproxy:  {`need="$need haproxy"`, "systemctl enable haproxy"},
 	} {
-		k, typ := kind, ""
-		if kind != hostKindDatabase {
-			k, typ = hostKindProxy, kind
-		}
-		script := guestPackagesScript(k, typ, "/run/m.rc")
-		if !strings.Contains(script, want) || !strings.Contains(script, "command -v wget") || !strings.Contains(script, "/run/m.rc") {
-			t.Errorf("%s: %s", kind, script)
+		script := guestInstall(t, typ, "libjemalloc.so.2")
+		for _, w := range append(want, "command -v wget", "/run/m.rc", "\nafter_install\n") {
+			if !strings.Contains(script, w) {
+				t.Errorf("%q lacks %s: %s", typ, w, script)
+			}
 		}
 		inner := script[strings.Index(script, "sh -c '")+len("sh -c '") : strings.LastIndex(script, "' >")]
 		if out, err := exec.Command("sh", "-n", "-c", inner).CombinedOutput(); err != nil {
-			t.Errorf("%s: not valid shell: %v %s", kind, err, out)
+			t.Errorf("%q: not valid shell: %v %s", typ, err, out)
 		}
 		if out, err := exec.Command("sh", "-n", "-c", script).CombinedOutput(); err != nil {
-			t.Errorf("%s: the command is not valid shell: %v %s", kind, err, out)
+			t.Errorf("%q: the command is not valid shell: %v %s", typ, err, out)
 		}
+		if rpm := guestInstall(t, typ, "libjemalloc.so.2", "rpm"); rpm != script {
+			t.Errorf("%q: the redhat install differs from the debian one", typ)
+		}
+	}
+	if script := guestInstall(t, "", ""); !strings.Contains(script, `jemalloc=""`) {
+		t.Errorf("an empty preload still installs the allocator: %s", script)
+	}
+	if script := guestInstall(t, "", "lib$(reboot).so"); !strings.Contains(script, `jemalloc=""`) {
+		t.Errorf("a preload that is no plain library name reaches the script: %s", script)
+	}
+}
+
+// Run against stub commands, the database server's installation installs mariadb-server and the
+// allocator library on a fresh guest, then disables the unit the package started and enables it
+// at boot, in that order (a guest replication-manager created comes back after a reboot).
+func TestGuestInstallEnablesTheUnit(t *testing.T) {
+	bin := t.TempDir()
+	calls := filepath.Join(t.TempDir(), "calls")
+	for _, cmd := range []string{"apt-get", "systemctl", "wget", "rm", "ldconfig"} {
+		stub := "#!/bin/sh\necho \"" + cmd + " $*\" >> " + calls + "\n"
+		if err := os.WriteFile(filepath.Join(bin, cmd), []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tool := range []string{"grep", "cat", "sh"} {
+		if p, err := exec.LookPath(tool); err == nil {
+			os.Symlink(p, filepath.Join(bin, tool))
+		}
+	}
+	marker := filepath.Join(t.TempDir(), "rc")
+	script := strings.ReplaceAll(guestInstall(t, "", "libjemalloc.so.2"), "/run/m.rc", marker)
+	inner := script[strings.Index(script, "sh -c '")+len("sh -c '") : strings.LastIndex(script, "' >")]
+	cmd := exec.Command("/bin/sh", "-c", inner)
+	cmd.Env = []string{"PATH=" + bin}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if rc, _ := os.ReadFile(marker); strings.TrimSpace(string(rc)) != "0" {
+		t.Fatalf("exit code %q in the marker", rc)
+	}
+	got, _ := os.ReadFile(calls)
+	log := string(got)
+	install := strings.Index(log, "apt-get install -y -q mariadb-server libjemalloc2")
+	disable := strings.Index(log, "systemctl disable --now mariadb")
+	enable := strings.Index(log, "systemctl enable mariadb")
+	if install < 0 || disable < install || enable < disable || !strings.Contains(log, "rm -f /etc/mysql/my.cnf") {
+		t.Errorf("calls:\n%s", log)
 	}
 }
 

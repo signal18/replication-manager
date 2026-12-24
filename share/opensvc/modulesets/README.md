@@ -20,6 +20,24 @@ whose value cannot be split exactly (a directory, a value with a carriage return
 `go run ./tools/moduleset decompile -in share/opensvc/moduleset_<name>.json` writes the tree of an
 export (to take a change made on the collector into the tree, then compare).
 
+## Building, checking, fixing
+
+`make modulesets-check` can run on every build. The collector is fed only from a release build,
+never from a nightly (a nightly is development: compliance is not created from it); wiring the feed
+into the release pipeline waits for the maintainer's word.
+
+A moduleset fix for our own cloud does not wait for a release: an instance prefers the back
+office's pull copy of a moduleset over the embedded one and applies a new one after its accept (its
+CRC). Fix the tree on develop, `make modulesets`; the back office delivers the built export as the
+pull copy to the named instances only (never to every paid instance: the on-premise clients get
+release snapshots), and they accept it as usual. The next release carries the fix and feeds the
+collector.
+
+The host scripts (`rulesets/<moduleset>.cnf.host.<packaging>.<os>.<product>/`, each file at
+`init/host/<product>/<file>` of config.tar.gz) are also built into the tree the hosts download from,
+`share/dashboard/static/configurator/onpremise/<packaging>/<os>/<product>/` (raw: a file that needs
+an `%%ENV%%` substituted is in the archive only). Edit them here, never there.
+
 ## Feeding the collector
 
 `go run ./tools/moduleset feed -name <moduleset> -groups-like <moduleset>` writes the build of a tree

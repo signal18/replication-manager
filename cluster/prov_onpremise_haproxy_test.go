@@ -241,3 +241,55 @@ func TestOnPremiseProxyBootstrapOnInput(t *testing.T) {
 		t.Fatalf("a failed bootstrap: %v", err)
 	}
 }
+
+// A start and an upgrade send the server's archive script (init/host/mariadb/<action>) when the
+// rendered archive has it, else today's file; the setting wins over both.
+func TestHostScriptPrefersTheArchive(t *testing.T) {
+	cl := &Cluster{Conf: &config.Config{}}
+	server := &ServerMonitor{Datadir: t.TempDir()}
+	if got := cl.hostScript(server, "start", "", "/served/start"); got != "/served/start" {
+		t.Fatalf("no archive: %q", got)
+	}
+	rendered := filepath.Join(server.Datadir, "init/init/host/mariadb/start")
+	os.MkdirAll(filepath.Dir(rendered), 0o755)
+	os.WriteFile(rendered, []byte("#!/bin/bash\n"), 0o755)
+	if got := cl.hostScript(server, "start", "", "/served/start"); got != rendered {
+		t.Fatalf("archive: %q", got)
+	}
+	if got := cl.hostScript(server, "upgrade", "", "/served/upgrade"); got != "/served/upgrade" {
+		t.Fatalf("an archive without upgrade: %q", got)
+	}
+	if got := cl.hostScript(server, "start", "/mine", "/mine"); got != "/mine" {
+		t.Fatalf("the setting: %q", got)
+	}
+}
+
+// The database bootstraps run an action asked from the archive (REPLICATION_MANAGER_ACTION)
+// before anything else touches the host, and write the allocator drop-in only when its library is
+// on the host.
+func TestMariadbBootstrapActionAndAllocator(t *testing.T) {
+	for _, dir := range []string{"repository/debian/mariadb", "repository/redhat/mariadb", "package/linux/mariadb"} {
+		data, err := os.ReadFile(filepath.Join(onPremiseBootstrapDir, dir, "bootstrap"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(data)
+		dispatch := strings.Index(s, `action="/bootstrap/init/host/mariadb/$REPLICATION_MANAGER_ACTION"`)
+		extract := strings.Index(s, "tar xzvf - -C /bootstrap")
+		if dispatch < extract || extract < 0 {
+			t.Errorf("%s: no action dispatch right after the extraction", dir)
+		}
+		if wipe := strings.Index(s, "rm -rf  /var/lib/mysql"); wipe >= 0 && wipe < dispatch {
+			t.Errorf("%s: the datadir is removed before an action runs", dir)
+		}
+		if dir == "package/linux/mariadb" {
+			continue
+		}
+		if !strings.Contains(s, `elif ldconfig -p 2>/dev/null | grep -q "$lib" || [ -e "$lib" ]; then`) || !strings.Contains(s, "/etc/systemd/system/mariadb.service.d/jemalloc.conf") {
+			t.Errorf("%s: no allocator drop-in conditioned on its library", dir)
+		}
+		if out, err := exec.Command("bash", "-n", "-c", s).CombinedOutput(); err != nil {
+			t.Errorf("%s: %v %s", dir, err, out)
+		}
+	}
+}

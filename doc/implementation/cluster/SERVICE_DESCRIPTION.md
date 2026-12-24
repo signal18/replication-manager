@@ -303,10 +303,58 @@ Today's methods (cluster/orchestrator.go, develop f1ba6faf0), mapped:
   or adds a product's configuration or delivery script with a normal pull request on the public
   repository, without access to the collector; the build feeds the collector from the tree. A
   contributor's script follows the same tag hierarchy (a ruleset's filterset is the tag it is written
-  for) and is covered by the tree's tests. The feed of the collector from the tree, its environment
-  (COLLECTOR_API, COLLECTOR_USER, COLLECTOR_PASSWORD, a dry-run switch) and the host scripts'
-  rulesets come next; until then the collector is fed as before and its export decompiled
-  (`go run ./tools/moduleset decompile`) to take a change made there into the tree.
+  for) and is covered by the tree's tests. `make modulesets-check` can run on every build; the
+  collector is fed from the tree (`go run ./tools/moduleset feed`, additive only, its connection from
+  COLLECTOR_API, COLLECTOR_USER, COLLECTOR_PASSWORD, COLLECTOR_DRY_RUN=1 for a dry run) only from a
+  release build, never from a nightly (a nightly is development: compliance is not created from
+  it); wiring it into the release pipeline waits for the maintainer's word. A change made on the
+  collector is taken into the tree with `go run ./tools/moduleset decompile`.
+- **The fix path of a moduleset**: an instance prefers the back office's pull copy of a moduleset
+  over the embedded one and applies a new one after its accept (its CRC). A moduleset fix for our
+  own cloud does not wait for a release: the tree is fixed on develop, `make modulesets` builds the
+  export, the back office delivers it as the pull copy to the named instances only (never to every
+  paid instance: the on-premise clients get release snapshots), and they accept it as usual. The
+  next release carries the fix and feeds the collector.
+- **The host scripts are in the moduleset tree** (2026-12-24): one ruleset per product, packaging
+  and OS family, `<moduleset>.cnf.host.<packaging>.<os>.<product>` (packaging `repository` or
+  `package`, OS `debian`, `redhat` or `linux`; filterset system.deb, system.rpm, system.package),
+  each script a file variable at `init/host/<product>/<action>` of config.tar.gz, mode 755. `make
+  modulesets` also writes the tree the hosts download from
+  (share/dashboard/static/configurator/onpremise/<packaging>/<os>/<product>/<file>, raw: a file that
+  needs an `%%ENV%%` substituted is in the archive only); TestHostScriptsAreTheBuildOfTheTree
+  checks it. The actions:
+  - `install` (MariaDB, ProxySQL, HAProxy, repository debian and redhat): the product part of the
+    installation in a guest replication-manager created (`guestPackagesScript` runs it inside its own
+    first lines, wget and the package manager): the product's package, for MariaDB the allocator
+    library (libjemalloc2 / jemalloc) when prov-db-docker-jemalloc-preload is set, and
+    `after_install`, which enables the unit so the product starts again at each boot of the guest
+    (MariaDB's package install used to leave it disabled: the guest did not bring it back after a
+    reboot). It never runs on a host of the client.
+  - `bootstrap` (the configuration, the entry point the host downloads): after it extracts the
+    archive, an action asked (`REPLICATION_MANAGER_ACTION`) runs the archive's own script of it;
+    the bootstrap itself goes on inline (the served script and the archive's are one build). For
+    MariaDB on a repository install, it writes the allocator's systemd drop-in
+    (`/etc/systemd/system/mariadb.service.d/jemalloc.conf`: `LD_PRELOAD` from
+    prov-db-docker-jemalloc-preload, `MALLOC_ARENA_MAX` from prov-cores, GetDBAllocatorEnv, the
+    container's pair) only when the library is on the host, else says so in its output; an empty
+    preload writes none.
+  - `start`, `upgrade`: a start and an upgrade of a database server send the script of the server's
+    rendered archive (`init/host/mariadb/<action>`) when it holds one, else the served file, the
+    onpremise-ssh-*-db-script setting first (cluster/configurator_host.go hostScript).
+  - `remove`: no command exists anywhere (an on-premise Unprovision leaves the host as it is): no
+    script, a gap.
+  - Gaps: no install for the binary package (package/linux); no upgrade for the proxies; the
+    proxies' start is still the inline `systemctl start` of their plugin; the MySQL scripts
+    (repository/debian/mysql) are never run, every database server takes the mariadb ones; the
+    package/linux MariaDB gets no drop-in (no systemd unit of the distribution).
+  - On a host of the client (on-premise), the boot behaviour is left as it is: replication-manager
+    installs nothing there and enables nothing (the HAProxy bootstrap enables its service, as it
+    always did).
+  - Interim choices, each in one place, reversible: the moduleset tree is the one source of the
+    served scripts (utils/moduleset/static.go); the rpm/package precedence is today's (the
+    bootstrap takes package over rpm, the start and upgrade scripts rpm over package:
+    configurator/delivery.go dbScriptURL; both host rulesets match a cluster carrying both tags);
+    the allocator key keeps its name, prov-db-docker-jemalloc-preload.
 - **A file rule's mode and a script's interpreter** (2026-12-24): the configurator applies a file
   rule's numeric mode (755: an executable in config.tar.gz; an unresolved `%%ENV%%` or 0 is no mode)
   and writes the generated header on the second line of a `#!` script. The host scripts' rulesets

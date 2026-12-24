@@ -5,7 +5,7 @@
 // Command moduleset builds the configurator's moduleset exports from their source tree, and
 // decompiles an export into it (utils/moduleset, share/opensvc/modulesets/README.md).
 //
-//	moduleset build [-tree share/opensvc/modulesets] [-out share/opensvc]
+//	moduleset build [-tree share/opensvc/modulesets] [-out share/opensvc] [-static share/dashboard/static/configurator/onpremise]
 //	moduleset check [-tree ...] [-out ...]      exit 1 when an export differs from its tree
 //	moduleset decompile -in share/opensvc/moduleset_<name>.json [-tree ...]
 //	moduleset feed -name <moduleset> [-groups-like <moduleset>] [-tree ...]
@@ -33,6 +33,7 @@ func main() {
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	tree := fs.String("tree", "share/opensvc/modulesets", "the source tree, one directory per moduleset")
 	out := fs.String("out", "share/opensvc", "where the exports are written (moduleset_<name>.json)")
+	static := fs.String("static", "share/dashboard/static/configurator/onpremise", "where the host scripts are served from (their build)")
 	in := fs.String("in", "", "decompile: the export to decompile")
 	name := fs.String("name", "", "feed: the moduleset to feed the collector with")
 	groupsLike := fs.String("groups-like", os.Getenv("COLLECTOR_GROUPS_LIKE"), "feed: the moduleset whose groups every object gets")
@@ -40,9 +41,9 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "build":
-		err = build(*tree, *out, false)
+		err = build(*tree, *out, *static, false)
 	case "check":
-		err = build(*tree, *out, true)
+		err = build(*tree, *out, *static, true)
 	case "decompile":
 		err = decompile(*in, *tree)
 	case "feed":
@@ -62,7 +63,7 @@ func usage() {
 }
 
 // build writes (or, with check, compares) the export of every moduleset of the tree.
-func build(tree, out string, check bool) error {
+func build(tree, out, static string, check bool) error {
 	names, err := moduleset.Names(tree)
 	if err != nil {
 		return err
@@ -84,6 +85,15 @@ func build(tree, out string, check bool) error {
 		if err := os.WriteFile(path, data, 0o644); err != nil {
 			return err
 		}
+	}
+	scripts, err := moduleset.BuildHostScripts(tree, static, check)
+	if err != nil {
+		return err
+	}
+	if check {
+		differ = append(differ, scripts...)
+	} else if len(scripts) > 0 {
+		return fmt.Errorf("served host scripts not in the moduleset tree: %s", strings.Join(scripts, " "))
 	}
 	if len(differ) > 0 {
 		return fmt.Errorf("not the build of the tree (run make modulesets): %s", strings.Join(differ, " "))

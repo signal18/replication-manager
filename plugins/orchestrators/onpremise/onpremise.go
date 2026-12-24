@@ -41,12 +41,13 @@ type Host interface {
 	Databases() []orchestrators.Database
 	// HaveDBTag tells whether the cluster's database tags include tag (linux, rpm, package).
 	HaveDBTag(tag string) bool
-	// StartDatabaseScript is the local script a start sends to the host (onpremise-ssh-start-db-script,
-	// else the built-in one).
-	StartDatabaseScript() string
-	// UpgradeDatabaseScript is the local script an upgrade sends to the host
-	// (onpremise-ssh-upgrade-db-script, else the built-in one).
-	UpgradeDatabaseScript() string
+	// StartDatabaseScript is the local script a start sends to db's host (onpremise-ssh-start-db-script,
+	// else the one of db's configuration archive, else the built-in one).
+	StartDatabaseScript(db orchestrators.Database) string
+	// UpgradeDatabaseScript is the local script an upgrade sends to db's host
+	// (onpremise-ssh-upgrade-db-script, else the one of db's configuration archive, else the
+	// built-in one).
+	UpgradeDatabaseScript(db orchestrators.Database) string
 	// RedactGuestOutput masks, in what a script printed on db's host, the secrets its
 	// environment gave it (F10).
 	RedactGuestOutput(db orchestrators.Database, out string) string
@@ -95,7 +96,7 @@ func (b *Backend) UpgradeDatabase(db orchestrators.Database) error {
 
 	db.PrepareScriptUpgrade()
 
-	cmd := b.host.UpgradeDatabaseScript()
+	cmd := b.host.UpgradeDatabaseScript(db)
 	out, errOut, err := b.runGuestScript(db, cmd)
 	// the script may trace its commands, the credentials of its environment among them (F10)
 	out, errOut = b.host.RedactGuestOutput(db, out), b.host.RedactGuestOutput(db, errOut)
@@ -134,7 +135,7 @@ func (b *Backend) StartDatabase(db orchestrators.Database) error {
 	}
 	defer client.Close()
 
-	cmd := b.host.StartDatabaseScript()
+	cmd := b.host.StartDatabaseScript(db)
 
 	filerc, err := os.Open(cmd)
 	if err != nil {

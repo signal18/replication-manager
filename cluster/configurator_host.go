@@ -6,6 +6,8 @@ package cluster
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 
 	"github.com/helloyi/go-sshclient"
 	"github.com/signal18/replication-manager/cluster/configurator"
@@ -58,4 +60,20 @@ func (cluster *Cluster) applyDatabaseHostConfiguration(server *ServerMonitor) er
 	}
 	redact := func(out string) string { return cluster.redactGuestOutput(server, out) }
 	return cluster.onPremiseRunBootstrap(client, server.URL, server.GetSshEnv(), path, redact)
+}
+
+// hostScript is the local file of a database server's host script action (start, upgrade) a
+// start or an upgrade sends over SSH: the setting's (onpremise-ssh-<action>-db-script) when set,
+// else the one of the server's configuration archive (init/host/mariadb/<action>, the moduleset's
+// host scripts rendered for its tags, the same build as the served one) when the archive holds it,
+// else builtin, today's served file.
+func (cluster *Cluster) hostScript(server *ServerMonitor, action string, setting string, builtin string) string {
+	if setting != "" || server == nil || server.Datadir == "" {
+		return builtin
+	}
+	rendered := filepath.Join(server.Datadir, "init", "init", "host", string(configurator.ProductMariaDB), action)
+	if st, err := os.Stat(rendered); err == nil && st.Mode().IsRegular() {
+		return rendered
+	}
+	return builtin
 }

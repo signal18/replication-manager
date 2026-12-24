@@ -26,11 +26,13 @@ type fakeHost struct {
 func (h *fakeHost) Log(level string, format string, args ...interface{}) {
 	h.lines = append(h.lines, level+" "+fmt.Sprintf(format, args...))
 }
-func (h *fakeHost) SSH() hostsession.Config             { return h.ssh }
-func (h *fakeHost) Databases() []orchestrators.Database { return h.dbs }
-func (h *fakeHost) HaveDBTag(tag string) bool           { return h.tags[tag] }
-func (h *fakeHost) StartDatabaseScript() string         { return "/nonexistent/start" }
-func (h *fakeHost) UpgradeDatabaseScript() string       { return "/nonexistent/upgrade" }
+func (h *fakeHost) SSH() hostsession.Config                           { return h.ssh }
+func (h *fakeHost) Databases() []orchestrators.Database               { return h.dbs }
+func (h *fakeHost) HaveDBTag(tag string) bool                         { return h.tags[tag] }
+func (h *fakeHost) StartDatabaseScript(orchestrators.Database) string { return "/nonexistent/start" }
+func (h *fakeHost) UpgradeDatabaseScript(orchestrators.Database) string {
+	return "/nonexistent/upgrade"
+}
 func (h *fakeHost) RedactGuestOutput(_ orchestrators.Database, out string) string {
 	return out
 }

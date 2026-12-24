@@ -9,6 +9,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
+	"github.com/signal18/replication-manager/utils/moduleset"
 )
 
 // The host delivery scripts (SERVICE_DESCRIPTION.md section 8): the on-premise tree
@@ -19,11 +20,8 @@ import (
 // mode 755. The configurator writes them into config.tar.gz like any file rule, matched against
 // the tags in force plus the ones the delivery implies (hostTags), never stored.
 
-// HostRulesetSegment names a ruleset of the host delivery scripts.
-const HostRulesetSegment = ".cnf.host."
-
 // IsHostRuleset tells whether name is a ruleset of the host delivery scripts.
-func IsHostRuleset(name string) bool { return strings.Contains(name, HostRulesetSegment) }
+func IsHostRuleset(name string) bool { return strings.Contains(name, moduleset.HostRulesetSegment) }
 
 // SetDelivery records the delivery kind of the cluster's orchestrator (OrchestratorTraits.Delivery),
 // which the host scripts' rulesets are matched with; set by the cluster before each generation.
