@@ -393,6 +393,18 @@ owner's consent file (`<working dir>/<cluster>/eid-replace-consent.json`) is exa
 folder it creates (`eid-preserved-<start>`) with their records, and checks each copy by digest before the first backup.
 Its registered copies are named for the run, so a copy of an earlier run is never taken for its own.
 
+The schema the run creates (`reseedtest`) is the run's own, and only the run's own CREATE DATABASE establishes that:
+a schema that merely has the name is never dropped. At the end the run drops it after recording both members' view of it
+(`fixture_before_drop`), unless a restore of the run is not shown to have ended (then it stays, and the report says so and
+why). A replica that is behind or has stopped does not keep the run from dropping it on the primary (an earlier version
+returned before the drop in that case and left the schema, and the next run stopped at its preflight); the replica is
+reported as a topology condition and the drop reaches it when it resumes. Whatever remains is listed under `cleanup` or
+`topology`, with the server. When the schema already exists at the start, the refusal describes what is there (tables,
+columns of `edge`, rows, creation time) and whether that has the shape of the fixture; the shape is not ownership, so the
+run does not drop it: its owner preserves it and removes it, and the run is repeated. The result carries `stage`
+(`PREFLIGHT`: the run ended before it changed anything; `EXECUTED`: after the first change), next to the terminal restore
+outcome.
+
 `testReseedExplicitBackupIDMydumper` runs the older-backup scenario (S4) with real mydumper backups. It skips before
 any change when the mydumper and myloader the product uses are not installed or the product reads no mydumper version.
 Its restore is the product's own, which runs myloader; the run records the task, the staged folder and the data, and

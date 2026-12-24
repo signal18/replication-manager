@@ -203,8 +203,10 @@ type eidRun struct {
 	ambiguous string
 	evidence  map[string]any
 	outcomes  map[string]string
-	copies    []string // the artifacts of the registered copies the run made: its own, the only files it removes
-	schema    bool     // the run created its schema
+	copies    []string          // the artifacts of the registered copies the run made: its own, the only files it removes
+	schema    bool              // the run created its schema
+	stage     string            // PREFLIGHT when the run ended before it changed anything, EXECUTED after
+	terminal  map[string]string // the terminal restore outcome, observed once
 	gtid      bool
 
 	archiveEntry string // the archive entry the run created, "" when it created none
@@ -315,7 +317,7 @@ func (r *eidRun) report() {
 		}
 	}
 	out, _ := json.Marshal(map[string]any{
-		"class": r.class(), "ambiguous": r.ambiguous, "setup": r.setup, "assertions": r.failures,
+		"class": r.class(), "stage": r.stage, "ambiguous": r.ambiguous, "setup": r.setup, "assertions": r.failures,
 		"cleanup": r.cleanup, "topology": r.topology, "not_run": r.notRun,
 		"seconds": int(time.Since(r.started).Seconds()), "terminal_restore_outcome": terminal,
 	})
@@ -763,9 +765,11 @@ func (r *eidRun) run() bool {
 	cl.Conf.AutorejoinMysqldump, cl.Conf.AutorejoinLogicalBackup, cl.Conf.AutorejoinPhysicalBackup = false, false, false
 	cl.Conf.AutorejoinZFSFlashback, cl.Conf.AutorejoinFlashback, cl.Conf.AutorejoinForceRestore = false, false, false
 
+	r.stage = "PREFLIGHT"
 	if !r.preflight() || !r.preserveReplaced() {
 		return r.conclude()
 	}
+	r.stage = "EXECUTED"
 	if r.format == config.ConstBackupLogicalTypeMydumper {
 		r.scenarioMydumper()
 		return r.conclude()
@@ -843,7 +847,12 @@ func (r *eidRun) preflight() bool {
 		return r.invalid("%s is reseeding (%s)", e.r.URL, task)
 	}
 	if n, err := eidCount(e.m, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='reseedtest'"); err != nil || n != 0 {
-		return r.invalid("the schema reseedtest exists on %s or could not be read (%d, %v): the run only creates its own", e.m.URL, n, err)
+		if err != nil {
+			return r.invalid("the schema reseedtest could not be read on %s (%d, %v): the run only creates its own", e.m.URL, n, err)
+		}
+		inv := r.fixtureInventory(e.m)
+		r.note("leftover_fixture", inv.brief())
+		return r.invalid("the schema reseedtest exists on %s: %s", e.m.URL, eidLeftoverAdvice(inv.tables, inv.edgeColumns, inv.edgeRows, inv.edgeCreated))
 	}
 	c, err := r.channel(e.r)
 	if err != nil || !c.healthy() {
@@ -2632,6 +2641,145 @@ func eidCopyTree(from, to string) error {
 	return out.Close()
 }
 
+// ---- the schema of the run: ownership, the decision to drop it, and what is said when it stays
+
+// eidFixtureFacts is what the end of a run knows when it decides about the schema it created.
+// Created is the only ownership there is: the run's own CREATE DATABASE succeeded (a schema that merely has the
+// name is not the run's). ReplicaLagWhy is deliberately NOT a condition (see eidFixtureDecision).
+type eidFixtureFacts struct {
+	Created       bool
+	Ambiguous     string // the run's reason when a dispatched restore is not shown to have ended
+	Restore       string // the terminal restore outcome: NOT_APPLICABLE, ENDED or UNRESOLVED
+	RestoreWhy    string
+	ReplicaLagWhy string // why the replica is not caught up, "" when it is
+}
+
+// eidFixtureDecision says whether the run drops the schema it created, and why not.
+//
+//	not created by the run: never (the name alone establishes no ownership);
+//	a dispatched restore is not shown to have ended, or the members show one active: no (it may still use it);
+//	otherwise yes, whatever the state of the replica: a replica that is behind or stopped applies the drop when it
+//	resumes, whereas a schema left on the primary stays there for the next run to meet.
+func eidFixtureDecision(f eidFixtureFacts) (drop bool, why string) {
+	switch {
+	case !f.Created:
+		return false, "the run did not create the schema reseedtest: it is never dropped by the run"
+	case f.Ambiguous != "":
+		return false, "a restore of the run is not shown to have ended and may still use the schema (" + f.Ambiguous + ")"
+	case f.Restore == "UNRESOLVED":
+		return false, "the end of the restores of the run is not shown and one may still use the schema (" + f.RestoreWhy + ")"
+	}
+	return true, "the run created the schema and no restore of the run is shown to use it"
+}
+
+// eidFixtureEnd is what was done with the schema and what was observed afterwards. PrimaryLeft and ReplicaLeft are
+// the number of schemas named reseedtest seen after the drop, -1 when it could not be read.
+type eidFixtureEnd struct {
+	Created       bool
+	Drop          bool
+	Why           string
+	DropErr       string
+	ReplicaLagWhy string
+	PrimaryLeft   int64
+	ReplicaLeft   int64
+}
+
+// eidFixtureLeftover says exactly what remains of the run's schema: cleanup entries for what the run was to remove
+// and did not, topology entries for the replica that could not be shown to have applied the drop.
+func eidFixtureLeftover(f eidFixtureEnd, primary, replica string) (cleanup, topology []string) {
+	if !f.Created {
+		return nil, nil
+	}
+	if !f.Drop {
+		return []string{fmt.Sprintf("the schema reseedtest, created by this run, was NOT dropped and remains on the primary %s (and on the replica %s if it was replicated): %s", primary, replica, f.Why)}, nil
+	}
+	switch {
+	case f.DropErr != "":
+		cleanup = append(cleanup, fmt.Sprintf("the schema reseedtest, created by this run, was not dropped on the primary %s: %s", primary, f.DropErr))
+	case f.PrimaryLeft > 0:
+		cleanup = append(cleanup, fmt.Sprintf("the schema reseedtest is still on the primary %s after the drop (%d seen)", primary, f.PrimaryLeft))
+	case f.PrimaryLeft < 0:
+		cleanup = append(cleanup, fmt.Sprintf("the primary %s could not be read to show that the schema reseedtest is gone after the drop", primary))
+	}
+	switch {
+	case f.ReplicaLagWhy != "" && f.ReplicaLeft != 0:
+		topology = append(topology, fmt.Sprintf("the replica %s is not caught up (%s): the schema reseedtest was dropped on the primary and may remain on the replica until its SQL thread applies the drop (not verified)", replica, f.ReplicaLagWhy))
+	case f.ReplicaLagWhy != "":
+		topology = append(topology, fmt.Sprintf("the replica %s is not caught up (%s), but the schema reseedtest is gone from it", replica, f.ReplicaLagWhy))
+	case f.ReplicaLeft > 0 && f.DropErr == "" && f.PrimaryLeft == 0:
+		cleanup = append(cleanup, fmt.Sprintf("the schema reseedtest is still on the replica %s 2 minutes after it was dropped on the primary", replica))
+	case f.ReplicaLeft < 0 && f.DropErr == "" && f.PrimaryLeft == 0:
+		topology = append(topology, fmt.Sprintf("the replica %s could not be read to show that the schema reseedtest is gone from it", replica))
+	}
+	return cleanup, topology
+}
+
+// eidFixtureInventory is what a member shows of the schema reseedtest, read only.
+type eidFixtureInventory struct {
+	server      string
+	tables      []string // every table of the schema
+	edgeColumns []string // name:type of the columns of the table edge
+	edgeRows    int64    // -1 when not readable
+	edgeCreated string   // create_time of the table edge
+	err         string
+}
+
+func (i eidFixtureInventory) brief() map[string]any {
+	return map[string]any{"server": i.server, "tables": i.tables, "edge_columns": i.edgeColumns, "edge_rows": i.edgeRows, "edge_created": i.edgeCreated, "error": i.err}
+}
+
+func (r *eidRun) fixtureInventory(s *cluster.ServerMonitor) eidFixtureInventory {
+	inv := eidFixtureInventory{edgeRows: -1}
+	if s == nil {
+		inv.err = "no server"
+		return inv
+	}
+	inv.server = s.URL
+	var errs []string
+	if rows, err := eidRows(s, "SELECT table_name AS t, COALESCE(create_time,'') AS c FROM information_schema.tables WHERE table_schema='reseedtest' ORDER BY table_name"); err != nil {
+		errs = append(errs, err.Error())
+	} else {
+		for _, row := range rows {
+			inv.tables = append(inv.tables, row["t"])
+			if row["t"] == "edge" {
+				inv.edgeCreated = row["c"]
+			}
+		}
+	}
+	if rows, err := eidRows(s, "SELECT column_name AS n, column_type AS t FROM information_schema.columns WHERE table_schema='reseedtest' AND table_name='edge' ORDER BY ordinal_position"); err != nil {
+		errs = append(errs, err.Error())
+	} else {
+		for _, row := range rows {
+			inv.edgeColumns = append(inv.edgeColumns, row["n"]+":"+row["t"])
+		}
+	}
+	if n, err := eidCount(s, "SELECT COUNT(*) FROM "+edgeTable); err == nil {
+		inv.edgeRows = n
+	}
+	inv.err = strings.Join(errs, "; ")
+	return inv
+}
+
+// eidLeftoverAdvice is the actionable part of the refusal when the schema already exists. It describes what is
+// there and says whether it has the shape of this test's fixture; the shape is not ownership, so the run never
+// drops it.
+func eidLeftoverAdvice(tables, edgeColumns []string, edgeRows int64, edgeCreated string) string {
+	shape := len(tables) == 1 && tables[0] == "edge" && len(edgeColumns) == 2 && strings.HasPrefix(edgeColumns[0], "id:") && strings.HasPrefix(edgeColumns[1], "v:varchar(64)")
+	desc := fmt.Sprintf("tables %v", tables)
+	if len(tables) == 0 {
+		desc = "no table"
+	}
+	if shape {
+		desc = fmt.Sprintf("only the table edge (%s), %d row(s) read, created %s", strings.Join(edgeColumns, ", "), edgeRows, edgeCreated)
+	}
+	if shape {
+		return desc + ": that is the shape of the fixture a run of this test creates (the shape does not establish that an earlier run of this test created it). " +
+			"The run never drops a schema it did not create: its owner establishes where it came from, preserves it, drops it, and the run is repeated"
+	}
+	return desc + ": that is NOT the shape of the fixture of this test, it may belong to someone else. " +
+		"The run never drops a schema it did not create: its owner decides"
+}
+
 // ---- the end
 
 func (r *eidRun) removeCopies() {
@@ -2666,23 +2814,44 @@ func (r *eidRun) conclude() bool {
 	return r.class() == "PASS"
 }
 
-// finish drops the run's own schema (only when the run created it) and checks that the cluster ends
-// as it was found: the same primary, the replica replicating and equal to it.
+// finish drops the run's own schema (only when the run created it, and never while a restore of the run may
+// still use it) and checks that the cluster ends as it was found: the same primary, the replica replicating and
+// equal to it. The drop does not wait for, and is not skipped by, a replica that is behind or broken: the
+// schema belongs to the run and stays on the primary otherwise (the run of 2026-12-23 19:51Z left it there when
+// its replica could not catch up); a replica that cannot apply the drop now applies it when it resumes, and
+// that is reported as a topology condition, not hidden. What remains is always said (eidFixtureLeftover).
 func (r *eidRun) finish() {
 	e, cl := r.edgeRun, r.cl
 	if r.schema {
-		if why := e.waitCaughtUp(); why != "" {
-			r.topology = append(r.topology, "the replica is not caught up before the schema is dropped: "+why)
-			return
+		lag := e.waitCaughtUp()
+		term := r.terminalRestore()
+		drop, why := eidFixtureDecision(eidFixtureFacts{Created: r.schema, Ambiguous: r.ambiguous, Restore: term["status"], RestoreWhy: term["detail"]})
+		// the content is preserved as evidence before anything is dropped, on both members
+		r.note("fixture_before_drop", map[string]any{"primary": r.fixtureInventory(e.m).brief(), "replica": r.fixtureInventory(e.r).brief(), "replica_lag": lag, "drop": drop, "why": why})
+		end := eidFixtureEnd{Created: true, Drop: drop, Why: why, ReplicaLagWhy: lag, PrimaryLeft: -1, ReplicaLeft: -1}
+		if drop {
+			if err := eidExec(e.m, "DROP DATABASE IF EXISTS reseedtest"); err != nil {
+				end.DropErr = err.Error()
+			}
+			if n, err := eidCount(e.m, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='reseedtest'"); err == nil {
+				end.PrimaryLeft = n
+			}
+			if lag == "" {
+				eidWait(2*time.Minute, func() bool {
+					n, err := eidCount(e.r, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='reseedtest'")
+					if err == nil {
+						end.ReplicaLeft = n
+					}
+					return err == nil && n == 0
+				})
+			} else if n, err := eidCount(e.r, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='reseedtest'"); err == nil {
+				end.ReplicaLeft = n // one look, for the report: the replica was not caught up
+			}
 		}
-		if err := eidExec(e.m, "DROP DATABASE IF EXISTS reseedtest"); err != nil {
-			r.cleanup = append(r.cleanup, "drop schema: "+err.Error())
-		} else if !eidWait(2*time.Minute, func() bool {
-			n, err := eidCount(e.r, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='reseedtest'")
-			return err == nil && n == 0
-		}) {
-			r.cleanup = append(r.cleanup, "the schema is still on the replica 2 minutes after it was dropped on the primary")
-		}
+		cleanup, topology := eidFixtureLeftover(end, e.m.URL, e.r.URL)
+		r.cleanup = append(r.cleanup, cleanup...)
+		r.topology = append(r.topology, topology...)
+		r.note("fixture_end", end)
 	}
 	if m := cl.GetMaster(); m == nil || m.URL != e.m.URL {
 		r.topology = append(r.topology, "the primary is not the one the run found")
@@ -2811,6 +2980,9 @@ func (r *eidRun) eidRestoreActive() (active, unreadable string) {
 // ended), and returns it for the RESULT line. It writes nothing to the cluster: it polls the flags and the job
 // records until they have shown no restore three times in a row, or for a bounded time.
 func (r *eidRun) terminalRestore() map[string]string {
+	if r.terminal != nil {
+		return r.terminal // observed once: the end of the run decides on it before the schema is dropped, the report repeats it
+	}
 	const observeCap = 2 * time.Minute
 	start := time.Now()
 	var active, unreadable string
@@ -2834,6 +3006,7 @@ func (r *eidRun) terminalRestore() map[string]string {
 	out := map[string]string{"status": status, "detail": detail, "observed_for": time.Since(start).Round(time.Second).String()}
 	r.note("terminal_restore_outcome", out)
 	r.logf("TEST", "terminal restore outcome: %s: %s", status, detail)
+	r.terminal = out
 	return out
 }
 

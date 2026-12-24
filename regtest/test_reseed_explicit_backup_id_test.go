@@ -609,3 +609,104 @@ func TestEidS5Wiring(t *testing.T) {
 		}
 	}
 }
+
+// The run of 2026-12-23 19:51Z created reseedtest, its replica could not catch up (the restore of a control
+// failed), and the end of the run returned before the drop: the schema stayed on the primary, the report did not
+// say so, and the next run stopped at its preflight. These tests hold the decision and what is said.
+func TestEidFixtureDecision(t *testing.T) {
+	cases := []struct {
+		name string
+		f    eidFixtureFacts
+		want bool
+	}{
+		{"created, restores ended, replica caught up", eidFixtureFacts{Created: true, Restore: "ENDED"}, true},
+		{"created, no restore dispatched", eidFixtureFacts{Created: true, Restore: "NOT_APPLICABLE"}, true},
+		{"created, the replica is behind or broken (the run that left it)", eidFixtureFacts{Created: true, Restore: "ENDED", ReplicaLagWhy: "SQL thread not caught up after 5m0s"}, true},
+		{"created, replication stopped on an error", eidFixtureFacts{Created: true, Restore: "ENDED", ReplicaLagWhy: "replication stopped on an error"}, true},
+		{"not created by the run: the name alone is no ownership", eidFixtureFacts{Created: false, Restore: "NOT_APPLICABLE"}, false},
+		{"not created, whatever else holds", eidFixtureFacts{Created: false, Restore: "ENDED"}, false},
+		{"created, a restore may still use it (ambiguous, alone)", eidFixtureFacts{Created: true, Ambiguous: "S4 did not end", Restore: "ENDED"}, false},
+		{"created, a restore may still use it (ambiguous, outcome not read)", eidFixtureFacts{Created: true, Ambiguous: "S4 did not end"}, false},
+		{"created, the members show a restore active", eidFixtureFacts{Created: true, Restore: "UNRESOLVED", RestoreWhy: "a reseeding state is set on db2"}, false},
+	}
+	for _, c := range cases {
+		drop, why := eidFixtureDecision(c.f)
+		if drop != c.want || why == "" {
+			t.Errorf("%s: drop=%v (%s), want %v", c.name, drop, why, c.want)
+		}
+	}
+}
+
+func TestEidFixtureLeftover(t *testing.T) {
+	const m, r = "db1:3306", "db2:3306"
+	has := func(l []string, sub string) bool {
+		for _, x := range l {
+			if strings.Contains(x, sub) {
+				return true
+			}
+		}
+		return false
+	}
+	cases := []struct {
+		name                      string
+		f                         eidFixtureEnd
+		wantCleanup, wantTopology string // a substring that must be said, "" = nothing at all
+	}{
+		{"success: dropped and gone from both", eidFixtureEnd{Created: true, Drop: true}, "", ""},
+		{"not created by the run: nothing of the run's remains", eidFixtureEnd{Created: false}, "", ""},
+		{"kept as unsafe: says it remains and why", eidFixtureEnd{Created: true, Drop: false, Why: "a restore of the run is not shown to have ended", PrimaryLeft: -1, ReplicaLeft: -1}, "was NOT dropped and remains on the primary db1:3306", ""},
+		{"the drop failed", eidFixtureEnd{Created: true, Drop: true, DropErr: "DROP DATABASE: lock wait timeout", PrimaryLeft: 1, ReplicaLeft: -1}, "was not dropped on the primary db1:3306: DROP DATABASE: lock wait timeout", ""},
+		{"the drop is accepted but the schema is still on the primary", eidFixtureEnd{Created: true, Drop: true, PrimaryLeft: 1, ReplicaLeft: 1}, "still on the primary db1:3306", ""},
+		{"the primary could not be read after the drop: not claimed gone", eidFixtureEnd{Created: true, Drop: true, PrimaryLeft: -1, ReplicaLeft: 0}, "could not be read to show that the schema reseedtest is gone", ""},
+		{"the replica is behind: dropped on the primary, replica not verified", eidFixtureEnd{Created: true, Drop: true, ReplicaLagWhy: "SQL thread not caught up", PrimaryLeft: 0, ReplicaLeft: 1}, "", "may remain on the replica until its SQL thread applies the drop"},
+		{"the replica is behind but already without it", eidFixtureEnd{Created: true, Drop: true, ReplicaLagWhy: "SQL thread not caught up", PrimaryLeft: 0, ReplicaLeft: 0}, "", "is gone from it"},
+		{"the replica could not be read: not claimed gone", eidFixtureEnd{Created: true, Drop: true, PrimaryLeft: 0, ReplicaLeft: -1}, "", "could not be read to show"},
+		{"the replica still has it after the wait", eidFixtureEnd{Created: true, Drop: true, PrimaryLeft: 0, ReplicaLeft: 1}, "still on the replica db2:3306", ""},
+	}
+	for _, c := range cases {
+		cl, tp := eidFixtureLeftover(c.f, m, r)
+		if (c.wantCleanup == "") != (len(cl) == 0) || (c.wantCleanup != "" && !has(cl, c.wantCleanup)) {
+			t.Errorf("%s: cleanup %q, want %q", c.name, cl, c.wantCleanup)
+		}
+		if (c.wantTopology == "") != (len(tp) == 0) || (c.wantTopology != "" && !has(tp, c.wantTopology)) {
+			t.Errorf("%s: topology %q, want %q", c.name, tp, c.wantTopology)
+		}
+	}
+}
+
+func TestEidLeftoverAdvice(t *testing.T) {
+	cols := []string{"id:int(11)", "v:varchar(64)"}
+	shaped := eidLeftoverAdvice([]string{"edge"}, cols, 1140, "2026-12-23 19:51:31")
+	if !strings.Contains(shaped, "shape of the fixture a run of this test creates") || !strings.Contains(shaped, "1140 row(s)") ||
+		!strings.Contains(shaped, "does not establish") || !strings.Contains(shaped, "never drops a schema it did not create") {
+		t.Errorf("fixture shape: %s", shaped)
+	}
+	for name, tables := range map[string][]string{"an extra table": {"edge", "orders"}, "another table": {"orders"}, "empty": nil} {
+		got := eidLeftoverAdvice(tables, cols, 3, "x")
+		if !strings.Contains(got, "NOT the shape") || !strings.Contains(got, "may belong to someone else") {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	// the right table with other columns is not the fixture either
+	if got := eidLeftoverAdvice([]string{"edge"}, []string{"id:bigint(20)", "name:text"}, 3, "x"); !strings.Contains(got, "NOT the shape") {
+		t.Errorf("edge with other columns: %s", got)
+	}
+}
+
+// A preflight refusal changes nothing; a failure after the first change is another class of event. The
+// report carries the stage, so the two are told apart without reading the scenarios.
+func TestEidStageIsReported(t *testing.T) {
+	src, err := os.ReadFile("test_reseed_explicit_backup_id.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(src)
+	for _, want := range []string{`r.stage = "PREFLIGHT"`, `r.stage = "EXECUTED"`, `"stage": r.stage`} {
+		if strings.Count(s, want) != 1 {
+			t.Errorf("%q must appear once in the run and its report", want)
+		}
+	}
+	if strings.Index(s, `r.stage = "PREFLIGHT"`) > strings.Index(s, "if !r.preflight() ||") || strings.Index(s, `r.stage = "EXECUTED"`) < strings.Index(s, "if !r.preflight() ||") {
+		t.Error("the stage is PREFLIGHT before the preflight and EXECUTED only after it and the preservation passed")
+	}
+}
