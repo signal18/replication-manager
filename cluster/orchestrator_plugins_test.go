@@ -27,7 +27,7 @@ var orchestratorBackendAdapters = map[string]string{
 	"onpremise":  "cluster/orchestrator_onpremise.go",
 	"opensvc":    "cluster/orchestrator_seam_opensvc.go",
 	"slapos":     "cluster/orchestrator_slapos.go",
-	"kubernetes": "cluster/orchestrator_k8s.go",
+	"kubernetes": "cluster/orchestrator_seam_k8s.go",
 }
 
 // TestOrchestratorBackendImportedByItsAdapterOnly: no non-test file of cluster, its subpackages,

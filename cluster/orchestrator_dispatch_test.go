@@ -31,7 +31,7 @@ import (
 // calls from server/ and mcp/, and the backends calling each other).
 var orchestratorDispatchAllowed = map[string]int{
 	// the interface, its registry and its adapters: the one place that may name a type
-	"cluster/orchestrator_k8s.go":       131, // #2696: the backend moved to plugins/orchestrators/kubernetes; what is left is the thin wrappers keeping the K8S*/k8s* names the API, the server package and the tests call
+	"cluster/orchestrator_seam_k8s.go":  22,  // #2696 step 3c: the backend implements the Service (plugins/orchestrators/kubernetes); the seam calls it (k8sService, k8sBackend), keeps the K8S* names the API, server/ and regtest/ call, and the sensor's type check
 	"cluster/orchestrator_localhost.go": 1,   // the database stop no longer calls the on-premise one (plugins/orchestrators/onpremise); #2696: the backend in plugins/orchestrators/localhost
 	"cluster/orchestrator_onpremise.go": 5,   // the database services moved to plugins/orchestrators/onpremise (section 17); the proxy services and onPremiseServices remain
 	"cluster/orchestrator_proxmox.go":   2,   // step 3b: its Type(); the delivered orchestrator-proxmox of the VM creation

@@ -251,13 +251,17 @@ func renderGoldenActionCases() []RenderGoldenCase {
 			return k8sActionsGolden(client)
 		}})
 	}
-	k8s("db-stop", func(cl *Cluster, client *fake.Clientset) { cl.k8sStopDatabaseServiceWithClient(client, "db2") })
+	// the stop and the configuration update run through the backend's Service (the description,
+	// the handle, the client), the other actions through its functions
+	k8s("db-stop", func(cl *Cluster, client *fake.Clientset) {
+		cl.k8sServiceWith(client).Stop(cl.describeServiceIdentity(cl.Servers[1]), "")
+	})
 	k8s("db-start", func(cl *Cluster, client *fake.Clientset) {
 		cl.k8sStartDatabaseServiceWithWait(client, "db2", 2*time.Second, 100*time.Millisecond)
 	})
 	k8s("db-restart", func(cl *Cluster, client *fake.Clientset) { cl.k8sRestartDatabaseServiceWithClient(client, "db2") })
 	k8s("db-config-update", func(cl *Cluster, client *fake.Clientset) {
-		cl.k8sUpdateDatabaseServiceConfigWithClientImage(client, "db2", true, false)
+		cl.k8sServiceWith(client).Refresh(cl.describeServiceIdentity(cl.Servers[1]), Refresh{Scope: refreshImage, ForcePull: true})
 	})
 	k8s("db-resize", func(cl *Cluster, client *fake.Clientset) { cl.k8sResizeWithClient(client, cl.Servers[1], true) })
 	k8s("db-unprovision", func(cl *Cluster, client *fake.Clientset) {

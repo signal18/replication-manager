@@ -131,7 +131,7 @@ var matrixBackends = []string{
 // declares its methods in both.
 var matrixFiles = map[string][]string{
 	config.ConstOrchestratorOpenSVC:    {"orchestrator_seam_opensvc.go", "../plugins/orchestrators/opensvc/orchestrator.go", "../plugins/orchestrators/opensvc/orchestrator_provision.go", "../plugins/orchestrators/opensvc/orchestrator_refresh.go", "../plugins/orchestrators/opensvc/orchestrator_namespace.go"},
-	config.ConstOrchestratorKubernetes: {"orchestrator_k8s.go"},
+	config.ConstOrchestratorKubernetes: {"orchestrator_seam_k8s.go", "../plugins/orchestrators/kubernetes/orchestrator.go"},
 	config.ConstOrchestratorOnPremise:  {"orchestrator_onpremise.go"},
 	config.ConstOrchestratorLocalhost:  {"orchestrator_localhost.go"},
 	config.ConstOrchestratorSlapOS:     {"orchestrator_slapos.go"},

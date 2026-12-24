@@ -131,7 +131,7 @@ func TestK8SParity_ProvisioningEndsLikeOpenSVC(t *testing.T) {
 	if start < 0 || end < start {
 		t.Fatal("ProvisionDatabase not found")
 	}
-	if !strings.Contains(readSource(t, "orchestrator_k8s.go"), "func (h k8sDatabaseHandle) WaitStarted() { h.cluster.WaitDatabaseStart(h.server) }") {
+	if !strings.Contains(readSource(t, "orchestrator_seam_k8s.go"), "func (h k8sDatabaseHandle) WaitStarted() { h.cluster.WaitDatabaseStart(h.server) }") {
 		t.Error("the provisioning's start wait is no longer WaitDatabaseStart, unchecked")
 	}
 	body := k8s[start:end]
