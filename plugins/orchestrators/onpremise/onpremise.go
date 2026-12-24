@@ -7,11 +7,11 @@
 // Package onpremise is the on-premise (SSH) orchestrator backend: the client's own hosts,
 // reached over onpremise-ssh. It drives the database services (start, stop, the upgrade
 // script; the configuration bootstrap is the configurator's step, cluster/configurator), lists the hosts with their capacity and gives the SSH login of a terminal.
-// It sees the cluster only through Host and the servers through orchestrators.Database; the
-// cluster's adapter (cluster/orchestrator_onpremise.go) wires it to the Orchestrator
-// interface. The proxy services of the on-premise backend are still in the cluster package
-// (prov_onpremise_prx.go): they branch on the proxy kinds and move with the proxies'
-// on-premise capability. Design: doc/implementation/cluster/ORCHESTRATOR_INTERFACE.md 17.
+// It sees the cluster only through Host, the servers through orchestrators.Database and the
+// services through the handles of its Seam; Orchestrator implements the Service itself
+// (orchestrator.go), the database and proxy services, and the cluster keeps the seam
+// (cluster/orchestrator_seam_onpremise.go). A VM backend's Service is this one with the VM half
+// added (VM, vm.go). Design: doc/implementation/cluster/SERVICE_DESCRIPTION.md section 8.
 package onpremise
 
 import (
@@ -58,8 +58,8 @@ type Backend struct {
 	name string
 }
 
-// New is the on-premise backend of host, named name.
-func New(host Host, name string) *Backend { return &Backend{host: host, name: name} }
+// NewBackend is the on-premise backend of host, named name.
+func NewBackend(host Host, name string) *Backend { return &Backend{host: host, name: name} }
 
 func (b *Backend) Name() string { return b.name }
 func (b *Backend) Type() string { return config.ConstOrchestratorOnPremise }

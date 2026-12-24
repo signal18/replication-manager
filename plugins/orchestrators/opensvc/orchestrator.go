@@ -38,18 +38,7 @@ var (
 // Fallback is what the backend answers for what it does not do: the cluster's not-supported
 // answers, whose operation names (the per-kind names of before the interface took the
 // description) the API and the logs show.
-type Fallback interface {
-	orchestrators.Service
-	orchestrators.Namespace
-	orchestrators.Upgrader
-	orchestrators.TestDatabasePreparer
-	orchestrators.InstanceReads
-	orchestrators.ConfigMaps
-	orchestrators.ResourceCaps
-	orchestrators.AppRoutes
-	orchestrators.HostStatusReader
-	orchestrators.Terminal
-}
+type Fallback = orchestrators.Fallback
 
 // Seam is what the cluster gives the backend at its construction: its settings (copied at each
 // call), the connection, the logger and the state hooks, and the resolvers of a description to

@@ -31,19 +31,19 @@ import (
 // calls from server/ and mcp/, and the backends calling each other).
 var orchestratorDispatchAllowed = map[string]int{
 	// the interface, its registry and its adapters: the one place that may name a type
-	"cluster/orchestrator_seam_k8s.go":  22,  // #2696 step 3c: the backend implements the Service (plugins/orchestrators/kubernetes); the seam calls it (k8sService, k8sBackend), keeps the K8S* names the API, server/ and regtest/ call, and the sensor's type check
-	"cluster/orchestrator_localhost.go": 1,   // the database stop no longer calls the on-premise one (plugins/orchestrators/onpremise); #2696: the backend in plugins/orchestrators/localhost
-	"cluster/orchestrator_onpremise.go": 5,   // the database services moved to plugins/orchestrators/onpremise (section 17); the proxy services and onPremiseServices remain
-	"cluster/orchestrator_proxmox.go":   2,   // step 3b: its Type(); the delivered orchestrator-proxmox of the VM creation
-	"cluster/orchestrator_registry.go":  12,  // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
-	"cluster/orchestrator_script.go":    1,   // the script contract: the client's executable for type script, a delivered one otherwise
+	"cluster/orchestrator_seam_k8s.go":  22, // #2696 step 3c: the backend implements the Service (plugins/orchestrators/kubernetes); the seam calls it (k8sService, k8sBackend), keeps the K8S* names the API, server/ and regtest/ call, and the sensor's type check
+	"cluster/orchestrator_localhost.go": 1,  // the database stop no longer calls the on-premise one (plugins/orchestrators/onpremise); #2696: the backend in plugins/orchestrators/localhost
+	"cluster/orchestrator_proxmox.go":   2,  // step 3b: its Type(); the delivered orchestrator-proxmox of the VM creation
+	"cluster/orchestrator_registry.go":  12, // step 3b: the proxmox case, serviceOrchestratorType; the script contract's case
+	"cluster/orchestrator_script.go":    1,  // the script contract: the client's executable for type script, a delivered one otherwise
 
 	// step 3b: the OpenSVC backend implements the Service (plugins/orchestrators/opensvc Orchestrator); its seam keeps the names the API and the tests call
 	"cluster/orchestrator_seam_opensvc.go": 17,
+	// #2696: the on-premise backend implements the Service (plugins/orchestrators/onpremise Orchestrator); its seam names onPremiseServices
+	"cluster/orchestrator_seam_onpremise.go": 1,
 	// the backends themselves, until they move behind the adapters
-	"cluster/prov_onpremise_prx.go": 4, // #2628: the shard proxy paths call the database functions that send nothing; section 17: through onPremiseServices
-	"cluster/host_session.go":       2, // section 17: the SSH session of every backend (OnPremiseGetSSHKey, OnPremiseConnect), cluster/hostsession
-	"cluster/prov_host_guest.go":    4, // #2624: a created VM's guest is reached with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun); #2641: proxyHostSuffix, the one formula of the proxies' names (moved here from three proxy constructors)
+	"cluster/host_session.go":    2, // section 17: the SSH session of every backend (OnPremiseGetSSHKey, OnPremiseConnect), cluster/hostsession
+	"cluster/prov_host_guest.go": 4, // #2624: a created VM's guest is reached with the on-premise SSH key and runner (OnPremiseGetSSHKey, OnPremiseSSHRun); #2641: proxyHostSuffix, the one formula of the proxies' names (moved here from three proxy constructors)
 	// the dispatch sites of the inventory (design section 1), by file
 	"cluster/cluster.go":                       1,
 	"cluster/cluster_app.go":                   1,

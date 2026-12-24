@@ -24,7 +24,7 @@ const orchestratorPluginPrefix = "github.com/signal18/replication-manager/plugin
 // common code from calling a backend's exported functions around the interface.
 var orchestratorBackendAdapters = map[string]string{
 	"localhost":  "cluster/orchestrator_localhost.go",
-	"onpremise":  "cluster/orchestrator_onpremise.go",
+	"onpremise":  "cluster/orchestrator_seam_onpremise.go",
 	"opensvc":    "cluster/orchestrator_seam_opensvc.go",
 	"slapos":     "cluster/orchestrator_slapos.go",
 	"kubernetes": "cluster/orchestrator_seam_k8s.go",

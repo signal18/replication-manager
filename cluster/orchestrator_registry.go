@@ -12,6 +12,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 )
 
 // orchestratorConfig is one orchestrator's configuration: config.OrchestratorConfig, the
@@ -392,6 +393,26 @@ func (u *unsupportedOrchestrator) CheckDatabaseSecret() error {
 }
 func (u *unsupportedOrchestrator) ScrapeResourceSensors() error {
 	return notSupported("ScrapeResourceSensors", u.orch)
+}
+
+// backendOrchestrator is what a backend package's orchestrator answers itself
+// (plugins/orchestrators/<name>): every method of the Orchestrator interface that takes no type of
+// the cluster, its not-supported ones through the cluster's answers (orchestrators.Fallback).
+// Embedded as an interface in the cluster's composition, its methods sit one level above the
+// cluster's not-supported answers (hostUnsupported), whatever the backend embeds itself.
+type backendOrchestrator interface {
+	Name() string
+	Type() string
+	Traits() OrchestratorTraits
+	Check() error
+	Nodes() ([]Agent, error)
+	orchestrators.Fallback
+}
+
+// hostUnsupported answers, one level below a backend embedded as a backendOrchestrator, the
+// operations neither the backend nor the cluster-side part has.
+type hostUnsupported struct {
+	*unsupportedOrchestrator
 }
 
 // notSupportedStore is the secret store of a backend without a shared secret: every write

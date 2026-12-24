@@ -48,7 +48,7 @@ func (d fakeDB) PrepareScriptUpgrade()     {}
 // The identity of the backend and its terminal login, from the host's SSH settings.
 func TestBackendIdentityAndTerminal(t *testing.T) {
 	h := &fakeHost{ssh: hostsession.Config{User: "deploy", Password: "pw", KeyPath: "/k", Port: 2222}}
-	b := New(h, "onprem1")
+	b := NewBackend(h, "onprem1")
 	if b.Name() != "onprem1" || b.Type() != config.ConstOrchestratorOnPremise {
 		t.Fatalf("identity: %s %s", b.Name(), b.Type())
 	}
@@ -65,7 +65,7 @@ func TestBackendIdentityAndTerminal(t *testing.T) {
 // skipped.
 func TestBackendWithoutSSH(t *testing.T) {
 	h := &fakeHost{dbs: []orchestrators.Database{fakeDB{"db1", "h1"}, nil, fakeDB{"db3", "h3"}}}
-	b := New(h, "onpremise")
+	b := NewBackend(h, "onpremise")
 	agents, err := b.Nodes()
 	if err == nil || len(agents) != 0 || !strings.Contains(err.Error(), "h1:3306") || !strings.Contains(err.Error(), "h3:3306") ||
 		!strings.Contains(err.Error(), "could not read 2 host(s)") {

@@ -132,10 +132,10 @@ var matrixBackends = []string{
 var matrixFiles = map[string][]string{
 	config.ConstOrchestratorOpenSVC:    {"orchestrator_seam_opensvc.go", "../plugins/orchestrators/opensvc/orchestrator.go", "../plugins/orchestrators/opensvc/orchestrator_provision.go", "../plugins/orchestrators/opensvc/orchestrator_refresh.go", "../plugins/orchestrators/opensvc/orchestrator_namespace.go"},
 	config.ConstOrchestratorKubernetes: {"orchestrator_seam_k8s.go", "../plugins/orchestrators/kubernetes/orchestrator.go"},
-	config.ConstOrchestratorOnPremise:  {"orchestrator_onpremise.go"},
+	config.ConstOrchestratorOnPremise:  {"orchestrator_seam_onpremise.go", "../plugins/orchestrators/onpremise/orchestrator.go"},
 	config.ConstOrchestratorLocalhost:  {"orchestrator_localhost.go"},
 	config.ConstOrchestratorSlapOS:     {"orchestrator_slapos.go"},
-	config.ConstOrchestratorProxmox:    {"orchestrator_proxmox.go", "orchestrator_onpremise.go"},
+	config.ConstOrchestratorProxmox:    {"orchestrator_proxmox.go", "orchestrator_seam_onpremise.go", "../plugins/orchestrators/onpremise/orchestrator.go"},
 }
 
 func backends(opensvc, kube, onpremise, local, slapos matrixStatus) map[string]matrixStatus {

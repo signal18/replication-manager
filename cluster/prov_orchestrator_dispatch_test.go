@@ -229,8 +229,8 @@ func TestProxyServiceReturnsItsResult(t *testing.T) {
 	prx := &fakeProxy{name: "p1", cluster: cl}
 	local := newLocalhostOrchestrator(cl, "local")
 	for name, op := range map[string]func(DatabaseProxy) error{
-		"localhost unprovision": func(p DatabaseProxy) error { return local.Unprovision(fakeProxyDescription(cl, p)) }, "onpremise unprovision": cl.OnPremiseUnprovisionProxyService,
-		"localhost start": func(p DatabaseProxy) error { return local.Start(fakeProxyDescription(cl, p), "") }, "onpremise start": cl.OnPremiseStartProxyService,
+		"localhost unprovision": func(p DatabaseProxy) error { return local.Unprovision(fakeProxyDescription(cl, p)) }, "onpremise unprovision": func(p DatabaseProxy) error { return cl.onPremiseServices().Unprovision(fakeProxyDescription(cl, p)) },
+		"localhost start": func(p DatabaseProxy) error { return local.Start(fakeProxyDescription(cl, p), "") }, "onpremise start": func(p DatabaseProxy) error { return cl.onPremiseServices().Start(fakeProxyDescription(cl, p), "") },
 	} {
 		done := make(chan error, 1)
 		go func() { done <- op(prx) }()

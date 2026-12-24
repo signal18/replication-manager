@@ -11,7 +11,6 @@ import (
 	"fmt"
 
 	"github.com/helloyi/go-sshclient"
-	"github.com/signal18/replication-manager/config"
 )
 
 // OnPremiseProvisionBootsrapProxy runs the on-premise bootstrap of a proxy on its host
@@ -45,95 +44,4 @@ func (cluster *Cluster) OnPremiseConnectProxy(server DatabaseProxy) (*sshclient.
 		return nil, errors.New("OnPremise Provisioning cancel during connect")
 	}
 	return cluster.onPremiseDial(server.GetHost())
-}
-
-// OnPremiseProvisionProxyService provisions a proxy over SSH. On a backend that drives the hosts
-// with prov-proxy-host-template set, the VM of a proxy the on-premise path installs (ProxySQL,
-// HAProxy: proxyGetsHost) is created first (provisionHostFirst, as for a database server); a
-// sharding proxy's database server takes the database path below.
-func (cluster *Cluster) OnPremiseProvisionProxyService(pri DatabaseProxy) error {
-	if proxyGetsHost(pri) {
-		if err := cluster.provisionHostFirst(ProxyHost(pri)); err != nil {
-			return err
-		}
-	}
-	pri.GetProxyConfig()
-
-	if prx, ok := pri.(DatabaseServerProxy); ok {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo, "Bootstrap MariaDB Sharding Cluster")
-		// Source name will equal to cluster name
-		srv, _ := cluster.newServerMonitor(prx.GetHost()+":"+prx.GetPort(), prx.GetUser(), prx.GetPass(), true, "", cluster.Name)
-		err := srv.Refresh()
-		if err == nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn, "Can connect to requested signal18 sharding proxy")
-			//that's ok a sharding proxy can be decalre in multiple cluster , should not block provisionning
-			return nil
-		}
-		srv.ClusterGroup = cluster
-		// sends nothing: this proxy's result is its one send below (#2628); the Refresh is the check
-		perr := cluster.onPremiseServices().Provision(cluster.describeServiceIdentity(srv))
-		if perr != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster provisioning: %s", perr)
-		}
-		err = srv.Refresh()
-		if err != nil && perr != nil {
-			err = fmt.Errorf("%w (its provisioning failed: %v)", err, perr)
-		}
-		if err != nil {
-			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Bootstrap MariaDB Sharding Cluster Failed")
-			return err
-		}
-		srv.Close()
-		prx.BootstrapSharding()
-	}
-
-	// ProxySQL, HAProxy: their own installation (plugins/proxies/<name>/onpremise.go)
-	if prx, ok := pri.(HostInstalledProxy); ok {
-		return prx.OnPremiseProvisionService()
-	}
-
-	return nil
-}
-
-// OnPremiseUnprovisionProxyService unprovisions a proxy; on a backend that drives the hosts, the
-// VM it created for the proxy is destroyed after (unprovisionHostAfter, as for a database
-// server: only a VM carrying the cluster's tag).
-func (cluster *Cluster) OnPremiseUnprovisionProxyService(pri DatabaseProxy) error {
-	// a shard proxy's database server: an on-premise host keeps its database, nothing to remove
-	// (the on-premise UnprovisionDatabaseService only reports, and the result is the one send below)
-
-	if prx, ok := pri.(HostInstalledProxy); ok {
-		prx.OnPremiseUnprovisionService()
-	}
-
-	if !proxyGetsHost(pri) {
-		return nil
-	}
-	return cluster.unprovisionHostAfter(ProxyHost(pri))
-}
-
-func (cluster *Cluster) OnPremiseStartProxyService(pri DatabaseProxy) error {
-	var err error
-	if prx, ok := pri.(DatabaseServerProxy); ok {
-		err = cluster.onPremiseServices().Start(cluster.describeServiceIdentity(serverOfHandle(prx.DatabaseServer())), "")
-	}
-
-	if prx, ok := pri.(HostInstalledProxy); ok {
-		err = prx.OnPremiseStartService()
-	}
-
-	return err
-}
-
-func (cluster *Cluster) OnPremiseStopProxyService(pri DatabaseProxy) error {
-	var err error
-	if prx, ok := pri.(DatabaseServerProxy); ok {
-		err = serverOfHandle(prx.DatabaseServer()).Shutdown()
-	}
-
-	if prx, ok := pri.(HostInstalledProxy); ok {
-		err = prx.OnPremiseStopService()
-	}
-
-	return err
 }
