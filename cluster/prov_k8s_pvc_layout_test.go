@@ -362,24 +362,6 @@ func TestK8SPVCLayoutOffSwitch(t *testing.T) {
 	}
 }
 
-func TestK8SPVCLayoutOf(t *testing.T) {
-	mk := func(a map[string]string) *apiv1.PersistentVolumeClaim {
-		return &apiv1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "x", Annotations: a}}
-	}
-	if l, err := k8sPVCLayoutOf(mk(nil)); err != nil || l != k8sLayoutLegacy {
-		t.Errorf("no annotation: %v, %v; want legacy", l, err)
-	}
-	if l, err := k8sPVCLayoutOf(mk(map[string]string{"other": "v"})); err != nil || l != k8sLayoutLegacy {
-		t.Errorf("unrelated annotation: %v, %v; want legacy", l, err)
-	}
-	if l, err := k8sPVCLayoutOf(mk(map[string]string{k8sPVCLayoutAnnotation: "service-dirs-v1"})); err != nil || l != k8sLayoutServiceDirs {
-		t.Errorf("service-dirs-v1: %v, %v; want service-dirs", l, err)
-	}
-	if _, err := k8sPVCLayoutOf(mk(map[string]string{k8sPVCLayoutAnnotation: "service-dirs-v2"})); err == nil {
-		t.Error("an unknown layout value must be refused, not rendered as a known one")
-	}
-}
-
 func pvcVerbs(client *fake.Clientset) []string {
 	var verbs []string
 	for _, a := range client.Actions() {

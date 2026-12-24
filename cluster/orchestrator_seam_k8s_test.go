@@ -35,16 +35,9 @@ func (cluster *Cluster) k8sProxyBackend() *k8sbackend.Backend {
 // The names of the backend the tests use.
 const (
 	k8sHeadlessServiceName         = k8sbackend.HeadlessServiceName
-	k8sRoleLabel                   = k8sbackend.RoleLabel
-	k8sRoleDB                      = k8sbackend.RoleDB
 	k8sConfPersistSubPath          = k8sbackend.ConfPersistSubPath
 	k8sInitPersistSubPath          = k8sbackend.InitPersistSubPath
 	k8sPVCLayoutAnnotation         = k8sbackend.PVCLayoutAnnotation
-	k8sPVCLayoutServiceDirsValue   = k8sbackend.PVCLayoutServiceDirsValue
-	k8sPVCLayoutLegacyValue        = k8sbackend.PVCLayoutLegacyValue
-	k8sSvcDataSubPath              = k8sbackend.SvcDataSubPath
-	k8sSvcEtcMysqlSubPath          = k8sbackend.SvcEtcMysqlSubPath
-	k8sSvcInitSubPath              = k8sbackend.SvcInitSubPath
 	k8sLayoutLegacy                = k8sbackend.LayoutLegacy
 	k8sLayoutServiceDirs           = k8sbackend.LayoutServiceDirs
 	k8sSecretKeyRootPassword       = k8sbackend.SecretKeyRootPassword
@@ -52,7 +45,6 @@ const (
 	k8sJobsKeyVolumeName           = k8sbackend.JobsKeyVolumeName
 	k8sJobsKeyDir                  = k8sbackend.JobsKeyDir
 	k8sInitCLIPath                 = k8sbackend.InitCLIPath
-	k8sAPICallTimeout              = k8sbackend.APICallTimeout
 	k8sProxyTypeLabel              = k8sbackend.ProxyTypeLabel
 	k8sProxyConfPersistSubPath     = k8sbackend.ProxyConfPersistSubPath
 	k8sProxySSLPersistSubPath      = k8sbackend.ProxySSLPersistSubPath
@@ -61,12 +53,10 @@ const (
 	k8sMaxscaleConfPersistDir      = k8sbackend.MaxscaleConfPersistDir
 	k8sMaxscaleCachePersistSubPath = k8sbackend.MaxscaleCachePersistSubPath
 
-	k8sLifecycleWaitTimeout   = k8sbackend.LifecycleWaitTimeout
-	k8sRolloutCompleteTimeout = k8sbackend.RolloutCompleteTimeout
-	k8sRolloutPollInterval    = k8sbackend.RolloutPollInterval
-	k8sSensorHealthy          = k8sbackend.SensorHealthy
-	k8sSensorUnconfirmed      = k8sbackend.SensorUnconfirmed
-	k8sSensorBroken           = k8sbackend.SensorBroken
+	k8sLifecycleWaitTimeout = k8sbackend.LifecycleWaitTimeout
+	k8sSensorHealthy        = k8sbackend.SensorHealthy
+	k8sSensorUnconfirmed    = k8sbackend.SensorUnconfirmed
+	k8sSensorBroken         = k8sbackend.SensorBroken
 )
 
 type (
@@ -78,39 +68,22 @@ type (
 )
 
 var (
-	k8sAgentFromNode                 = k8sbackend.AgentFromNode
-	k8sManifestYAMLOrError           = k8sbackend.ManifestYAMLOrError
-	k8sPVCLayoutOf                   = k8sbackend.PVCLayoutOf
 	k8sClusterSecretName             = k8sbackend.ClusterSecretName
 	k8sDatabasePVCName               = k8sbackend.DatabasePVCName
-	k8sDatabaseVolumeName            = k8sbackend.DatabaseVolumeName
 	k8sDatabaseRunVolumeName         = k8sbackend.DatabaseRunVolumeName
 	k8sDiskQuantity                  = k8sbackend.DiskQuantity
 	k8sDatadirChown                  = k8sbackend.DatadirChown
-	k8sDBJobsContainerName           = k8sbackend.DBJobsContainerName
 	k8sInitUsesJobsKey               = k8sbackend.InitUsesJobsKey
 	k8sProxyDeploymentName           = k8sbackend.ProxyDeploymentName
 	k8sLegacyProxyDeploymentName     = k8sbackend.LegacyProxyDeploymentName
 	k8sProxyPVCName                  = k8sbackend.ProxyPVCName
-	k8sProxyVolumeName               = k8sbackend.ProxyVolumeName
 	k8sProxyTypeHasPersistentStorage = k8sbackend.ProxyTypeHasPersistentStorage
-	k8sDockerParityUlimitShellPrefix = k8sbackend.DockerParityUlimitShellPrefix
-	k8sUnsupportedProxyTypeErr       = k8sbackend.UnsupportedProxyTypeErr
-	k8sSupportedProxyTypes           = k8sbackend.SupportedProxyTypes
 
-	k8sContainerReady            = k8sbackend.ContainerReady
-	k8sDeploymentLayoutOf        = k8sbackend.DeploymentLayoutOf
-	k8sDeploymentPVCClaims       = k8sbackend.DeploymentPVCClaims
-	k8sMemoryResourcesFragment   = k8sbackend.MemoryResourcesFragment
-	k8sNoMemoryResourcesFragment = k8sbackend.NoMemoryResourcesFragment
-	k8sDBJobsHasLegacyMemory     = k8sbackend.DBJobsHasLegacyMemory
-	k8sRecreateStrategyPatch     = k8sbackend.RecreateStrategyPatch
-	k8sPodContainerMemory        = k8sbackend.PodContainerMemory
-	k8sPodContainerCPU           = k8sbackend.PodContainerCPU
-	k8sMemoryResizeConfirmed     = k8sbackend.MemoryResizeConfirmed
-	k8sResizeConfirmed           = k8sbackend.ResizeConfirmed
-	k8sAppliedContainerLimit     = k8sbackend.AppliedContainerLimit
-	k8sConfirmedContainerMemory  = k8sbackend.ConfirmedContainerMemory
+	k8sDeploymentLayoutOf    = k8sbackend.DeploymentLayoutOf
+	k8sDeploymentPVCClaims   = k8sbackend.DeploymentPVCClaims
+	k8sRecreateStrategyPatch = k8sbackend.RecreateStrategyPatch
+	k8sMemoryResizeConfirmed = k8sbackend.MemoryResizeConfirmed
+	k8sResizeConfirmed       = k8sbackend.ResizeConfirmed
 )
 
 // The nodes, the storage classes and the live manifests.
