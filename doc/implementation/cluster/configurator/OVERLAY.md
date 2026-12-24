@@ -19,54 +19,55 @@ service's volume; on SlapOS under the binary's chroot directory (paths rewritten
 
 ## 2. Two sources, one tree
 
-1. **The moduleset** (the collector's export, `share/opensvc/moduleset_*.json`, unchanged, with its
-   ids): the base. It stays the knowledge base, edited in the collector, exported as before.
-2. **The repman script repository**, in repman's source, merged with the unpacked moduleset. It is
-   where code contributions land (ours, a partner's, any contributor's, by a pull request), without
-   access to the collector. **The product comes first** (decided 24/12):
+1. **The compliance** (the collector's moduleset, `share/opensvc/moduleset_*.json`, unchanged): the
+   base and the knowledge base, edited in the collector, exported as before.
+2. **The overlay**, in repman's source: it follows the compliance's own branches, one directory per
+   ruleset branch, and each directory inherits that branch's filter (decided 24/12). No new tag
+   logic: the filters are the collector's. It is where code contributions land (a pull request),
+   without access to the collector.
 
-    share/configurator/overlay/<product>/bootstrap/<os>/<arch>/<script>
+    share/configurator/overlay/
+    └── mariadb/                         = mariadb.svc.mrm.db.cnf
+        ├── generic/                     = ...cnf.generic        (no filter)
+        │   ├── etc/mysql/...            config files added or replaced
+        │   └── init/dbjobs_new          replaces the collector's (truncated at 64 KB)
+        ├── docker/                      = ...cnf.docker         [system.docker]
+        │   ├── etc/...
+        │   └── init/...
+        ├── deb/                         = ...cnf.deb            [system.deb]
+        │   ├── etc/...
+        │   └── bootstrap/x86_64/bootstrap install start upgrade
+        ├── rpm/                         = ...cnf.rpm            [system.rpm]
+        │   ├── etc/...
+        │   └── bootstrap/x86_64/...
+        └── package/                     = ...cnf.package        [system.pkg]
+            ├── deb/                     = ...cnf.package.deb    [system.deb]
+            │   ├── etc/...
+            │   └── bootstrap/x86_64/...
+            └── rpm/                     = ...cnf.package.rpm    [system.rpm]
+                ├── etc/...
+                └── bootstrap/x86_64/...
 
-    share/configurator/overlay/mariadb/bootstrap/deb/x86_64/bootstrap
-    share/configurator/overlay/mariadb/bootstrap/deb/x86_64/install
-    share/configurator/overlay/mariadb/bootstrap/deb/x86_64/start
-    share/configurator/overlay/mariadb/bootstrap/deb/x86_64/upgrade
-    share/configurator/overlay/mariadb/bootstrap/rpm/x86_64/...
-    share/configurator/overlay/mariadb/bootstrap/deb/aarch64/...
-    share/configurator/overlay/mariadb/bootstrap/package/x86_64/...   (the binary package)
-    share/configurator/overlay/proxysql/bootstrap/deb/x86_64/...
-    share/configurator/overlay/haproxy/bootstrap/deb/x86_64/...
-
-   - `<product>`: mariadb, mysql, proxysql, haproxy, then the apps.
-   - `<os>`: deb, rpm (the OS packages), package (the binary package).
-   - `<arch>`: x86_64, aarch64 (`uname -m`).
-   - The jobs script goes under the same product, beside `bootstrap/`, at its path in the archive
-     (it is the same for every OS and architecture):
-
-    share/configurator/overlay/mariadb/init/dbjobs_new      → init/dbjobs_new in the archive
-
-     It replaces the collector's `dbjobs_new` (truncated at 64 KB by the collector's TEXT column);
-     today the same file is `share/scripts/dbjobs_new.sh`, written by Go at a hard-coded path.
-
-The merge: when a server is rendered, repman takes the one directory that matches it (its product,
-its OS from the host, its architecture from the host) and puts it in the archive beside what the
-moduleset gives (`etc/mysql/...`, `init/...`). The OS and the architecture come from the host:
-on-premise from the read-only `uname -sm` the SSH jobs already run (cluster/srv_job_ssh_cli.go),
-a VM from its image; never guessed (an unknown host gets no bootstrap directory and a config state
-says so).
+- A directory is named after a compliance branch without the `mariadb.svc.mrm.db.cnf.` prefix
+  (nested branches nested: `package/deb/` = `...cnf.package.deb`); the proxies under
+  `mariadb.svc.mrm.proxy.cnf` the same way, each app under its own moduleset.
+- Under a branch: the path of the file in the archive (`etc/...`, `init/...`, `bootstrap/<arch>/...`).
+- A directory that matches no compliance branch is refused at build time.
+- `bootstrap/<arch>/` (x86_64, aarch64: `uname -m`) is the one level the compliance does not have:
+  the architecture comes from the host (on-premise: the read-only `uname -sm` the SSH jobs already
+  run; a VM: its image), never guessed.
 
 ### 2.1 The binary package
-
-A binary package is not an OS package: the binaries come from a tarball made for one OS and one
-architecture (today one name for every server, `prov-db-binary-tarball-name`, untarred into
-`init/`). Its scripts are `<product>/bootstrap/package/<arch>/`, and the tarball should be chosen the
-same way (per product, version, OS and architecture), not one name per cluster.
+Its scripts are under `package/<deb|rpm>/bootstrap/<arch>/`. The tarball (today one name per cluster,
+`prov-db-binary-tarball-name`, untarred into `init/`) should be chosen the same way (product,
+version, OS, architecture).
 
 ## 3. Rules
 
 - The repman directory is merged after the moduleset is rendered, before the archive is made.
-- Only the directory matching the server is taken (product, OS, architecture); a file replaces the
-  file at the same path in the archive, else it is added. Where it lands in the archive is to confirm.
+- A branch directory applies when its compliance branch applies to the server (the branch's filter,
+  and its parents'); for `bootstrap/<arch>/`, only the server's architecture.
+- A file replaces the file the compliance gives at the same path, else it is added.
 - `%%ENV:...%%` placeholders are substituted as in the moduleset.
 - A file executable in git arrives executable (0755), else 0644. Ownership as the moduleset's files.
 - The overlay is embedded in the binary (like the moduleset exports), so an instance needs nothing
@@ -83,12 +84,12 @@ stay different, e.g. dbjobs while the collector truncates it).
 ## 5. What it replaces (today's two ad-hoc cases, neither documented as one tree)
 
 - **The package bootstrap scripts**, `share/dashboard/static/configurator/onpremise/<packaging>/<os>/<product>/`:
-  served apart, outside the archive. They move to `overlay/<product>/bootstrap/<os>/<arch>/`;
+  served apart, outside the archive. They move to `overlay/mariadb/<deb|rpm|package/...>/bootstrap/<arch>/`;
   the host fetches them from the archive (the small entry bootstrap stays served, to download the
   archive).
 - **The dbjobs script**, `share/scripts/dbjobs_new.sh`, written in Go at a hard-coded path in the
   middle of the render (cluster/configurator/configurator.go, "Override the dbjobs_new script"): it
-  moves to `overlay/mariadb/init/dbjobs_new`, the Go special case removed.
+  moves to `overlay/mariadb/generic/init/dbjobs_new`, the Go special case removed.
 
 ## 6. What must be undone from 24/12 if approved
 
