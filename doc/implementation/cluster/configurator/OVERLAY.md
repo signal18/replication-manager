@@ -37,14 +37,16 @@ Example:
     share/configurator/overlay/mariadb.svc.mrm.db/
       all/init/dbjobs_new                              the complete dbjobs (replaces the collector's,
                                                        truncated at 64 KB)
-      deb/init/host/mariadb/bootstrap install start upgrade
-      rpm/init/host/mariadb/bootstrap install start upgrade
-      package/init/host/mariadb/bootstrap start
+      deb/init/onpremise/mariadb/bootstrap install start upgrade
+      rpm/init/onpremise/mariadb/bootstrap install start upgrade
+      package/init/onpremise/mariadb/bootstrap start
     share/configurator/overlay/mariadb.svc.mrm.proxy/
-      deb/init/host/proxysql/bootstrap install start
+      deb/init/onpremise/proxysql/bootstrap install start
       ...
 
 ## 3. Rules
+
+- On-premise and VM scripts live under `init/onpremise/<product>/` (decided 24/12: named by who runs them; `init/bootstrap` and `init/start` stay the container's and the binary package's). The word "host" used in the first version is dropped.
 
 - The overlay is applied after the moduleset is rendered, before the archive is made.
 - A file of the overlay replaces the file at the same path, else it is added. `all` first, then the
@@ -65,7 +67,7 @@ stay different, e.g. dbjobs while the collector truncates it).
 ## 5. What it replaces (today's two ad-hoc cases, neither documented as one tree)
 
 - **The package bootstrap scripts**, `share/dashboard/static/configurator/onpremise/<packaging>/<os>/<product>/`:
-  served apart, outside the archive. They move to `overlay/<moduleset>/<deb|rpm|package>/init/host/<product>/`;
+  served apart, outside the archive. They move to `overlay/<moduleset>/<deb|rpm|package>/init/onpremise/<product>/`;
   the host fetches them from the archive (the small entry bootstrap stays served, to download the
   archive).
 - **The dbjobs script**, `share/scripts/dbjobs_new.sh`, written in Go at a hard-coded path in the
