@@ -50,3 +50,6 @@ tmp
 # copied from share/scripts/columnstore_entrypoint.sh by the image workflow
 docker/columnstore/columnstore-entrypoint.sh
 share/plugins/enterprise-plugins.list
+
+# the moduleset trees: rulesets named <...>.deb and <...>.rpm are directories of sources, not packages
+!share/opensvc/modulesets/**

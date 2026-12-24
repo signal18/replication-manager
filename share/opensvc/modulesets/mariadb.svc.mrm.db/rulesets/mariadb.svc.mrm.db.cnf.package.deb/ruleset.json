@@ -1,0 +1,24 @@
+{
+  "fset_name": "system.deb",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.package.deb",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/post_bootstrap\",\"mode\":755,\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_UID%%\"}",
+      "var_updated": "2021-02-09 12:53:54",
+      "var_name": "post_bootstrap",
+      "id": 6272
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1111,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

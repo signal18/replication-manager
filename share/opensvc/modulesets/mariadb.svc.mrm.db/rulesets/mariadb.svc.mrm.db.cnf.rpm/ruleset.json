@@ -1,0 +1,72 @@
+{
+  "fset_name": "system.rpm",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.rpm",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/my.cnf",
+          "mode": "%%ENV:CNF_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:db_cnf_server.cnf"
+        }
+      },
+      "var_updated": "2024-09-18 09:58:57",
+      "var_name": "db_cnf_server",
+      "id": 6311
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/with_sec_ssl.cnf",
+          "mode": "%%ENV:CNF_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:db_cnf_ssl.cnf"
+        }
+      },
+      "var_updated": "2026-10-13 09:40:04",
+      "var_name": "db_cnf_ssl",
+      "id": 6312
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/post_bootstrap\",\"mode\":755,\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_UID%%\"}",
+      "var_updated": "2024-08-01 12:43:30",
+      "var_name": "post_bootstrap",
+      "id": 6314
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [
+    "mariadb.svc.mrm.db.cnf.rpm.ssl"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1158,
+  "responsibles": [
+    "replication-manager"
+  ]
+}
