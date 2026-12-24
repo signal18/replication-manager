@@ -90,21 +90,29 @@ func ParseHelp(out string) []string {
 
 // List is the options one release series knows.
 type List struct {
-	Flavor string // "mariadb", "mysql"
-	Series string // "10.6"
-	names  map[string]bool
+	Flavor   string // "mariadb", "mysql"
+	Series   string // "10.6"
+	names    map[string]bool
+	sorted   []string        // the names, sorted: the abbreviations
+	families map[string]bool // the first word of every name (innodb, aria, spider)
 }
 
 // Parse reads a list file: one normalized name per line; blank lines and # comments ignored.
 func Parse(flavor, series string, data []byte) *List {
-	l := &List{Flavor: flavor, Series: series, names: map[string]bool{}}
+	l := &List{Flavor: flavor, Series: series, names: map[string]bool{}, families: map[string]bool{}}
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		l.names[Normalize(line)] = true
+		n := Normalize(line)
+		if !l.names[n] {
+			l.names[n] = true
+			l.sorted = append(l.sorted, n)
+			l.families[family(n)] = true
+		}
 	}
+	sort.Strings(l.sorted)
 	return l
 }
 
@@ -120,9 +128,16 @@ func (l *List) Len() int {
 // (my_getopt: --skip-x, --disable-x, --enable-x set a boolean, --maximum-x its upper bound).
 var optionPrefixes = []string{"skip_", "disable_", "enable_", "maximum_"}
 
+// family is the first word of an option's name: "innodb" of innodb_buffer_pool_size.
+func family(n string) string {
+	f, _, _ := strings.Cut(n, "_")
+	return f
+}
+
 // Knows says whether the series knows the option name (any spelling: loose_, '-' or '_'), also
-// under one of the prefixes an option file accepts (skip_, disable_, enable_, maximum_). A nil
-// list knows everything: no list, nothing is judged.
+// under one of the prefixes an option file accepts (skip_, disable_, enable_, maximum_), or as
+// the abbreviation of one (my_getopt takes a unique prefix: ignore_db_dir is ignore_db_dirs). A
+// nil list knows everything: no list, nothing is judged.
 func (l *List) Knows(name string) bool {
 	if l == nil {
 		return true
@@ -136,5 +151,25 @@ func (l *List) Knows(name string) bool {
 			return true
 		}
 	}
-	return false
+	// an abbreviation: a name of the list starts with it (an ambiguous one is kept too: the
+	// server, not the list, refuses it)
+	i := sort.SearchStrings(l.sorted, n)
+	return i < len(l.sorted) && strings.HasPrefix(l.sorted[i], n)
+}
+
+// Judges says whether the list can judge the option: an option of a family (its first word) that
+// no option of the list shares is a plugin's the capture did not load (spider, rocksdb, an
+// engines bundle plugin, a Galera build), or another flavor's (aria on MySQL): the list cannot
+// say the server refuses it. A nil list judges nothing.
+func (l *List) Judges(name string) bool {
+	if l == nil {
+		return false
+	}
+	n := Normalize(name)
+	for _, p := range optionPrefixes {
+		if rest, ok := strings.CutPrefix(n, p); ok && l.families[family(rest)] {
+			return true
+		}
+	}
+	return l.families[family(n)]
 }

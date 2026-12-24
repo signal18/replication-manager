@@ -51,3 +51,15 @@ gets the publication and responsible groups of the moduleset `-groups-like` (or
     COLLECTOR_USER       the collector account
     COLLECTOR_PASSWORD   its password (never printed)
     COLLECTOR_DRY_RUN=1  read only, log the writes it would do (BO_DRY_RUN=1 is accepted too)
+
+## The option lists of the database release series
+
+`share/opensvc/variables/<flavor>-<major>.<minor>.txt`, beside this tree, are the options each
+MariaDB and MySQL release series knows (one name per line, normalized, sorted; `SOURCES.txt` gives
+the version each was taken from). The configurator leaves out of a server's configuration the
+options its series' list does not name, and a template file variable may impose a value for a
+flavor and version range with an `imposed` key beside `path` and `fmt` in its `$value`
+(doc/implementation/cluster/configurator/CONFIGURATOR_TYPES.md, "Release-series option lists").
+Capture them again with `share/scripts/capture_db_variables.sh [mariadb:12.3 ...]` (Docker, one
+container at a time) or the manual workflow *Capture database option lists*, which returns them
+as an artifact; commit the files it changes.

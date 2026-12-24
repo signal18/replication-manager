@@ -45,11 +45,11 @@ func TestParseHelp(t *testing.T) {
 }
 
 func TestListKnows(t *testing.T) {
-	l := Parse("mariadb", "11.4", []byte("# comment\ninnodb_buffer_pool_size\nname_resolve\n\nslave_parallel_threads\n"))
-	if l.Len() != 3 {
+	l := Parse("mariadb", "11.4", []byte("# comment\ninnodb_buffer_pool_size\nname_resolve\n\nslave_parallel_threads\nignore_db_dirs\n"))
+	if l.Len() != 4 {
 		t.Fatalf("Len = %d", l.Len())
 	}
-	for _, n := range []string{"innodb_buffer_pool_size", "loose-innodb-buffer-pool-size", "INNODB_BUFFER_POOL_SIZE", "skip-name-resolve", "maximum_slave_parallel_threads"} {
+	for _, n := range []string{"innodb_buffer_pool_size", "loose-innodb-buffer-pool-size", "INNODB_BUFFER_POOL_SIZE", "skip-name-resolve", "maximum_slave_parallel_threads", "ignore-db-dir"} {
 		if !l.Knows(n) {
 			t.Errorf("Knows(%q) = false", n)
 		}
@@ -59,9 +59,14 @@ func TestListKnows(t *testing.T) {
 			t.Errorf("Knows(%q) = true", n)
 		}
 	}
+	for n, want := range map[string]bool{"innodb_log_files_in_group": true, "skip_innodb_x": true, "spider_bka_mode": false, "loose_rocksdb_max_row_locks": false, "slave_x": true} {
+		if got := l.Judges(n); got != want {
+			t.Errorf("Judges(%q) = %v", n, got)
+		}
+	}
 	var none *List
-	if !none.Knows("anything") || none.Len() != 0 {
-		t.Fatal("a nil list must know everything")
+	if !none.Knows("anything") || none.Len() != 0 || none.Judges("anything") {
+		t.Fatal("a nil list must know everything and judge nothing")
 	}
 }
 
