@@ -246,6 +246,11 @@ func TestGenerateDatabaseConfigVersionGuessed(t *testing.T) {
 	if facts.Result.NoList || facts.Result.Series != "" || !facts.Result.VersionUnknown || len(facts.Result.LeftOut) > 0 {
 		t.Errorf("guessed version: result %+v", facts.Result)
 	}
+	pg := &DBConfigFacts{}
+	genDBConfigTree(t, tags, true, map[string]string{DBVersionEnv: "PostgreSQL 17.11"}, pg)
+	if pg.Result.NoList || pg.Result.VersionUnknown || pg.Result.Series != "" {
+		t.Errorf("PostgreSQL: not judged by a series, no state: result %+v", pg.Result)
+	}
 	known := &DBConfigFacts{}
 	if genDBConfigTree(t, tags, true, map[string]string{DBVersionEnv: "MariaDB 11.8.2"}, known); len(known.Result.LeftOut) == 0 || known.Result.VersionUnknown {
 		t.Errorf("known version: filtered render expected, result %+v", known.Result)

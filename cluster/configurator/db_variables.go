@@ -297,6 +297,11 @@ func (configurator *Configurator) newDBOptionFilter(datadir string, env map[stri
 	if facts != nil && facts.VersionGuessed {
 		v = nil
 	}
+	if v != nil && v.IsPostgreSQL() {
+		// option lists are MariaDB's and MySQL's (Percona: none yet, CINF0045): a PostgreSQL
+		// server's configuration is not judged by a series, and no state says it
+		return &dbOptionFilter{version: v, facts: facts}
+	}
 	list, _ := SeriesVariables(v)
 	if facts != nil {
 		facts.Result = DBConfigResult{Series: SeriesName(v), NoList: v != nil && list == nil, VersionUnknown: v == nil}
