@@ -40,8 +40,13 @@ service's volume; on SlapOS under the binary's chroot directory (paths rewritten
    - `<product>`: mariadb, mysql, proxysql, haproxy, then the apps.
    - `<os>`: deb, rpm (the OS packages), package (the binary package).
    - `<arch>`: x86_64, aarch64 (`uname -m`).
-   - Other files a product needs beside its bootstrap scripts (the complete dbjobs, which the
-     collector truncates at 64 KB) go under the same product directory (layout to confirm).
+   - The jobs script goes under the same product, beside `bootstrap/`, at its path in the archive
+     (it is the same for every OS and architecture):
+
+    share/configurator/overlay/mariadb/init/dbjobs_new      → init/dbjobs_new in the archive
+
+     It replaces the collector's `dbjobs_new` (truncated at 64 KB by the collector's TEXT column);
+     today the same file is `share/scripts/dbjobs_new.sh`, written by Go at a hard-coded path.
 
 The merge: when a server is rendered, repman takes the one directory that matches it (its product,
 its OS from the host, its architecture from the host) and puts it in the archive beside what the
@@ -83,7 +88,7 @@ stay different, e.g. dbjobs while the collector truncates it).
   archive).
 - **The dbjobs script**, `share/scripts/dbjobs_new.sh`, written in Go at a hard-coded path in the
   middle of the render (cluster/configurator/configurator.go, "Override the dbjobs_new script"): it
-  moves under `overlay/mariadb/` (exact place to confirm), the Go special case removed.
+  moves to `overlay/mariadb/init/dbjobs_new`, the Go special case removed.
 
 ## 6. What must be undone from 24/12 if approved
 
