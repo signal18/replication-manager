@@ -2699,22 +2699,38 @@ func eidFixtureLeftover(f eidFixtureEnd, primary, replica string) (cleanup, topo
 	if !f.Drop {
 		return []string{fmt.Sprintf("the schema reseedtest, created by this run, was NOT dropped and remains on the primary %s (and on the replica %s if it was replicated): %s", primary, replica, f.Why)}, nil
 	}
+	// What the primary shows is told in four distinct ways, and only the last one lets a statement be made about the replica:
+	//   the DROP returned an error and the schema is seen there: failed drop (the schema was not dropped);
+	//   the DROP returned an error and the schema is not seen / could not be read: the error does not establish the outcome;
+	//   the DROP was accepted and the primary could not be read: accepted, not verified;
+	//   the DROP was accepted and the schema is not seen on the primary: confirmed primary-side drop.
+	confirmed := false
 	switch {
-	case f.DropErr != "":
+	case f.DropErr != "" && f.PrimaryLeft > 0:
 		cleanup = append(cleanup, fmt.Sprintf("the schema reseedtest, created by this run, was not dropped on the primary %s: %s", primary, f.DropErr))
+	case f.DropErr != "" && f.PrimaryLeft == 0:
+		cleanup = append(cleanup, fmt.Sprintf("the DROP of the schema reseedtest, created by this run, returned an error on the primary %s (%s), but the schema is not seen on the primary afterwards: the error does not establish the outcome", primary, f.DropErr))
+	case f.DropErr != "":
+		cleanup = append(cleanup, fmt.Sprintf("the DROP of the schema reseedtest, created by this run, returned an error on the primary %s (%s), and the primary could not be read afterwards: the schema is not shown to be dropped", primary, f.DropErr))
 	case f.PrimaryLeft > 0:
 		cleanup = append(cleanup, fmt.Sprintf("the schema reseedtest is still on the primary %s after the drop (%d seen)", primary, f.PrimaryLeft))
 	case f.PrimaryLeft < 0:
 		cleanup = append(cleanup, fmt.Sprintf("the primary %s could not be read to show that the schema reseedtest is gone after the drop", primary))
+	default:
+		confirmed = true // accepted, and the schema is not seen on the primary
 	}
+	// The replica is told about the drop only as far as the primary shows it was made: a replica that is behind applies what
+	// the primary logged, and a failed or unverified drop is not a drop it will apply.
 	switch {
-	case f.ReplicaLagWhy != "" && f.ReplicaLeft != 0:
+	case f.ReplicaLagWhy != "" && f.ReplicaLeft == 0:
+		topology = append(topology, fmt.Sprintf("the replica %s is not caught up (%s), but the schema reseedtest is gone from it", replica, f.ReplicaLagWhy))
+	case f.ReplicaLagWhy != "" && confirmed:
 		topology = append(topology, fmt.Sprintf("the replica %s is not caught up (%s): the schema reseedtest was dropped on the primary and may remain on the replica until its SQL thread applies the drop (not verified)", replica, f.ReplicaLagWhy))
 	case f.ReplicaLagWhy != "":
-		topology = append(topology, fmt.Sprintf("the replica %s is not caught up (%s), but the schema reseedtest is gone from it", replica, f.ReplicaLagWhy))
-	case f.ReplicaLeft > 0 && f.DropErr == "" && f.PrimaryLeft == 0:
+		topology = append(topology, fmt.Sprintf("the replica %s is not caught up (%s): the schema reseedtest is not shown absent from it, and the drop on the primary is not confirmed (see the cleanup entry), so the replica is not expected to apply one", replica, f.ReplicaLagWhy))
+	case f.ReplicaLeft > 0 && confirmed:
 		cleanup = append(cleanup, fmt.Sprintf("the schema reseedtest is still on the replica %s 2 minutes after it was dropped on the primary", replica))
-	case f.ReplicaLeft < 0 && f.DropErr == "" && f.PrimaryLeft == 0:
+	case f.ReplicaLeft < 0 && confirmed:
 		topology = append(topology, fmt.Sprintf("the replica %s could not be read to show that the schema reseedtest is gone from it", replica))
 	}
 	return cleanup, topology
@@ -2820,6 +2836,51 @@ func (r *eidRun) conclude() bool {
 	return r.class() == "PASS"
 }
 
+// eidFixtureOps is what the end of a run does to the schema it created and how it looks at the result: the DROP on the
+// primary and the count of the schemas named reseedtest on a member. The run uses eidRealFixtureOps. The named test
+// testReseedExplicitBackupIDCleanupReport replaces one of them by a simulation it names, to reach a state (a DROP that
+// fails, a member that cannot be read) that would be unsafe to cause for real; nothing else is replaced.
+type eidFixtureOps struct {
+	drop  func(s *cluster.ServerMonitor) error
+	count func(s *cluster.ServerMonitor) (int64, error)
+}
+
+var eidRealFixtureOps = eidFixtureOps{
+	drop: func(s *cluster.ServerMonitor) error { return eidExec(s, "DROP DATABASE IF EXISTS reseedtest") },
+	count: func(s *cluster.ServerMonitor) (int64, error) {
+		return eidCount(s, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='reseedtest'")
+	},
+}
+
+// dropFixture drops the schema the run created when drop says so and observes the result: the number of schemas named
+// reseedtest on the primary after the DROP, and on the replica (two minutes' wait when the replica is caught up, one
+// look when it is not). lag is why the replica is not caught up, "" when it is. -1 is "could not be read".
+func (r *eidRun) dropFixture(drop bool, why, lag string, ops eidFixtureOps) eidFixtureEnd {
+	e := r.edgeRun
+	end := eidFixtureEnd{Created: true, Drop: drop, Why: why, ReplicaLagWhy: lag, PrimaryLeft: -1, ReplicaLeft: -1}
+	if !drop {
+		return end
+	}
+	if err := ops.drop(e.m); err != nil {
+		end.DropErr = err.Error()
+	}
+	if n, err := ops.count(e.m); err == nil {
+		end.PrimaryLeft = n
+	}
+	if lag == "" {
+		eidWait(2*time.Minute, func() bool {
+			n, err := ops.count(e.r)
+			if err == nil {
+				end.ReplicaLeft = n
+			}
+			return err == nil && n == 0
+		})
+	} else if n, err := ops.count(e.r); err == nil {
+		end.ReplicaLeft = n // one look, for the report: the replica was not caught up
+	}
+	return end
+}
+
 // finish drops the run's own schema (only when the run created it, and never while a restore of the run may
 // still use it) and checks that the cluster ends as it was found: the same primary, the replica replicating and
 // equal to it. The drop does not wait for, and is not skipped by, a replica that is behind or broken: the
@@ -2834,26 +2895,7 @@ func (r *eidRun) finish() {
 		drop, why := eidFixtureDecision(eidFixtureFacts{Created: r.schema, Ambiguous: r.ambiguous, Restore: term["status"], RestoreWhy: term["detail"]})
 		// the content is preserved as evidence before anything is dropped, on both members
 		r.note("fixture_before_drop", map[string]any{"primary": r.fixtureInventory(e.m).brief(), "replica": r.fixtureInventory(e.r).brief(), "replica_lag": lag, "drop": drop, "why": why})
-		end := eidFixtureEnd{Created: true, Drop: drop, Why: why, ReplicaLagWhy: lag, PrimaryLeft: -1, ReplicaLeft: -1}
-		if drop {
-			if err := eidExec(e.m, "DROP DATABASE IF EXISTS reseedtest"); err != nil {
-				end.DropErr = err.Error()
-			}
-			if n, err := eidCount(e.m, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='reseedtest'"); err == nil {
-				end.PrimaryLeft = n
-			}
-			if lag == "" {
-				eidWait(2*time.Minute, func() bool {
-					n, err := eidCount(e.r, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='reseedtest'")
-					if err == nil {
-						end.ReplicaLeft = n
-					}
-					return err == nil && n == 0
-				})
-			} else if n, err := eidCount(e.r, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='reseedtest'"); err == nil {
-				end.ReplicaLeft = n // one look, for the report: the replica was not caught up
-			}
-		}
+		end := r.dropFixture(drop, why, lag, eidRealFixtureOps)
 		cleanup, topology := eidFixtureLeftover(end, e.m.URL, e.r.URL)
 		r.cleanup = append(r.cleanup, cleanup...)
 		r.topology = append(r.topology, topology...)

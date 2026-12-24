@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 )
@@ -651,17 +652,26 @@ func TestEidFixtureLeftover(t *testing.T) {
 		name                      string
 		f                         eidFixtureEnd
 		wantCleanup, wantTopology string // a substring that must be said, "" = nothing at all
+		forbid                    string // a substring that no entry may contain (a claim the evidence does not establish)
 	}{
-		{"success: dropped and gone from both", eidFixtureEnd{Created: true, Drop: true}, "", ""},
-		{"not created by the run: nothing of the run's remains", eidFixtureEnd{Created: false}, "", ""},
-		{"kept as unsafe: says it remains and why", eidFixtureEnd{Created: true, Drop: false, Why: "a restore of the run is not shown to have ended", PrimaryLeft: -1, ReplicaLeft: -1}, "was NOT dropped and remains on the primary db1:3306", ""},
-		{"the drop failed", eidFixtureEnd{Created: true, Drop: true, DropErr: "DROP DATABASE: lock wait timeout", PrimaryLeft: 1, ReplicaLeft: -1}, "was not dropped on the primary db1:3306: DROP DATABASE: lock wait timeout", ""},
-		{"the drop is accepted but the schema is still on the primary", eidFixtureEnd{Created: true, Drop: true, PrimaryLeft: 1, ReplicaLeft: 1}, "still on the primary db1:3306", ""},
-		{"the primary could not be read after the drop: not claimed gone", eidFixtureEnd{Created: true, Drop: true, PrimaryLeft: -1, ReplicaLeft: 0}, "could not be read to show that the schema reseedtest is gone", ""},
-		{"the replica is behind: dropped on the primary, replica not verified", eidFixtureEnd{Created: true, Drop: true, ReplicaLagWhy: "SQL thread not caught up", PrimaryLeft: 0, ReplicaLeft: 1}, "", "may remain on the replica until its SQL thread applies the drop"},
-		{"the replica is behind but already without it", eidFixtureEnd{Created: true, Drop: true, ReplicaLagWhy: "SQL thread not caught up", PrimaryLeft: 0, ReplicaLeft: 0}, "", "is gone from it"},
-		{"the replica could not be read: not claimed gone", eidFixtureEnd{Created: true, Drop: true, PrimaryLeft: 0, ReplicaLeft: -1}, "", "could not be read to show"},
-		{"the replica still has it after the wait", eidFixtureEnd{Created: true, Drop: true, PrimaryLeft: 0, ReplicaLeft: 1}, "still on the replica db2:3306", ""},
+		{"success: dropped and gone from both", eidFixtureEnd{Created: true, Drop: true}, "", "", ""},
+		{"not created by the run: nothing of the run's remains", eidFixtureEnd{Created: false}, "", "", ""},
+		{"kept as unsafe: says it remains and why", eidFixtureEnd{Created: true, Drop: false, Why: "a restore of the run is not shown to have ended", PrimaryLeft: -1, ReplicaLeft: -1}, "was NOT dropped and remains on the primary db1:3306", "", ""},
+		{"the drop failed", eidFixtureEnd{Created: true, Drop: true, DropErr: "DROP DATABASE: lock wait timeout", PrimaryLeft: 1, ReplicaLeft: -1}, "was not dropped on the primary db1:3306: DROP DATABASE: lock wait timeout", "", ""},
+		{"the drop is accepted but the schema is still on the primary", eidFixtureEnd{Created: true, Drop: true, PrimaryLeft: 1, ReplicaLeft: 1}, "still on the primary db1:3306", "", ""},
+		{"the primary could not be read after the drop: not claimed gone", eidFixtureEnd{Created: true, Drop: true, PrimaryLeft: -1, ReplicaLeft: 0}, "could not be read to show that the schema reseedtest is gone", "", ""},
+		{"the replica is behind: dropped on the primary, replica not verified", eidFixtureEnd{Created: true, Drop: true, ReplicaLagWhy: "SQL thread not caught up", PrimaryLeft: 0, ReplicaLeft: 1}, "", "may remain on the replica until its SQL thread applies the drop", ""},
+		{"the replica is behind but already without it", eidFixtureEnd{Created: true, Drop: true, ReplicaLagWhy: "SQL thread not caught up", PrimaryLeft: 0, ReplicaLeft: 0}, "", "is gone from it", ""},
+		{"the replica could not be read: not claimed gone", eidFixtureEnd{Created: true, Drop: true, PrimaryLeft: 0, ReplicaLeft: -1}, "", "could not be read to show", ""},
+		{"the replica still has it after the wait", eidFixtureEnd{Created: true, Drop: true, PrimaryLeft: 0, ReplicaLeft: 1}, "still on the replica db2:3306", "", ""},
+		// the failed DROP and the replica that is behind (a simulated pair in the named regtest, the same facts here): the
+		// cleanup says the drop failed, and nothing says the schema was dropped on the primary
+		{"the drop failed and the replica is behind: no claim of a primary-side drop", eidFixtureEnd{Created: true, Drop: true, DropErr: "DROP DATABASE: lock wait timeout", ReplicaLagWhy: "SQL thread not caught up", PrimaryLeft: 1, ReplicaLeft: 1}, "was not dropped on the primary db1:3306: DROP DATABASE: lock wait timeout", "the drop on the primary is not confirmed", "was dropped on the primary"},
+		{"the drop failed, the primary cannot be read, the replica is behind", eidFixtureEnd{Created: true, Drop: true, DropErr: "connection reset", ReplicaLagWhy: "replication stopped on an error", PrimaryLeft: -1, ReplicaLeft: -1}, "returned an error on the primary db1:3306 (connection reset), and the primary could not be read afterwards", "the drop on the primary is not confirmed", "was dropped on the primary"},
+		{"the drop returned an error but the schema is not seen on the primary: the error does not establish the outcome", eidFixtureEnd{Created: true, Drop: true, DropErr: "connection reset", PrimaryLeft: 0, ReplicaLeft: 0}, "the error does not establish the outcome", "", "was not dropped on the primary"},
+		{"the drop is accepted, the primary cannot be read, the replica is behind: no claim of a primary-side drop", eidFixtureEnd{Created: true, Drop: true, ReplicaLagWhy: "SQL thread not caught up", PrimaryLeft: -1, ReplicaLeft: 1}, "could not be read to show that the schema reseedtest is gone after the drop", "the drop on the primary is not confirmed", "was dropped on the primary"},
+		{"the drop failed and the replica is behind but without the schema: only what was seen is said of the replica", eidFixtureEnd{Created: true, Drop: true, DropErr: "DROP DATABASE: lock wait timeout", ReplicaLagWhy: "SQL thread not caught up", PrimaryLeft: 1, ReplicaLeft: 0}, "was not dropped on the primary db1:3306", "is gone from it", "was dropped on the primary"},
+		{"the drop failed on a replica that is caught up: no topology entry", eidFixtureEnd{Created: true, Drop: true, DropErr: "DROP DATABASE: lock wait timeout", PrimaryLeft: 1, ReplicaLeft: 1}, "was not dropped on the primary db1:3306", "", "was dropped on the primary"},
 	}
 	for _, c := range cases {
 		cl, tp := eidFixtureLeftover(c.f, m, r)
@@ -670,6 +680,9 @@ func TestEidFixtureLeftover(t *testing.T) {
 		}
 		if (c.wantTopology == "") != (len(tp) == 0) || (c.wantTopology != "" && !has(tp, c.wantTopology)) {
 			t.Errorf("%s: topology %q, want %q", c.name, tp, c.wantTopology)
+		}
+		if c.forbid != "" && (has(cl, c.forbid) || has(tp, c.forbid)) {
+			t.Errorf("%s: says %q, which the evidence does not establish: cleanup %q topology %q", c.name, c.forbid, cl, tp)
 		}
 	}
 }
@@ -740,5 +753,74 @@ func TestEidConfiguredRepoChanged(t *testing.T) {
 		if got := eidConfiguredRepoChanged(c.old, c.before, c.after); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// dropFixture is the step the end of the run and testReseedExplicitBackupIDCleanupReport share: what it does with the DROP and
+// what it reads afterwards, with the operations replaced by recorders (no database).
+func TestEidDropFixtureSteps(t *testing.T) {
+	m, r := &cluster.ServerMonitor{}, &cluster.ServerMonitor{}
+	run := &eidRun{edgeRun: &edgeRun{m: m, r: r}}
+	counts := map[*cluster.ServerMonitor]int64{m: 1, r: 1}
+	var dropped int
+	ops := func(dropErr error, readErr map[*cluster.ServerMonitor]bool) eidFixtureOps {
+		return eidFixtureOps{
+			drop: func(s *cluster.ServerMonitor) error {
+				dropped++
+				if dropErr == nil {
+					counts[m], counts[r] = 0, 0
+				}
+				return dropErr
+			},
+			count: func(s *cluster.ServerMonitor) (int64, error) {
+				if readErr[s] {
+					return 0, errors.New("unreadable")
+				}
+				return counts[s], nil
+			},
+		}
+	}
+	reset := func() { counts[m], counts[r], dropped = 1, 1, 0 }
+
+	reset()
+	if end := run.dropFixture(false, "kept", "", ops(nil, nil)); dropped != 0 || end.DropErr != "" || end.PrimaryLeft != -1 || end.ReplicaLeft != -1 {
+		t.Errorf("a schema that is not to be dropped: %d drops, %+v", dropped, end)
+	}
+	reset()
+	end := run.dropFixture(true, "", "behind", ops(errors.New("refused"), nil))
+	if dropped != 1 || end.DropErr != "refused" || end.PrimaryLeft != 1 || end.ReplicaLeft != 1 || end.ReplicaLagWhy != "behind" {
+		t.Errorf("failed drop, replica behind: %d drops, %+v", dropped, end)
+	}
+	reset()
+	end = run.dropFixture(true, "", "", ops(nil, nil))
+	if end.DropErr != "" || end.PrimaryLeft != 0 || end.ReplicaLeft != 0 {
+		t.Errorf("drop confirmed on both members: %+v", end)
+	}
+	reset()
+	end = run.dropFixture(true, "", "behind", ops(nil, map[*cluster.ServerMonitor]bool{m: true}))
+	if end.DropErr != "" || end.PrimaryLeft != -1 || end.ReplicaLeft != 0 {
+		t.Errorf("primary unreadable after an accepted drop: %+v", end)
+	}
+	cl, tp := eidFixtureLeftover(end, "db1", "db2")
+	if strings.Contains(strings.Join(append(cl, tp...), "|"), "was dropped on the primary") {
+		t.Errorf("an unread primary is reported as dropped: %q %q", cl, tp)
+	}
+}
+
+// The named test is registered where the others are, and the end of the run uses the step the test exercises.
+func TestEidCleanupReportIsWired(t *testing.T) {
+	srv, err := os.ReadFile("../server/regtest.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(srv), `test.Name == "testReseedExplicitBackupIDCleanupReport"`) {
+		t.Error("testReseedExplicitBackupIDCleanupReport is not dispatched by server/regtest.go")
+	}
+	src, err := os.ReadFile("test_reseed_explicit_backup_id.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "r.dropFixture(drop, why, lag, eidRealFixtureOps)") || strings.Contains(string(src), `eidExec(e.m, "DROP DATABASE IF EXISTS reseedtest")`) {
+		t.Error("finish() must drop through dropFixture with the real operations, so that the named test exercises the step the run uses")
 	}
 }

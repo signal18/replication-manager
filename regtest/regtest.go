@@ -217,6 +217,11 @@ var tests = []string{
 	// myloader restore. It needs the mydumper and myloader the product uses (SKIP when they are not installed), the same declared disposable cluster, and
 	// the owner's written consent for what its first backup replaces; named-only, for the same reasons.
 	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedExplicitBackupIDMydumper
+	// testReseedExplicitBackupIDCleanupReport (#2398, PR #2704): what the explicit-ID test reports at its end about the schema it created when the
+	// DROP of that schema fails and the replica is behind. It creates and drops a schema of its own, starts no restore and takes no backup; the DROP
+	// that fails, the lag of the replica and one unreadable count are simulated (named SIMULATED in its output), the rest is read from the members.
+	// Same declared disposable cluster; named-only.
+	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedExplicitBackupIDCleanupReport
 	"testRunSysbenchTPCPerMinuteIncreaseThreads",
 	"testConfigPersistBackupOption",
 	"testCredentialPersistTagReload",

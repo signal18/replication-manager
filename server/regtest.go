@@ -529,6 +529,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testReseedExplicitBackupIDMydumper" {
 				res = regtest.TestReseedExplicitBackupIDMydumper(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testReseedExplicitBackupIDCleanupReport" {
+				res = regtest.TestReseedExplicitBackupIDCleanupReport(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testCreateStaging" {
 				res = regtest.TestCreateStaging(cl, test.ConfigFile, &test)
 			}
