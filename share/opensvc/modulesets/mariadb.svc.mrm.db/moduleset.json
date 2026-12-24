@@ -217,7 +217,7 @@
           "filter": {
             "f_op": "=",
             "f_field": "tag_name",
-            "f_value": "loggeneral",
+            "f_value": "general",
             "f_table": "v_tags",
             "id": 223
           },
@@ -875,7 +875,7 @@
           "filter": {
             "f_op": "=",
             "f_field": "tag_name",
-            "f_value": "blachole",
+            "f_value": "blackhole",
             "f_table": "v_tags",
             "id": 278
           },
@@ -884,7 +884,7 @@
           "filterset": null
         }
       ],
-      "fset_name": "mariadb.engine.backhole"
+      "fset_name": "mariadb.engine.blackhole"
     },
     {
       "fset_stats": false,
@@ -2502,7 +2502,7 @@
           "filter": {
             "f_op": "=",
             "f_field": "tag_name",
-            "f_value": "no128rowmaxsize",
+            "f_value": "no128krowmaxsize",
             "f_table": "v_tags",
             "id": 383
           },

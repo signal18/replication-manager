@@ -1,5 +1,5 @@
 {
-  "fset_name": "mariadb.engine.backhole",
+  "fset_name": "mariadb.engine.blackhole",
   "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.engineblackhole",
   "variables": [
     {

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -312,9 +313,25 @@ func (configurator *Configurator) Tags(t string) []string {
 	return nil
 }
 
-// SetTags replaces the tags in force of type t.
+// renamedTags are tags whose filterset was renamed in the moduleset tree: a cluster whose
+// configuration still carries the old name gets the new one when its tags are loaded.
+// backhole: the typo of the blackhole engine filterset (mariadb.engine.backhole until 24/12/2026),
+// which the BLACKHOLE discovery (AddTag "blackhole") never matched.
+var renamedTags = map[string]string{"backhole": "blackhole"}
+
+// SetTags replaces the tags in force of type t (renamedTags applied).
 func (configurator *Configurator) SetTags(t string, tags []string) {
-	configurator.mod(t).Tags = tags
+	out := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if n, ok := renamedTags[tag]; ok {
+			if slices.Contains(tags, n) {
+				continue // the new name is there already
+			}
+			tag = n
+		}
+		out = append(out, tag)
+	}
+	configurator.mod(t).Tags = out
 }
 
 // AddTag adds a tag to type t.
