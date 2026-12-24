@@ -53,6 +53,19 @@ service's volume; on SlapOS under the binary's chroot directory (paths rewritten
   `mariadb.svc.mrm.proxy.cnf` the same way, each app under its own moduleset.
 - Under a branch: the path of the file in the archive (`etc/...`, `init/...`, `bootstrap/<arch>/...`).
 - A directory that matches no compliance branch is refused at build time.
+- **Each branch directory carries a symbolic link `compliance`** to the same branch of the
+  decompiled tree (decided 24/12: the decompiled tree is kept as a generated, read-only view of the
+  collector's export). So the author sees, side by side, what the collector gives and what the
+  overlay adds:
+
+      share/configurator/overlay/mariadb/deb/compliance
+          -> ../../../../opensvc/modulesets/mariadb.svc.mrm.db/rulesets/mariadb.svc.mrm.db.cnf.deb
+      share/configurator/overlay/mariadb/package/deb/compliance
+          -> ../../../../../opensvc/modulesets/mariadb.svc.mrm.db/rulesets/mariadb.svc.mrm.db.cnf.package.deb
+
+  The links are made by `make modulesets` (a missing or wrong link fails `make modulesets-check`);
+  the files behind them are never edited (they are regenerated from the export). The `compliance`
+  name is reserved: never a path of the archive.
 - `bootstrap/<arch>/` (x86_64, aarch64: `uname -m`) is the one level the compliance does not have:
   the architecture comes from the host (on-premise: the read-only `uname -sm` the SSH jobs already
   run; a VM: its image), never guessed.
@@ -108,6 +121,6 @@ orchestrator, the BO pull copy.
 
 ## 7. Questions for the maintainer
 
-1. Keep the decompiled tree as a read-only view, or drop it?
+1. ~~Keep the decompiled tree as a read-only view, or drop it?~~ Kept, read-only, linked from each overlay branch (24/12).
 2. The imposed values: in the collector's variables (as now) or as overlay files?
 . The binary package: where the tarballs per product, version, OS and architecture are stored, and which ones we ship.
