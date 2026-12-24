@@ -59,9 +59,9 @@ func (cluster *Cluster) newOrchestrator(oc orchestratorConfig) (Orchestrator, bo
 		return newLocalhostOrchestrator(cluster, oc.Name), true
 	case config.ConstOrchestratorSlapOS:
 		return newSlapOSOrchestrator(cluster, oc.Name), true
-	case config.ConstOrchestratorProxmox:
-		return newProxmoxOrchestrator(cluster, oc.Name), true
-	case config.ConstOrchestratorScript, config.ConstOrchestratorOpenStack:
+	case config.ConstOrchestratorScript, config.ConstOrchestratorOpenStack, config.ConstOrchestratorProxmox:
+		// the script contract: the client's executable, or a delivered commercial one
+		// (orchestrator-openstack, orchestrator-proxmox) that drives the machines (design 9)
 		return newScriptOrchestrator(cluster, oc.Name, oc.Type), true
 	}
 	return nil, false
@@ -69,14 +69,13 @@ func (cluster *Cluster) newOrchestrator(oc orchestratorConfig) (Orchestrator, bo
 
 // serviceOrchestratorType is the backend whose service operations an orchestrator type
 // uses, for the dispatch that still switches on the type (cluster.GetOrchestrator(), until
-// migration step 2 routes every caller through the interface). The proxmox backend is the
-// on-premise backend's service operations plus the host facet (design 10.4), so every
-// switch on the type treats a proxmox cluster exactly as an on-premise one; the registry
-// (Orchestrator()) still resolves the configured type, so the host facet is the proxmox one.
+// migration step 2 routes every caller through the interface).
 //
-// The script and openstack backends run an executable (the client's, or a delivered one) that
-// answers exit 3 for an action it leaves to replication-manager: that generic path is the
-// on-premise one over SSH (ORCHESTRATOR_INTERFACE.md section 4), so they map the same way.
+// The script, openstack and proxmox backends run an executable (the client's, or a delivered
+// one) that answers exit 3 for an action it leaves to replication-manager: that generic path is
+// the on-premise one over SSH (ORCHESTRATOR_INTERFACE.md section 4), so every switch on the type
+// treats them as on-premise; the registry (Orchestrator()) still resolves the configured type,
+// so the host actions are the executable's.
 func serviceOrchestratorType(provOrchestrator string) string {
 	switch provOrchestrator {
 	case config.ConstOrchestratorProxmox, config.ConstOrchestratorScript, config.ConstOrchestratorOpenStack:
@@ -150,8 +149,8 @@ func (cluster *Cluster) orchestrator(server *ServerMonitor) Orchestrator {
 	return cluster.Orchestrator()
 }
 
-// serviceBackend is a backend that reuses another backend's own service operations (proxmox,
-// script and openstack reuse the on-premise ones): serviceBase is that backend.
+// serviceBackend is a backend that reuses another backend's own service operations (script,
+// openstack and proxmox reuse the on-premise ones): serviceBase is that backend.
 type serviceBackend interface {
 	serviceBase() Orchestrator
 }
@@ -173,7 +172,7 @@ func (cluster *Cluster) serviceOrchestrator() Orchestrator {
 
 // GetOrchestrator is the orchestrator type the services of the cluster are dispatched on: the
 // configured prov-orchestrator, except a backend that reuses another's service operations
-// (proxmox: the on-premise ones, serviceOrchestratorType). The configured value is
+// (script, openstack, proxmox: the on-premise ones, serviceOrchestratorType). The configured value is
 // Conf.ProvOrchestrator; the backend itself is cluster.Orchestrator(). The common code of the
 // cluster package never calls it (it calls the interface); it stays for the API and the GUI.
 func (cluster *Cluster) GetOrchestrator() string {

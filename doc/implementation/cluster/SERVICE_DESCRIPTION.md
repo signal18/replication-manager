@@ -391,8 +391,9 @@ Today's methods (cluster/orchestrator.go, develop f1ba6faf0), mapped:
 - So a VM backend's `Service` is the on-premise `Service` with `Provision` and `Unprovision`
   added, by composition: plugins/orchestrators/onpremise exports its `Service`, and a VM backend
   embeds it. `HostOrchestrator` is not a separate interface: it is the Provision/Unprovision half
-  of a VM backend's `Service`. Proxmox and OpenStack themselves go to the enterprise repository
-  later; only this public composition point exists now.
+  of a VM backend's `Service`. Proxmox and OpenStack themselves are enterprise executables
+  (orchestrator-proxmox, orchestrator-openstack, in the plugin repository): the public side is
+  this composition point only, the script contract (plugins/orchestrators/script) that runs them.
 - Nothing changes in what runs: the same scripts, in the same order, with the same result; the
   goldens prove it.
 
@@ -482,8 +483,8 @@ Done on develop, each step with the goldens byte-identical (cluster/testdata/ren
   every method with the identity description; each adapter dispatches on `d.Kind`, resolves the
   description to its service (`serviceOf`) and calls the same functions as before; the
   not-supported errors keep their former operation names (`legacyOp`). The host of a VM backend
-  is `KindHost`: proxmox's `Provision`, `Unprovision`, `Start`, `Stop`, `Restart` of it are the
-  former host methods; the "stopped on node" of an app is common code over `Instances`
+  is `KindHost`: the script contract's `Provision`, `Unprovision`, `Start`, `Stop`, `Restart`
+  of it are the former host methods (the host actions of the executable); the "stopped on node" of an app is common code over `Instances`
   (`orchestrators.InstancesStopped`). Goldens byte-identical.
 
 - the rest of OpenSVC (2026-12-24): the app's variable maps, their digest marker and the v2
@@ -510,8 +511,26 @@ Done on develop, each step with the goldens byte-identical (cluster/testdata/ren
   package and regtest call, as wrappers; no seam file implements a Service method. The script
   contract embeds the on-premise Service (the generic path of an exit 3), and the bounded script
   runner is shared in plugins/orchestrators (script_run.go). Proxmox and OpenStack are enterprise
-  plugins (the private signer repository, later): cluster/orchestrator_proxmox.go stays where it
-  is, on the Service interface, and no public code is added for them;
+  plugins (the private signer repository); no public code is added for them;
+- Proxmox leaves the public tree (2026-12-24, ORCHESTRATOR_INTERFACE.md 17.6): the last old-style
+  adapter cluster/orchestrator_proxmox.go and the REST client utils/proxmox are deleted; the
+  registry builds the script contract for `prov-orchestrator = proxmox`, as for `openstack`
+  (`newScriptOrchestrator(cluster, name, ConstOrchestratorProxmox)`), so every host action (the
+  rolling upgrade's reboot, the API's host start, stop, reboot and status, the creation, the
+  destruction, `check`) runs the delivered orchestrator-proxmox, which holds the client, and every
+  service action is the on-premise path (exit 3). Its settings (`proxmox-api-url`,
+  `proxmox-api-token`, `proxmox-api-insecure`, `prov-db-host-vmids`, the templates) are unchanged
+  and reach it in its environment (`ownKeysEnv`; a secret from the cluster's secret cache, never
+  on its command line). What moved with it: the node/vmid check of the templates (the
+  executable's, at each creation, no longer at the setting's change); the "refused for good" of a
+  host status, which the rolling host step does not retry, is now the contract's exit 4
+  (`ErrOrchestratorRefused`, the executable maps a 4xx other than 408 and 429 to it); the host
+  power actions (start, stop, reboot: a guest's shutdown) are bounded by the whole
+  `prov-orchestrator-script-timeout` (600 s by default, as `prov-db-host-reboot-timeout`), no
+  longer by the rolling step's own deadline. A delivered executable is not asked for a VM without a template (both
+  create from a template only). Without the delivered executable (not installed, refused, no
+  licence) the services keep the on-premise path and the host actions answer not supported.
+  `go list -deps ./... | grep -i proxmox` in the public tree is empty;
 - a run on dev3 (OpenSVC, 2026-12-23, develop 2624f5ab1, after the rest of OpenSVC and
   Kubernetes): stop, start, restart, definition push and provision of the replica db3, the ProxySQL
   and an app, and the app's config push, every action answered and the service back.

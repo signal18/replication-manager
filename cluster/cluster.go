@@ -126,11 +126,8 @@ type Cluster struct {
 	// (newReplicationPluginList); read through ReplicationPlugin(name), never directly.
 	ReplicationPlugins      map[string]ReplicationPlugin `json:"-"`
 	replicationPluginsMutex sync.RWMutex                 `json:"-"`
-	// hostStepDeadlines: server URL -> the one deadline of a rolling host step (the reboot
-	// and the wait for the host share it, cluster_roll_host.go)
-	hostStepDeadlines sync.Map `json:"-"`
 	// hostVMCreateMutex serialises the clone, configuration and start of the VMs of the servers,
-	// and their deletion (prov_proxmox_host.go): the next free id of the hypervisor is the same
+	// and their deletion (prov_host_guest.go): the next free id of the hypervisor is the same
 	// for two clones asked at once, and two starts or deletions at once on an SDN VNet contend
 	// for its IPAM, DHCP and DNS.
 	hostVMCreateMutex sync.Mutex `json:"-"`

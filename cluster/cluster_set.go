@@ -3149,7 +3149,8 @@ func (cluster *Cluster) SetProxmoxAPIToken(token string) error {
 
 // SetProxmoxSetting sets one of the plain settings of the proxmox orchestrator:
 // proxmox-api-url, prov-db-host-vmids (validated: host=node/vmid pairs),
-// prov-db-host-template (validated: node/vmid, empty turns the VM creation off),
+// prov-db-host-template (checked by the executable at each creation, empty turns the VM
+// creation off),
 // prov-proxy-host-template (the same for the proxies' VMs), prov-db-host-image-url (an http(s)
 // URL) and prov-db-host-image-checksum (a SHA-512: the image a missing template is built from),
 // prov-db-host-upgrade-script.
@@ -3164,21 +3165,11 @@ func (cluster *Cluster) SetProxmoxSetting(name string, value string) error {
 		}
 		cluster.Conf.ProvDbHostVmids = value
 	case "prov-db-host-template":
-		// node/vmid on the Proxmox backend; for a delivered or client executable (openstack: the
-		// Glance image) what the executable reads, checked by it at each creation
-		if _, proxmox := cluster.rawOrchestrator().(*proxmoxOrchestrator); value != "" && proxmox {
-			if _, err := parseHostTemplate(value); err != nil {
-				return err
-			}
-		}
+		// what the executable reads (node/vmid for orchestrator-proxmox, the Glance image for
+		// orchestrator-openstack), checked by it at each creation
 		cluster.Conf.ProvDbHostTemplate = value
 	case "prov-proxy-host-template":
-		// the same format and checks as prov-db-host-template: the template of the proxies' VMs
-		if _, proxmox := cluster.rawOrchestrator().(*proxmoxOrchestrator); value != "" && proxmox {
-			if _, err := parseHostTemplate(value); err != nil {
-				return fmt.Errorf("prov-proxy-host-template: %w", err)
-			}
-		}
+		// the template of the proxies' VMs, read and checked as prov-db-host-template
 		cluster.Conf.ProvProxyHostTemplate = value
 	case "prov-db-host-image-url":
 		if value != "" && !strings.HasPrefix(value, "https://") && !strings.HasPrefix(value, "http://") {

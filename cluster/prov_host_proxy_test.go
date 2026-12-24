@@ -72,7 +72,7 @@ exit 0`)
 }
 
 // Without prov-proxy-host-template nothing is asked for a proxy (today's behaviour, T14), on
-// the script backend and on Proxmox.
+// the script backend and on Proxmox (the script contract with the delivered executable).
 func TestProxyHostOffWithoutTemplate(t *testing.T) {
 	cl, _ := hostContractCluster(t, config.ConstOrchestratorScript)
 	dir := t.TempDir()
@@ -219,13 +219,11 @@ func TestGuestInstallEnablesTheUnit(t *testing.T) {
 	}
 }
 
-// The settings of the template build are checked when set: a template is node/vmid on Proxmox,
-// the image an http(s) URL, the checksum a SHA-512.
+// The settings of the template build are checked when set: the image an http(s) URL, the
+// checksum a SHA-512; a template is what the executable reads (node/vmid for
+// orchestrator-proxmox), checked by it at each creation.
 func TestProxmoxImageSettings(t *testing.T) {
 	cl, _ := hostContractCluster(t, config.ConstOrchestratorProxmox)
-	if err := cl.SetProxmoxSetting("prov-proxy-host-template", "debian"); err == nil {
-		t.Fatal("a proxy template that is not node/vmid")
-	}
 	if err := cl.SetProxmoxSetting("prov-proxy-host-template", "pve1/9100"); err != nil || cl.Conf.ProvProxyHostTemplate != "pve1/9100" {
 		t.Fatalf("proxy template: %v", err)
 	}

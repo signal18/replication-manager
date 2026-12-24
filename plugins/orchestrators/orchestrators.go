@@ -28,6 +28,11 @@ import (
 // state. Wrapped with the operation and the orchestrator: errors.Is tests it.
 var ErrOrchestratorNotSupported = errors.New("operation not supported by this orchestrator")
 
+// ErrOrchestratorRefused: the infrastructure refuses the operation for good (a credential, a
+// privilege, no such machine): retrying cannot change the answer, a wait stops at once. The
+// script contract's exit 4. Wrapped with the failure: errors.Is tests it.
+var ErrOrchestratorRefused = errors.New("refused by the infrastructure")
+
 // Host is the cluster as every backend sees it.
 type Host interface {
 	// Log writes a line of the orchestrator module (config.ConstLogModOrchestrator) at level

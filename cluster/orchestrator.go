@@ -37,6 +37,10 @@ const (
 // nil (orchestrators.ErrOrchestratorNotSupported): errors.Is tests it.
 var ErrOrchestratorNotSupported = orchestrators.ErrOrchestratorNotSupported
 
+// ErrOrchestratorRefused: the infrastructure refuses the operation for good
+// (orchestrators.ErrOrchestratorRefused, the script contract's exit 4): errors.Is tests it.
+var ErrOrchestratorRefused = orchestrators.ErrOrchestratorRefused
+
 // Orchestrator drives the services of a cluster on one infrastructure: it creates, starts,
 // stops and removes the database, proxy and app services, holds the shared secret the
 // services read, and knows the nodes they run on. One value per orchestrator (today the

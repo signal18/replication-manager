@@ -1504,7 +1504,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.ProxmoxAPIToken, "proxmox-api-token", "", "Proxmox VE API token user@realm!tokenid=secret (a secret: encrypted in the config, never logged)")
 	flags.BoolVar(&conf.ProxmoxAPIInsecure, "proxmox-api-insecure", false, "Accept the Proxmox VE API certificate without verification (a lab only)")
 	flags.StringVar(&conf.ProvOrchestratorScript, "prov-orchestrator-script", "", "Executable of the script orchestrator: <script> <action> <kind> <host> <port> <cluster>, secrets in its environment only")
-	flags.IntVar(&conf.ProvOrchestratorScriptTimeout, "prov-orchestrator-script-timeout", 600, "Seconds one run of the orchestrator executable may take (provision, unprovision, host provision); the other actions a third of it")
+	flags.IntVar(&conf.ProvOrchestratorScriptTimeout, "prov-orchestrator-script-timeout", 600, "Seconds one run of the orchestrator executable may take (provision, unprovision, host provision, host start, stop and reboot); the other actions a third of it")
 	flags.StringVar(&conf.ProvOrchestratorScriptEnv, "prov-orchestrator-script-env", "", "KEY=VALUE,KEY=VALUE added to the orchestrator executable's environment, never a secret")
 	flags.StringVar(&conf.ProvDbHostVmids, "prov-db-host-vmids", "", "The VM under each database server, host=node/vmid pairs comma separated (db1=pve1/101,db2=pve2/102)")
 	flags.StringVar(&conf.ProvDbHostTemplate, "prov-db-host-template", "", "The Proxmox template (node/vmid) a database server's VM is cloned from at its provisioning when the server has no VM in prov-db-host-vmids; empty: no VM is created")

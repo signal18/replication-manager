@@ -805,8 +805,10 @@ with the field names of `OrchestratorTraits`; `layout` a JSON object with the fi
 of `ServiceLayout`; `check` nothing. **Standard error** is logged at WARNING line by line.
 
 **Exit codes**: `0` success; `3` not supported (`ErrOrchestratorNotSupported`: the caller
-takes its generic path or refuses, 2.3); any other non-zero, or a kill on timeout, is a
-failure: the error carries the action, the host and the last stderr line, state ERR00149
+takes its generic path or refuses, 2.3); `4` refused for good by the infrastructure (a
+credential, a privilege, no such machine: a failure as below, wrapping `ErrOrchestratorRefused`,
+that a wait does not retry: the rolling host step's wait for a rebooted host stops at once); any
+other non-zero, or a kill on timeout, is a failure: the error carries the action, the host and the last stderr line, state ERR00149
 opens on the server (2.4), and the operation reports the error to its caller exactly as a
 Kubernetes API error would.
 
@@ -1366,6 +1368,10 @@ default `false`), and the host upgrade itself is the client's script (F6): repma
 it does not patch a kernel. A `RebootHost` that fails, or a host that does not come back
 within the timeout, is ERR00149 on the server, the rolling stops at it with its maintenance
 flag on, as any failed step.
+
+*(Since 2026-12-24 this backend is no longer public: `prov-orchestrator = proxmox` runs the
+script contract with the delivered orchestrator-proxmox, which holds the REST client and the
+actions below; section 17.6. The design text is kept as written.)*
 
 **The backend.** `orchestrator_proxmox.go`, `type proxmoxOrchestrator`, embedding the
 on-premise adapter's service operations (SSH into the guest for provision, start, stop,
@@ -2222,8 +2228,9 @@ a kill at the timeout after still leaves it recorded for the unprovisioning.
 The two delivered executables (`orchestrator-proxmox`, `orchestrator-openstack`) are commercial:
 their source, tests and lab notes live in the plugin repository (`source/orchestrator-*`), built
 and signed by the plugin pipeline as the other enterprise plugins. `orchestrator-proxmox` answers
-`provision-host`, `unprovision-host`, `host-status` and the power actions (exit 3 for the rest:
-the cluster's own Proxmox backend keeps the host actions shipped since 4.0.1);
+`provision-host`, `unprovision-host`, `host-status`, the power actions and `check` (exit 3 for the
+rest: the database and proxy services take the on-premise path; since 17.6 it is the only Proxmox
+code, the public tree has none);
 `orchestrator-openstack` answers the seven host actions and `check` (a sign-in), exit 3 for the
 database and proxy services, which take the on-premise path over SSH. Its `host-status` uptime
 counts from the later of Nova's launch time and the boot it last asked (a `repman-boot` server
@@ -2510,6 +2517,18 @@ OpenSVC is 11 656 lines using 268 exported and 123 unexported members of the clu
 5. its proxy provisioning last, after the proxies' capability interfaces cover it (16.1).
 
 ### 17.6 Proxmox leaves the public repository (the maintainer, 2026-12-23)
+
+**Done 2026-12-24** (develop; the plugin on the signer's main, `source/orchestrator-proxmox`):
+`cluster/orchestrator_proxmox.go`, its test and `utils/proxmox` deleted; the registry builds the
+script contract for `proxmox`; the "refused for good" is the contract's exit 4
+(`ErrOrchestratorRefused`), mapped by the plugin from a 4xx other than 408 and 429 on
+`host-status`; the template check is the plugin's (`provision-host`); the plugin answers `check`
+(`/version`); a delivered executable is not asked for a VM without a template. Two things differ
+from the built-in code, both accepted: without the delivered plugin the host actions answer not
+supported, and a host power action (start, stop, reboot) is bounded by the whole
+`prov-orchestrator-script-timeout` (600 s by default, as `prov-db-host-reboot-timeout`; the power
+actions of the contract now get the whole timeout, for every executable) rather than by the
+rolling step's own deadline (`hostActionDeadline`, gone). The plan as written:
 
 Everything Proxmox goes to the enterprise plugin (`source/orchestrators/proxmox` in the signer
 repository), never to `plugins/orchestrators/`. It is the step after this one, its own pull

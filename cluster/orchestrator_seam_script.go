@@ -47,8 +47,7 @@ const (
 )
 
 // scriptOrchestrator is the script contract composed with its cluster-side part. Its type is
-// script for the client's own executable, or a delivered one's (openstack, and the contract the
-// proxmox backend creates its VMs through).
+// script for the client's own executable, or a delivered one's (openstack, proxmox).
 type scriptOrchestrator struct {
 	backendOrchestrator
 	hostSide
@@ -113,12 +112,6 @@ func (o *scriptOrchestrator) DatabaseResizer() (ResourceResizer, error) {
 	return contractResizer{scriptResizer{o.cluster}, o}, nil
 }
 
-// executableFor is the executable of one action on a target (the proxmox VM creation asks it
-// before it creates through the contract).
-func (o *scriptOrchestrator) executableFor(action, target string, service bool) (string, error) {
-	return o.backend.ExecutableFor(action, target, service)
-}
-
 // hostActionOn runs a host action of the contract on a database server (kind database) or a
 // proxy (kind proxy) and reads its answer.
 func (o *scriptOrchestrator) hostActionOn(action string, t HostTarget, long bool, env ...string) (HostAnswer, error) {
@@ -131,7 +124,8 @@ func (o *scriptOrchestrator) hostAction(action string, server *ServerMonitor, lo
 }
 
 // ownKeysEnv exports the settings only this type carries (the Proxmox or OpenStack API and
-// credentials) as REPLICATION_MANAGER_<KEY>: from the cluster's block, or from its flat keys.
+// credentials) as REPLICATION_MANAGER_<KEY>: a secret from the cluster's secret cache, the others
+// from the cluster's block, or from its flat keys.
 func (o *scriptOrchestrator) ownKeysEnv() []string {
 	conf := o.cluster.Conf
 	block := conf.OrchestratorBlock()
@@ -139,7 +133,11 @@ func (o *scriptOrchestrator) ownKeysEnv() []string {
 	var env []string
 	for _, k := range config.OrchestratorOwnKeys(o.typ) {
 		var v string
-		if block != nil {
+		if config.IsOrchestratorBlockSecret(k) && conf.Secrets != nil && conf.GetDecryptedValue(k) != "" {
+			// a secret as the cluster resolved it (its credential chain: a block's, a rotated
+			// value, Vault), decrypted: in the environment only (F10)
+			v = conf.GetDecryptedValue(k)
+		} else if block != nil {
 			v = conf.OrchestratorBlockValue(block, k)
 		} else {
 			v = conf.OrchestratorBlockValue(&flat, k)
@@ -321,6 +319,14 @@ func (h scriptHost) TemplateSetting() string { return hostTemplateSetting(h.t) }
 func (h scriptHost) ProvisionHost() error    { return h.o.cluster.provisionHostThroughContract(h.o, h.t) }
 func (h scriptHost) UnprovisionHost() error {
 	return h.o.cluster.unprovisionHostThroughContract(h.o, h.t)
+}
+
+// hostTemplateSetting is the setting naming the template of a service's VM.
+func hostTemplateSetting(t HostTarget) string {
+	if t.Kind() == hostKindProxy {
+		return "prov-proxy-host-template"
+	}
+	return "prov-db-host-template"
 }
 
 // hostServicePorts are the TCP ports the service of a host listens on, for a backend that opens

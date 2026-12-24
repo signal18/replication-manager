@@ -71,6 +71,11 @@ var hostActions = []string{ActionProvisionHost, ActionUnprovisionHost, ActionHos
 // exitNotSupported is the exit code of an action the executable leaves to repman.
 const exitNotSupported = 3
 
+// exitRefused is the exit code of an action the infrastructure refuses for good (a credential,
+// a privilege, no such machine): a failure as any other, that a wait does not retry
+// (ErrOrchestratorRefused).
+const exitRefused = 4
+
 // HostAnswer is what an executable answers on stdout to a host action: the VM, its address,
 // its data volume and its state. The fields an action has nothing to say about stay empty.
 type HostAnswer struct {
@@ -177,7 +182,7 @@ type Call struct {
 	Port   string
 	Target Target   // the service of the action, nil for the cluster kind
 	Env    []string // the action's own REPLICATION_MANAGER_* additions
-	Long   bool     // provision, unprovision and the host creation get the whole timeout
+	Long   bool     // provision, unprovision, the host creation and the host power actions (a guest's shutdown) get the whole timeout
 }
 
 // New is the backend of one orchestrator over base, the on-premise Service of its generic path.
@@ -314,7 +319,11 @@ func (o *Orchestrator) Run(c Call) ([]byte, error) {
 		lastErr = err.Error()
 	}
 	o.seam.SetFailure(target, c.Action, o.seam.FailureText(c.Action, target, exit, lastErr), c.Target != nil)
-	return res.Stdout, fmt.Errorf("orchestrator %s: %s of %s failed (%s): %s", o.Name(), c.Action, target, exit, lastErr)
+	err = fmt.Errorf("orchestrator %s: %s of %s failed (%s): %s", o.Name(), c.Action, target, exit, lastErr)
+	if !res.TimedOut && res.ExitCode == exitRefused {
+		err = fmt.Errorf("%w (%w)", err, orchestrators.ErrOrchestratorRefused)
+	}
+	return res.Stdout, err
 }
 
 // log writes one output line of a run, the server's when there is one.
@@ -410,7 +419,7 @@ func (o *Orchestrator) Start(d orchestrators.ServiceDescription, node string) er
 		return o.orGeneric(call("start", t), func() error { return o.Orchestrator.Start(d, node) })
 	}
 	if d.Kind == orchestrators.KindHost {
-		_, err := o.hostAction(ActionHostStart, o.seam.Host(d), false)
+		_, err := o.hostAction(ActionHostStart, o.seam.Host(d), true)
 		return err
 	}
 	return o.Orchestrator.Start(d, node)
@@ -421,7 +430,7 @@ func (o *Orchestrator) Stop(d orchestrators.ServiceDescription, node string) err
 		return o.orGeneric(call("stop", t), func() error { return o.Orchestrator.Stop(d, node) })
 	}
 	if d.Kind == orchestrators.KindHost {
-		_, err := o.hostAction(ActionHostStop, o.seam.Host(d), false)
+		_, err := o.hostAction(ActionHostStop, o.seam.Host(d), true)
 		return err
 	}
 	return o.Orchestrator.Stop(d, node)
@@ -435,7 +444,7 @@ func (o *Orchestrator) Restart(d orchestrators.ServiceDescription, node string, 
 		_, err := o.Run(o.DatabaseCall("restart", d, "REPLICATION_MANAGER_NODE="+node, "REPLICATION_MANAGER_RID="+rid))
 		return err
 	case orchestrators.KindHost:
-		_, err := o.hostAction(ActionHostReboot, o.seam.Host(d), false)
+		_, err := o.hostAction(ActionHostReboot, o.seam.Host(d), true)
 		return err
 	}
 	return o.Orchestrator.Restart(d, node, rid)
@@ -563,13 +572,16 @@ func (o *Orchestrator) HostStatus(d orchestrators.ServiceDescription) (orchestra
 // provisionHost asks the executable for the VM of a database server or a proxy (provision-host,
 // kind database or proxy) and waits for it to be ready for the on-premise provisioning
 // (ProvisionHost); an exit 3 is nothing to create. The unprovision (unprovision-host) destroys
-// only a VM the executable created (its tag); an exit 3 is nothing to destroy.
+// only a VM the executable created (its tag); an exit 3 is nothing to destroy. Without a
+// template, a delivered executable creates nothing (the creation off, T14: they create from
+// a template only) and is not asked, nor is any executable for a proxy; the client's own
+// executable is asked for a database server.
 func (o *Orchestrator) provisionHost(h HostHandle) error {
 	if h.Template() != "" {
 		if _, err := o.ExecutableFor(ActionProvisionHost, h.URL(), true); err != nil {
 			return fmt.Errorf("no VM created for %s from %s: %w", h.URL(), h.TemplateSetting(), err)
 		}
-	} else if h.Kind() == "proxy" {
+	} else if h.Kind() == "proxy" || o.seam.Type != config.ConstOrchestratorScript {
 		return nil
 	}
 	return h.ProvisionHost()

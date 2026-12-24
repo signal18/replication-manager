@@ -1930,8 +1930,9 @@ const (
 	ConstOrchestratorSlapOS     string = "slapos"
 	ConstOrchestratorLocalhost  string = "local"
 	ConstOrchestratorOnPremise  string = "onpremise"
-	// ConstOrchestratorProxmox is the Proxmox VE backend: the on-premise service operations
-	// (SSH into the guest) plus the host facet (the VM, through the Proxmox API).
+	// ConstOrchestratorProxmox is the Proxmox VE type: the script contract run with the
+	// delivered orchestrator-proxmox (the VM, through the Proxmox API; an enterprise plugin), the
+	// on-premise service operations (SSH into the guest) for the rest.
 	ConstOrchestratorProxmox string = "proxmox"
 	// ConstOrchestratorScript is the client's executable behind the script contract (section 4
 	// of ORCHESTRATOR_INTERFACE.md); ConstOrchestratorOpenStack a delivered executable behind

@@ -50,9 +50,9 @@ func TestDeliveredOrchestratorWire(t *testing.T) {
 	if err := os.WriteFile(exe, old, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	o := cl.rawOrchestrator().(*proxmoxOrchestrator)
+	o := cl.rawOrchestrator().(*scriptOrchestrator)
 	failure := func(action string) string {
-		v, ok := cl.orchestratorFailures.Load(orchestratorRefusalKey + o.contract.name + ":" + server.URL + "@" + action)
+		v, ok := cl.orchestratorFailures.Load(orchestratorRefusalKey + o.name + ":" + server.URL + "@" + action)
 		if !ok {
 			return ""
 		}

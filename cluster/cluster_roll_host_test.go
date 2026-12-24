@@ -5,64 +5,19 @@
 package cluster
 
 import (
-	"encoding/json"
 	"errors"
-	"github.com/signal18/replication-manager/plugins/orchestrators"
-	"net/http"
-	"net/http/httptest"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/utils/proxmox"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
 const fakeProxmoxToken = "repman@pve!rolling=11111111-2222-3333-4444-555555555555"
-
-// fakeProxmox answers the four VM endpoints of design 10.4 (status/current, start,
-// shutdown, reboot), the task status and /version, checks the token, and records the calls.
-type fakeProxmox struct {
-	mu    sync.Mutex
-	calls []string
-	state map[string]string // vmid -> running/stopped
-}
-
-func (f *fakeProxmox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if r.Header.Get("Authorization") != "PVEAPIToken="+fakeProxmoxToken {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	f.calls = append(f.calls, r.Method+" "+strings.TrimPrefix(r.URL.Path, "/api2/json"))
-	write := func(v interface{}) { json.NewEncoder(w).Encode(map[string]interface{}{"data": v}) }
-	p := strings.TrimPrefix(r.URL.Path, "/api2/json")
-	parts := strings.Split(p, "/") // "", nodes, pve1, qemu, 101, status, action
-	switch {
-	case p == "/version":
-		write(map[string]string{"version": "8.2.4"})
-	case strings.Contains(p, "/tasks/"):
-		write(map[string]string{"status": "stopped", "exitstatus": "OK"})
-	case len(parts) == 7 && parts[5] == "status" && parts[6] == "current":
-		write(map[string]interface{}{"status": f.state[parts[4]], "qmpstatus": f.state[parts[4]], "uptime": 120})
-	case len(parts) == 7 && parts[5] == "status" && r.Method == http.MethodPost:
-		switch parts[6] {
-		case "start", "reboot":
-			f.state[parts[4]] = "running"
-		case "shutdown":
-			f.state[parts[4]] = "stopped"
-		case "stop":
-			w.WriteHeader(http.StatusForbidden) // the hard stop is never used
-			return
-		}
-		write("UPID:" + parts[2] + ":00000001:" + parts[6] + ":" + parts[4] + ":repman@pve!rolling:")
-	default:
-		w.WriteHeader(http.StatusNotImplemented)
-	}
-}
 
 func proxmoxTestCluster(t *testing.T, apiURL string) *Cluster {
 	t.Helper()
@@ -78,75 +33,6 @@ func proxmoxTestCluster(t *testing.T, apiURL string) *Cluster {
 	cl.ConfigStateMachine = new(state.StateMachine)
 	cl.ConfigStateMachine.Init()
 	return cl
-}
-
-// The host facet against a fake Proxmox API: each server resolves its VM by name or
-// host:port, the actions call the endpoints of its node and vmid, the shutdown is the clean
-// one, a reboot of a stopped VM starts it, a server without a VM is an error naming it.
-func TestProxmoxHostFacet(t *testing.T) {
-	fake := &fakeProxmox{state: map[string]string{"101": "running", "102": "stopped"}}
-	srv := httptest.NewServer(fake)
-	defer srv.Close()
-	cl := proxmoxTestCluster(t, srv.URL)
-
-	orch := cl.Orchestrator()
-	if orch.Type() != config.ConstOrchestratorProxmox || !orch.Traits().HasHost {
-		t.Fatalf("registry built %s with traits %+v", orch.Type(), orch.Traits())
-	}
-	if err := orch.Check(); err != nil {
-		t.Fatalf("Check: %v", err)
-	}
-	db1 := &ServerMonitor{Name: "db1", Host: "10.0.0.1", Port: "3306", URL: "10.0.0.1:3306", ClusterGroup: cl}
-	db2 := &ServerMonitor{Name: "db2", Host: "10.0.0.2", Port: "3306", URL: "10.0.0.2:3306", ClusterGroup: cl}
-	db3 := &ServerMonitor{Name: "db3", Host: "10.0.0.3", Port: "3306", URL: "10.0.0.3:3306", ClusterGroup: cl}
-
-	st, err := orch.HostStatus(cl.DescribeDatabaseHost(db1))
-	if err != nil || st.Node != "pve1" || st.VMID != "101" || st.State != "running" || st.Uptime != 120*time.Second {
-		t.Fatalf("HostStatus db1: %+v %v", st, err)
-	}
-	if err := orch.Stop(cl.DescribeDatabaseHost(db1), ""); err != nil {
-		t.Fatalf("StopHost: %v", err)
-	}
-	if err := orch.Start(cl.DescribeDatabaseHost(db1), ""); err != nil {
-		t.Fatalf("StartHost: %v", err)
-	}
-	if err := orch.Restart(cl.DescribeDatabaseHost(db1), "", ""); err != nil {
-		t.Fatalf("RebootHost: %v", err)
-	}
-	// db2's VM is stopped: a reboot starts it
-	if err := orch.Restart(cl.DescribeDatabaseHost(db2), "", ""); err != nil {
-		t.Fatalf("RebootHost db2: %v", err)
-	}
-	if _, err := orch.HostStatus(cl.DescribeDatabaseHost(db3)); err == nil || !strings.Contains(err.Error(), "10.0.0.3:3306") {
-		t.Fatalf("a server without a VM must be an error naming it, got %v", err)
-	}
-
-	fake.mu.Lock()
-	calls := strings.Join(fake.calls, "\n")
-	fake.mu.Unlock()
-	for _, want := range []string{
-		"POST /nodes/pve1/qemu/101/status/shutdown",
-		"POST /nodes/pve1/qemu/101/status/start",
-		"POST /nodes/pve1/qemu/101/status/reboot",
-		"POST /nodes/pve2/qemu/102/status/start",
-	} {
-		if !strings.Contains(calls, want) {
-			t.Errorf("missing %s in\n%s", want, calls)
-		}
-	}
-	if strings.Contains(calls, "/status/stop") || strings.Contains(calls, "pve2/qemu/102/status/reboot") {
-		t.Errorf("hard stop or reboot of a stopped VM called:\n%s", calls)
-	}
-
-	// the other backends answer the sentinel on the host facet
-	other := &Cluster{Name: "op", Conf: &config.Config{ProvOrchestrator: config.ConstOrchestratorOnPremise}}
-	if err := other.Orchestrator().Restart(other.DescribeDatabaseHost(db1), "", ""); !errors.Is(err, ErrOrchestratorNotSupported) {
-		t.Fatalf("on-premise RebootHost: %v", err)
-	}
-	// a not-supported answer of the proxmox backend names proxmox, not the embedded adapter
-	if err := orch.Freeze(cl.describeServiceIdentity(db1)); err == nil || !strings.Contains(err.Error(), "(proxmox)") {
-		t.Fatalf("proxmox freeze: %v", err)
-	}
 }
 
 // The services of a proxmox cluster are dispatched as on-premise ones: GetOrchestrator() is
@@ -182,14 +68,11 @@ type recordingHostOrchestrator struct {
 	calls     []string
 	rebootErr error
 	states    []string // HostStatus answers in turn, the last repeated
-	// rebootTakes: the time RebootHost takes; deadlineSeen: the deadline a host action of
-	// the backend would use while the reboot runs (hostActionDeadline)
-	rebootTakes  time.Duration
-	uptime       func() time.Duration // the VM's uptime; nil: an hour before the reboot, then the time since it
-	rebootedAt   time.Time
-	statusErr    error // HostStatus answers it once the reboot was asked
-	deadlineSeen time.Time
-	cluster      *Cluster
+	// rebootTakes: the time RebootHost takes
+	rebootTakes time.Duration
+	uptime      func() time.Duration // the VM's uptime; nil: an hour before the reboot, then the time since it
+	rebootedAt  time.Time
+	statusErr   error // HostStatus answers it once the reboot was asked
 }
 
 func newRecordingHostOrchestrator() *recordingHostOrchestrator {
@@ -211,9 +94,6 @@ func (o *recordingHostOrchestrator) Restart(d ServiceDescription, node, rid stri
 	defer o.mu.Unlock()
 	o.calls = append(o.calls, "reboot "+d.URL)
 	o.rebootedAt = time.Now()
-	if o.cluster != nil {
-		o.deadlineSeen = o.cluster.hostActionDeadline(o.cluster.serviceOf(d).server)
-	}
 	time.Sleep(o.rebootTakes)
 	return o.rebootErr
 }
@@ -291,8 +171,7 @@ func TestRollingSequenceHostStep(t *testing.T) {
 	}
 
 	// one deadline for the reboot and the wait: a reboot that takes most of the timeout
-	// leaves the wait the rest, not a fresh timeout; the backend's own action uses it too
-	rec.cluster = cl
+	// leaves the wait the rest, not a fresh timeout
 	rec.rebootTakes = 700 * time.Millisecond
 	start = time.Now()
 	if err := cl.rollingUpgradeHostStep(db1); err == nil {
@@ -300,12 +179,6 @@ func TestRollingSequenceHostStep(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
 		t.Fatalf("reboot + wait took %s, more than one prov-db-host-reboot-timeout (1s)", elapsed)
-	}
-	if rec.deadlineSeen.IsZero() || rec.deadlineSeen.After(start.Add(1100*time.Millisecond)) {
-		t.Fatalf("the backend's action deadline %s is not the step's (start %s + 1s)", rec.deadlineSeen, start)
-	}
-	if _, ok := cl.hostStepDeadlines.Load(db1.URL); ok {
-		t.Fatal("the step's deadline must be cleared when it ends")
 	}
 }
 
@@ -346,8 +219,8 @@ func TestRollingHostStepOldGuestStillUp(t *testing.T) {
 	}
 }
 
-// A status the hypervisor refuses (4xx: token, privilege, no such VM) ends the wait at once
-// instead of retrying until the deadline.
+// A status the infrastructure refuses for good (the contract's exit 4: token, privilege, no such
+// VM) ends the wait at once instead of retrying until the deadline; any other failure is retried.
 func TestRollingHostStepStatusRefusedFailsFast(t *testing.T) {
 	saveInterval, saveReach := hostWaitInterval, hostGuestReachable
 	defer func() { hostWaitInterval, hostGuestReachable = saveInterval, saveReach }()
@@ -359,7 +232,7 @@ func TestRollingHostStepStatusRefusedFailsFast(t *testing.T) {
 	cl.Conf.ProvDbHostRebootTimeout = 5
 	rec := newRecordingHostOrchestrator()
 	rec.states = []string{"running"}
-	rec.statusErr = &proxmox.APIError{StatusCode: http.StatusForbidden, Message: "Permission check failed (VM.Audit)"}
+	rec.statusErr = fmt.Errorf("orchestrator pve: host-status of 10.0.0.1:3306 failed (exit 4): Permission check failed (VM.Audit) (%w)", ErrOrchestratorRefused)
 	cl.Orchestrators = map[string]Orchestrator{config.ConstOrchestratorProxmox: rec}
 	db1 := &ServerMonitor{Name: "db1", Host: "10.0.0.1", Port: "3306", URL: "10.0.0.1:3306", ClusterGroup: cl}
 
@@ -371,15 +244,12 @@ func TestRollingHostStepStatusRefusedFailsFast(t *testing.T) {
 	if time.Since(start) > time.Second {
 		t.Fatalf("a refused status was retried until the deadline (%s)", time.Since(start))
 	}
-	// a rate limit (429) or a timeout (408), from a proxy under load, is retried
+	// another failure (a rate limit, a timeout of the API) is retried until the deadline
 	cl.Conf.ProvDbHostRebootTimeout = 1
-	for _, code := range []int{http.StatusTooManyRequests, http.StatusRequestTimeout} {
-		rec.rebootedAt = time.Time{}
-		rec.statusErr = &proxmox.APIError{StatusCode: code, Message: "busy"}
-		err := cl.rollingUpgradeHostStep(db1)
-		if err == nil || strings.Contains(err.Error(), "refuses the status") || !strings.Contains(err.Error(), "not back") {
-			t.Fatalf("%d must be retried until the deadline: %v", code, err)
-		}
+	rec.rebootedAt = time.Time{}
+	rec.statusErr = errors.New("orchestrator pve: host-status of 10.0.0.1:3306 failed (exit 1): proxmox API answered 429: busy")
+	if err := cl.rollingUpgradeHostStep(db1); err == nil || strings.Contains(err.Error(), "refuses the status") || !strings.Contains(err.Error(), "not back") {
+		t.Fatalf("a failure must be retried until the deadline: %v", err)
 	}
 }
 

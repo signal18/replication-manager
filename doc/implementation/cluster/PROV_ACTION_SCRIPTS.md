@@ -68,7 +68,7 @@ the former name gives the new key's script the former arguments: moving the key 
   `proxyOrchestrator`, `proxyServiceOrchestrator` (the localhost backend of a standby HAProxy
   too). Every caller of an action gets the scripts, the API host actions and the app action
   members included, without touching a call site; wrapped once (`withActionScripts`).
-  `rawOrchestrator()` is the backend itself, for a type check (`*proxmoxOrchestrator`);
+  `rawOrchestrator()` is the backend itself, for a type check (`*scriptOrchestrator`);
   `unwrapOrchestrator` for a value at hand.
 - The five database actions whose generic path is in `prov.go` bracket that path:
   `RestartDatabaseService` (the backend's restart, or stop, wait, start), `UpgradeDatabaseService`

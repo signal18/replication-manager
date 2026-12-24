@@ -78,7 +78,7 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"ProvisionRoutes":     openSVCOnly(),
 	"WithdrawRoutes":      openSVCOnly(),
 	"WithdrawDropped":     openSVCOnly(),
-	// the host (VM) of a hypervisor backend: proxmox (init)
+	// the host (VM): the script contract's (proxmox, openstack, script)
 	"HostStatus": allBackends(notSupportedS),
 	// DatabaseBackend and the backend's own reads
 	"DatabaseResizer":          allBackends(implemented),
@@ -102,29 +102,15 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"DefaultContainer": backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
 }
 
-// The proxmox column: the on-premise backend's cells (it embeds the on-premise adapter for
-// the services, design 10.4) and the methods of its host half (KindHost) implemented.
-func init() {
-	hostMethods := map[string]bool{"Provision": true, "Unprovision": true, "Start": true, "Stop": true,
-		"Restart": true, "HostStatus": true}
-	for method, row := range orchestratorMatrix {
-		if hostMethods[method] {
-			row[config.ConstOrchestratorProxmox] = implemented
-			continue
-		}
-		row[config.ConstOrchestratorProxmox] = row[config.ConstOrchestratorOnPremise]
-	}
-}
-
 // matrixBackends is the column order of backends(): OpenSVC, Kubernetes, on-premise,
-// localhost, SlapOS; then proxmox, whose column is derived from the on-premise one (init).
+// localhost, SlapOS. The script contract (script, openstack, proxmox: the on-premise Service
+// plus the executable's host actions) is the script backend's tests'.
 var matrixBackends = []string{
 	config.ConstOrchestratorOpenSVC,
 	config.ConstOrchestratorKubernetes,
 	config.ConstOrchestratorOnPremise,
 	config.ConstOrchestratorLocalhost,
 	config.ConstOrchestratorSlapOS,
-	config.ConstOrchestratorProxmox,
 }
 
 // matrixFiles are the adapter files of each backend: a backend that embeds another adapter
@@ -135,7 +121,6 @@ var matrixFiles = map[string][]string{
 	config.ConstOrchestratorOnPremise:  {"orchestrator_seam_onpremise.go", "../plugins/orchestrators/onpremise/orchestrator.go"},
 	config.ConstOrchestratorLocalhost:  {"orchestrator_seam_localhost.go", "orchestrator_seam_onpremise.go", "../plugins/orchestrators/localhost/orchestrator.go"},
 	config.ConstOrchestratorSlapOS:     {"orchestrator_seam_slapos.go", "orchestrator_seam_onpremise.go", "../plugins/orchestrators/slapos/orchestrator.go"},
-	config.ConstOrchestratorProxmox:    {"orchestrator_proxmox.go", "orchestrator_seam_onpremise.go", "../plugins/orchestrators/onpremise/orchestrator.go"},
 }
 
 func backends(opensvc, kube, onpremise, local, slapos matrixStatus) map[string]matrixStatus {

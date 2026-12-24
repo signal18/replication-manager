@@ -33,11 +33,6 @@ func TestHostVMTagDistinct(t *testing.T) {
 	if !hasTag("repman;repman-c1", "repman-c1") || hasTag("repman;repman-c10", "repman-c1") {
 		t.Error("hasTag")
 	}
-	for _, bad := range []string{"pve1", "pve1/", "/9000", "pve1/90a0", "pve1/9/0"} {
-		if _, err := parseHostTemplate(bad); err == nil {
-			t.Errorf("%q accepted", bad)
-		}
-	}
 }
 
 func hostContractCluster(t *testing.T, typ string) (*Cluster, *ServerMonitor) {
@@ -59,14 +54,20 @@ func hostContractCluster(t *testing.T, typ string) (*Cluster, *ServerMonitor) {
 // asked; a recorded VM is kept at the unprovisioning.
 func TestProxmoxVMCreationNeedsDeliveredExecutable(t *testing.T) {
 	cl, server := hostContractCluster(t, config.ConstOrchestratorProxmox)
-	o := cl.rawOrchestrator().(*proxmoxOrchestrator)
+	o := cl.rawOrchestrator().(*scriptOrchestrator)
 	err := o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server)))
 	if err == nil || !strings.Contains(err.Error(), "orchestrator-proxmox") {
 		t.Fatalf("no executable: %v", err)
 	}
 	cl.Conf.ProvDbHostTemplate = ""
-	if err := o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server))); err != nil {
-		t.Fatalf("no template, nothing to create: %v", err)
+	// no template: the delivered executable is not asked (an installed one would answer 3),
+	// nothing to create, whatever the host's name resolves to
+	asked := false
+	deliveredOrchestratorExecutableHook = func(*Cluster, string) (string, error) { asked = true; return "", errors.New("asked") }
+	err = o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server)))
+	deliveredOrchestratorExecutableHook = nil
+	if err != nil || asked {
+		t.Fatalf("no template, nothing to create: %v (executable asked: %v)", err, asked)
 	}
 	cl.Conf.ProvDbHostVmids = server.URL + "=pve1/101"
 	if err := o.Unprovision(o.cluster.describeHostIdentity(DatabaseHost(server))); err != nil || cl.Conf.ProvDbHostVmids == "" {
@@ -140,16 +141,16 @@ func TestScriptHostEnvDataVolume(t *testing.T) {
 	}
 }
 
-// prov-db-host-template is node/vmid on the Proxmox backend only; for an executable (the
-// OpenStack image) it is what the executable reads.
+// prov-db-host-template is what the executable reads (node/vmid for orchestrator-proxmox, the
+// OpenStack image): stored as given, checked by the executable.
 func TestHostTemplateSetterByBackend(t *testing.T) {
-	cl, _ := hostContractCluster(t, config.ConstOrchestratorProxmox)
-	if err := cl.SetProxmoxSetting("prov-db-host-template", "debian-12-generic"); err == nil {
-		t.Fatal("proxmox accepts a template that is not node/vmid")
-	}
-	cl, _ = hostContractCluster(t, config.ConstOrchestratorScript)
-	if err := cl.SetProxmoxSetting("prov-db-host-template", "debian-12-generic"); err != nil || cl.Conf.ProvDbHostTemplate != "debian-12-generic" {
-		t.Fatalf("script: %v %q", err, cl.Conf.ProvDbHostTemplate)
+	// the template is what the executable reads, checked by it at each creation (node/vmid for
+	// orchestrator-proxmox): every backend stores it as given
+	for _, typ := range []string{config.ConstOrchestratorProxmox, config.ConstOrchestratorScript} {
+		cl, _ := hostContractCluster(t, typ)
+		if err := cl.SetProxmoxSetting("prov-db-host-template", "debian-12-generic"); err != nil || cl.Conf.ProvDbHostTemplate != "debian-12-generic" {
+			t.Fatalf("%s: %v %q", typ, err, cl.Conf.ProvDbHostTemplate)
+		}
 	}
 }
 
