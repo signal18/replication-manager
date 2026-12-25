@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"os"
 	"regexp"
@@ -21,8 +20,9 @@ import (
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
-	"github.com/signal18/replication-manager/share"
 	"github.com/signal18/replication-manager/utils/misc"
+	"github.com/signal18/replication-manager/utils/moduleset"
+	"github.com/signal18/replication-manager/utils/version"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -775,27 +775,38 @@ after_install
 var shellWord = regexp.MustCompile(`^[A-Za-z0-9._/+-]*$`)
 
 // guestInstallFragment is the product part of the guest installation of t (the install script of
-// the moduleset tree, as served: dashboard/static/configurator/onpremise/repository/<os family>/
-// <product>/install, the OS family of the database tags; OS packages, whatever the package tag),
-// its #! line and its comments left out, and the allocator preload it installs the library of (a
-// database server's, when it is a plain library name or path).
-func (cluster *Cluster) guestInstallFragment(t HostTarget) (string, string, error) {
-	product := configurator.ProductMariaDB
+// the overlay, configurator.HostScript: <product>/<deb|rpm>/bootstrap/<arch>/install for a
+// database server, the OS family of the database tags, OS packages whatever the package tag;
+// proxy/<haproxy|proxysql/default>/bootstrap/<arch>/install for a proxy), for the guest's
+// architecture arch (uname -m), its #! line and its comments left out, and the allocator preload it
+// installs the library of (a database server's, when it is a plain library name or path).
+func (cluster *Cluster) guestInstallFragment(t HostTarget, arch string) (string, string, error) {
 	jemalloc := ""
+	var top, dir string
+	var product configurator.Product
 	if t.Proxy != nil {
 		product = configurator.Product(t.Proxy.GetType())
-	} else if preload, _ := cluster.GetDBAllocatorEnv(); shellWord.MatchString(preload) {
-		jemalloc = preload
+		top, dir = "proxy", moduleset.ProxyBootstrapDir(string(product))
+	} else {
+		var v *version.Version
+		if t.Server != nil {
+			v = t.Server.configVersion()
+		}
+		product = cluster.Configurator.DBProduct(v)
+		top, dir = string(product), "deb"
+		if cluster.Configurator.HostDelivery(product, orchestrators.DeliveryPackages).OsFamily == configurator.OsFamilyRedhat {
+			dir = "rpm"
+		}
+		if preload, _ := cluster.GetDBAllocatorEnv(); shellWord.MatchString(preload) {
+			jemalloc = preload
+		}
 	}
-	r := cluster.Configurator.HostDelivery(product, orchestrators.DeliveryPackages)
-	r.Kind = orchestrators.DeliveryPackages
-	dir, err := configurator.SelectDelivery(r)
-	if err != nil {
-		return "", "", err
+	if dir == "" {
+		return "", "", fmt.Errorf("%w: no install script of %s", configurator.ErrNotDelivered, product)
 	}
-	data, err := fs.ReadFile(share.EmbededDbModuleFS, "dashboard/static/configurator/onpremise/"+dir+"/install")
+	data, err := configurator.HostScript(top, dir, arch, "install")
 	if err != nil {
-		return "", "", fmt.Errorf("%w: no install script of %s (%s)", configurator.ErrNotDelivered, product, err)
+		return "", "", fmt.Errorf("no install script of %s: %w", product, err)
 	}
 	var lines []string
 	for _, l := range strings.Split(string(data), "\n") {
@@ -815,7 +826,12 @@ func (cluster *Cluster) guestInstallFragment(t HostTarget) (string, string, erro
 // prov-db-host-reboot-timeout of the creation). The command is logged (F11); it carries no
 // secret.
 func (cluster *Cluster) prepareCreatedGuest(ctx context.Context, t HostTarget, address string) error {
-	fragment, jemalloc, err := cluster.guestInstallFragment(t)
+	out, err := hostGuestRun(cluster, address, "uname -m")
+	arch := strings.TrimSpace(out)
+	if err != nil || arch == "" || strings.ContainsAny(arch, "/. \n") {
+		return fmt.Errorf("the packages of %s not installed: the architecture of the guest not read (uname -m: %q, %v)", t.URL(), arch, err)
+	}
+	fragment, jemalloc, err := cluster.guestInstallFragment(t, arch)
 	if err != nil {
 		return fmt.Errorf("the packages of %s not installed: %w", t.URL(), err)
 	}

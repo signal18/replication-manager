@@ -330,12 +330,6 @@
     "mariadb.svc.mrm.proxy.cnf.masterslave.pinloki",
     "mariadb.svc.mrm.proxy.cnf.multimaster.pinloki",
     "mariadb.svc.mrm.proxy.cnf.proxysql.pgsql",
-    "mariadb.svc.mrm.proxy.cnf.proxysql.pgsql.rwsplit",
-    "mariadb.svc.mrm.proxy.cnf.host.repository.debian.haproxy",
-    "mariadb.svc.mrm.proxy.cnf.host.repository.debian.proxysql",
-    "mariadb.svc.mrm.proxy.cnf.host.repository.redhat.haproxy",
-    "mariadb.svc.mrm.proxy.cnf.host.repository.redhat.proxysql",
-    "mariadb.svc.mrm.proxy.cnf.host.package.linux.haproxy",
-    "mariadb.svc.mrm.proxy.cnf.host.package.linux.proxysql"
+    "mariadb.svc.mrm.proxy.cnf.proxysql.pgsql.rwsplit"
   ]
 }

@@ -1,8 +1,7 @@
 # The configurator overlay (approved 24/12/2026)
 
-Status: **approved and coded** for the engine (build of the links, check, render, embedding), the
-jobs script and one directory per database product (25/12); the move of the host bootstrap scripts
-is held on the points of section 8.1. It replaced the
+Status: **approved and coded**: the engine (build of the links, check, render, embedding), the
+jobs script, one directory per database product and the host scripts (25/12, section 8.1). It replaced the
 "the moduleset tree in repman is the reference" direction of the same day (law T21 and
 MODULESET_TREE.md rewritten).
 
@@ -93,8 +92,7 @@ service's volume; on SlapOS under the binary's chroot directory (paths rewritten
     `make modulesets-check`); a real file is never overwritten by the build. The files behind the
     links are never edited (regenerated from the export).
 - `bootstrap/<arch>/` (x86_64, aarch64: `uname -m`) is the one level the compliance does not have:
-  the architecture comes from the host (on-premise: the read-only `uname -sm` the SSH jobs already
-  run; a VM: its image), never guessed.
+  the architecture comes from the host, never guessed (section 8.1: the host takes its own).
 
 ### 2.1 The binary package
 Its scripts are under `package/<deb|rpm>/bootstrap/<arch>/`. The tarball (today one name per cluster,
@@ -105,7 +103,8 @@ version, OS, architecture).
 
 - The repman directory is merged after the moduleset is rendered, before the archive is made.
 - A branch directory applies when its compliance branch applies to the server (the branch's filter,
-  and its parents'); for `bootstrap/<arch>/`, only the server's architecture.
+  and its parents'); `bootstrap/` from the delivery's branch only, every architecture when the
+  server's is unknown (section 8.1).
 - A file replaces the file the compliance gives at the same path, else it is added.
 - `%%ENV:...%%` placeholders are substituted as in the moduleset.
 - A file executable in git arrives executable (0755), else 0644. Ownership as the moduleset's files.
@@ -122,9 +121,9 @@ stay different, e.g. dbjobs while the collector truncates it).
 
 ## 5. What it replaces (today's two ad-hoc cases, neither documented as one tree)
 
-- **The package bootstrap scripts**, `share/dashboard/static/configurator/onpremise/<packaging>/<os>/<product>/`:
-  served apart, outside the archive. They move to `overlay/mariadb/<deb|rpm|package/...>/bootstrap/<arch>/`;
-  the host fetches them from the archive (the small entry bootstrap stays served, to download the
+- **The package bootstrap scripts** (done 25/12), `share/dashboard/static/configurator/onpremise/<packaging>/<os>/<product>/`:
+  served apart, outside the archive. They moved to `overlay/<product>/<deb|rpm|package/...>/bootstrap/<arch>/`;
+  the host fetches them from the archive (the entry bootstrap stays served, to download the
   archive).
 - **The dbjobs script** (done), `share/scripts/dbjobs_new.sh`, written in Go at a hard-coded path in the
   middle of the render (cluster/configurator/configurator.go, "Override the dbjobs_new script"): it
@@ -132,7 +131,7 @@ stay different, e.g. dbjobs while the collector truncates it).
 
 ## 6. What must be undone from 24/12 if approved
 
-- The host scripts as rulesets `<moduleset>.cnf.host.*` in the decompiled moduleset tree: they move to
+- (done 25/12) The host scripts as rulesets `<moduleset>.cnf.host.*` in the decompiled moduleset tree: they moved to
   the overlay (they have nothing to do in the collector).
 - The decompiled tree `share/opensvc/modulesets/` as the reference, `make modulesets` building the
   exports from it, and the T21 text saying so: the export is again the collector's. Keeping the
@@ -170,61 +169,39 @@ orchestrator, the BO pull copy.
   from the decompile, empty when the collector has no content (the directories have none to link;
   dbjobs_new, cut by the collector, does not parse and has none: the overlay's file is there).
 
-### 8.1 The host bootstrap scripts: what does not work as written (to decide)
+### 8.1 The host scripts (decided and coded 25/12)
 
-Decided 25/12: the scripts go under `<product>/<deb|rpm|package/deb|package/rpm>/bootstrap/x86_64/`
-(MariaDB's under `mariadb/`, MySQL's under `mysql/`, Percona's to be written), the proxies' under
-`proxy/haproxy/bootstrap/x86_64/` and `proxy/proxysql/default/bootstrap/x86_64/`, selected by the
-tags the delivery implies; the `cnf.host.*` rulesets leave the exports. The per-product directories
-are coded (section 2); the move of the scripts is **held** on the points below (25/12), the scripts
-staying where 24/12 put them until they are decided:
+- **Where**: `<product>/<deb|rpm|package/deb|package/rpm>/bootstrap/x86_64/` (MariaDB's under
+  `mariadb/`; MySQL's and Percona's, new 25/12 and not yet tested on a real VM, under `mysql/` and
+  `percona/`: one OS-independent set each, rpm linking to deb, MySQL's or Percona's own repository,
+  `mysqld --initialize-insecure`, `systemctl enable`, the jemalloc drop-in; their package branches
+  link to MariaDB's product-neutral package scripts, what they got before), `proxy/haproxy/
+  bootstrap/x86_64/` and `proxy/proxysql/default/bootstrap/x86_64/` (the same for every OS). The
+  rulesets `<moduleset>.cnf.host.*` left the exports (a pull copy that still has them is not
+  rendered). Detail: MODULESET_TREE.md section 2.
+- **The architecture** is unknown at render: the archive carries every `bootstrap/<arch>/` the
+  overlay has, the host's bootstrap takes `bootstrap/$(uname -m)/`; repman's on-premise start and
+  upgrade read `uname -m` over SSH and send the archive's script of it; the VM install fragment is
+  read from the embedded overlay for the guest's `uname -m`. A known architecture
+  (`DBConfigFacts.Arch`) keeps only its own.
+- **One branch per archive**, chosen by the delivery, not by the collector's filters: a binary
+  package (the package tag, or a tarball delivery) takes `package/<os>/`, else `<os>/`, the OS rpm
+  with the rpm tag, deb otherwise; a proxy the branch of its type (`GetType()`); an image or a
+  software release none. (The collector's filters cannot do it: `cnf.package` is on `system.pkg`,
+  `cnf.deb` needs a tag a cluster rarely has, and the two proxy branches have none.)
+- **Served**: only the entry bootstrap of each product and OS, built from the overlay by
+  `make modulesets`; start, upgrade and install are no longer served. The entry bootstrap is chosen
+  by the server's product.
+- An overlay file gets the generated header as a moduleset file does (after its `#!` line), so a
+  script moved from the moduleset is byte for byte what it was.
+- Changes for a server: a MySQL or Percona server takes its own product's scripts (it took
+  MariaDB's, or MySQL's old Debian pair); a MariaDB archive no longer carries MySQL's; a proxy's
+  archive carries the scripts of its own type only (it carried both).
 
-- **The server's architecture is unknown at render.** `bootstrap/<arch>/` applies for the server's
-  architecture only, none when it is unknown (section 3), and nothing fills it
-  (`DBConfigFacts.Arch` is never set, the proxy render passes none). As written, the scripts would
-  leave every archive instead of moving into it. Ways out: the archive carries every
-  `bootstrap/<arch>/` the overlay has when the architecture is unknown and the host's bootstrap takes
-  its own (`uname -m`), repman's start and upgrade, which send the archive's script over SSH, reading
-  `uname -m` in the same session; or repman learns the architecture from the host before the render
-  (the SSH jobs' `uname -sm`; the first render, before any SSH, would still have none); or no `<arch>`
-  level until a script differs.
-- **The two proxy branches write the same archive paths.** `proxysql.default` and `haproxy` have no
-  filter: both apply to every proxy archive (one archive holds every proxy product's files, the render
-  does not know the proxy's type), and both would write `bootstrap/x86_64/bootstrap` (and `install`):
-  one overwrites the other. Today they are apart (`init/host/haproxy/`, `init/host/proxysql/`). Ways
-  out: the proxy render selects the branch of the proxy's type for `bootstrap/` (the type is the
-  proxy's own, `GetType()`), or a product level in the archive (`bootstrap/<arch>/<product>/`).
-- Not blocking, for the record: within one product directory `deb/` and `package/deb/` would both
-  write `bootstrap/x86_64/bootstrap`; the selection by implied tags must make them exclusive (a
-  binary package: `package/<os>/` only, else `<os>/`), the OS family of a binary package from the rpm
-  tag (debian otherwise). The served entry bootstrap is today's full bootstrap (it downloads the
-  archive and installs): it would be served from the overlay's `bootstrap/x86_64/bootstrap` of each
-  product and OS, and the VM install fragment read from the embedded overlay instead of the served
-  copy. A MySQL server on-premise would take MySQL's bootstrap (today every database server takes
-  MariaDB's).
+### 8.2 The hand edit of 24/12 still in the exports
 
-1. **The proxies' moduleset has no deb, rpm or package branch** (its branches: haproxy,
-   proxysql.default, proxysql.readwritesplit, proxysql.pgsql, masterslave, ...). The HAProxy and
-   ProxySQL scripts have no `<deb|rpm|package/...>/bootstrap/<arch>/` to go to. They are the same
-   for every OS (the served copies are identical byte for byte), so `proxy/haproxy/bootstrap/<arch>/`
-   and `proxy/proxysql/default/bootstrap/<arch>/` would do, if that is the choice.
-2. **MariaDB and MySQL share the database moduleset**: `mariadb/deb/bootstrap/x86_64/bootstrap` can
-   hold one of the two (today repository/debian/mariadb and repository/debian/mysql). A product level
-   (`bootstrap/<arch>/<product>/`) or the MySQL ones dropped (the gap list says no server uses them).
-3. **The branch filters do not match the delivery's tags**: `cnf.package` is on `system.pkg` (tag
-   `pkg`) while the delivery uses `package`; `cnf.deb` needs a `deb` tag, which a cluster rarely has
-   (debian is the default, no tag says it; the host rulesets matched an implied `deb`). As written,
-   an on-premise debian server would get no bootstrap from `deb/`, a binary package none from
-   `package/`. Either the implied tags of the delivery also select the overlay's `bootstrap/`
-   branches (`deb`, `rpm`, `package` as the host rulesets had them, with `package` matching
-   `system.pkg`), or the collector's filters change.
-4. (24/12) Until decided, the host scripts stay where 24/12 put them (rulesets `*.cnf.host.*` of the
-   exports, the served tree their build).
-
-### 8.2 The two hand edits of 24/12 still in the exports
-
-The exports are the collector's except two edits of 24/12, held: the host scripts' rulesets
-(section 8.1) and the typo renames (filterset `mariadb.engine.backhole` renamed `blackhole`, filter
+The exports are the collector's except one edit of 24/12, held (the host scripts' rulesets left on
+25/12): the typo renames (filterset `mariadb.engine.backhole` renamed `blackhole`, filter
 values `blachole`, `loggeneral`, `no128rowmaxsize` changed to `blackhole`, `general`,
 `no128krowmaxsize`). Reverting the renames to the collector's names changes the archive of a server
 with the `blackhole` tag (its `conf.d/01_engine_blackhole.cnf` link goes: the Go rename of a stored

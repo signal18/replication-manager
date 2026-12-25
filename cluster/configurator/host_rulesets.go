@@ -12,19 +12,19 @@ import (
 	"github.com/signal18/replication-manager/utils/moduleset"
 )
 
-// The host delivery scripts (SERVICE_DESCRIPTION.md section 8): the on-premise tree
-// (share/dashboard/static/configurator/onpremise/<packaging>/<os>/<product>/<action>) is fed to the
-// collector by tools/compliance-scripts as one ruleset per directory,
-// <moduleset>.cnf.host.<packaging>.<os>.<product>, on the filterset of the directory's tag
-// (system.deb, system.rpm, system.package), each file a file rule at init/host/<product>/<file>,
-// mode 755. The configurator writes them into config.tar.gz like any file rule, matched against
-// the tags in force plus the ones the delivery implies (hostTags), never stored.
+// The host delivery scripts (SERVICE_DESCRIPTION.md section 8, OVERLAY.md section 8.1): files of
+// the overlay, <product>/<deb|rpm|package/deb|package/rpm>/bootstrap/<arch>/ for a database server,
+// proxy/<haproxy|proxysql/default>/bootstrap/<arch>/ for a proxy, written into config.tar.gz at
+// bootstrap/<arch>/ for a host delivery only. Which branch is chosen by the delivery (the tags it
+// implies, never stored), not by the collector's filters: one branch per archive.
 
-// IsHostRuleset tells whether name is a ruleset of the host delivery scripts.
+// IsHostRuleset tells whether name is a ruleset of the host scripts as the exports of 24/12
+// carried them (<moduleset>.cnf.host.*): none is rendered any more (a pull copy of that day may
+// still have them; the scripts come from the overlay).
 func IsHostRuleset(name string) bool { return strings.Contains(name, moduleset.HostRulesetSegment) }
 
 // SetDelivery records the delivery kind of the cluster's orchestrator (OrchestratorTraits.Delivery),
-// which the host scripts' rulesets are matched with; set by the cluster before each generation.
+// which the host scripts are chosen with; set by the cluster before each generation.
 func (configurator *Configurator) SetDelivery(kind orchestrators.DeliveryKind) {
 	configurator.delivery.Store(kind)
 }
@@ -35,48 +35,57 @@ func (configurator *Configurator) Delivery() orchestrators.DeliveryKind {
 	return kind
 }
 
-// hostTags are the tags a host scripts' ruleset is matched with besides those of type t, for the
-// delivery kind: none for an image or a software release (the image replaces the install and the
-// upgrade, the configuration comes in the same archive: no host script goes into it); for a host
-// delivery (on-premise, a VM, a binary package), the OS and packaging tags of the database tags
-// (rpm, package; a proxy's host follows them as HostDelivery does), the package tag for an
-// orchestrator that says it delivers a binary package, and deb when the database tags name neither
-// rpm nor package (debian is the default of the host bootstraps, which no tag says). Only the host
-// scripts' rulesets see them: every other file of the archive is unchanged.
-func (configurator *Configurator) hostTags(t string) ([]string, bool) {
-	kind := configurator.Delivery()
-	switch kind {
+// hostDelivery tells whether the archive carries host scripts: not for an image or a software
+// release (the image replaces the install and the upgrade, the configuration comes in the same
+// archive), yes for a host delivery (on-premise, a VM, a binary package) and when the orchestrator
+// does not say.
+func (configurator *Configurator) hostDelivery() bool {
+	switch configurator.Delivery() {
 	case orchestrators.DeliveryImage, orchestrators.DeliverySoftwareRelease:
-		return nil, false
+		return false
 	}
-	tags := append([]string{}, configurator.Tags(t)...)
-	rpm, pkg := configurator.HaveTag(TypeDB, "rpm"), configurator.HaveTag(TypeDB, "package")
-	if rpm {
-		tags = append(tags, "rpm")
+	return true
+}
+
+// DBBootstrapDir is the branch of a database server's host scripts under its product's overlay
+// directory, the tags the delivery implies: package/<os> for a binary package (the package
+// database tag, or an orchestrator delivering a tarball), else <os>; the OS family deb, or rpm
+// with the rpm database tag (debian is the default of the host bootstraps, which no tag says).
+// The two are exclusive: one branch writes bootstrap/<arch>/.
+func (configurator *Configurator) DBBootstrapDir() string {
+	os := "deb"
+	if configurator.HaveTag(TypeDB, "rpm") {
+		os = "rpm"
 	}
-	if pkg || kind == orchestrators.DeliveryTarball {
-		tags = append(tags, "package")
+	if configurator.HaveTag(TypeDB, "package") || configurator.Delivery() == orchestrators.DeliveryTarball {
+		return "package/" + os
 	}
-	if !rpm && !pkg && kind != orchestrators.DeliveryTarball {
-		tags = append(tags, "deb")
+	return os
+}
+
+// bootstrapRuleset is the ruleset whose overlay branch gives the host scripts (bootstrap/) of
+// type t's archive, root being the moduleset's root ruleset: the delivery's branch for a database
+// server, the one of the proxy's own type (proxyType) for a proxy; "" when the archive carries
+// none (not a host delivery, an app, a proxy type without scripts).
+func (configurator *Configurator) bootstrapRuleset(t, root, proxyType string) string {
+	if !configurator.hostDelivery() {
+		return ""
 	}
-	return tags, true
+	dir := ""
+	switch t {
+	case TypeDB:
+		dir = configurator.DBBootstrapDir()
+	case TypeProxy:
+		dir = moduleset.ProxyBootstrapDir(proxyType)
+	}
+	if dir == "" {
+		return ""
+	}
+	return root + "." + strings.ReplaceAll(dir, "/", ".")
 }
 
 // ruleApplies tells whether a file rule of rule is written for type t: today's answer (matched)
-// for every ruleset but the host scripts' ones, which match hostTags.
+// for every ruleset but the host scripts' ones of 24/12, never written (IsHostRuleset).
 func (configurator *Configurator) ruleApplies(t string, rule *config.ComplianceRuleset, matched bool) bool {
-	if !IsHostRuleset(rule.Name) {
-		return matched
-	}
-	tags, ok := configurator.hostTags(t)
-	if !ok {
-		return false
-	}
-	for _, tag := range tags {
-		if filterMatchesTag(rule.Filter, tag) {
-			return true
-		}
-	}
-	return false
+	return matched && !IsHostRuleset(rule.Name)
 }

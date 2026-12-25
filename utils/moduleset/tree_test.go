@@ -98,26 +98,42 @@ func TestTreeIsTheDecompileOfTheExports(t *testing.T) {
 	}
 }
 
-// The served host scripts (share/dashboard/static/configurator/onpremise) are the build of the
-// host scripts' rulesets of the tree, file for file, and every script is a 755 file variable at
-// init/host/<product>/.
-func TestHostScriptsAreTheBuildOfTheTree(t *testing.T) {
-	differ, err := BuildHostScripts(filepath.Join(exports, "modulesets"), "../../share/dashboard/static/configurator/onpremise", true)
+// The served entry bootstraps (share/dashboard/static/configurator/onpremise) are the build of
+// the overlay's bootstrap/x86_64/bootstrap, file for file, and nothing else is served: one per
+// database product and OS branch, the proxies' in every OS directory; no export carries a host
+// scripts' ruleset any more.
+func TestServedBootstrapsAreTheBuild(t *testing.T) {
+	differ, err := BuildServedBootstraps("../../share/configurator/overlay", "../../share/dashboard/static/configurator/onpremise", true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range differ {
-		t.Errorf("not the build of the moduleset tree (make modulesets): %s", d)
+		t.Errorf("not the build of the overlay (make modulesets): %s", d)
 	}
-	files, err := HostScripts(filepath.Join(exports, "modulesets"))
-	if err != nil || len(files) == 0 {
-		t.Fatalf("no host script (%v)", err)
+	files, err := ServedBootstraps("../../share/configurator/overlay")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := HostScriptDir("mariadb.svc.mrm.db.cnf.deb"); ok {
-		t.Error("a cnf ruleset taken for a host scripts' one")
+	for _, want := range []string{"repository/debian/mariadb/bootstrap", "repository/redhat/mariadb/bootstrap", "package/linux/mariadb/bootstrap",
+		"repository/debian/mysql/bootstrap", "repository/redhat/mysql/bootstrap", "package/linux/mysql/bootstrap", "repository/debian/percona/bootstrap", "package/linux/percona/bootstrap", "repository/redhat/percona/bootstrap",
+		"repository/debian/haproxy/bootstrap", "repository/redhat/proxysql/bootstrap", "package/linux/proxysql/bootstrap"} {
+		if len(files[want]) == 0 {
+			t.Errorf("%s not served", want)
+		}
 	}
-	if d, ok := HostScriptDir("mariadb.svc.mrm.proxy.cnf.host.repository.redhat.haproxy"); !ok || d != "repository/redhat/haproxy" {
-		t.Errorf("%q %v", d, ok)
+	for p := range files {
+		if !strings.HasSuffix(p, "/bootstrap") {
+			t.Errorf("%s served: only the entry bootstrap is", p)
+		}
+	}
+	names, _ := Names(filepath.Join(exports, "modulesets"))
+	for _, ms := range names {
+		dirs, _ := os.ReadDir(filepath.Join(exports, "modulesets", ms, rulesetsDir))
+		for _, d := range dirs {
+			if strings.Contains(d.Name(), HostRulesetSegment) {
+				t.Errorf("%s: a host scripts' ruleset in the export", d.Name())
+			}
+		}
 	}
 }
 

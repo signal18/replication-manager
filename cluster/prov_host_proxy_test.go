@@ -141,7 +141,7 @@ func guestInstall(t *testing.T, typ string, preload string, tags ...string) stri
 	if typ != "" {
 		target.Proxy = newTestKindProxy(cl, typ, func(b *Proxy) { *b = Proxy{Type: typ, Name: "prx1", ClusterGroup: cl} })
 	}
-	fragment, jemalloc, err := cl.guestInstallFragment(target)
+	fragment, jemalloc, err := cl.guestInstallFragment(target, "x86_64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +171,31 @@ func TestGuestPackagesScript(t *testing.T) {
 		}
 		if rpm := guestInstall(t, typ, "libjemalloc.so.2", "rpm"); rpm != script {
 			t.Errorf("%q: the redhat install differs from the debian one", typ)
+		}
+	}
+	// Percona's and MySQL's: their repository, their server, the allocator, enabled at boot
+	for img, want := range map[string][]string{
+		"percona/percona-server:8.4": {"percona-release setup -y ps-84-lts", `need="$need percona-server-server"`},
+		"mysql:8.4":                  {"repo.mysql.com/apt/$ID $VERSION_CODENAME mysql-8.4-lts", `need="$need mysql-server"`, `need="$need mysql-community-server"`},
+	} {
+		cl := &Cluster{Name: "c1", Conf: &config.Config{ProvDBDockerJemallocPreload: "libjemalloc.so.2"}}
+		cl.Configurator.ClusterConfig.ProvDbImg = img
+		fragment, jemalloc, err := cl.guestInstallFragment(HostTarget{}, "x86_64")
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := guestPackagesScript(fragment, jemalloc, "/run/m.rc")
+		for _, w := range append(want, "libjemalloc2", "systemctl enable mysql", "\nafter_install\n") {
+			if !strings.Contains(script, w) {
+				t.Errorf("%s lacks %s: %s", img, w, script)
+			}
+		}
+		inner := script[strings.Index(script, "sh -c '")+len("sh -c '") : strings.LastIndex(script, "' >")]
+		if out, err := exec.Command("sh", "-n", "-c", inner).CombinedOutput(); err != nil {
+			t.Errorf("%s: not valid shell: %v %s", img, err, out)
+		}
+		if _, _, err := cl.guestInstallFragment(HostTarget{}, "riscv64"); err == nil {
+			t.Errorf("%s: an architecture the overlay has no install script for got one", img)
 		}
 	}
 	if script := guestInstall(t, "", ""); !strings.Contains(script, `jemalloc=""`) {

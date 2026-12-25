@@ -7,10 +7,10 @@
 // share/opensvc are the collector's, never edited here.
 //
 //	moduleset decompile [-in share/opensvc/moduleset_<name>.json]   (make modulesets)
-//	                  the tree of every export (or of -in), the served host scripts of the tree,
-//	                  the overlay's links and its manifest
-//	moduleset check   exit 1 when the tree, the served host scripts or the overlay's links and
-//	                  manifest are not what decompile writes (make modulesets-check)
+//	                  the tree of every export (or of -in), the overlay's links and its manifest,
+//	                  the served entry bootstraps of the overlay
+//	moduleset check   exit 1 when the tree, the overlay's links and manifest or the served entry
+//	                  bootstraps are not what decompile writes (make modulesets-check)
 //	moduleset feed -name <moduleset> [-groups-like <moduleset>]
 //	                  optional, wired into no build: the collector from the tree: COLLECTOR_API,
 //	                  COLLECTOR_USER, COLLECTOR_PASSWORD, COLLECTOR_DRY_RUN=1 to read only; the
@@ -37,7 +37,7 @@ func main() {
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 	tree := fs.String("tree", "share/opensvc/modulesets", "the decompiled tree, one directory per moduleset")
 	out := fs.String("out", "share/opensvc", "where the exports are (moduleset_<name>.json)")
-	static := fs.String("static", "share/dashboard/static/configurator/onpremise", "where the host scripts are served from")
+	static := fs.String("static", "share/dashboard/static/configurator/onpremise", "where the entry bootstraps are served from")
 	overlay := fs.String("overlay", "share/configurator/overlay", "the configurator overlay")
 	in := fs.String("in", "", "decompile: one export only")
 	name := fs.String("name", "", "feed: the moduleset to feed the collector with")
@@ -85,12 +85,10 @@ func decompileAll(in, out, tree, static, overlay string) error {
 			return fmt.Errorf("%s: %w", f, err)
 		}
 	}
-	if scripts, err := moduleset.BuildHostScripts(tree, static, false); err != nil {
+	if _, err = moduleset.BuildOverlay(tree, overlay, filepath.Join(filepath.Dir(overlay), moduleset.OverlayManifest), false); err != nil {
 		return err
-	} else if len(scripts) > 0 {
-		return fmt.Errorf("served host scripts not in the moduleset tree: %s", strings.Join(scripts, " "))
 	}
-	_, err = moduleset.BuildOverlay(tree, overlay, filepath.Join(filepath.Dir(overlay), moduleset.OverlayManifest), false)
+	_, err = moduleset.BuildServedBootstraps(overlay, static, false)
 	return err
 }
 
@@ -122,16 +120,16 @@ func check(out, tree, static, overlay string) error {
 			differ = append(differ, filepath.Join(tree, n)+" (no export)")
 		}
 	}
-	scripts, err := moduleset.BuildHostScripts(tree, static, true)
-	if err != nil {
-		return err
-	}
-	differ = append(differ, scripts...)
 	links, err := moduleset.BuildOverlay(tree, overlay, filepath.Join(filepath.Dir(overlay), moduleset.OverlayManifest), true)
 	if err != nil {
 		return err
 	}
 	differ = append(differ, links...)
+	scripts, err := moduleset.BuildServedBootstraps(overlay, static, true)
+	if err != nil {
+		return err
+	}
+	differ = append(differ, scripts...)
 	if len(differ) > 0 {
 		return fmt.Errorf("not what make modulesets writes (run it): %s", strings.Join(differ, " "))
 	}

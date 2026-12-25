@@ -17,13 +17,15 @@ import (
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/moduleset"
 	"github.com/signal18/replication-manager/utils/releases"
+	"github.com/signal18/replication-manager/utils/version"
 )
 
 // The overlay (doc/implementation/cluster/configurator/OVERLAY.md): the real files of
 // share/configurator/overlay/<top>/<branch...>/<path in the archive>, embedded, applied after the
 // moduleset is rendered. A branch applies when its ruleset applies to the type (the render's own
-// rule) and every ancestor ruleset with a filter matches a tag in force; bootstrap/<arch>/ only for
-// the server's architecture. A file replaces the compliance's of its path or is added, its
+// rule) and every ancestor ruleset with a filter matches a tag in force; bootstrap/<arch>/ from the
+// branch the delivery selects only (bootstrapRuleset), for the server's architecture, every
+// architecture when it is unknown. A file replaces the compliance's of its path or is added, its
 // %%ENV%% substituted as in the moduleset, 0755 when executable in git, else 0644; a link is
 // written as it is. The manifest (share/configurator/overlay.txt, make modulesets) lists them: the
 // embedded files carry neither the modes nor the links of git.
@@ -87,40 +89,41 @@ func (configurator *Configurator) overlayBranchApplies(t, root, name string, byN
 }
 
 // overlayTop is the top directory of type t's overlay: for a database server, the directory of
-// its product (dbProduct), else the moduleset's one.
+// its product (DBProduct), else the moduleset's one.
 func (configurator *Configurator) overlayTop(t string, env map[string]string) string {
 	if ModulesetOf(t) == moduleset.DatabaseModuleset {
-		return configurator.dbProduct(env)
+		return string(configurator.DBProduct(dbVersionOf(env)))
 	}
 	dir, _, _ := moduleset.OverlayRoot(ModulesetOf(t))
 	return dir
 }
 
-// dbProduct is the database product of a server (mariadb, mysql, percona: moduleset.
-// DatabaseProducts), the one its configuration is rendered for: the flavor of the version in its
-// template environment (DBVersionEnv: the version the server reports, else the one of the MariaDB
-// image it is deployed from), else the one of the cluster's database image (prov-db-docker-img,
-// the product the cluster chose), mariadb when neither names one of the three (the database
-// moduleset's own product, which every server took before the products had their directory).
-// When the server reports another product than the image names, the server's wins: what it runs.
-func (configurator *Configurator) dbProduct(env map[string]string) string {
+// DBProduct is the database product of a server (mariadb, mysql, percona: moduleset.
+// DatabaseProducts), the one its configuration and its host scripts are for: the flavor of v, the
+// version its configuration is rendered for (SVC_CONF_ENV_DB_VERSION: the version the server
+// reports, else the one of the MariaDB image it is deployed from; nil when unknown), else the one
+// of the cluster's database image (prov-db-docker-img, the product the cluster chose), mariadb when
+// neither names one of the three (the database moduleset's own product, which every server took
+// before the products had their directory). When the server reports another product than the image
+// names, the server's wins: what it runs.
+func (configurator *Configurator) DBProduct(v *version.Version) Product {
 	chosen := ""
 	if img := configurator.ClusterConfig.ProvDbImg; img != "" {
 		chosen = releases.FlavorOfImage(img)
 	}
-	if v := dbVersionOf(env); v != nil {
+	if v != nil {
 		reported := strings.ToLower(v.Flavor)
 		if isDBProduct(reported) {
 			if isDBProduct(chosen) && chosen != reported && configurator.Logger != nil {
 				configurator.Logger.Warnf("Configurator overlay: the server runs %s, the database image %s names %s: the overlay of %s applies", v.Flavor, configurator.ClusterConfig.ProvDbImg, chosen, reported)
 			}
-			return reported
+			return Product(reported)
 		}
 	}
 	if isDBProduct(chosen) {
-		return chosen
+		return Product(chosen)
 	}
-	return moduleset.DatabaseProducts[0]
+	return Product(moduleset.DatabaseProducts[0])
 }
 
 func isDBProduct(p string) bool {
@@ -142,30 +145,32 @@ type overlayEntry struct {
 }
 
 // overlayEntries are the overlay entries of type t that apply, %%ENV%% substituted with env, for
-// a server of architecture arch (uname -m: x86_64, aarch64; "" unknown: no bootstrap/ entry, and
-// skipped says that one existed).
-func (configurator *Configurator) overlayEntries(t string, env map[string]string, arch string) (entries []overlayEntry, skipped bool, err error) {
+// a server of architecture arch (uname -m: x86_64, aarch64; "" unknown: every bootstrap/<arch>/ the
+// overlay has, the host's bootstrap taking its own) and, for a proxy, of type proxyType. The host
+// scripts (bootstrap/) come from the one branch the delivery selects (bootstrapRuleset), never from
+// the collector's filters.
+func (configurator *Configurator) overlayEntries(t string, env map[string]string, arch string, proxyType string) ([]overlayEntry, error) {
 	lines, root, err := overlayLines(t, configurator.overlayTop(t, env))
 	if err != nil || len(lines) == 0 {
-		return nil, false, err
+		return nil, err
 	}
 	byName := map[string]*config.ComplianceRuleset{}
 	rules := configurator.Rulesets(t)
 	for i := range rules {
 		byName[rules[i].Name] = &rules[i]
 	}
+	hostRuleset := configurator.bootstrapRuleset(t, root, proxyType)
+	var entries []overlayEntry
 	for _, l := range lines {
-		if !configurator.overlayBranchApplies(t, root, l.Ruleset, byName) {
-			continue
-		}
 		if rest, ok := strings.CutPrefix(l.Archive, "bootstrap/"); ok {
-			if arch == "" {
-				skipped = true
+			if hostRuleset == "" || l.Ruleset != hostRuleset {
 				continue
 			}
-			if a, _, _ := strings.Cut(rest, "/"); a != arch {
+			if a, _, _ := strings.Cut(rest, "/"); arch != "" && a != arch {
 				continue
 			}
+		} else if !configurator.overlayBranchApplies(t, root, l.Ruleset, byName) {
+			continue
 		}
 		if l.Mode == "link" {
 			entries = append(entries, overlayEntry{archive: l.Archive, target: l.Target})
@@ -173,7 +178,7 @@ func (configurator *Configurator) overlayEntries(t string, env map[string]string
 		}
 		data, err := fs.ReadFile(overlayFS, path.Join(overlayDir, l.Source))
 		if err != nil {
-			return nil, skipped, fmt.Errorf("configurator overlay %s: %w", l.Source, err)
+			return nil, fmt.Errorf("configurator overlay %s: %w", l.Source, err)
 		}
 		mode := os.FileMode(0o644)
 		if l.Mode == "0755" {
@@ -181,33 +186,50 @@ func (configurator *Configurator) overlayEntries(t string, env map[string]string
 		}
 		entries = append(entries, overlayEntry{archive: l.Archive, content: misc.ExtractKey(string(data), env), mode: mode})
 	}
-	return entries, skipped, nil
+	return entries, nil
 }
 
-// applyOverlay writes the overlay entries of type t that apply under root, the directory the
-// archive is made of (<datadir>/init); skipped: a bootstrap/ entry left out, the architecture
-// being unknown.
-func (configurator *Configurator) applyOverlay(t, root string, env map[string]string, arch string) (bool, error) {
-	entries, skipped, err := configurator.overlayEntries(t, env, arch)
+// HostScript is the raw content of the host script name of the overlay branch dir under top
+// (OVERLAY.md: <top>/<dir>/bootstrap/<arch>/<name>), for the architecture arch: the VM install
+// fragment read by the guest's installer, outside any archive. An error when the overlay has none.
+func HostScript(top, dir, arch, name string) ([]byte, error) {
+	data, err := fs.ReadFile(overlayFS, path.Join(path.Dir(overlayDir), moduleset.OverlayManifest))
 	if err != nil {
-		return skipped, err
+		return nil, fmt.Errorf("configurator overlay: %w", err)
+	}
+	want := path.Join(top, dir, "bootstrap", arch, name)
+	for _, l := range moduleset.ParseOverlayManifest(data) {
+		if l.Path == want && l.Mode != "link" {
+			return fs.ReadFile(overlayFS, path.Join(overlayDir, l.Source))
+		}
+	}
+	return nil, fmt.Errorf("%w: no %s in the configurator overlay", ErrNotDelivered, want)
+}
+
+// applyOverlay writes the overlay entries of type t that apply (overlayEntries) under root, the
+// directory the archive is made of (<datadir>/init), each file with the header of a generated file
+// as the moduleset's files get it (withGeneratedHeader).
+func (configurator *Configurator) applyOverlay(t, root string, env map[string]string, arch string, proxyType string) error {
+	entries, err := configurator.overlayEntries(t, env, arch, proxyType)
+	if err != nil {
+		return err
 	}
 	for _, e := range entries {
 		dest := filepath.Join(root, filepath.FromSlash(e.archive))
 		if err := os.MkdirAll(filepath.Dir(dest), 0o775); err != nil {
-			return skipped, fmt.Errorf("configurator overlay %s: %w", e.archive, err)
+			return fmt.Errorf("configurator overlay %s: %w", e.archive, err)
 		}
 		if err := os.Remove(dest); err != nil && !os.IsNotExist(err) {
-			return skipped, fmt.Errorf("configurator overlay %s: %w", e.archive, err)
+			return fmt.Errorf("configurator overlay %s: %w", e.archive, err)
 		}
 		if e.target != "" {
 			err = os.Symlink(e.target, dest)
-		} else if err = os.WriteFile(dest, []byte(e.content), e.mode); err == nil {
+		} else if err = os.WriteFile(dest, []byte(withGeneratedHeader(e.content, env["%%ENV:GENLINE%%"])), e.mode); err == nil {
 			err = os.Chmod(dest, e.mode)
 		}
 		if err != nil {
-			return skipped, fmt.Errorf("configurator overlay %s: %w", e.archive, err)
+			return fmt.Errorf("configurator overlay %s: %w", e.archive, err)
 		}
 	}
-	return skipped, nil
+	return nil
 }

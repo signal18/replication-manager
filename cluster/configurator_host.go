@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/helloyi/go-sshclient"
 	"github.com/signal18/replication-manager/cluster/configurator"
@@ -54,7 +55,7 @@ func (cluster *Cluster) applyDatabaseHostConfiguration(server *ServerMonitor) er
 		return err
 	}
 	defer client.Close()
-	path, err := cluster.onPremiseBootstrapPath(configurator.ProductMariaDB)
+	path, err := cluster.onPremiseBootstrapPath(cluster.Configurator.DBProduct(server.configVersion()))
 	if err != nil {
 		return err
 	}
@@ -64,16 +65,32 @@ func (cluster *Cluster) applyDatabaseHostConfiguration(server *ServerMonitor) er
 
 // hostScript is the local file of a database server's host script action (start, upgrade) a
 // start or an upgrade sends over SSH: the setting's (onpremise-ssh-<action>-db-script) when set,
-// else the one of the server's configuration archive (init/host/mariadb/<action>, the moduleset's
-// host scripts rendered for its tags, the same build as the served one) when the archive holds it,
-// else builtin, today's served file.
-func (cluster *Cluster) hostScript(server *ServerMonitor, action string, setting string, builtin string) string {
+// else the one of the server's configuration archive for the host's architecture
+// (bootstrap/<uname -m>/<action>, the overlay's host scripts of its product and delivery, read on
+// the host over SSH: never guessed), the configuration rendered first when the archive lacks it;
+// "" when there is none (the start then fails with a clear error).
+func (cluster *Cluster) hostScript(server *ServerMonitor, action string, setting string) string {
 	if setting != "" || server == nil || server.Datadir == "" {
-		return builtin
+		return setting
 	}
-	rendered := filepath.Join(server.Datadir, "init", "init", "host", string(configurator.ProductMariaDB), action)
+	out, err := hostGuestRun(cluster, server.Host, "uname -m")
+	arch := strings.TrimSpace(out)
+	if err != nil || arch == "" || strings.ContainsAny(arch, "/. \n") {
+		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise %s of %s: the architecture of the host not read (uname -m: %q, %v)", action, server.URL, arch, err)
+		return ""
+	}
+	rendered := filepath.Join(server.Datadir, "init", "bootstrap", arch, action)
 	if st, err := os.Stat(rendered); err == nil && st.Mode().IsRegular() {
 		return rendered
 	}
-	return builtin
+	if server.ClusterGroup != nil {
+		if err := server.GetDatabaseConfig(); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise %s of %s: configuration not rendered: %s", action, server.URL, err)
+		}
+	}
+	if st, err := os.Stat(rendered); err == nil && st.Mode().IsRegular() {
+		return rendered
+	}
+	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "OnPremise %s of %s: the configuration archive has no bootstrap/%s/%s (the overlay's branch %s of the server's product)", action, server.URL, arch, action, cluster.Configurator.DBBootstrapDir())
+	return ""
 }

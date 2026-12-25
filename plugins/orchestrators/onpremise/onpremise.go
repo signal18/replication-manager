@@ -42,11 +42,11 @@ type Host interface {
 	// HaveDBTag tells whether the cluster's database tags include tag (linux, rpm, package).
 	HaveDBTag(tag string) bool
 	// StartDatabaseScript is the local script a start sends to db's host (onpremise-ssh-start-db-script,
-	// else the one of db's configuration archive, else the built-in one).
+	// else the one of db's configuration archive for the host's architecture; "" when none).
 	StartDatabaseScript(db orchestrators.Database) string
 	// UpgradeDatabaseScript is the local script an upgrade sends to db's host
-	// (onpremise-ssh-upgrade-db-script, else the one of db's configuration archive, else the
-	// built-in one).
+	// (onpremise-ssh-upgrade-db-script, else the one of db's configuration archive for the host's
+	// architecture; "" when none).
 	UpgradeDatabaseScript(db orchestrators.Database) string
 	// RedactGuestOutput masks, in what a script printed on db's host, the secrets its
 	// environment gave it (F10).

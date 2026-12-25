@@ -68,10 +68,10 @@ if [ $? -eq 0 ]; then
 	mkdir /bootstrap
 	cat config.tar.gz  | tar xzvf - -C /bootstrap
 	# An action asked (REPLICATION_MANAGER_ACTION: start, upgrade, install) runs the archive's own
-	# script of it (init/host/mariadb/<action>, the scripts built with this configuration); the
+	# script of it (bootstrap/<uname -m>/<action>, the scripts built with this configuration); the
 	# bootstrap itself is this script, of the same build, and goes on below.
 	if [ -n "$REPLICATION_MANAGER_ACTION" ] && [ "$REPLICATION_MANAGER_ACTION" != "bootstrap" ]; then
-		action="/bootstrap/init/host/mariadb/$REPLICATION_MANAGER_ACTION"
+		action="/bootstrap/bootstrap/$(uname -m)/$REPLICATION_MANAGER_ACTION"
 		rc=1
 		if [ -f "$action" ]; then
 			bash "$action"
@@ -91,7 +91,7 @@ if [ $? -eq 0 ]; then
 	# The allocator of the database (prov-db-docker-jemalloc-preload, MALLOC_ARENA_MAX from
 	# prov-cores): a systemd drop-in, written only when the library is on the host (a guest
 	# replication-manager created installs it; a host of the client keeps what it has).
-	JEMALLOC_CONF=/bootstrap/init/host/mariadb/jemalloc.conf
+	JEMALLOC_CONF=/bootstrap/bootstrap/$(uname -m)/jemalloc.conf
 	if [ -f "$JEMALLOC_CONF" ]; then
 		lib=$(sed -n 's/^Environment=LD_PRELOAD=//p' "$JEMALLOC_CONF")
 		if [ -z "$lib" ]; then

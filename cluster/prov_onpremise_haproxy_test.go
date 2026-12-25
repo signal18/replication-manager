@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -242,39 +243,57 @@ func TestOnPremiseProxyBootstrapOnInput(t *testing.T) {
 	}
 }
 
-// A start and an upgrade send the server's archive script (init/host/mariadb/<action>) when the
-// rendered archive has it, else today's file; the setting wins over both.
+// A start and an upgrade send the server's archive script for the host's architecture
+// (bootstrap/<uname -m>/<action>, read on the host), "" when the archive has none or the
+// architecture cannot be read; the setting wins.
 func TestHostScriptPrefersTheArchive(t *testing.T) {
 	cl := &Cluster{Conf: &config.Config{}}
-	server := &ServerMonitor{Datadir: t.TempDir()}
-	if got := cl.hostScript(server, "start", "", "/served/start"); got != "/served/start" {
+	server := &ServerMonitor{Datadir: t.TempDir(), Host: "db1"}
+	arch, archErr := "x86_64\n", error(nil)
+	old := hostGuestRun
+	hostGuestRun = func(_ *Cluster, host string, cmd string) (string, error) {
+		if host != "db1" || cmd != "uname -m" {
+			t.Fatalf("%s: %q", host, cmd)
+		}
+		return arch, archErr
+	}
+	t.Cleanup(func() { hostGuestRun = old })
+	if got := cl.hostScript(server, "start", ""); got != "" {
 		t.Fatalf("no archive: %q", got)
 	}
-	rendered := filepath.Join(server.Datadir, "init/init/host/mariadb/start")
+	rendered := filepath.Join(server.Datadir, "init/bootstrap/x86_64/start")
 	os.MkdirAll(filepath.Dir(rendered), 0o755)
 	os.WriteFile(rendered, []byte("#!/bin/bash\n"), 0o755)
-	if got := cl.hostScript(server, "start", "", "/served/start"); got != rendered {
+	if got := cl.hostScript(server, "start", ""); got != rendered {
 		t.Fatalf("archive: %q", got)
 	}
-	if got := cl.hostScript(server, "upgrade", "", "/served/upgrade"); got != "/served/upgrade" {
+	if got := cl.hostScript(server, "upgrade", ""); got != "" {
 		t.Fatalf("an archive without upgrade: %q", got)
 	}
-	if got := cl.hostScript(server, "start", "/mine", "/mine"); got != "/mine" {
+	arch = "aarch64\n"
+	if got := cl.hostScript(server, "start", ""); got != "" {
+		t.Fatalf("another architecture took x86_64's script: %q", got)
+	}
+	arch, archErr = "", errors.New("no ssh")
+	if got := cl.hostScript(server, "start", ""); got != "" {
+		t.Fatalf("an unread architecture: %q", got)
+	}
+	if got := cl.hostScript(server, "start", "/mine"); got != "/mine" {
 		t.Fatalf("the setting: %q", got)
 	}
 }
 
-// The database bootstraps run an action asked from the archive (REPLICATION_MANAGER_ACTION)
-// before anything else touches the host, and write the allocator drop-in only when its library is
-// on the host.
+// The MariaDB and Percona bootstraps run an action asked from the archive
+// (REPLICATION_MANAGER_ACTION, bootstrap/<uname -m>/<action>) before anything else touches the
+// host, and write the allocator drop-in only when its library is on the host.
 func TestMariadbBootstrapActionAndAllocator(t *testing.T) {
-	for _, dir := range []string{"repository/debian/mariadb", "repository/redhat/mariadb", "package/linux/mariadb"} {
+	for _, dir := range []string{"repository/debian/mariadb", "repository/redhat/mariadb", "package/linux/mariadb", "repository/debian/percona", "repository/redhat/percona", "repository/debian/mysql", "repository/redhat/mysql"} {
 		data, err := os.ReadFile(filepath.Join(onPremiseBootstrapDir, dir, "bootstrap"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		s := string(data)
-		dispatch := strings.Index(s, `action="/bootstrap/init/host/mariadb/$REPLICATION_MANAGER_ACTION"`)
+		dispatch := strings.Index(s, `action="/bootstrap/bootstrap/$(uname -m)/$REPLICATION_MANAGER_ACTION"`)
 		extract := strings.Index(s, "tar xzvf - -C /bootstrap")
 		if dispatch < extract || extract < 0 {
 			t.Errorf("%s: no action dispatch right after the extraction", dir)
@@ -285,7 +304,11 @@ func TestMariadbBootstrapActionAndAllocator(t *testing.T) {
 		if dir == "package/linux/mariadb" {
 			continue
 		}
-		if !strings.Contains(s, `elif ldconfig -p 2>/dev/null | grep -q "$lib" || [ -e "$lib" ]; then`) || !strings.Contains(s, "/etc/systemd/system/mariadb.service.d/jemalloc.conf") {
+		unit := "mariadb"
+		if strings.HasSuffix(dir, "/percona") || strings.HasSuffix(dir, "/mysql") {
+			unit = "$UNIT"
+		}
+		if !strings.Contains(s, `elif ldconfig -p 2>/dev/null | grep -q "$lib" || [ -e "$lib" ]; then`) || !strings.Contains(s, "/etc/systemd/system/"+unit+".service.d/jemalloc.conf") {
 			t.Errorf("%s: no allocator drop-in conditioned on its library", dir)
 		}
 		if out, err := exec.Command("bash", "-n", "-c", s).CombinedOutput(); err != nil {

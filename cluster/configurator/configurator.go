@@ -749,7 +749,8 @@ func (configurator *Configurator) ConfigDiscovery(Variables *config.StringsMap, 
 	return nil
 }
 
-func (configurator *Configurator) GenerateProxyConfig(Datadir string, ClusterDir string, TemplateEnv map[string]string, RepMgrVersion string) error {
+// proxyType is the proxy's type (haproxy, proxysql, ...): its host scripts only (OVERLAY.md).
+func (configurator *Configurator) GenerateProxyConfig(Datadir string, ClusterDir string, TemplateEnv map[string]string, RepMgrVersion string, proxyType string) error {
 
 	os.RemoveAll(Datadir + "/init")
 	// Extract files
@@ -830,7 +831,7 @@ func (configurator *Configurator) GenerateProxyConfig(Datadir string, ClusterDir
 		}
 	}
 
-	if _, err := configurator.applyOverlay(TypeProxy, Datadir+"/init", TemplateEnv, ""); err != nil {
+	if err := configurator.applyOverlay(TypeProxy, Datadir+"/init", TemplateEnv, "", proxyType); err != nil {
 		return err
 	}
 
@@ -1009,7 +1010,7 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 	if facts != nil {
 		arch = facts.Arch
 	}
-	if _, err := configurator.applyOverlay(TypeDB, Datadir+"/init", TemplateEnv, arch); err != nil {
+	if err := configurator.applyOverlay(TypeDB, Datadir+"/init", TemplateEnv, arch, ""); err != nil {
 		return err
 	}
 

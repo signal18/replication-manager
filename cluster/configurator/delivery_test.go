@@ -38,6 +38,11 @@ func TestSelectDeliveryHostBootstraps(t *testing.T) {
 	}{
 		{nil, ProductMariaDB, "repository/debian/mariadb"},
 		{nil, ProductMySQL, "repository/debian/mysql"},
+		{nil, ProductPercona, "repository/debian/percona"},
+		{[]string{"rpm"}, ProductPercona, "repository/redhat/percona"},
+		{[]string{"rpm"}, ProductMySQL, "repository/redhat/mysql"},
+		{[]string{"package"}, ProductMySQL, "package/linux/mysql"},
+		{[]string{"package"}, ProductPercona, "package/linux/percona"},
 		{nil, ProductProxySQL, "repository/debian/proxysql"},
 		{nil, ProductHaproxy, "repository/debian/haproxy"},
 		{[]string{"rpm"}, ProductMariaDB, "repository/redhat/mariadb"},
@@ -95,13 +100,12 @@ func TestSelectDeliveryTableMatchesTree(t *testing.T) {
 	}
 }
 
-// A product without a host bootstrap (an app, MySQL outside debian) and a delivery that is not a
+// A product without a host bootstrap (an app) and a delivery that is not a
 // host one are ErrNotDelivered, never a path.
 func TestSelectDeliveryNotDelivered(t *testing.T) {
 	for _, r := range []DeliveryRequest{
 		tagged().HostDelivery(Product("redis"), orchestrators.DeliveryNone),
 		tagged("package").HostDelivery(Product("memcached"), orchestrators.DeliveryPackages),
-		tagged("rpm").HostDelivery(ProductMySQL, orchestrators.DeliveryNone),
 		{Product: ProductMariaDB, Kind: orchestrators.DeliveryImage},
 		{Product: ProductMariaDB, Kind: orchestrators.DeliverySoftwareRelease},
 	} {
@@ -111,31 +115,15 @@ func TestSelectDeliveryNotDelivered(t *testing.T) {
 	}
 }
 
-// The start and upgrade scripts keep today's URLs: rpm over package (the bootstrap the reverse),
-// the setting first.
-func TestDBScriptURLs(t *testing.T) {
-	root := "/usr/share/replication-manager/dashboard"
-	cases := []struct {
-		tags          []string
-		start, upgrde string
-	}{
-		{nil, "repository/debian/mariadb/start", "repository/debian/mariadb/upgrade"},
-		{[]string{"rpm"}, "repository/redhat/mariadb/start", "repository/redhat/mariadb/upgrade"},
-		{[]string{"package"}, "package/linux/mariadb/start", "package/linux/mariadb/upgrade"},
-		{[]string{"rpm", "package"}, "repository/redhat/mariadb/start", "repository/redhat/mariadb/upgrade"},
-	}
-	for _, c := range cases {
-		cf := tagged(c.tags...)
-		cf.ClusterConfig = config.Config{HttpRoot: root}
-		if got, want := cf.GetSshStartDBScript(), root+"/static/configurator/onpremise/"+c.start; got != want {
-			t.Errorf("start %v: %q, want %q", c.tags, got, want)
-		}
-		if got, want := cf.GetSshUpgradeDBScript(), root+"/static/configurator/onpremise/"+c.upgrde; got != want {
-			t.Errorf("upgrade %v: %q, want %q", c.tags, got, want)
-		}
-	}
+// The start and upgrade scripts are the settings' when set, else "" (the server's configuration
+// archive's, cluster.hostScript): no served copy any more.
+func TestDBScriptSettings(t *testing.T) {
 	cf := tagged("rpm")
-	cf.ClusterConfig = config.Config{HttpRoot: root, OnPremiseSSHStartDbScript: "/my/start", OnPremiseSSHUpgradeDbScript: "/my/upgrade"}
+	cf.ClusterConfig = config.Config{HttpRoot: "/usr/share/replication-manager/dashboard"}
+	if cf.GetSshStartDBScript() != "" || cf.GetSshUpgradeDBScript() != "" {
+		t.Errorf("no setting: %q %q", cf.GetSshStartDBScript(), cf.GetSshUpgradeDBScript())
+	}
+	cf.ClusterConfig = config.Config{OnPremiseSSHStartDbScript: "/my/start", OnPremiseSSHUpgradeDbScript: "/my/upgrade"}
 	if cf.GetSshStartDBScript() != "/my/start" || cf.GetSshUpgradeDBScript() != "/my/upgrade" {
 		t.Error("the settings must win")
 	}

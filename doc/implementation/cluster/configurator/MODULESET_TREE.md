@@ -24,7 +24,7 @@ what it writes, and can run on every build):
 | `share/opensvc/modulesets/<moduleset>/` | the decompile of the export | a read-only copy to read, grep, and see in git what changed in the collector |
 | the symbolic links of `share/configurator/overlay/` | the decompiled copy | each branch directory shows what the collector writes there |
 | `share/configurator/overlay.txt` | the overlay's real files and links | the manifest the render applies (the embedded binary has neither the modes nor the links of git) |
-| `share/dashboard/static/configurator/onpremise/` | the host scripts' rulesets of the copy | the served host scripts (until they move to the overlay, section 2) |
+| `share/dashboard/static/configurator/onpremise/` | the overlay's `bootstrap/x86_64/bootstrap` | the served entry bootstraps (section 2) |
 
     share/opensvc/modulesets/<moduleset>/moduleset.json            modulesets, filtersets, ruleset order
     share/opensvc/modulesets/<moduleset>/rulesets/<ruleset>/ruleset.json   filterset, variables (path, mode, fmt)
@@ -58,46 +58,58 @@ collector:** put the file in the overlay (OVERLAY.md section 2), `make moduleset
   refused.
 - At render (`cluster/configurator/overlay.go`), after the moduleset: a branch applies when its
   ruleset applies as the render writes its files and every filtered ancestor matches a tag in force;
-  `bootstrap/<arch>/` for the server's architecture only (none when unknown); `%%ENV%%` substituted;
-  0755 when executable in git, else 0644. An app gets the overlay's files among its files.
+  `bootstrap/<arch>/` from the delivery's branch only (section 2), every architecture when the
+  server's is unknown; `%%ENV%%` substituted; the generated header as the moduleset's files; 0755
+  when executable in git, else 0644. An app gets the overlay's files among its files.
 - Today the overlay holds `mariadb/generic/init/dbjobs_new` (the full jobs script; the collector's
-  copy is truncated at 64 KB), shared by `mysql/` and `percona/`.
+  copy is truncated at 64 KB), shared by `mysql/` and `percona/`, and the host scripts (section 2).
 
-## 2. The delivery scripts
+## 2. The delivery scripts (host scripts)
 
-**Pending.** They are to move to the overlay's `<product>/<deb|rpm|package/deb|package/rpm>/
-bootstrap/x86_64/` and `proxy/<haproxy|proxysql/default>/bootstrap/x86_64/` (decided 25/12), held on
-the points of OVERLAY.md section 8.1 (the architecture unknown at render, the two proxy branches
-writing the same paths). Until then they stay as written on
-24/12: rulesets of the exports that the collector does not have yet (with the typo renames of the
-same day, one of the two hand edits the exports still carry, OVERLAY.md section 8.2). One ruleset
-per product, packaging and OS:
-`<moduleset>.cnf.host.<packaging>.<os>.<product>`.
+In the overlay since 25/12 (OVERLAY.md section 8.1), never in the collector:
 
-| Ruleset (`packaging.os.product`) | Filterset | Scripts |
-|---|---|---|
-| `repository.debian.mariadb` | `system.deb` | bootstrap, install, start, upgrade, jemalloc.conf |
-| `repository.redhat.mariadb` | `system.rpm` | bootstrap, install, start, upgrade, jemalloc.conf |
-| `repository.debian.mysql` | `system.deb` | bootstrap, start |
-| `package.linux.mariadb` | `system.package` | bootstrap, start |
-| `repository.debian.proxysql`, `repository.redhat.proxysql` | `system.deb`, `system.rpm` | bootstrap, install, start |
-| `repository.debian.haproxy`, `repository.redhat.haproxy` | `system.deb`, `system.rpm` | bootstrap, install |
-| `package.linux.proxysql` | `system.package` | bootstrap, start |
-| `package.linux.haproxy` | `system.package` | bootstrap |
+| Overlay directory | Scripts |
+|---|---|
+| `mariadb/deb/bootstrap/x86_64/`, `mariadb/rpm/...` | bootstrap, install, start, upgrade, jemalloc.conf (rpm's install and jemalloc.conf link to deb's) |
+| `mariadb/package/deb/...`, `mariadb/package/rpm/...` | bootstrap, start (rpm links to deb) |
+| `mysql/deb/...`, `mysql/rpm/...` | bootstrap, install, start, upgrade (one OS-independent set, rpm links to it; MySQL's own repository, `mysqld --initialize-insecure`), jemalloc.conf (links to MariaDB's). New 25/12, not yet tested on a real VM |
+| `percona/deb/...`, `percona/rpm/...` | the same, with percona-release. New 25/12, not yet tested on a real VM |
+| `mysql/package/*`, `percona/package/*` | links to MariaDB's package scripts (product-neutral, what these servers got before) |
+| `proxy/haproxy/bootstrap/x86_64/` | bootstrap, install (the same for every OS) |
+| `proxy/proxysql/default/bootstrap/x86_64/` | bootstrap, install, start |
 
-- Each script is a file variable with `mode: 755`. It lands in the server's config.tar.gz at
-  `init/host/<product>/<script>`, executable, its `#!` line first.
+- In a server's config.tar.gz they land at `bootstrap/<arch>/<script>`, executable, the `#!` line
+  first then the generated header, as the moduleset's files. The server's architecture is unknown at
+  render: the archive carries every `bootstrap/<arch>/` the overlay has, and the host takes its own
+  (`uname -m`). Today only `x86_64/` exists (the scripts are shell; an `aarch64/` is added only when a
+  script differs).
+- **One branch per archive**, chosen by the delivery, never by the collector's filters:
+  - a database server: the directory of its product, then `package/<os>/` for a binary package (the
+    `package` database tag, or an orchestrator delivering a tarball), else `<os>/`; `<os>` is `rpm`
+    with the `rpm` database tag, else `deb` (debian is the default, no tag says it);
+  - a proxy: the branch of its own type (`haproxy`, `proxysql/default`);
+  - an image (OpenSVC, Kubernetes, localhost) or a software release (SlapOS): none.
+- Only the **entry bootstrap**, which downloads the archive, is served:
+  `share/dashboard/static/configurator/onpremise/<repository/debian|repository/redhat|package/linux>/<product>/bootstrap`,
+  built by `make modulesets` from each product's `bootstrap/x86_64/bootstrap` (deb, rpm, package/deb;
+  the proxies' in the three). Its action dispatch (`REPLICATION_MANAGER_ACTION`) runs the archive's
+  `bootstrap/$(uname -m)/<action>`.
 - `jemalloc.conf` (the systemd drop-in: `LD_PRELOAD` from `prov-db-docker-jemalloc-preload`,
-  `MALLOC_ARENA_MAX` from `prov-cores`, as the containers get) needs `%%ENV%%` values, so it is in
-  the archive only, never in the served copy. It is written only when the library is on the host.
+  `MALLOC_ARENA_MAX` from `prov-cores`) needs `%%ENV%%` values: in the archive only. Written only
+  when the library is on the host.
 - **Which action runs is the orchestrator's choice:**
-  - on-premise (a client's existing host): bootstrap, start, upgrade; never install;
-  - a VM repman created (Proxmox, OpenStack, the script contract): install first (it ends with
-    `systemctl enable`, so the product comes back after a reboot of the VM), then the others;
-  - a container (OpenSVC, Kubernetes, localhost) or SlapOS: the image or the software release
-    replaces install and upgrade; the configuration comes through the same archive.
+  - on-premise (a client's existing host): bootstrap, start, upgrade; never install. repman's start
+    and upgrade read `uname -m` on the host over SSH and send the archive's
+    `bootstrap/<arch>/<action>` (the configuration rendered first when the archive lacks it), the
+    `onpremise-ssh-*-db-script` setting first;
+  - a VM repman created (Proxmox, OpenStack, the script contract): install first (from the embedded
+    overlay, for the guest's `uname -m`; it ends with `systemctl enable`, so the product comes back
+    after a reboot), then the others;
+  - a container or SlapOS: the image or the software release replaces install and upgrade.
 - The VM's first step (wget, the package manager, the ProxySQL repository) stays in repman: the
   archive is downloaded with wget, so wget cannot come from it.
+- **To add a case** (an OS, a packaging, a product, an architecture): a directory of the overlay
+  under the matching branch, `make modulesets`, commit.
 
 ## 3. How tags select a ruleset
 
@@ -105,17 +117,7 @@ per product, packaging and OS:
   `system.deb` ↔ `deb`, `system.rpm` ↔ `rpm`, `system.package` ↔ `package`, `mariadb.engine.spider`
   ↔ `spider`. A filterset is one tag; repman does not evaluate several conditions combined.
 - The tags in force are the cluster's tags of that type (`prov-db-tags`, `prov-proxy-tags`,
-  `prov-<app>-tags`), plus, for the `cnf.host.*` rulesets only, tags implied by the orchestrator's
-  delivery kind (never stored):
-
-| Orchestrator delivery | Implied for `cnf.host.*` | Host scripts in the archive |
-|---|---|---|
-| none (on-premise), packages (VM) | `rpm` or `package` from the db tags; `deb` when neither is set (debian is the default) | the matching OS ruleset |
-| tarball (binary package) | `package` | `package.linux.*` |
-| image (OpenSVC, Kubernetes, localhost), software release (SlapOS) | nothing | none |
-
-- Every other ruleset matches exactly as before: only the tags set on the cluster.
-- **To add a case** (a new OS, packaging or product): waits for the move to the overlay (section 2).
+  `prov-<app>-tags`). The host scripts are not selected by tags (section 2).
 
 ### 3.1 Making a filter for a specific tag (step by step)
 Example: a config fragment written only for a database cluster that has the tag `mytag`. Filtersets

@@ -118,7 +118,7 @@ func (configurator *Configurator) RenderAppFiles(t string, env map[string]string
 	}
 	// the overlay's files (overlay.go): a file of the same path replaced, else added; an app has no
 	// link and no host bootstrap
-	overlay, _, err := configurator.overlayEntries(t, env, "")
+	overlay, err := configurator.overlayEntries(t, env, "", "")
 	if err != nil {
 		return nil, nil, err
 	}

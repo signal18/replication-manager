@@ -662,13 +662,11 @@ func (configurator *Configurator) GetProxyDiskSize() string {
 	return configurator.ClusterConfig.ProvProxDisk
 }
 
-// GetSshStartDBScript is the start script of a database server on its host: the
-// onpremise-ssh-start-db-script setting, else the configurator's (dbScriptURL).
+// GetSshStartDBScript is the start script of a database server on its host the setting gives
+// (onpremise-ssh-start-db-script), "" for the one of the server's configuration archive
+// (bootstrap/<arch>/start, cluster.hostScript).
 func (configurator *Configurator) GetSshStartDBScript() string {
-	if configurator.ClusterConfig.OnPremiseSSHStartDbScript != "" {
-		return configurator.ClusterConfig.OnPremiseSSHStartDbScript
-	}
-	return configurator.dbScriptURL("start")
+	return configurator.ClusterConfig.OnPremiseSSHStartDbScript
 }
 
 // GetActiveDBOsFamily returns the OS family (apt/yum) matching the cluster's active DB tags.
@@ -702,11 +700,9 @@ func isContainerOrchestrator(orchestrator string) bool {
 		orchestrator == config.ConstOrchestratorKubernetes
 }
 
-// GetSshUpgradeDBScript is the upgrade script of a database server on its host: the
-// onpremise-ssh-upgrade-db-script setting, else the configurator's (dbScriptURL).
+// GetSshUpgradeDBScript is the upgrade script of a database server on its host the setting gives
+// (onpremise-ssh-upgrade-db-script), "" for the one of the server's configuration archive
+// (bootstrap/<arch>/upgrade, cluster.hostScript).
 func (configurator *Configurator) GetSshUpgradeDBScript() string {
-	if configurator.ClusterConfig.OnPremiseSSHUpgradeDbScript != "" {
-		return configurator.ClusterConfig.OnPremiseSSHUpgradeDbScript
-	}
-	return configurator.dbScriptURL("upgrade")
+	return configurator.ClusterConfig.OnPremiseSSHUpgradeDbScript
 }

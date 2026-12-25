@@ -25,10 +25,11 @@ import (
 type Product string
 
 const (
-	// ProductMariaDB is the database server's: every database server takes the mariadb host
-	// bootstrap today, MySQL's included.
+	// ProductMariaDB, ProductMySQL, ProductPercona: a database server's, the one of its product
+	// (DBProduct), each with its own host scripts (OVERLAY.md).
 	ProductMariaDB  Product = "mariadb"
 	ProductMySQL    Product = "mysql"
+	ProductPercona  Product = "percona"
 	ProductProxySQL Product = Product(config.ConstProxySqlproxy)
 	ProductHaproxy  Product = Product(config.ConstProxyHaproxy)
 )
@@ -64,13 +65,14 @@ type DeliveryRequest struct {
 	Version string
 }
 
-// hostArtefacts are the products with a host bootstrap under static/configurator/onpremise, per
+// hostArtefacts are the products with an entry bootstrap under static/configurator/onpremise, per
 // directory: repository/<os family>/<product>, package/linux/<product> (the binary package, OS
-// independent). One bootstrap per product and directory, whatever the repository and the version.
+// independent), the build of the overlay's bootstrap/x86_64/bootstrap (moduleset.ServedBootstraps).
+// One bootstrap per product and directory, whatever the repository and the version.
 var hostArtefacts = map[string][]Product{
-	"repository/debian": {ProductMariaDB, ProductMySQL, ProductProxySQL, ProductHaproxy},
-	"repository/redhat": {ProductMariaDB, ProductProxySQL, ProductHaproxy},
-	"package/linux":     {ProductMariaDB, ProductProxySQL, ProductHaproxy},
+	"repository/debian": {ProductMariaDB, ProductMySQL, ProductPercona, ProductProxySQL, ProductHaproxy},
+	"repository/redhat": {ProductMariaDB, ProductMySQL, ProductPercona, ProductProxySQL, ProductHaproxy},
+	"package/linux":     {ProductMariaDB, ProductMySQL, ProductPercona, ProductProxySQL, ProductHaproxy},
 }
 
 // SelectDelivery is the delivery artefact of r: for a host delivery, the directory of the
@@ -113,24 +115,8 @@ func (configurator *Configurator) HostDelivery(product Product, kind orchestrato
 		(r.Kind == "" || r.Kind == orchestrators.DeliveryNone || r.Kind == orchestrators.DeliveryPackages) {
 		r.Kind = orchestrators.DeliveryTarball
 	}
-	if product == ProductMariaDB || product == ProductMySQL {
+	if product == ProductMariaDB || product == ProductMySQL || product == ProductPercona {
 		r.Repository = configurator.GetActiveDBOsFamily()
 	}
 	return r
-}
-
-// dbScriptURL is the URL of a database server's host script (start, upgrade) under the
-// configurator's on-premise tree. These two have always taken the rpm tag over the package one
-// (the bootstrap the reverse, HostDelivery): kept as it is.
-func (configurator *Configurator) dbScriptURL(script string) string {
-	r := configurator.HostDelivery(ProductMariaDB, "")
-	if r.OsFamily == OsFamilyRedhat {
-		r.Kind = orchestrators.DeliveryPackages
-	}
-	dir, err := SelectDelivery(r)
-	if err != nil {
-		// cannot happen: the mariadb bootstrap exists in every directory
-		dir = "repository/debian/" + string(ProductMariaDB)
-	}
-	return configurator.ClusterConfig.HttpRoot + "/static/configurator/onpremise/" + dir + "/" + script
 }

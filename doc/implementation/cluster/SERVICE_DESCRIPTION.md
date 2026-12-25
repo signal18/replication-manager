@@ -315,54 +315,44 @@ Today's methods (cluster/orchestrator.go, develop f1ba6faf0), mapped:
   export, the back office delivers it as the pull copy to the named instances only (never to every
   paid instance: the on-premise clients get release snapshots), and they accept it as usual. The
   next release carries the fix and feeds the collector.
-- **The host scripts are in the moduleset tree** (2026-12-24): one ruleset per product, packaging
-  and OS family, `<moduleset>.cnf.host.<packaging>.<os>.<product>` (packaging `repository` or
-  `package`, OS `debian`, `redhat` or `linux`; filterset system.deb, system.rpm, system.package),
-  each script a file variable at `init/host/<product>/<action>` of config.tar.gz, mode 755. `make
-  modulesets` also writes the tree the hosts download from
-  (share/dashboard/static/configurator/onpremise/<packaging>/<os>/<product>/<file>, raw: a file that
-  needs an `%%ENV%%` substituted is in the archive only); TestHostScriptsAreTheBuildOfTheTree
-  checks it. The actions:
-  - `install` (MariaDB, ProxySQL, HAProxy, repository debian and redhat): the product part of the
-    installation in a guest replication-manager created (`guestPackagesScript` runs it inside its own
-    first lines, wget and the package manager): the product's package, for MariaDB the allocator
-    library (libjemalloc2 / jemalloc) when prov-db-docker-jemalloc-preload is set, and
-    `after_install`, which enables the unit so the product starts again at each boot of the guest
-    (MariaDB's package install used to leave it disabled: the guest did not bring it back after a
-    reboot). It never runs on a host of the client.
+- **The host scripts are in the configurator overlay** (2026-12-25, on 24/12 in the moduleset
+  tree as rulesets `<moduleset>.cnf.host.*`, removed from the exports): one set per product,
+  packaging and OS, `share/configurator/overlay/<product>/<deb|rpm|package/deb|package/rpm>/
+  bootstrap/x86_64/` and `proxy/<haproxy|proxysql/default>/bootstrap/x86_64/`, at `bootstrap/<arch>/`
+  of config.tar.gz, one branch per archive chosen by the delivery (configurator/MODULESET_TREE.md
+  section 2, OVERLAY.md section 8.1). Only the entry bootstrap is served
+  (share/dashboard/static/configurator/onpremise/<packaging>/<os>/<product>/bootstrap, built by `make
+  modulesets`; TestServedBootstrapsAreTheBuild). The actions:
+  - `install`: the product part of the installation in a guest replication-manager created
+    (`guestPackagesScript` runs it inside its own first lines, wget and the package manager), read
+    from the embedded overlay for the guest's `uname -m`: the product's package (MySQL and Percona
+    set up their own repository first), the allocator library (libjemalloc2 / jemalloc) when
+    prov-db-docker-jemalloc-preload is set, and `after_install`, which enables the unit so the
+    product starts again at each boot of the guest. It never runs on a host of the client.
   - `bootstrap` (the configuration, the entry point the host downloads): after it extracts the
-    archive, an action asked (`REPLICATION_MANAGER_ACTION`) runs the archive's own script of it;
-    the bootstrap itself goes on inline (the served script and the archive's are one build). For
-    MariaDB on a repository install, it writes the allocator's systemd drop-in
-    (`/etc/systemd/system/mariadb.service.d/jemalloc.conf`: `LD_PRELOAD` from
-    prov-db-docker-jemalloc-preload, `MALLOC_ARENA_MAX` from prov-cores, GetDBAllocatorEnv, the
-    container's pair) only when the library is on the host, else says so in its output; an empty
-    preload writes none.
-  - `start`, `upgrade`: a start and an upgrade of a database server send the script of the server's
-    rendered archive (`init/host/mariadb/<action>`) when it holds one, else the served file, the
-    onpremise-ssh-*-db-script setting first (cluster/configurator_host.go hostScript).
+    archive, an action asked (`REPLICATION_MANAGER_ACTION`) runs the archive's
+    `bootstrap/$(uname -m)/<action>`; the bootstrap itself goes on inline. On a repository install
+    it writes the allocator's systemd drop-in (`<unit>.service.d/jemalloc.conf`: `LD_PRELOAD` from
+    prov-db-docker-jemalloc-preload, `MALLOC_ARENA_MAX` from prov-cores, GetDBAllocatorEnv) only when
+    the library is on the host.
+  - `start`, `upgrade`: a start and an upgrade of a database server read `uname -m` on the host over
+    SSH and send the rendered archive's `bootstrap/<arch>/<action>` (the configuration rendered first
+    when it lacks it; none: the start fails with a logged error), the onpremise-ssh-*-db-script
+    setting first (cluster/configurator_host.go hostScript).
   - `remove`: no command exists anywhere (an on-premise Unprovision leaves the host as it is): no
     script, a gap.
-  - Gaps: no install for the binary package (package/linux); no upgrade for the proxies; the
-    proxies' start is still the inline `systemctl start` of their plugin; the MySQL scripts
-    (repository/debian/mysql) are never run, every database server takes the mariadb ones; the
-    package/linux MariaDB gets no drop-in (no systemd unit of the distribution).
+  - Gaps: no install for the binary package; no upgrade for the proxies; the proxies' start is still
+    the inline `systemctl start` of their plugin; the MySQL and Percona scripts are new (25/12) and
+    not yet tested on a real VM; the binary package gets no drop-in.
   - On a host of the client (on-premise), the boot behaviour is left as it is: replication-manager
     installs nothing there and enables nothing (the HAProxy bootstrap enables its service, as it
     always did).
-  - Interim choices, each in one place, reversible: the moduleset tree is the one source of the
-    served scripts (utils/moduleset/static.go); the rpm/package precedence is today's (the
-    bootstrap takes package over rpm, the start and upgrade scripts rpm over package:
-    configurator/delivery.go dbScriptURL; both host rulesets match a cluster carrying both tags);
-    the allocator key keeps its name, prov-db-docker-jemalloc-preload.
 - **A file rule's mode and a script's interpreter** (2026-12-24): the configurator applies a file
   rule's numeric mode (755: an executable in config.tar.gz; an unresolved `%%ENV%%` or 0 is no mode)
-  and writes the generated header on the second line of a `#!` script. The host scripts' rulesets
-  (`<moduleset>.cnf.host.<packaging>.<os>.<product>`, files at `init/host/<product>/<action>`) are
-  matched against the tags in force plus the ones the orchestrator's delivery implies
-  (cluster/configurator/host_rulesets.go: rpm and package from the database tags, deb when neither,
-  package for a binary package delivery, nothing for an image or a software release), never stored;
-  every other rule matches as before.
+  and writes the generated header on the second line of a `#!` script (an overlay file too). The
+  host scripts are chosen by the delivery (cluster/configurator/host_rulesets.go bootstrapRuleset:
+  package/<os> for a binary package, else <os>, rpm from the database tag, deb otherwise; a proxy's
+  type; nothing for an image or a software release); every other rule matches as before.
 - **What a database server's configuration may hold depends on its release series** (decided by
   the maintainer, 2026-12-24; CONFIGURATOR_TYPES.md, "Release-series option lists"). The
   configuration is still one render for every backend; the render knows the server's version (the

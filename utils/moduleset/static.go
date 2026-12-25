@@ -15,80 +15,84 @@ import (
 	"strings"
 )
 
-// The host scripts (SERVICE_DESCRIPTION.md section 8) live in the moduleset tree only: a ruleset
-// <moduleset>.cnf.host.<packaging>.<os>.<product> holds the scripts of one product for one
-// packaging and OS family, each a file variable at init/host/<product>/<file> of config.tar.gz.
-// The tree served raw over HTTP (share/dashboard/static/configurator/onpremise/<packaging>/<os>/
-// <product>/<file>, which the hosts download their bootstrap from) is their build (HostScripts,
-// make modulesets): raw content; a file that needs an %%ENV%% substituted (the allocator's
-// systemd drop-in) is in config.tar.gz only.
+// The host scripts (SERVICE_DESCRIPTION.md section 8, OVERLAY.md) live in the configurator overlay
+// (decided 25/12): <product>/<deb|rpm|package/deb|package/rpm>/bootstrap/<arch>/<script> for the
+// database servers, proxy/<haproxy|proxysql/default>/bootstrap/<arch>/<script> for the proxies, and
+// reach the server's config.tar.gz at bootstrap/<arch>/<script>. Only the entry bootstrap, which
+// downloads the archive, is served raw over HTTP (share/dashboard/static/configurator/onpremise/
+// <packaging>/<os>/<product>/bootstrap, which the hosts download first): ServedBootstraps, built
+// from the overlay's bootstrap/x86_64/bootstrap (make modulesets). The other scripts come from the
+// archive.
 
-// HostRulesetSegment names a ruleset of the host scripts.
+// HostRulesetSegment names a ruleset of the host scripts, as the exports carried them on 24/12: no
+// export has one any more; a pull copy that still does is not rendered.
 const HostRulesetSegment = ".cnf.host."
 
-// HostScriptDir is the directory of the served tree of a host scripts' ruleset, and whether name
-// is one.
-func HostScriptDir(name string) (string, bool) {
-	i := strings.Index(name, HostRulesetSegment)
-	if i < 0 {
-		return "", false
+// servedArch is the architecture of the served entry bootstraps (a shell script, the same for
+// every architecture until one differs).
+const servedArch = "x86_64"
+
+// servedDirs maps a database product's overlay branch to its served directory; the proxies' branch
+// to its product.
+var servedDirs = map[string]string{"deb": "repository/debian", "rpm": "repository/redhat", "package/deb": "package/linux"}
+
+// ProxyBootstrapDir is the overlay branch of a proxy product's host scripts (proxy/<dir>/bootstrap/):
+// "" for a product without one.
+func ProxyBootstrapDir(product string) string {
+	switch product {
+	case "haproxy":
+		return "haproxy"
+	case "proxysql":
+		return "proxysql/default"
 	}
-	parts := strings.Split(name[i+len(HostRulesetSegment):], ".")
-	if len(parts) != 3 {
-		return "", false
-	}
-	return path.Join(parts...), true
+	return ""
 }
 
-// HostScripts are the files of the served tree the moduleset tree at tree gives: path under the
-// served tree -> content.
-func HostScripts(tree string) (map[string][]byte, error) {
-	names, err := Names(tree)
-	if err != nil {
-		return nil, err
-	}
+// ServedBootstraps are the files of the served tree the overlay at overlay gives: path under the
+// served tree -> content. A database product's entry bootstrap is served in the directory of its
+// branch; a proxy's, the same for every OS, in the three.
+func ServedBootstraps(overlay string) (map[string][]byte, error) {
 	out := map[string][]byte{}
-	for _, ms := range names {
-		dirs, err := os.ReadDir(filepath.Join(tree, ms, rulesetsDir))
-		if err != nil {
-			return nil, err
+	add := func(src, served string) error {
+		data, err := os.ReadFile(filepath.Join(overlay, filepath.FromSlash(src), "bootstrap", servedArch, "bootstrap"))
+		if os.IsNotExist(err) {
+			return nil
 		}
-		for _, d := range dirs {
-			dir, ok := HostScriptDir(d.Name())
-			if !ok {
-				continue
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(data), "%%ENV:") {
+			return fmt.Errorf("%s: an entry bootstrap is served raw, it cannot need %%%%ENV%%%%", src)
+		}
+		out[path.Join(served, "bootstrap")] = data
+		return nil
+	}
+	branches := make([]string, 0, len(servedDirs))
+	for b := range servedDirs {
+		branches = append(branches, b)
+	}
+	sort.Strings(branches)
+	for _, product := range DatabaseProducts {
+		for _, b := range branches {
+			if err := add(path.Join(product, b), path.Join(servedDirs[b], product)); err != nil {
+				return nil, err
 			}
-			r, err := buildRuleset(filepath.Join(tree, ms, rulesetsDir, d.Name()))
-			if err != nil {
-				return nil, fmt.Errorf("ruleset %s: %w", d.Name(), err)
-			}
-			vars, _ := r.Get("variables")
-			for _, v := range vars.Items {
-				raw, _ := v.Get("var_value")
-				inner, err := Parse([]byte(raw.Text))
-				if err != nil {
-					return nil, fmt.Errorf("ruleset %s: %w", d.Name(), err)
-				}
-				p, _ := inner.Get("path")
-				content, _ := inner.Get("fmt")
-				if strings.Contains(content.Text, "%%ENV:") {
-					continue // the configurator substitutes it: in config.tar.gz only, never served raw
-				}
-				file := path.Join(dir, path.Base(p.Text))
-				if _, dup := out[file]; dup {
-					return nil, fmt.Errorf("two host scripts at %s", file)
-				}
-				out[file] = []byte(content.Text)
+		}
+	}
+	for _, product := range []string{"haproxy", "proxysql"} {
+		for _, b := range branches {
+			if err := add(path.Join("proxy", ProxyBootstrapDir(product)), path.Join(servedDirs[b], product)); err != nil {
+				return nil, err
 			}
 		}
 	}
 	return out, nil
 }
 
-// BuildHostScripts writes the served tree static from the moduleset tree, or, with check, names
-// every file that differs, is missing or is not the build of the tree.
-func BuildHostScripts(tree, static string, check bool) ([]string, error) {
-	files, err := HostScripts(tree)
+// BuildServedBootstraps writes the served tree static from the overlay and removes what it does not
+// give, or, with check, names every file that differs, is missing or is not the build.
+func BuildServedBootstraps(overlay, static string, check bool) ([]string, error) {
+	files, err := ServedBootstraps(overlay)
 	if err != nil {
 		return nil, err
 	}
@@ -108,16 +112,27 @@ func BuildHostScripts(tree, static string, check bool) ([]string, error) {
 			return nil, err
 		}
 	}
+	var extra []string
 	err = filepath.WalkDir(static, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
 		rel, _ := filepath.Rel(static, p)
 		if _, ok := files[filepath.ToSlash(rel)]; !ok {
-			differ = append(differ, p+" (not in the moduleset tree)")
+			extra = append(extra, p)
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range extra {
+		if check {
+			differ = append(differ, p+" (not an entry bootstrap of the overlay)")
+		} else if err := os.Remove(p); err != nil {
+			return nil, err
+		}
+	}
 	sort.Strings(differ)
-	return differ, err
+	return differ, nil
 }
