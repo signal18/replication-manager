@@ -63,21 +63,19 @@ rm -f "$B/plugin-ent-src"
 rm -f "$B/$victim"
 sh "$SCRIPT" publish "$B" "$T/w2" "$T/enterprise.list" "$T/src" $names > /dev/null 2>&1 && ko "publish passed with $victim not built" || ok "publish fails when a signed plugin is not in the build dir"
 
-# The set directory: the log wire, and the orchestrator wire when it is above 1. Two releases of one
-# log wire and two orchestrator wires never share a set: an instance refuses an orchestrator
-# executable of another wire, and each publish replaces its set.
-logw=$(grep -m1 'WireVersion = ' "$ROOT/plugins/logs/wire/wire.go" | awk '{print $NF}')
-orchw=$(sed -n 's/^const OrchestratorWireVersion = \([0-9][0-9]*\).*/\1/p' "$ROOT/plugins/signature/pluginsig.go")
-want="wire-v$logw"; [ "$orchw" != 1 ] && want="$want-orchestrator$orchw"
+# The set directory: the set wire (PluginSetWireVersion), one number that goes up with any family's
+# wire, never a second set name beside it: an instance refuses a plugin of another family wire, and
+# each publish replaces its set.
+setw=$(sed -n 's/^const PluginSetWireVersion = \([0-9][0-9]*\).*/\1/p' "$ROOT/plugins/signature/pluginsig.go")
+want="wire-v$setw"
 d=$(make -s -C "$ROOT" plugin-set-dir)
-case "$d" in */embedded/"$want") ok "release set $d (orchestrator wire $orchw)" ;; *) ko "release set $d, want .../embedded/$want" ;; esac
+case "$d" in */embedded/"$want") ok "release set $d (set wire $setw)" ;; *) ko "release set $d, want .../embedded/$want" ;; esac
 d=$(make -s -C "$ROOT" plugin-set-dir PLUGIN_CHANNEL=nightly)
 case "$d" in */embedded/nightly/"$want") ok "nightly set $d" ;; *) ko "nightly set $d, want .../embedded/nightly/$want" ;; esac
-d=$(make -s -C "$ROOT" plugin-set-dir ORCHESTRATOR_WIRE_VERSION=1)
-case "$d" in */embedded/"wire-v$logw") ok "orchestrator wire 1 keeps the set of the releases before: $d" ;; *) ko "orchestrator wire 1: $d, want .../embedded/wire-v$logw" ;; esac
-# a source that declares the orchestrator wire and no number read: no set name, never wire-v<N>
+case "$d" in *-orchestrator*) ko "a set named after a family wire: $d" ;; *) ok "no family wire in the set name" ;; esac
+# a source that declares the set wire and no number read: no set name
 for bad in "" "x"; do
-	d=$(make -s -C "$ROOT" plugin-set-dir ORCHESTRATOR_WIRE_VERSION="$bad" 2>"$T/sd") && ko "a set named without the orchestrator wire ('$bad'): $d" || { grep -q "no orchestrator wire read" "$T/sd" && ok "no set name without the orchestrator wire ('$bad')" || ko "no reason without the orchestrator wire ('$bad')"; }
+	d=$(make -s -C "$ROOT" plugin-set-dir PLUGIN_SET_WIRE_VERSION="$bad" 2>"$T/sd") && ko "a set named without the set wire ('$bad'): $d" || { grep -q "no plugin set wire read" "$T/sd" && ok "no set name without the set wire ('$bad')" || ko "no reason without the set wire ('$bad')"; }
 done
 
 # An orchestrator executable is signed only for the wire its manifest declares (none = 1).

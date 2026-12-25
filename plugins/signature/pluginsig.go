@@ -96,9 +96,21 @@ const OrchestratorBinaryPrefix = "orchestrator-"
 //     REPLICATION_MANAGER_HOST_PORTS, the service's TCP ports. An executable of wire 1 does not
 //     know a proxy: it is refused, never asked anything (deliveredOrchestratorExecutable).
 //
-// It is part of the published plugin set's directory name (the Makefile's PLUGIN_SET_WIRE), so
-// the releases of one wire keep receiving their builds when a later release changes it.
+// Bumping it raises PluginSetWireVersion too.
 const OrchestratorWireVersion = 2
+
+// PluginSetWireVersion is the wire of the published plugin set as a whole: the store keeps one set
+// per set wire (plugins/<platform>/<line>/embedded/[nightly/]wire-v<N>/, the Makefile's
+// PLUGIN_SET_WIRE reads this number), and the back office delivers each instance the set of its own
+// set wire (T34). One rule: it goes up by one whenever the wire of ANY family goes up (log,
+// replication, archive, snapshot, orchestrator, assistant), never a second set name beside it, so
+// the releases of the older set wire keep their set and their release symlinks. The bump goes with
+// the signer's release-lines.json (the line's embeddedWires entry: the set wire, the first nightly
+// build that publishes it, its nightly dir) in the same change; TestPluginSetWireFollowsFamilyWires
+// fails when a family wire moves without it.
+//   - 4: log wire 4, replication 3, archive 1, snapshot 1, orchestrator 1, assistant 1.
+//   - 5: orchestrator wire 2.
+const PluginSetWireVersion = 5
 
 // AssistantBinaryPrefix names an assistant plugin: assistantplugin-<name> (assistantplugin-rag,
 // and assistantplugin-rag-avx, its build for x86 processors without AVX2). Not "plugin-": the log

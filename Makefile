@@ -133,19 +133,23 @@ PLUGIN_SIGNED_NAMES := $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES)
 # Bump WireVersion in wire.go only when the stdin/stdout JSON protocol changes.
 WIRE_VERSION := $(shell grep -m1 'WireVersion = ' plugins/logs/wire/wire.go | awk '{print $$NF}')
 # The orchestrator executables' contract version (OrchestratorWireVersion, plugins/signature), read
-# from source the same way. Every release of a line and log wire shares one set directory, replaced
-# at each publish, and an instance refuses an orchestrator executable of another wire: so a set holds
-# one orchestrator wire, and above 1 it names the set, wire-v<N>-orchestrator<M>/. The releases of an
-# older orchestrator wire keep their set (wire-v<N>/) and their release symlinks; a release of the
-# newer wire publishes beside it, its symlink pointing there; the nightly too (the signer's
-# release-lines.json names the line's nightly set: update it with a bump). Empty (a branch without
-# the orchestrator family): the log wire alone, as before. Only the number is read (a comment after
-# it is fine); a source that declares the constant and gives no number here stops every target that
-# names the set (PLUGIN_SET_WIRE_GUARD), never the plain wire-v<N> of the older orchestrator wire.
+# from source the same way: the build signs an orchestrator executable only for this wire.
 ORCHESTRATOR_WIRE_VERSION := $(shell sed -n 's/^const OrchestratorWireVersion = \([0-9][0-9]*\).*/\1/p' plugins/signature/pluginsig.go 2>/dev/null)
-PLUGIN_SET_WIRE := wire-v$(WIRE_VERSION)$(if $(filter-out 1,$(ORCHESTRATOR_WIRE_VERSION)),-orchestrator$(ORCHESTRATOR_WIRE_VERSION))
-PLUGIN_SET_WIRE_GUARD = if grep -q 'OrchestratorWireVersion' plugins/signature/pluginsig.go 2>/dev/null && ! printf '%s\n' "$(ORCHESTRATOR_WIRE_VERSION)" | grep -qx '[0-9][0-9]*'; then \
-	echo "ERROR: no orchestrator wire read from plugins/signature/pluginsig.go (const OrchestratorWireVersion = N): the plugin set has no name" >&2; exit 1; fi
+# The plugin set's wire (PluginSetWireVersion, plugins/signature), read from source: it names the
+# published set, wire-v<N>/. One number for the whole set, raised by one whenever ANY family's wire
+# goes up (log, replication, archive, snapshot, orchestrator, assistant), never a second set name
+# beside it: every release of a line and set wire shares one set directory, replaced at each publish,
+# so the releases of the older set wire keep their set and their release symlinks, and a release of
+# the newer set wire publishes beside it with its symlink pointing there; the nightly too (the
+# signer's release-lines.json embeddedWires entry of the line names the first nightly build of each
+# set wire: update it with the bump, the back office delivers each instance the set of its own
+# wire). Empty (a branch without the constant): the log wire alone, as before. A source that
+# declares the constant and gives no number here stops every target that names the set
+# (PLUGIN_SET_WIRE_GUARD).
+PLUGIN_SET_WIRE_VERSION := $(shell sed -n 's/^const PluginSetWireVersion = \([0-9][0-9]*\).*/\1/p' plugins/signature/pluginsig.go 2>/dev/null)
+PLUGIN_SET_WIRE := wire-v$(if $(PLUGIN_SET_WIRE_VERSION),$(PLUGIN_SET_WIRE_VERSION),$(WIRE_VERSION))
+PLUGIN_SET_WIRE_GUARD = if grep -q 'PluginSetWireVersion' plugins/signature/pluginsig.go 2>/dev/null && ! printf '%s\n' "$(PLUGIN_SET_WIRE_VERSION)" | grep -qx '[0-9][0-9]*'; then \
+	echo "ERROR: no plugin set wire read from plugins/signature/pluginsig.go (const PluginSetWireVersion = N): the plugin set has no name" >&2; exit 1; fi
 
 # Standalone plugin signing tool — no repman-server dependency.
 PLUGIN_SIGNER_BIN := build/tools/plugin-signer
@@ -583,7 +587,7 @@ plugins-enterprise:
 # Push built plugins back to the signer repo under (channel-dependent):
 #   release: plugins/$(PLUGIN_PLATFORM)/<line>/embedded/$(PLUGIN_SET_WIRE)/  + symlink replication-manager-$(VERSION)
 #   nightly: plugins/$(PLUGIN_PLATFORM)/<line>/embedded/nightly/$(PLUGIN_SET_WIRE)/  (overwritten, no symlink)
-#   ($(PLUGIN_SET_WIRE): wire-v<log wire>, with -orchestrator<M> when the orchestrator wire is above 1)
+#   ($(PLUGIN_SET_WIRE): wire-v<PluginSetWireVersion>, the set wire that goes up with any family wire)
 #   enterprise plugins: the same dir + enterprise/
 # Published: every public plugin of this build (log, replication, archive: PLUGIN_SIGNED_NAMES),
 # and every enterprise plugin of this build in enterprise/; then the published set must equal the

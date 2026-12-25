@@ -413,3 +413,28 @@ func TestLicenceSigDirs(t *testing.T) {
 		t.Fatalf("the licence package's .sig in the datadir: %v", err)
 	}
 }
+
+// The family wires of the current set wire: a family whose wire moves without PluginSetWireVersion
+// going up (and this table with it) would publish a set of other wires into the directory the
+// instances of the older ones receive.
+func TestPluginSetWireFollowsFamilyWires(t *testing.T) {
+	setWires := map[int]map[string]int{
+		5: {FamilyLog: 4, FamilyReplication: 3, FamilyArchive: 1, FamilySnapshot: 1, FamilyOrchestrator: 2, FamilyAssistant: 1},
+	}
+	want, ok := setWires[PluginSetWireVersion]
+	if !ok {
+		t.Fatalf("PluginSetWireVersion %d: its family wires are not recorded here", PluginSetWireVersion)
+	}
+	for name, family := range map[string]string{
+		"plugin-x": FamilyLog, "replplugin-x": FamilyReplication, "archiveplugin-x": FamilyArchive,
+		"snapshotplugin-x": FamilySnapshot, "orchestrator-x": FamilyOrchestrator, "assistantplugin-x": FamilyAssistant,
+	} {
+		f, wire, err := FamilyOf(name)
+		if err != nil || f != family {
+			t.Fatalf("FamilyOf(%s) = %s, %v", name, f, err)
+		}
+		if wire != want[family] {
+			t.Errorf("family %s speaks wire %d, set wire %d records %d: raise PluginSetWireVersion (and the signer's release-lines.json embeddedWires) with a family wire", family, wire, PluginSetWireVersion, want[family])
+		}
+	}
+}

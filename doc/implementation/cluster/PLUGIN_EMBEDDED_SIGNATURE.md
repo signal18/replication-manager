@@ -102,13 +102,18 @@ No signing key configured (`plugin-signing-public-key` empty): no verification, 
 - `make plugin-push` publishes signed binaries only (and the enterprise manifests), in the
   **embedded-signature directories**: `plugins/<os-arch>/<line>/embedded/wire-v<N>/` (release, with
   the `replication-manager-<version>` symlink) and `plugins/<os-arch>/<line>/embedded/nightly/wire-v<N>/`
-  (nightly). 3.1 publishes under `3.1/embedded/`. `<N>` is the log plugin wire; when the
-  orchestrator executables' wire (`pluginsig.OrchestratorWireVersion`) is above 1 it is part of the
-  name, `wire-v<N>-orchestrator<M>` (Makefile `PLUGIN_SET_WIRE`): the releases of one log wire share
-  a set, replaced at each publish, and an instance refuses an orchestrator executable of another
-  wire, so the releases of the older orchestrator wire keep their set (ORCHESTRATOR_INTERFACE.md
-  14.2). Two nightly sets then exist under a line: the back office delivers the one the line's
-  `embedded` entry of `release-lines.json` names (its one-directory fallback finds two).
+  (nightly). 3.1 publishes under `3.1/embedded/`. `<N>` is the **set wire**,
+  `pluginsig.PluginSetWireVersion` (Makefile `PLUGIN_SET_WIRE`): one number for the whole set, raised
+  by one whenever the wire of any family goes up (log, replication, archive, snapshot, orchestrator,
+  assistant), never a second set name beside it (`TestPluginSetWireFollowsFamilyWires` fails when a
+  family wire moves alone). The releases of one set wire share a set, replaced at each publish, and an
+  instance refuses a plugin of another family wire, so the releases of the older set wire keep their
+  set and their release symlinks. Set wire 4 = log wire 4 with orchestrator wire 1; set wire 5 (from
+  the 4.0 nightly `v4.0.3-477`) = orchestrator wire 2. Two nightly sets then exist under a line: the
+  back office delivers each nightly the set of its own wire, from the line's `embeddedWires` entries
+  of the signer's `release-lines.json` (`wire`, `since` = the first nightly build of that wire,
+  `nightly` = its directory; the last entry whose `since` the build's version reaches), updated in the
+  same change as the bump. A release resolves through its own symlink, as before.
 - Snapshot plugins (`snapshotplugin-*`) have no public build in this repository: the enterprise
   ones are built and signed by `plugins-enterprise`, like every enterprise plugin.
 - The licence builder takes a plugin whose signature is embedded without a `.sig`, and still
@@ -129,9 +134,9 @@ release shipped: it refuses every plugin of an embedded set, the free ones too. 
   `embedded-v1`) in its cluster state, or its version is at least the line's `embeddedSince` in the
   signer's `release-lines.json` (the builds between the first embedded build and the one that reports
   the field: `v4.0.2-25` for 4.0). A release resolves through its own symlink (an embedded release's
-  symlink points at its embedded directory); an embedded-aware nightly to the line's `embedded`
-  nightly directory (release-lines.json), else the one `wire-v*` directory under
-  `<line>/embedded/nightly/`. Every other instance keeps resolving as before.
+  symlink points at its embedded directory); an embedded-aware nightly to the set of its own set
+  wire (the line's `embeddedWires` in release-lines.json, above), else the line's `embedded` nightly
+  directory, else the one `wire-v*` directory under `<line>/embedded/nightly/`. Every other instance keeps resolving as before.
 - A release before the embedded signature keeps receiving the set of its own build: the release
   symlink of the older releases that pointed at a shared `wire-v<N>/` directory overwritten by a later
   release had to be repointed to a restored set (`releases/v3.1.40`, `releases/v3.1.43`); the 3.1.44 to

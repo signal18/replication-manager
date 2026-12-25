@@ -69,8 +69,11 @@ Two consequences for the builds:
 
 ## Why the package build is the publisher
 
-Plugins are platform-specific — one set per OS/arch, grouped by the plugin **wire protocol
-version** (`WireVersion` in `plugins/logs/wire/wire.go`). The publisher must
+Plugins are platform-specific — one set per OS/arch, grouped by the plugin **set wire**
+(`PluginSetWireVersion` in `plugins/signature/pluginsig.go`, the `wire-v<N>/` directory): one number
+for the whole set, raised by one whenever the wire of any family goes up (the log `WireVersion` of
+`plugins/logs/wire/wire.go`, the replication, archive, snapshot, orchestrator or assistant wire),
+never a second set name beside it. The publisher must
 therefore cover **every architecture we ship**, and must do so without two publishers racing.
 
 The **package build** (`.github/workflows/build-packages.yml` → `package_linux.sh`) is the only
@@ -100,13 +103,13 @@ concurrent-push races. Opt-in makes publishing an explicit, owned action.
 
 ## How it breaks (and the guard against it)
 
-Publishing a plugin set is coupled to a value in the source tree: **`WireVersion`**. Bumping it
+Publishing a plugin set is coupled to a value in the source tree: **`PluginSetWireVersion`**. Bumping it
 (a normal feature change) silently obsoletes every already-distributed plugin set, because
 servers on the new wire version can't use the old sets. If the next release doesn't publish a set
 for the new wire version, servers get **no plugins** — and it surfaces far downstream, not at the
 commit.
 
-**Guard:** a release-time check that fails the build when, for the current `WireVersion`, the
+**Guard:** a release-time check that fails the build when, for the current `PluginSetWireVersion`, the
 store has no published set for the shipped arches. That turns "silent, discovered weeks later in
 the field" into "red release build." (Recommended follow-up; see the `plugins`/`plugin-push`
 targets for the paths involved.)

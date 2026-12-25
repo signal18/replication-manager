@@ -2168,17 +2168,18 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   Without the family both refused it (`unknown plugin family`), and a publishing plugin build fails
   when one enterprise plugin is not signed: the plugin source of the executables reaches the
   signer's main only after this change is in the replication-manager that builds the plugins.
-- **One orchestrator wire per published set.** The releases of a line and log wire share one set
+- **One orchestrator wire per published set.** The releases of a line and set wire share one set
   directory, replaced at each publish (`plugins/<platform>/<line>/embedded/[nightly/]wire-v<N>/`),
   and an instance runs only the executables of its own orchestrator wire: a release of wire 2
   publishing into the set of the wire-1 releases would have left those with executables they
-  refuse. So the orchestrator wire is part of the set's name when it is above 1
-  (`wire-v<N>-orchestrator<M>`, the Makefile's `PLUGIN_SET_WIRE`, read from `pluginsig.go` like the
-  log wire): the wire-1 releases keep `wire-v<N>/` and their release symlinks, a wire-2 release
-  publishes beside it with its symlink pointing there. The back office follows a release's symlink;
-  for a nightly it reads the line's set from the signer's `release-lines.json` (`embedded`), updated
-  with the bump: until then two nightly sets exist under the line and the back office delivers
-  neither (the instances keep their plugins). The licence builder needs nothing: it builds the
+  refuse. So the orchestrator wire 2 raised the set wire (`pluginsig.PluginSetWireVersion`, the
+  Makefile's `PLUGIN_SET_WIRE`) from 4 to 5, the rule for any family wire, never a set name of its
+  own (`wire-v4-orchestrator2`, the first form, was never published). The wire-1 releases keep
+  `wire-v4/` and their release symlinks, a wire-2 release publishes `wire-v5/` with its symlink
+  pointing there. The back office follows a release's symlink; for a nightly it reads the set of the
+  build's own wire from the signer's `release-lines.json` (`embeddedWires`: set wire 5 from
+  `v4.0.3-477`, the develop build that brought orchestrator wire 2), updated with the bump.
+  The licence builder needs nothing: it builds the
   per-seat `plugin-licence` (a log plugin, keyed by the log wire) and, for an air-gapped seat, the
   public plugins of the requested release from that release's own source, all of one wire; it
   builds no enterprise executable.
