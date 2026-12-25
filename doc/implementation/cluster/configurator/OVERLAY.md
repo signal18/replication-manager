@@ -161,10 +161,13 @@ orchestrator, the BO pull copy.
   overlay (its top directory first: the render takes the lines of the server's product only), and a
   link's target or the file a shared file links to, of every real entry. The binary embeds `share/configurator/`; `go:embed` keeps
   neither the modes nor the symbolic links, the manifest carries both.
-- `cluster/configurator/overlay.go`: the render. Database: where the jobs script was written (after
-  the root checksum, so the archive is unchanged); proxy: before the archive; app: among its files.
-  The server's architecture is `DBConfigFacts.Arch` (nothing fills it yet: no bootstrap/ entry
-  exists).
+- `cluster/configurator/overlay.go`: the render. Database: before the root checksum
+  (`checksums.txt`, `root-checksum.txt`), which covers the overlay's files: a change of an overlay
+  file alone (a host script, dbjobs_new) changes the checksum the host compares before fetching its
+  configuration again (need-config-fetch; on 24/12 the overlay came after it, fixed 25/12); the
+  preserved and delta files stay outside it, as before. Proxy: before the archive (a proxy's archive
+  has no checksum); app: among its files. The server's architecture is `DBConfigFacts.Arch`
+  (nothing fills it yet: every `bootstrap/<arch>/` is shipped, section 8.1).
 - The variables without a content file of their own (13: post_bootstrap, the .pem files) get one
   from the decompile, empty when the collector has no content (the directories have none to link;
   dbjobs_new, cut by the collector, does not parse and has none: the overlay's file is there).

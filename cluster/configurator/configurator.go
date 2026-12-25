@@ -968,6 +968,18 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 	misc.CopyFile(ClusterDir+"/client-cert.pem", Datadir+"/init/etc/mysql/ssl/client-cert.pem")
 	misc.CopyFile(ClusterDir+"/client-key.pem", Datadir+"/init/etc/mysql/ssl/client-key.pem")
 
+	// The overlay (overlay.go): init/dbjobs_new and the host scripts (bootstrap/<arch>/) among
+	// others, the collector's dbjobs_new being truncated at 64 KB (its TEXT column). Applied before
+	// the root checksum, which covers them: a change of an overlay file alone changes the checksum
+	// the host compares before fetching the configuration again (need-config-fetch).
+	arch := ""
+	if facts != nil {
+		arch = facts.Arch
+	}
+	if err := configurator.applyOverlay(TypeDB, Datadir+"/init", TemplateEnv, arch, ""); err != nil {
+		return err
+	}
+
 	rootchk, err := crypto.ChecksumDirectory(Datadir+"/init", false)
 	if err == nil {
 		os.WriteFile(Datadir+"/init/root-checksum.txt", []byte(rootchk), 0644)
@@ -1002,16 +1014,6 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 				}
 			}
 		}
-	}
-
-	// The overlay (overlay.go): init/dbjobs_new among others, the collector's being truncated at
-	// 64 KB (its TEXT column)
-	arch := ""
-	if facts != nil {
-		arch = facts.Arch
-	}
-	if err := configurator.applyOverlay(TypeDB, Datadir+"/init", TemplateEnv, arch, ""); err != nil {
-		return err
 	}
 
 	// The ColumnStore entrypoint (share/scripts/columnstore_entrypoint.sh) with the mcs tag: on
