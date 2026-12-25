@@ -25,7 +25,9 @@ import (
 // enginespider). BuildOverlay writes, in each branch, a symbolic link to the decompiled tree's file
 // for every file that ruleset writes (and the ruleset's own symbolic links), and the manifest
 // (OverlayManifest) of the real entries: what the render applies, the embedded binary having
-// neither the links nor the modes of git.
+// neither the links nor the modes of git. A symbolic link of the overlay that leaves the archive
+// (mysql/generic/init/dbjobs_new -> ../../../mariadb/generic/init/dbjobs_new) is a file shared
+// with another branch or product: its manifest line names the file it links to.
 
 // AppPathPrefix is the prefix of a file's path in a moduleset: the root of the archive.
 const AppPathPrefix = "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%"
@@ -38,7 +40,8 @@ const overlayBootstrap = "bootstrap"
 
 // OverlayRoot is the top directory of the overlay of moduleset ms and the name of its root
 // ruleset (the branches are its descendants): proxy for the proxies' moduleset, the product for a
-// <product>.svc.mrm.db one; ok false for a moduleset without an overlay (the node ones).
+// <product>.svc.mrm.db one; ok false for a moduleset without an overlay (the node ones). The
+// database moduleset has one top directory per database product (OverlayTops), mariadb first.
 func OverlayRoot(ms string) (dir string, root string, ok bool) {
 	switch {
 	case ms == "mariadb.svc.mrm.proxy":
@@ -47,6 +50,28 @@ func OverlayRoot(ms string) (dir string, root string, ok bool) {
 		return strings.TrimSuffix(ms, ".svc.mrm.db"), ms + ".cnf", true
 	}
 	return "", "", false
+}
+
+// DatabaseModuleset is the moduleset of the MariaDB, MySQL and Percona servers.
+const DatabaseModuleset = "mariadb.svc.mrm.db"
+
+// DatabaseProducts are the top directories of the database moduleset's overlay, one per product
+// (decided 25/12: MySQL and MariaDB have diverged, their binaries come from different
+// repositories): a server takes the directory of its product only. Each mirrors the branches of
+// the compliance and carries its links; a file common to the three is one file, the others' copy
+// a relative symbolic link to it (BuildOverlay).
+var DatabaseProducts = []string{"mariadb", "mysql", "percona"}
+
+// OverlayTops are the top directories of the overlay of moduleset ms (OverlayRoot): one per
+// database product for the database moduleset, else OverlayRoot's.
+func OverlayTops(ms string) []string {
+	if ms == DatabaseModuleset {
+		return DatabaseProducts
+	}
+	if dir, _, ok := OverlayRoot(ms); ok {
+		return []string{dir}
+	}
+	return nil
 }
 
 // IsOverlayBranch tells whether ruleset name is a branch of the overlay of root (OverlayRoot): the
@@ -244,7 +269,7 @@ func BuildOverlay(tree, overlay, manifest string, check bool) ([]string, error) 
 	tops := map[string]*overlayModuleset{}
 	links := map[string]string{} // every generated link: its path under overlay -> its target
 	for _, ms := range names {
-		dir, root, ok := OverlayRoot(ms)
+		_, root, ok := OverlayRoot(ms)
 		if !ok {
 			continue
 		}
@@ -252,33 +277,35 @@ func BuildOverlay(tree, overlay, manifest string, check bool) ([]string, error) 
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", ms, err)
 		}
-		m := &overlayModuleset{root: root, branches: map[string]bool{}, roots: map[string]bool{overlayBootstrap: true}, links: map[string]string{}}
 		meta, _ := readJSON(filepath.Join(tree, ms, modulesetFile))
 		rs, _ := meta.Get("rulesets")
-		for _, n := range rs.Items {
-			if IsOverlayBranch(root, n.Text) {
-				m.branches[n.Text] = true
-			}
-		}
-		for _, e := range entries {
-			m.roots[strings.Split(e.Archive, "/")[0]] = true
-			link := path.Join(dir, BranchDir(root, e.Ruleset), e.Archive)
-			if _, dup := m.links[link]; dup {
-				continue
-			}
-			target := e.Target
-			if e.Content != "" {
-				abs := filepath.Join(realTree, ms, rulesetsDir, e.Ruleset, e.Content)
-				target, err = filepath.Rel(filepath.Join(realOverlay, filepath.FromSlash(path.Dir(link))), abs)
-				if err != nil {
-					return nil, err
+		for _, dir := range OverlayTops(ms) {
+			m := &overlayModuleset{root: root, branches: map[string]bool{}, roots: map[string]bool{overlayBootstrap: true}, links: map[string]string{}}
+			for _, n := range rs.Items {
+				if IsOverlayBranch(root, n.Text) {
+					m.branches[n.Text] = true
 				}
-				target = filepath.ToSlash(target)
 			}
-			m.links[link] = target
-			links[link] = target
+			for _, e := range entries {
+				m.roots[strings.Split(e.Archive, "/")[0]] = true
+				link := path.Join(dir, BranchDir(root, e.Ruleset), e.Archive)
+				if _, dup := m.links[link]; dup {
+					continue
+				}
+				target := e.Target
+				if e.Content != "" {
+					abs := filepath.Join(realTree, ms, rulesetsDir, e.Ruleset, e.Content)
+					target, err = filepath.Rel(filepath.Join(realOverlay, filepath.FromSlash(path.Dir(link))), abs)
+					if err != nil {
+						return nil, err
+					}
+					target = filepath.ToSlash(target)
+				}
+				m.links[link] = target
+				links[link] = target
+			}
+			tops[dir] = m
 		}
-		tops[dir] = m
 	}
 
 	var problems []string
@@ -340,6 +367,19 @@ func BuildOverlay(tree, overlay, manifest string, check bool) ([]string, error) 
 		if !ok {
 			return fmt.Errorf("overlay %s matches no compliance branch of %s", rel, m.root)
 		}
+		source := rel
+		if isLink && escapesArchive(archive, target) {
+			// a file shared with another branch or product: the content of the overlay file it
+			// links to (go:embed keeps no link), never a link in the archive
+			shared, err := sharedFile(realOverlay, p)
+			if err != nil {
+				return fmt.Errorf("overlay %s: %w", rel, err)
+			}
+			if info, err = os.Stat(p); err != nil {
+				return err
+			}
+			isLink, source = false, shared
+		}
 		mode := "0644"
 		switch {
 		case isLink:
@@ -350,6 +390,8 @@ func BuildOverlay(tree, overlay, manifest string, check bool) ([]string, error) 
 		line := strings.Join([]string{mode, ruleset, archive, rel}, "\t")
 		if isLink {
 			line += "\t" + target
+		} else if source != rel {
+			line += "\t" + source
 		}
 		lines = append(lines, line)
 		return nil
@@ -372,7 +414,7 @@ func BuildOverlay(tree, overlay, manifest string, check bool) ([]string, error) 
 		}
 	}
 	sort.Strings(lines)
-	data := []byte("# The real entries of share/configurator/overlay (mode, ruleset, path in the archive, source[, link target]).\n# Generated by make modulesets (tools/moduleset), never edited.\n" + strings.Join(lines, "\n") + "\n")
+	data := []byte("# The real entries of share/configurator/overlay (mode, ruleset, path in the archive, path in the overlay[, link target, or the file a shared file links to]).\n# Generated by make modulesets (tools/moduleset), never edited.\n" + strings.Join(lines, "\n") + "\n")
 	if check {
 		if have, err := os.ReadFile(manifest); err != nil || !bytes.Equal(have, data) {
 			problems = append(problems, manifest+" differs")
@@ -382,6 +424,35 @@ func BuildOverlay(tree, overlay, manifest string, check bool) ([]string, error) 
 	}
 	sort.Strings(problems)
 	return problems, nil
+}
+
+// escapesArchive tells whether a link at archive path a, to target, leaves the archive: a link
+// to another overlay file (../../../mariadb/generic/init/dbjobs_new), which the archive gets the
+// content of; a link that stays in the archive (../replication-manager.d/x.cnf) is written as it is.
+func escapesArchive(a, target string) bool {
+	if path.IsAbs(target) {
+		return false
+	}
+	j := path.Join(path.Dir(a), target)
+	return j == ".." || strings.HasPrefix(j, "../")
+}
+
+// sharedFile is the path under the overlay of the regular file the link p resolves to; an error
+// when it resolves to no regular file of the overlay.
+func sharedFile(realOverlay, p string) (string, error) {
+	if _, err := filepath.EvalSymlinks(p); err != nil {
+		return "", fmt.Errorf("a link to no file: %w", err)
+	}
+	r := resolved(p)
+	st, err := os.Stat(r)
+	if err != nil || !st.Mode().IsRegular() {
+		return "", fmt.Errorf("a link to %s, no regular file", r)
+	}
+	rel, err := filepath.Rel(realOverlay, r)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("a link to %s, outside the overlay", r)
+	}
+	return filepath.ToSlash(rel), nil
 }
 
 // resolved is the absolute path of p, its symbolic links resolved as far as it exists.
@@ -412,8 +483,10 @@ type OverlayLine struct {
 	Mode    string // 0644, 0755 or link
 	Ruleset string
 	Archive string
-	Source  string // under the overlay directory
-	Target  string // a link's
+	Path    string // the entry's own path under the overlay directory (its top directory first)
+	Source  string // the file its content is read from, under the overlay directory: Path, or the
+	// file a shared file links to
+	Target string // a link's
 }
 
 // ParseOverlayManifest reads the manifest BuildOverlay writes.
@@ -427,9 +500,13 @@ func ParseOverlayManifest(data []byte) []OverlayLine {
 		if len(f) < 4 {
 			continue
 		}
-		o := OverlayLine{Mode: f[0], Ruleset: f[1], Archive: f[2], Source: f[3]}
+		o := OverlayLine{Mode: f[0], Ruleset: f[1], Archive: f[2], Path: f[3], Source: f[3]}
 		if len(f) > 4 {
-			o.Target = f[4]
+			if o.Mode == "link" {
+				o.Target = f[4]
+			} else {
+				o.Source = f[4]
+			}
 		}
 		out = append(out, o)
 	}

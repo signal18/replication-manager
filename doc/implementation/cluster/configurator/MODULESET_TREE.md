@@ -38,8 +38,13 @@ collector:** put the file in the overlay (OVERLAY.md section 2), `make moduleset
 
     share/configurator/overlay/<top>/<branch...>/<path in the archive>
 
-- `<top>`: `mariadb` (mariadb.svc.mrm.db), `proxy` (mariadb.svc.mrm.proxy), the product of an app
-  moduleset (`valkey` = valkey.svc.mrm.db, ...).
+- `<top>`: one per database product for mariadb.svc.mrm.db, `mariadb`, `mysql` and `percona` (the
+  same branches and links in each; a server takes its product's only: the flavor it reports, else
+  its cluster's image, `mariadb` when neither says), `proxy` (mariadb.svc.mrm.proxy), the product of
+  an app moduleset (`valkey` = valkey.svc.mrm.db, ...). A file common to the products is one file,
+  the other products' copy a relative symbolic link to it (`mysql/generic/init/dbjobs_new ->
+  ../../../mariadb/generic/init/dbjobs_new`); a product that needs its own replaces the link by a
+  real file.
 - `<branch...>`: a ruleset of the moduleset without its `<moduleset>.cnf` prefix, one directory per
   dot: `generic/`, `generic/enginespider/`, `deb/ssl/`, `package/deb/`, `proxysql/default/`,
   `haproxy/`. A file directly under `<top>` belongs to the root ruleset `<moduleset>.cnf`.
@@ -56,12 +61,14 @@ collector:** put the file in the overlay (OVERLAY.md section 2), `make moduleset
   `bootstrap/<arch>/` for the server's architecture only (none when unknown); `%%ENV%%` substituted;
   0755 when executable in git, else 0644. An app gets the overlay's files among its files.
 - Today the overlay holds `mariadb/generic/init/dbjobs_new` (the full jobs script; the collector's
-  copy is truncated at 64 KB).
+  copy is truncated at 64 KB), shared by `mysql/` and `percona/`.
 
 ## 2. The delivery scripts
 
-**Pending.** They are to move to the overlay's `bootstrap/<arch>/` (OVERLAY.md section 5); the
-layout waits for the maintainer's choice (OVERLAY.md section 7). Until then they stay as written on
+**Pending.** They are to move to the overlay's `<product>/<deb|rpm|package/deb|package/rpm>/
+bootstrap/x86_64/` and `proxy/<haproxy|proxysql/default>/bootstrap/x86_64/` (decided 25/12), held on
+the points of OVERLAY.md section 8.1 (the architecture unknown at render, the two proxy branches
+writing the same paths). Until then they stay as written on
 24/12: rulesets of the exports that the collector does not have yet (with the typo renames of the
 same day, one of the two hand edits the exports still carry, OVERLAY.md section 8.2). One ruleset
 per product, packaging and OS:

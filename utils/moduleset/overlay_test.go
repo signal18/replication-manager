@@ -37,6 +37,63 @@ func TestSplitOverlayPath(t *testing.T) {
 			t.Errorf("%s: %q", ms, dir)
 		}
 	}
+	// one top directory per database product for the database moduleset
+	for ms, want := range map[string]string{"mariadb.svc.mrm.db": "mariadb mysql percona", "mariadb.svc.mrm.proxy": "proxy", "valkey.svc.mrm.db": "valkey", "mariadb.node.kernel": ""} {
+		if got := strings.Join(OverlayTops(ms), " "); got != want {
+			t.Errorf("%s: tops %q", ms, got)
+		}
+	}
+}
+
+// Every database product directory carries the compliance's links; a file common to the products
+// is one file, the others' copy a relative link to it, listed in the manifest with the file it
+// shares; a link leaving the archive to no file of the overlay is refused.
+func TestBuildOverlayProducts(t *testing.T) {
+	tree, _ := filepath.Abs(filepath.Join(exports, "modulesets"))
+	overlay := filepath.Join(t.TempDir(), "overlay")
+	manifest := filepath.Join(filepath.Dir(overlay), OverlayManifest)
+	mine := filepath.Join(overlay, "mariadb/generic/init/mine")
+	os.MkdirAll(filepath.Dir(mine), 0o755)
+	os.WriteFile(mine, []byte("#!/bin/sh\n"), 0o755)
+	for _, p := range []string{"mysql", "percona"} {
+		os.MkdirAll(filepath.Join(overlay, p, "generic/init"), 0o755)
+		os.Symlink("../../../mariadb/generic/init/mine", filepath.Join(overlay, p, "generic/init/mine"))
+	}
+	if _, err := BuildOverlay(tree, overlay, manifest, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range DatabaseProducts {
+		if l, _ := os.Readlink(filepath.Join(overlay, p, "generic/enginespider/etc/mysql/conf.d/01_engine_spider.cnf")); l != "../replication-manager.d/engine_spider.cnf" {
+			t.Errorf("%s: no compliance link: %q", p, l)
+		}
+	}
+	data, _ := os.ReadFile(manifest)
+	for _, want := range []string{
+		"0755\tmariadb.svc.mrm.db.cnf.generic\tinit/mine\tmariadb/generic/init/mine\n",
+		"0755\tmariadb.svc.mrm.db.cnf.generic\tinit/mine\tmysql/generic/init/mine\tmariadb/generic/init/mine\n",
+		"0755\tmariadb.svc.mrm.db.cnf.generic\tinit/mine\tpercona/generic/init/mine\tmariadb/generic/init/mine\n",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("manifest has no %q:\n%s", want, data)
+		}
+	}
+	lines := ParseOverlayManifest(data)
+	found := false
+	for _, l := range lines {
+		if l.Path == "mysql/generic/init/mine" {
+			found = l.Source == "mariadb/generic/init/mine" && l.Target == "" && l.Mode == "0755"
+		}
+	}
+	if !found {
+		t.Errorf("the shared file parsed wrong: %+v", lines)
+	}
+	if problems, err := BuildOverlay(tree, overlay, manifest, true); err != nil || len(problems) != 0 {
+		t.Fatalf("check after build: %v %v", problems, err)
+	}
+	os.Remove(mine)
+	if _, err := BuildOverlay(tree, overlay, manifest, false); err == nil || !strings.Contains(err.Error(), "a link to no file") {
+		t.Errorf("a shared link to no file accepted: %v", err)
+	}
 }
 
 // BuildOverlay links every file and symbolic link of each branch at its archive path, leaves a

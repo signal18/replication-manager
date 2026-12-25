@@ -289,7 +289,9 @@ on the collector and exported from it (UI or `SetRulesetVariableValue`, then the
   dbjobs_new above 64 KB) is a file of the overlay `share/configurator/overlay/<top>/<branch>/<path
   in the archive>`, in a commit or a pull request like any code: a real file adds a file to the
   servers' archive or, at the path of a collector file, replaces it, in the ruleset branch whose
-  filter must select it.
+  filter must select it. The database servers have one `<top>` per product (`mariadb`, `mysql`,
+  `percona`, each with the branches of the one database compliance): a server takes its product's
+  only, and a file common to the products is one file, the others a relative symbolic link to it.
 - Signal18 loads the contributions it accepts into the collector, at its own pace; the overlay copy
   is then removed. The collector feed (`tools/moduleset feed`) is optional and wired into no build;
   its connection comes from the environment only (`COLLECTOR_API`, `COLLECTOR_USER`,

@@ -1,7 +1,8 @@
 # The configurator overlay (approved 24/12/2026)
 
-Status: **approved and coded** for the engine (build of the links, check, render, embedding) and
-the jobs script; the host bootstrap scripts wait for the decisions of section 8. It replaced the
+Status: **approved and coded** for the engine (build of the links, check, render, embedding), the
+jobs script and one directory per database product (25/12); the move of the host bootstrap scripts
+is held on the points of section 8.1. It replaced the
 "the moduleset tree in repman is the reference" direction of the same day (law T21 and
 MODULESET_TREE.md rewritten).
 
@@ -28,7 +29,9 @@ service's volume; on SlapOS under the binary's chroot directory (paths rewritten
    without access to the collector.
 
     share/configurator/overlay/
-    └── mariadb/                         = mariadb.svc.mrm.db.cnf
+    ├── mysql/                           = mariadb.svc.mrm.db.cnf, for a MySQL server (same branches)
+    ├── percona/                         = mariadb.svc.mrm.db.cnf, for a Percona server (same branches)
+    └── mariadb/                         = mariadb.svc.mrm.db.cnf, for a MariaDB server
         ├── generic/                     = ...cnf.generic        (no filter)
         │   ├── etc/mysql/...            config files added or replaced
         │   └── init/dbjobs_new          replaces the collector's (truncated at 64 KB)
@@ -49,6 +52,22 @@ service's volume; on SlapOS under the binary's chroot directory (paths rewritten
                 ├── etc/...
                 └── bootstrap/x86_64/...
 
+- **One directory per database product** (decided 25/12): `mariadb/`, `mysql/`, `percona/`. MySQL
+  and MariaDB have diverged and their binaries no longer come from the same repositories. The three
+  mirror the branches of the one database compliance (`mariadb.svc.mrm.db.cnf`), with its filters,
+  and each carries the compliance's links. A database server takes **only** the directory of its
+  product: the flavor of the version its configuration is rendered for (`SVC_CONF_ENV_DB_VERSION`:
+  the version the server reports, else the one of the MariaDB image it is deployed from), else the
+  product of the cluster's database image (`prov-db-docker-img`, the product the cluster chose),
+  `mariadb` when neither names one of the three (what every server took before). When the running
+  server reports another product than the image names, the server's wins (it is what runs) and a
+  warning says so. No new setting.
+- **A file common to the products is one file**: `mysql/generic/init/dbjobs_new` and
+  `percona/generic/init/dbjobs_new` are relative symbolic links to
+  `../../../mariadb/generic/init/dbjobs_new`. A link of the overlay that leaves the archive is such
+  a shared file: the manifest names the file it links to and the archive gets its content (go:embed
+  keeps no link); a link that stays in the archive (`../replication-manager.d/x.cnf`) is written as a
+  link. A product that later needs its own file replaces the link by a real file.
 - A directory is named after a compliance branch without the `mariadb.svc.mrm.db.cnf.` prefix
   (nested branches nested: `package/deb/` = `...cnf.package.deb`); the proxies under
   `mariadb.svc.mrm.proxy.cnf` the same way, each app under its own moduleset.
@@ -139,8 +158,9 @@ orchestrator, the BO pull copy.
   into or `bootstrap`), the entries a ruleset writes (`TreeEntries`), the build and check of the
   links and of the manifest (`BuildOverlay`). The host scripts' rulesets (`*.cnf.host.*`) get no
   branch: they are to leave the export.
-- `share/configurator/overlay.txt`, the manifest: mode, ruleset, path in the archive, source (and a
-  link's target) of every real entry. The binary embeds `share/configurator/`; `go:embed` keeps
+- `share/configurator/overlay.txt`, the manifest: mode, ruleset, path in the archive, path in the
+  overlay (its top directory first: the render takes the lines of the server's product only), and a
+  link's target or the file a shared file links to, of every real entry. The binary embeds `share/configurator/`; `go:embed` keeps
   neither the modes nor the symbolic links, the manifest carries both.
 - `cluster/configurator/overlay.go`: the render. Database: where the jobs script was written (after
   the root checksum, so the archive is unchanged); proxy: before the archive; app: among its files.
@@ -151,6 +171,37 @@ orchestrator, the BO pull copy.
   dbjobs_new, cut by the collector, does not parse and has none: the overlay's file is there).
 
 ### 8.1 The host bootstrap scripts: what does not work as written (to decide)
+
+Decided 25/12: the scripts go under `<product>/<deb|rpm|package/deb|package/rpm>/bootstrap/x86_64/`
+(MariaDB's under `mariadb/`, MySQL's under `mysql/`, Percona's to be written), the proxies' under
+`proxy/haproxy/bootstrap/x86_64/` and `proxy/proxysql/default/bootstrap/x86_64/`, selected by the
+tags the delivery implies; the `cnf.host.*` rulesets leave the exports. The per-product directories
+are coded (section 2); the move of the scripts is **held** on the points below (25/12), the scripts
+staying where 24/12 put them until they are decided:
+
+- **The server's architecture is unknown at render.** `bootstrap/<arch>/` applies for the server's
+  architecture only, none when it is unknown (section 3), and nothing fills it
+  (`DBConfigFacts.Arch` is never set, the proxy render passes none). As written, the scripts would
+  leave every archive instead of moving into it. Ways out: the archive carries every
+  `bootstrap/<arch>/` the overlay has when the architecture is unknown and the host's bootstrap takes
+  its own (`uname -m`), repman's start and upgrade, which send the archive's script over SSH, reading
+  `uname -m` in the same session; or repman learns the architecture from the host before the render
+  (the SSH jobs' `uname -sm`; the first render, before any SSH, would still have none); or no `<arch>`
+  level until a script differs.
+- **The two proxy branches write the same archive paths.** `proxysql.default` and `haproxy` have no
+  filter: both apply to every proxy archive (one archive holds every proxy product's files, the render
+  does not know the proxy's type), and both would write `bootstrap/x86_64/bootstrap` (and `install`):
+  one overwrites the other. Today they are apart (`init/host/haproxy/`, `init/host/proxysql/`). Ways
+  out: the proxy render selects the branch of the proxy's type for `bootstrap/` (the type is the
+  proxy's own, `GetType()`), or a product level in the archive (`bootstrap/<arch>/<product>/`).
+- Not blocking, for the record: within one product directory `deb/` and `package/deb/` would both
+  write `bootstrap/x86_64/bootstrap`; the selection by implied tags must make them exclusive (a
+  binary package: `package/<os>/` only, else `<os>/`), the OS family of a binary package from the rpm
+  tag (debian otherwise). The served entry bootstrap is today's full bootstrap (it downloads the
+  archive and installs): it would be served from the overlay's `bootstrap/x86_64/bootstrap` of each
+  product and OS, and the VM install fragment read from the embedded overlay instead of the served
+  copy. A MySQL server on-premise would take MySQL's bootstrap (today every database server takes
+  MariaDB's).
 
 1. **The proxies' moduleset has no deb, rpm or package branch** (its branches: haproxy,
    proxysql.default, proxysql.readwritesplit, proxysql.pgsql, masterslave, ...). The HAProxy and
@@ -167,7 +218,7 @@ orchestrator, the BO pull copy.
    `package/`. Either the implied tags of the delivery also select the overlay's `bootstrap/`
    branches (`deb`, `rpm`, `package` as the host rulesets had them, with `package` matching
    `system.pkg`), or the collector's filters change.
-4. Until decided, the host scripts stay where 24/12 put them (rulesets `*.cnf.host.*` of the
+4. (24/12) Until decided, the host scripts stay where 24/12 put them (rulesets `*.cnf.host.*` of the
    exports, the served tree their build).
 
 ### 8.2 The two hand edits of 24/12 still in the exports
