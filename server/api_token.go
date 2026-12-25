@@ -158,6 +158,9 @@ func (repman *ReplicationManager) apiTokenStorePath() string {
 
 // apiTokensEnabled is the T14 off-switch.
 func (repman *ReplicationManager) apiTokensEnabled() bool {
+	if repman == nil || repman.Conf == nil {
+		return false
+	}
 	return repman.Conf.APIUserTokens && len(repman.Conf.SecretKey) > 0
 }
 
