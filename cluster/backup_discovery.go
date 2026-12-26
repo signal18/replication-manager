@@ -1080,8 +1080,12 @@ func (cluster *Cluster) ReseedFromBackupID(server *ServerMonitor, id int64) erro
 		return fmt.Errorf("backup %d can not be restored: %w", id, err)
 	}
 	// the file as it is now: the change check runs every 30 heartbeats
-	if err := cluster.backupFileLocked(meta.Dest); err != nil {
-		return fmt.Errorf("backup %d can not be restored: %w", id, err)
+	// a backup kept only in its archive has no file here: the lock looks up the newest record
+	// of the path, which another backup may own, and its file is not the one restored
+	if !meta.OriginalRemoved {
+		if err := cluster.backupFileLocked(meta.Dest); err != nil {
+			return fmt.Errorf("backup %d can not be restored: %w", id, err)
+		}
 	}
 	if !meta.Completed {
 		reason := meta.DiscoveryNote
@@ -1093,10 +1097,7 @@ func (cluster *Cluster) ReseedFromBackupID(server *ServerMonitor, id int64) erro
 	if !hasReplicationPosition(meta) {
 		return fmt.Errorf("backup %d can not be restored on a replica: it holds no replication position (binary log file or GTID set)", id)
 	}
-	if meta.OriginalRemoved {
-		return fmt.Errorf("backup %d is kept only in its archive: restore it from its snapshot", id)
-	}
-	if !cluster.backupArtifactExists(meta.Dest) {
+	if !meta.OriginalRemoved && !cluster.backupArtifactExists(meta.Dest) {
 		return fmt.Errorf("backup %d: %s is missing", id, meta.Dest)
 	}
 	if master := cluster.GetMaster(); master != nil && master.URL == server.URL {
@@ -1107,6 +1108,11 @@ func (cluster *Cluster) ReseedFromBackupID(server *ServerMonitor, id int64) erro
 	// refused by the reseed itself (TrySetInReseedBackup).
 	if cluster.IsInBackup() {
 		return fmt.Errorf("%w: a backup of the cluster is running, reseed %s from backup %d once it ends", ErrBackupInProgress, server.URL, id)
+	}
+	if meta.OriginalRemoved {
+		// fetched into a work directory of its own, checked and covered before the reseed is
+		// prepared; never restored from its Dest, which a newer backup may own
+		return cluster.reseedFromArchivedBackup(server, meta)
 	}
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Reseed of %s from backup %d (%s, %s) requested", server.URL, id, meta.BackupTool, meta.Dest)
 	return server.JobReseedLogicalBackupFromPathWithOptions(nil, meta.BackupTool, meta.Dest, JobReseedLogicalOptions{})

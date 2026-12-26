@@ -9510,7 +9510,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/backups/{backupID}/verify": {
             "post": {
-                "description": "Starts the verification of a logical (mysqldump) backup in the background: integrity reads it as a restore would, restore also loads it into backup-verification-host. Without a level, backup-verification-level applies. The result is in the backup's verification field.\nRequired grant: db-backup; the restore level also db-restore",
+                "description": "Starts the verification of a logical backup in the background: integrity reads it as a restore would, restore also loads it into backup-verification-host. Without a level, backup-verification-level applies. A mysqldump backup whose file is on disk is verified from the file; the result is in the backup's verification field. A mysqldump or mydumper backup kept only in its restic archive is verified from the copy fetched from its snapshot into a staging directory (the integrity level reads it, the restore level loads it into backup-verification-host; for mydumper that load is made in-process by replication-manager, not by myloader, and its notes say what it does not do); the result is in the backup's archiveVerification field, with the archive, the snapshot, the artifact and a digest of the files read, and never replaces the result of the file. A mydumper backup on disk is not verifiable. Only the restore level is a test restore: the integrity level reads the artifact and loads nothing, and the result for an archived copy does not satisfy backup-verification-registered-proven, which asks for a passed test restore of the registered file itself. backup-verification (the verification after each backup) is not read.\nRequired grant: db-backup; the restore level also db-restore",
                 "produces": [
                     "application/json"
                 ],
@@ -9578,7 +9578,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/backups/{backupID}/verify/{level}": {
             "post": {
-                "description": "Starts the verification of a logical (mysqldump) backup in the background: integrity reads it as a restore would, restore also loads it into backup-verification-host. The result is in the backup's verification field.\nRequired grant: db-backup; the restore level also db-restore",
+                "description": "Starts the verification of a logical backup in the background: integrity reads it as a restore would, restore also loads it into backup-verification-host. A mysqldump backup whose file is on disk is verified from the file; the result is in the backup's verification field. A mysqldump or mydumper backup kept only in its restic archive is verified from the copy fetched from its snapshot into a staging directory (the integrity level reads it, the restore level loads it into backup-verification-host; for mydumper that load is made in-process by replication-manager, not by myloader, and its notes say what it does not do); the result is in the backup's archiveVerification field, with the archive, the snapshot, the artifact and a digest of the files read, and never replaces the result of the file. A mydumper backup on disk is not verifiable. Only the restore level is a test restore: the integrity level reads the artifact and loads nothing, and the result for an archived copy does not satisfy backup-verification-registered-proven, which asks for a passed test restore of the registered file itself. backup-verification (the verification after each backup) is not read.\nRequired grant: db-backup; the restore level also db-restore",
                 "produces": [
                     "application/json"
                 ],
@@ -16305,7 +16305,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/servers/{serverName}/actions/reseed/backup/{backupID}": {
             "post": {
-                "description": "Reseeds the server from the logical backup backupID (mysqldump, splitdump or mydumper), a discovered one included: its artifact is restored and replication restarts from the position it holds. Refused for a backup not completed, without a replication position, kept only in its archive, missing, or for the primary.\nRequired grant: db-restore",
+                "description": "Reseeds the server from the logical backup backupID (mysqldump, splitdump or mydumper), a discovered one included: its artifact is restored and replication restarts from the position it holds. Refused for a backup not found, not logical, not completed, without a replication position, missing, for the primary, or while a backup of the cluster is running. A registered (discovered) backup is also refused when its last verification of its current file failed and, while backup-verification-registered-proven is on, unless that last verification is a passed test restore of the file: an integrity verification does not satisfy it, and neither does the verification of an archived copy. A backup kept only in its restic archive is fetched from the snapshot the catalogue records for it into a work directory of the server backup directory (never to its destination, which a newer backup may own), read as a restore reads it (an encrypted one decrypted with its integrity sidecar checked first, and the database password history), and checked against its record and against the binary logs of the primary before the reseed starts: the request returns once that is done, after the fetch. That read and those checks are not an integrity verification run and not a test restore. For such a backup only, the selected backup is restored or the request is refused (no other backup is taken in its place), and a position the primary binary logs do not cover is refused; it is also refused when it is kept only in an archive plugin's archive, when it is encrypted with a key no password of the cluster opens, and while backup-load-script is set, because the script is not told which backup to restore. A backup kept on disk is restored from the path recorded for it when the job runs, and two limits of that path are unchanged by the archive support: its position is not checked against the binary logs of the primary (a position the primary no longer serves is accepted, and the replica may then stop on a replication error), and a file that is gone between the request and the job is not refused: the job resolves a backup as the default reseed does, so another backup than the selected one can be restored.\nRequired grant: db-restore",
                 "produces": [
                     "application/json"
                 ],
@@ -16353,7 +16353,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Backup not usable (not completed, no replication position, archived only, missing, not logical, not a backup, changed since registered) or the server is the primary",
+                        "description": "Backup not usable (not completed, no replication position, missing, not logical, not a backup, changed since registered, registered and its last verification failed or not a passed test restore while backup-verification-registered-proven is on, archived only and not fetchable or not matching its record, archived only while backup-load-script is set, archived only and its position not served by the primary) or the server is the primary",
                         "schema": {
                             "type": "string"
                         }
@@ -30923,6 +30923,14 @@ const docTemplate = `{
         "backupmgr.BackupVerification": {
             "type": "object",
             "properties": {
+                "archive": {
+                    "description": "Archive is set when the verification read the copy fetched from the archive: which\nsnapshot, which files. Absent for a verification of the file in the backup directory.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/backupmgr.VerifiedArchiveCopy"
+                        }
+                    ]
+                },
                 "artifact": {
                     "description": "Artifact is the backup's file as a passed verification read it, unchanged from its\nstart to its end: a restore of the same file skips its own read of it.",
                     "allOf": [
@@ -30977,6 +30985,10 @@ const docTemplate = `{
         "backupmgr.BackupVerificationRun": {
             "type": "object",
             "properties": {
+                "archive": {
+                    "description": "Archive and Snapshot name the archive and the snapshot of a run on the copy in the archive\n(empty for a run on the file in the backup directory).",
+                    "type": "string"
+                },
                 "endTime": {
                     "type": "string"
                 },
@@ -30991,6 +31003,9 @@ const docTemplate = `{
                 },
                 "sequence": {
                     "type": "integer"
+                },
+                "snapshot": {
+                    "type": "string"
                 },
                 "startTime": {
                     "type": "string"
@@ -31827,6 +31842,43 @@ const docTemplate = `{
                 "CopyTask"
             ]
         },
+        "backupmgr.VerifiedArchiveCopy": {
+            "type": "object",
+            "properties": {
+                "archive": {
+                    "type": "string"
+                },
+                "artifact": {
+                    "description": "Artifact is the path of the artifact in the snapshot, as the catalogue recorded it; Sidecars\nthe other files fetched with it (the integrity sidecar of an encrypted artifact, the account\nsidecar of a dump).",
+                    "type": "string"
+                },
+                "backupId": {
+                    "type": "integer"
+                },
+                "files": {
+                    "description": "Files, Size and SHA256 describe the fetched files: their number, their total size, and a\ndigest of their names and content, taken once the fetch ended. Empty until then.",
+                    "type": "integer"
+                },
+                "sha256": {
+                    "type": "string"
+                },
+                "sidecars": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "size": {
+                    "type": "integer"
+                },
+                "snapshot": {
+                    "type": "string"
+                },
+                "tool": {
+                    "type": "string"
+                }
+            }
+        },
         "cluster.Alerts": {
             "type": "object",
             "properties": {
@@ -32517,6 +32569,14 @@ const docTemplate = `{
                     "additionalProperties": {
                         "type": "string"
                     }
+                },
+                "archiveVerification": {
+                    "description": "ArchiveVerification is the result of the last verification of this backup's copy in its\narchive (a backup kept only there, verified from the snapshot fetched into a staging\ndirectory). Its Archive says which snapshot and which files were checked. It never replaces\nVerification, the result of a verification of the file in the backup directory.",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/backupmgr.BackupVerification"
+                        }
+                    ]
                 },
                 "archived": {
                     "type": "boolean"

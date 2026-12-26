@@ -710,8 +710,22 @@ func (server *ServerMonitor) SetInRefreshBinlogMeta(value bool) {
 func (server *ServerMonitor) SetInReseedBackup(value string) {
 	server.reseedMutex.Lock()
 	defer server.reseedMutex.Unlock()
+	server.setInReseedBackupLocked(value)
+}
+
+// setInReseedBackupLocked is SetInReseedBackup with reseedMutex held by the caller.
+func (server *ServerMonitor) setInReseedBackupLocked(value string) {
 	previous := server.IsReseeding
 	server.IsReseeding = value
+	server.reseedPublishing = false // any change of the armed state ends the publication of the request that armed it
+	if value != "" && value != previous {
+		// A state armed by name (the direct rejoin, the staging reseed of a parent cluster, PostgreSQL) is a new owner of the
+		// replica as much as a reservation is: it takes a new generation, so that a logical reseed job that was cancelled and is
+		// still unwinding no longer finds its own generation current, and neither releases this state nor writes over it
+		// (releaseReseedOf, whileOwningReservation). A re-arm of the state that is armed is the same owner and keeps it. A
+		// release (value "") keeps the generation: a job is bound to the reservation it ran under, not to its release.
+		server.reseedGen++
+	}
 	// Clear on both arm and release: a stale phase from a prior reseed must
 	// never leak into a newly-armed one, and must not linger once idle.
 	server.reseedPhase.Store("")
@@ -748,17 +762,333 @@ func (server *ServerMonitor) SetInReseedBackup(value string) {
 // Does not need to clear reseedPhase itself: it only succeeds when IsReseeding=="",
 // a state only reachable via SetInReseedBackup(""), which already cleared it.
 func (server *ServerMonitor) TrySetInReseedBackup(task string) (bool, string) {
+	return server.trySetInReseedBackup(task, false)
+}
+
+// TrySetInReseedBackupPublishing arms the task like TrySetInReseedBackup and, in the same critical section,
+// marks the request as still publishing its job: until the request stores the task entry and its payload
+// (endReseedPublishing) or the armed state is released, the logical reseed dispatcher leaves the server alone
+// (reseedIsPublishing). Between the reservation and the publication the task entry of the server is the one
+// of an earlier request, or none; the dispatcher would run that one. The warning that triggers the dispatcher
+// is opened again at every tick, so a dispatch deferred here is only delayed to the next tick.
+func (server *ServerMonitor) TrySetInReseedBackupPublishing(task string) (bool, string) {
+	return server.trySetInReseedBackup(task, true)
+}
+
+func (server *ServerMonitor) trySetInReseedBackup(task string, publishing bool) (bool, string) {
+	ok, current, _ := server.trySetInReseedBackupGen(task, publishing)
+	return ok, current
+}
+
+// trySetInReseedBackupGen is trySetInReseedBackup that also returns the generation of the reservation it made, read in
+// the same critical section: a request tells its own reservation from the one of a request that reserved the same task
+// name after a cancel released it.
+func (server *ServerMonitor) trySetInReseedBackupGen(task string, publishing bool) (bool, string, uint64) {
 	server.reseedMutex.Lock()
 	defer server.reseedMutex.Unlock()
 
 	if server.IsReseeding != "" {
-		return false, server.IsReseeding
+		return false, server.IsReseeding, 0
 	}
 
 	server.IsReseeding = task
+	server.reseedGen++
+	server.reseedPublishing = publishing
 	server.physicalJobDispatched.Store(false) // a new reseed: its backup is not streamed yet
 	server.clearRestoreKeptTables()           // WARN0280 was about the previous restore
-	return true, ""
+	return true, "", server.reseedGen
+}
+
+// endReseedPublishing: the request has stored its job (or gave up); the dispatcher may launch it.
+func (server *ServerMonitor) endReseedPublishing() {
+	server.reseedMutex.Lock()
+	server.reseedPublishing = false
+	server.reseedMutex.Unlock()
+}
+
+// endReseedPublishingOf is endReseedPublishing for the request that armed the task under generation gen: a request whose
+// reservation was released (a cancel) and taken again by another request leaves the mark of the new reservation alone.
+func (server *ServerMonitor) endReseedPublishingOf(gen uint64) {
+	server.reseedMutex.Lock()
+	if server.reseedGen == gen {
+		server.reseedPublishing = false
+	}
+	server.reseedMutex.Unlock()
+}
+
+// errReseedRequestSuperseded: the reservation a request made was released (cancelled) before the request stored its job.
+var errReseedRequestSuperseded = errors.New("the reseed request was cancelled before its job was stored")
+
+// storeReseedEntryHeldBy stores the task entry of a request only while the request still holds its own reservation (the
+// task armed, under generation gen), in one step with regard to the guarded writes of a job (reseedEntryMu). A request
+// whose reservation was released by a cancel stores nothing, whether or not another request reserved the task since.
+func (server *ServerMonitor) storeReseedEntryHeldBy(gen uint64, task, port, repmanhost, payload string) (int64, error) {
+	server.reseedEntryMu.Lock()
+	defer server.reseedEntryMu.Unlock()
+	if !server.reseedHeldBy(task, gen) {
+		return 0, errReseedRequestSuperseded
+	}
+	if hook := reseedPublishHook; hook != nil {
+		hook(server, task)
+	}
+	return server.JobInsertTaskWithPayload(task, port, repmanhost, payload)
+}
+
+// reseedPublishHook is a test seam, nil in production: called by storeReseedEntryHeldBy once the request found its
+// reservation current, with reseedEntryMu held, before the entry is stored.
+var reseedPublishHook func(server *ServerMonitor, task string)
+
+// reseedCancelWaitHook is a test seam, nil in production: called by a cancel that found reseedEntryMu held (a request is
+// publishing its job, or a job is writing its end) just before it waits for it.
+var reseedCancelWaitHook func(server *ServerMonitor)
+
+// lockReseedEntryForCancel takes reseedEntryMu for a user's cancel and returns the function that releases it. A cancel
+// writes the task entry and releases the reservation under it: a request's check of its reservation and the storing of its
+// job are one step under the same lock (storeReseedEntryHeldBy), so a cancel is ordered either before the check (the
+// request stores nothing) or after the storing (the cancel cancels the job the request stored); it never falls between.
+// Lock order: before the jobs-table lock the cancel takes in the jobs table mode, above reseedMutex (a leaf, taken only
+// inside the helpers called with this one held).
+func (server *ServerMonitor) lockReseedEntryForCancel() (unlock func()) {
+	if !server.reseedEntryMu.TryLock() {
+		if hook := reseedCancelWaitHook; hook != nil {
+			hook(server)
+		}
+		server.reseedEntryMu.Lock()
+	}
+	return server.reseedEntryMu.Unlock
+}
+
+// cancelledByUser is a user's cancel of reseed tasks in the runtime states: the task entries are marked cancelled and the
+// reservations released as one step with regard to the publication of a request's job. The staged copies of the jobs that
+// had not started are removed after the lock is released (removeCancelledStagedWork).
+func (server *ServerMonitor) cancelledByUser(tasks []string) {
+	var staged []cancelledStagedWork
+	func() {
+		defer server.lockReseedEntryForCancel()()
+		for _, task := range tasks {
+			server.JobsUpdateState(task, "cancelled by user", 5, 1)
+			if s := server.cancelReleaseReseed(task); s != nil {
+				staged = append(staged, cancelledStagedWork{task, s})
+			}
+		}
+	}()
+	server.removeCancelledStagedWork(staged)
+}
+
+// cancelledStagedWork is the staged copy of a published job that a cancel released before the job started.
+type cancelledStagedWork struct {
+	task   string
+	staged *stagedArchiveBackup
+}
+
+// reseedCancelCleanupHook is a test seam, nil in production: called by removeCancelledStagedWork with no lock held, after
+// the cancel released the reservation and before it removes the staged copies.
+var reseedCancelCleanupHook func(server *ServerMonitor, task string)
+
+// cancelReleaseReseed releases the reservation of task for a user's cancel (reseedEntryMu held by the caller) and says which
+// staged copy the cancel is then responsible for, nil when it is none. The staged copy of an archived backup has one owner
+// at a time, decided here in the one critical section that also releases the reservation:
+//   - while the request that armed the task is still publishing, the request: it removes the copy itself when its job is not
+//     stored (storeReseedEntryHeldBy fails once the reservation is released);
+//   - once the job has started (reseedJobPayload recorded its generation), the job, which removes the copy when it ends and
+//     may be reading it now: a cancel never removes files a job may be using;
+//   - between the two, the job is published and not started, nobody would start it (the dispatcher needs the armed state)
+//     and the cancel is: it returns the copy named in the payload of the entry the request stored. The entry is the
+//     request's: it was stored before the publishing mark went down, and a later request can not store its own while the
+//     caller holds reseedEntryMu.
+//
+// The removal is done by the caller after it released the locks (no I/O under reseedEntryMu or reseedMutex).
+func (server *ServerMonitor) cancelReleaseReseed(task string) *stagedArchiveBackup {
+	server.reseedMutex.Lock()
+	if server.IsReseeding != task {
+		server.reseedMutex.Unlock()
+		return nil
+	}
+	publishing := server.reseedPublishing
+	started := server.reseedJobGen == server.reseedGen
+	server.setInReseedBackupLocked("")
+	server.reseedMutex.Unlock()
+	if publishing || started {
+		return nil
+	}
+	e := server.JobResults.Get(task)
+	if e == nil || e.Payload == "" {
+		return nil
+	}
+	payload, err := parseJobPayload(e.Payload)
+	if err != nil {
+		return nil
+	}
+	return stagedSelectionFromPayload(payload)
+}
+
+// releaseUnnamedReseed is the catch-all of the cancel of a server that is down (reseedEntryMu held by the caller, the
+// reservations of the tasks the cancel names already released by cancelReleaseReseed): whatever else is armed is released
+// too, as the cancel of a down server always did, whichever task it named.
+//
+// One reservation is left alone: the one of a request for an archived backup whose job is published and has not started
+// (the entry the request stored carries a staged copy in its payload). Its job and its copy are that request's, and the
+// reservation is what lets the dispatcher start the job once the server is back; a cancel that did not name the task must
+// not release it, because nobody would then remove the copy (cancelReleaseReseed hands it to the cancel that names the
+// task) and the entry would be left waiting with nothing armed. A cancel that names the task releases it and removes the
+// copy as before. Anything else (a physical reseed, a state armed by name, a request that is still publishing, a job that
+// has started, a job with no staged copy) is released as before.
+func (server *ServerMonitor) releaseUnnamedReseed() {
+	server.reseedMutex.Lock()
+	armed, gen := server.IsReseeding, server.reseedGen
+	published := armed != "" && !server.reseedPublishing && server.reseedJobGen != gen
+	server.reseedMutex.Unlock()
+	if published {
+		// the entry is not read under reseedMutex (as in cancelReleaseReseed); the caller holds reseedEntryMu, so a request
+		// cannot store another one in the meantime
+		if e := server.JobResults.Get(armed); e != nil && e.Payload != "" {
+			if payload, err := parseJobPayload(e.Payload); err == nil && stagedSelectionFromPayload(payload) != nil {
+				return
+			}
+		}
+	}
+	server.reseedMutex.Lock()
+	defer server.reseedMutex.Unlock()
+	if armed != "" && server.reseedGen != gen {
+		return // armed by another owner since the look above: not this cancel's to release
+	}
+	server.setInReseedBackupLocked("")
+}
+
+// removeCancelledStagedWork removes what cancelReleaseReseed returned, with no lock held, by the checks that remove a job's
+// copy (removeJobStagedWork): only the directory the payload names, when it is this flow's staging directory of that
+// backup and snapshot; what does not pass stays and is reported, and a removal that could not be observed is not reported
+// as done.
+func (server *ServerMonitor) removeCancelledStagedWork(staged []cancelledStagedWork) {
+	for _, w := range staged {
+		if hook := reseedCancelCleanupHook; hook != nil {
+			hook(server, w.task)
+		}
+		server.removeJobStagedWork(w.task, w.staged)
+	}
+}
+
+// reseedIsPublishing: a request armed the reseed and has not stored its job yet.
+func (server *ServerMonitor) reseedIsPublishing() bool {
+	server.reseedMutex.Lock()
+	defer server.reseedMutex.Unlock()
+	return server.IsReseeding != "" && server.reseedPublishing
+}
+
+// errReseedNotPublished: the request that armed the task has not stored its job, so there is no entry of its own to
+// run. Nothing was done; the dispatch is made at a later tick, once the request has stored its job.
+var errReseedNotPublished = errors.New("the request that armed the reseed has not stored its job yet")
+
+// reseedJobPayload is the payload of the task entry a logical reseed job runs ("" when there is none or it has
+// none), read under reseedMutex, the lock the publication mark is kept under: published is false while the
+// request that armed task has not stored its job, and the entry is then not read, because it is an earlier
+// request's or none.
+//
+// The look at the mark in launchLogicalReseed is not enough. The job starts in a goroutine of its own, after that look,
+// and finds the replica armed for its task name, as it expects: a cancel of the reservation and a request for an
+// archived backup that reserves the same task can both come in between. The request stores its entry before it
+// clears the mark, so an entry read while the mark is down is the entry of the reservation that is armed (or of none).
+func (server *ServerMonitor) reseedJobPayload(task string) (payload string, gen uint64, published bool) {
+	server.reseedMutex.Lock()
+	defer server.reseedMutex.Unlock()
+	if server.IsReseeding == task && server.reseedPublishing {
+		return "", server.reseedGen, false
+	}
+	// The generation a job runs under is the one of the reservation that armed task. A job that starts when the replica is
+	// not armed for task (its reservation was released by a cancel after the dispatcher read it, and nothing or another
+	// owner armed the replica since) holds no reservation: it gets generation 0, which no reservation has, so that its
+	// end neither releases nor writes over the state of whoever armed the replica since.
+	gen = server.reseedGen
+	if server.IsReseeding != task {
+		gen = 0
+	} else {
+		// From here the job owns the staged copy its payload names: a cancel that comes after this point finds the job
+		// started and leaves the copy to it (cancelReleaseReseed), one that came before it removed the copy itself.
+		server.reseedJobGen = gen
+	}
+	if e := server.JobResults.Get(task); e != nil {
+		return e.Payload, gen, true
+	}
+	return "", gen, true
+}
+
+// A cancel releases the reservation while the job it belongs to is still running, and a request can then reserve the
+// same task name. The reservations are told apart by their generation (the job reads it with its payload, under the same
+// lock): what a job does to the replica's armed state and to the task entry is its own only while its generation is the
+// current one.
+func (server *ServerMonitor) reseedCurrent(gen uint64) bool {
+	server.reseedMutex.Lock()
+	defer server.reseedMutex.Unlock()
+	return server.reseedGen == gen
+}
+
+// reseedHeldBy: the replica is armed for task by the reservation of generation gen.
+func (server *ServerMonitor) reseedHeldBy(task string, gen uint64) bool {
+	server.reseedMutex.Lock()
+	defer server.reseedMutex.Unlock()
+	return server.IsReseeding == task && server.reseedGen == gen
+}
+
+// releaseReseedOf releases the armed state if it is still the reservation of generation gen: the end of a job never
+// releases the reservation of a request that reserved the task after it.
+func (server *ServerMonitor) releaseReseedOf(gen uint64) bool {
+	server.reseedMutex.Lock()
+	defer server.reseedMutex.Unlock()
+	if server.reseedGen != gen || server.IsReseeding == "" {
+		return false
+	}
+	server.setInReseedBackupLocked("")
+	return true
+}
+
+type reseedGenCtxKey struct{}
+
+// withReseedGen: the context of a logical reseed job names the reservation the job runs under.
+func withReseedGen(ctx context.Context, gen uint64) context.Context {
+	return context.WithValue(ctx, reseedGenCtxKey{}, gen)
+}
+
+// releaseReseedForJob is the release at the end of a restore function. Run by a logical reseed job (its context names
+// the reservation) it releases that reservation only; run by any other caller it releases by name, as it always did.
+func (server *ServerMonitor) releaseReseedForJob(ctx context.Context) {
+	if ctx != nil {
+		if gen, ok := ctx.Value(reseedGenCtxKey{}).(uint64); ok {
+			server.releaseReseedOf(gen)
+			return
+		}
+	}
+	server.SetInReseedBackup("")
+}
+
+// reseedEntryWriteHook is a test seam, nil in production: called by whileOwningReservation once the generation is found
+// current, with reseedEntryMu held, before f runs; what names the write.
+var reseedEntryWriteHook func(server *ServerMonitor, task, what string)
+
+// whileOwningReservation runs f, a write of a logical reseed job to the task entry, the reseed failure mark, the armed
+// state or the jobs-table row, only if the reservation of generation gen is still the current one, and says whether it
+// ran. The check and f are one step with regard to the publication of a request's job (storeReseedEntry takes the same
+// lock): a request that reserved the task after the check can store its entry only after f has ended, so f never
+// writes an entry that was stored under a later reservation. reseedMutex is a leaf lock and is not held across f:
+// reseedEntryMu is the one held, above it.
+func (server *ServerMonitor) whileOwningReservation(gen uint64, task, what string, f func()) bool {
+	server.reseedEntryMu.Lock()
+	defer server.reseedEntryMu.Unlock()
+	if !server.reseedCurrent(gen) {
+		return false
+	}
+	if hook := reseedEntryWriteHook; hook != nil {
+		hook(server, task, what)
+	}
+	f()
+	return true
+}
+
+// storeReseedEntry stores the task entry (and payload) of a request for a logical reseed. It is excluded from the
+// guarded writes of a job that ran under an earlier reservation (whileOwningReservation).
+func (server *ServerMonitor) storeReseedEntry(task, port, repmanhost, payload string) (int64, error) {
+	server.reseedEntryMu.Lock()
+	defer server.reseedEntryMu.Unlock()
+	return server.JobInsertTaskWithPayload(task, port, repmanhost, payload)
 }
 
 func (server *ServerMonitor) SetNeedRefreshJobs(value bool) {

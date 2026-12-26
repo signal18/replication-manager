@@ -65,6 +65,20 @@ func (server *ServerMonitor) retireReplacedBackupLocked(id int64) {
 	cluster.BackupMetaMap.Delete(id)
 }
 
+// LastLogicalBackupIdentity is the id and the start time of the record the server's last logical
+// backup job created when it started (its backup id is that start's Unix time). ok is false when the
+// server ran none. A caller that asked for one backup reads it once the call returned, to tie the
+// record it finds in the catalogue to its own job and not to another backup.
+func (server *ServerMonitor) LastLogicalBackupIdentity() (id int64, start time.Time, ok bool) {
+	server.backupMetaMutex.Lock()
+	defer server.backupMetaMutex.Unlock()
+	m := server.LastBackupMeta.Logical
+	if m == nil || m.Id == 0 {
+		return 0, time.Time{}, false
+	}
+	return m.Id, m.StartTime, true
+}
+
 // shouldRunRestic decides whether restic should be used for a backup run.
 // It respects cluster config and an optional per-run override.
 func (server *ServerMonitor) shouldRunRestic(opts BackupRunOptions) bool {

@@ -282,6 +282,25 @@ function backupTags(row, change, attached) {
         return { text: 'verify failed', colorScheme: 'red', tooltip: tip }
     }
   }
+  // the result of a verification of the copy in the archive, apart from the file's own (#2398)
+  const av = row.archiveVerification
+  const archiveVerify = () => {
+    if (!av) return null
+    const tip = archiveVerificationLabel(av)
+    switch (av.status) {
+      case 'running':
+        return { text: 'archive verifying', colorScheme: 'yellow', tooltip: tip }
+      case 'skipped':
+        return { text: 'archive verify skipped', colorScheme: 'gray', tooltip: tip }
+      case 'passed':
+        if (av.warnings?.length) return { text: 'archive verified with warnings', colorScheme: 'orange', tooltip: tip }
+        // a mydumper folder is loaded in-process by repman, not by myloader: the tag does not say 'restored'
+        if (av.level === 'restore') return { text: row.backupTool === 'mydumper' ? 'archive loaded (not myloader)' : 'archive test restored', colorScheme: 'green', tooltip: tip }
+        return { text: 'archive verified', colorScheme: 'green', tooltip: tip }
+      default:
+        return { text: 'archive verify failed', colorScheme: 'red', tooltip: tip }
+    }
+  }
   return [
     { text: row.backupTool, colorScheme: 'blue' },
     { text: lower(getBackupMethod(row.backupMethod)), colorScheme: 'blue' },
@@ -302,6 +321,7 @@ function backupTags(row, change, attached) {
         ? { text: 'not completed', colorScheme: 'red', tooltip: row.discoveryNote }
         : { text: 'pending', colorScheme: 'yellow' },
     verify(),
+    archiveVerify(),
     row.proven && { text: 'proven', colorScheme: 'green', tooltip: 'A test restore loaded its file, unchanged since' },
     row.restoreCandidate && {
       text: 'picked now',
@@ -435,6 +455,16 @@ const verificationLabel = (v) => {
   }
 }
 
+// archiveVerificationLabel describes the verification of a backup's copy in its archive: which
+// snapshot and which files were read, then the result as for a file (#2398).
+const archiveVerificationLabel = (v) => {
+  const a = v.archive
+  const what = a
+    ? ` · copy fetched from snapshot ${(a.snapshot || '').slice(0, 8)} of archive ${a.archive}${a.files ? `, ${a.files} file(s), sha256 ${(a.sha256 || '').slice(0, 12)}` : ''}`
+    : ''
+  return `${verificationLabel(v)}${what}`
+}
+
 // timeSourceLabel says where a backup's time comes from (#2073): its own record, its file's
 // time (when it was placed, not dumped), or the operator.
 const timeSourceLabel = (source) => {
@@ -477,13 +507,19 @@ const registeredProven = (backup) => {
   return !!backup.discovered && !!backup.registration && v?.level === 'restore' && v?.status === 'passed' && sameArtifact(v.artifact, backup.registration.artifact)
 }
 
-// reseedRefusal is why a backup can not reseed a server, '' when it can.
-const reseedRefusal = (backup, change, requireProven) => {
+// reseedRefusal is why a backup can not reseed a server, '' when it can. A backup kept only in its
+// archive is fetched from its snapshot of the attached restic archive into a work directory and
+// checked before the reseed (the API decides: an archive plugin's archive is refused there too; an encrypted backup is read with the
+// key history and its integrity code, and refused when no key opens it).
+const reseedRefusal = (backup, change, requireProven, attached, resticArchive) => {
   if (backup.backupMethod === 2 || !['mysqldump', 'mydumper'].includes(backup.backupTool)) return 'A reseed from a chosen backup takes a logical backup'
   if (backup.notABackup) return `Not a backup: ${backup.discoveryNote}`
   if (change) return 'Changed since registered: register the change first'
   if (!backup.completed) return 'Not completed'
-  if (backup.originalRemoved) return 'Kept only in its archive: restore it from its snapshot'
+  if (backup.originalRemoved) {
+    if (!archivedIn(backup, attached)) return 'Kept only in an archive that is not attached: attach it, or restore it from its snapshot'
+    if (!resticArchive) return 'Kept only in an archive plugin: restore it from its snapshot'
+  }
   if (!backup.binLogFileName && !backup.binLogUuid) return 'No replication position: a replica can not be reseeded from it'
   if (registeredVerificationFailed(backup)) return `Its last verification failed (WARN0253): verify it again, register a fixed file or unregister it`
   if (requireProven && backup.discovered && !registeredProven(backup)) return 'A registered backup is reseeded from once a test restore of its file passed (backup-verification-registered-proven)'
@@ -503,7 +539,7 @@ const archiveRefusal = (backup, change, archiveOn, attached) => {
   if (archivedIn(backup, attached) || backup.originalRemoved) return 'Already archived'
   if (backup.notABackup) return `Not a backup: ${backup.discoveryNote}`
   if (change) return 'Changed since registered: register the change first'
-  if (backup.verification?.status === 'running') return 'Being verified'
+  if (backup.verification?.status === 'running' || backup.archiveVerification?.status === 'running') return 'Being verified'
   return ''
 }
 
@@ -621,7 +657,8 @@ function Maintenance({ selectedCluster, user, section, onOpenSchedulerSettings, 
   }, [selectedCluster?.name, backupCount])
   const resticShown = !attachedArchive || attachedArchive.plugin?.startsWith('archive-restic-')
   // where an archive of a backup goes: the attached archive by name, else restic
-  const archiveTarget = selectedCluster?.config?.backupArchiveName || 'restic'
+  const archiveName = selectedCluster?.config?.backupArchiveName
+  const archiveTarget = archiveName || 'restic'
 
   const openConfirmModal = (title, payload) => {
     setConfirmState({ isOpen: true, title, payload })
@@ -826,24 +863,30 @@ function Maintenance({ selectedCluster, user, section, onOpenSchedulerSettings, 
         cell: (info) => {
           const backup = info.row.original
           const change = changesById[backup.id]
-          const verifiable = backup.backupTool === 'mysqldump' && backup.completed && !backup.notABackup && !backup.originalRemoved && backup.verification?.status !== 'running'
-          const notReseedable = reseedRefusal(backup, change, selectedCluster?.config?.backupVerificationRegisteredProven)
-          const notArchivable = backup.discovered ? archiveRefusal(backup, change, !!selectedCluster?.config?.backupArchiveName || selectedCluster?.config?.backupRestic, selectedCluster?.config?.backupArchiveName) : ''
+          // a backup kept only in its restic archive is verified from the copy fetched from its snapshot
+          const inArchiveOnly = !!backup.originalRemoved
+          const verifiable = inArchiveOnly
+            ? ['mysqldump', 'mydumper'].includes(backup.backupTool) && backup.completed && !backup.notABackup && archivedIn(backup, archiveName) && resticShown && backup.archiveVerification?.status !== 'running'
+            : backup.backupTool === 'mysqldump' && backup.completed && !backup.notABackup && backup.verification?.status !== 'running'
+          const notReseedable = reseedRefusal(backup, change, selectedCluster?.config?.backupVerificationRegisteredProven, archiveName, resticShown)
+          const notArchivable = backup.discovered ? archiveRefusal(backup, change, !!archiveName || selectedCluster?.config?.backupRestic, archiveName) : ''
           const noBackupGrant = !user?.grants['db-backup'] && 'You do not have the db-backup grant'
-          const notVerifiable = !verifiable && 'Only a completed mysqldump backup whose file is here can be verified'
+          const notVerifiable = !verifiable && (inArchiveOnly
+            ? 'A backup kept only in an archive is verified from a snapshot of the attached restic archive: a completed mysqldump or mydumper backup'
+            : 'Only a completed mysqldump backup whose file is here can be verified')
           return (
             <MenuOptions
               placement='left-end'
               options={[
                 {
                   name: 'Verify integrity',
-                  onClick: () => openConfirmModal('Verify the integrity of this backup?', { action: 'backupVerify', data: { backupId: backup.id, level: 'integrity' } }),
+                  onClick: () => openConfirmModal(inArchiveOnly ? 'Fetch this backup from its snapshot and verify the integrity of the fetched copy?' : 'Verify the integrity of this backup?', { action: 'backupVerify', data: { backupId: backup.id, level: 'integrity' } }),
                   isDisabled: !!(noBackupGrant || notVerifiable),
                   disabledReason: noBackupGrant || notVerifiable
                 },
                 {
                   name: selectedCluster?.config?.backupVerificationHost ? `Test restore on ${selectedCluster.config.backupVerificationHost}` : 'Test restore',
-                  onClick: () => openConfirmModal(`Load this backup into ${selectedCluster?.config?.backupVerificationHost} and compare it?`, { action: 'backupVerify', data: { backupId: backup.id, level: 'restore' } }),
+                  onClick: () => openConfirmModal(`${inArchiveOnly ? 'Fetch this backup from its snapshot, load the copy' : 'Load this backup'} into ${selectedCluster?.config?.backupVerificationHost} and compare it?`, { action: 'backupVerify', data: { backupId: backup.id, level: 'restore' } }),
                   isDisabled: !!(noBackupGrant || notVerifiable || !selectedCluster?.config?.backupVerificationHost),
                   disabledReason: noBackupGrant || notVerifiable || 'Set backup-verification-host first'
                 },

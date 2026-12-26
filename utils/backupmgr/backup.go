@@ -124,6 +124,11 @@ type BackupMetadata struct {
 	VerificationRuns []BackupVerificationRun `json:"verificationRuns,omitempty"`
 	// VerificationRunSequence is the sequence number of the last run accepted.
 	VerificationRunSequence uint64 `json:"verificationRunSequence,omitempty"`
+	// ArchiveVerification is the result of the last verification of this backup's copy in its
+	// archive (a backup kept only there, verified from the snapshot fetched into a staging
+	// directory). Its Archive says which snapshot and which files were checked. It never replaces
+	// Verification, the result of a verification of the file in the backup directory.
+	ArchiveVerification *BackupVerification `json:"archiveVerification,omitempty"`
 }
 
 // Backup verification status values.
@@ -146,6 +151,29 @@ type BackupVerificationRun struct {
 	StartTime time.Time `json:"startTime"`
 	EndTime   time.Time `json:"endTime,omitzero"`
 	Error     string    `json:"error,omitempty"`
+	// Archive and Snapshot name the archive and the snapshot of a run on the copy in the archive
+	// (empty for a run on the file in the backup directory).
+	Archive  string `json:"archive,omitempty"`
+	Snapshot string `json:"snapshot,omitempty"`
+}
+
+// VerifiedArchiveCopy is what a verification of a backup kept in its archive checked: the copy
+// fetched from Snapshot of Archive for backup BackupID, not the file in the backup directory.
+type VerifiedArchiveCopy struct {
+	Archive  string `json:"archive"`
+	Snapshot string `json:"snapshot"`
+	BackupID int64  `json:"backupId"`
+	Tool     string `json:"tool"`
+	// Artifact is the path of the artifact in the snapshot, as the catalogue recorded it; Sidecars
+	// the other files fetched with it (the integrity sidecar of an encrypted artifact, the account
+	// sidecar of a dump).
+	Artifact string   `json:"artifact"`
+	Sidecars []string `json:"sidecars,omitempty"`
+	// Files, Size and SHA256 describe the fetched files: their number, their total size, and a
+	// digest of their names and content, taken once the fetch ended. Empty until then.
+	Files  int    `json:"files,omitempty"`
+	Size   int64  `json:"size,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // BackupVerification is the result of a backup verification: its level (integrity or
@@ -174,6 +202,9 @@ type BackupVerification struct {
 	// Artifact is the backup's file as a passed verification read it, unchanged from its
 	// start to its end: a restore of the same file skips its own read of it.
 	Artifact *ArtifactFingerprint `json:"artifact,omitempty"`
+	// Archive is set when the verification read the copy fetched from the archive: which
+	// snapshot, which files. Absent for a verification of the file in the backup directory.
+	Archive *VerifiedArchiveCopy `json:"archive,omitempty"`
 }
 
 // ArtifactFingerprint identifies a backup's file without reading it: its size and

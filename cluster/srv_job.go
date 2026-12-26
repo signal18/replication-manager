@@ -1266,18 +1266,23 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 	}
 
 	if !cluster.Conf.MonitorScheduler {
-		for _, task := range tasks {
-			server.JobsUpdateState(task, "cancelled by user", 5, 1)
-			if server.HasReseedingState(task) {
-				server.SetInReseedBackup("")
-			}
-		}
+		server.cancelledByUser(tasks)
 		cleanupRequested = true
 	}
 
 	if server.IsDown() {
 		if canCancel || force {
-			server.SetInReseedBackup("")
+			var staged []cancelledStagedWork
+			func() {
+				defer server.lockReseedEntryForCancel()()
+				for _, task := range tasks {
+					if s := server.cancelReleaseReseed(task); s != nil {
+						staged = append(staged, cancelledStagedWork{task, s})
+					}
+				}
+				server.releaseUnnamedReseed()
+			}()
+			server.removeCancelledStagedWork(staged)
 			server.SetNeedRefreshJobs(true)
 			cleanupRequested = true
 		}
@@ -1288,11 +1293,23 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 		return nil
 	}
 
+	// the staged copies of the jobs this cancel released before they started are removed with no lock held: registered
+	// first, so that it runs after every release below
+	var staged []cancelledStagedWork
+	defer func() { server.removeCancelledStagedWork(staged) }()
+
+	// the connection is opened before the entry lock is taken: its wait has no deadline of its own (GetConnNoBinlog), and
+	// the lock must not be held across it, or the publication of a request's job and the end-of-job writes of a job on
+	// this server wait for a connection this cancel has not got yet
 	conn, err := server.GetConnNoBinlog(server.Conn)
 	if err != nil {
 		return fmt.Errorf("Error connecting to %s: %s", server.URL, err)
 	}
 	defer conn.Close()
+
+	// the update of the jobs rows and the release of the reservations below are ordered against the publication of a
+	// request's job like the runtime states above (lockReseedEntryForCancel); taken before the jobs-table lock
+	defer server.lockReseedEntryForCancel()()
 
 	cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTask, config.LvlInfo, "Cancelling tasks on %s as requested", server.URL)
 	//Using lock to prevent wrong reads
@@ -1326,8 +1343,8 @@ func (server *ServerMonitor) JobsCancelTasks(force bool, tasks ...string) error 
 	if err == nil {
 		if aff > 0 {
 			for _, task := range tasks {
-				if server.HasReseedingState(task) {
-					server.SetInReseedBackup("")
+				if s := server.cancelReleaseReseed(task); s != nil {
+					staged = append(staged, cancelledStagedWork{task, s})
 				}
 			}
 			cleanupRequested = true

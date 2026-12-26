@@ -11,8 +11,10 @@ at two levels:
 
 Verification covers mysqldump backups, as a single file or a splitdump, taken
 locally or on the database node (dbjobs), plain or encrypted. Other backup
-types (mydumper, physical backups, restic snapshot content) are not verified
-yet: asking for it returns an error, nothing is recorded.
+types (mydumper on disk, physical backups) are not verified: asking for it
+returns an error, nothing is recorded. A mysqldump or mydumper backup kept only
+in its restic archive is verified on demand from its snapshot (see
+[A backup kept only in its archive](#a-backup-kept-only-in-its-archive)).
 
 ## Settings
 
@@ -257,7 +259,13 @@ ERR00117 stays raised while that backup is the server's last logical backup.
 It clears when a new backup of the server is taken, or when the backup passes
 a new verification (after the cause is fixed, e.g. a verification server
 reachable again). A backup kept only in its archive (its original removed)
-can not be verified again: take a new backup.
+can not be verified from a file: verify its copy in the archive, or take a new backup. A reseed from such a backup,
+asked by its id, does not verify it (verify it on demand from its snapshot, see
+below): it fetches the backup from its snapshot
+into a work directory, reads it as a restore does and checks its position
+against its record and the primary (a test restore is never run for a reseed,
+whatever `backup-verification` and `backup-verification-level` say, and no
+verification result is recorded or replaced).
 
 A logical restore (a reseed from a mysqldump backup) reads its backup first,
 as the integrity level does, and refuses a truncated or damaged one before the
@@ -271,6 +279,125 @@ change time were recorded (replication-manager versions up to 3.1.44) are read
 again once by their next restore, and are not proven, until they are verified
 again: after an upgrade, run a test restore of a backup that must be proven
 (Test restore, or `replication-manager-cli backup verify <id> --level restore`).
+
+## A backup kept only in its archive
+
+A mysqldump (single file or splitdump, plain or encrypted) or mydumper backup
+whose original was removed (`backup-archive-remove-original`) or replaced by a
+newer backup of its type lives only in a snapshot of the attached restic
+archive. It is verified on demand (API, GUI, CLI), at either level, whatever
+`backup-verification` says: that switch only governs the verification after a
+backup, which never takes an archived backup nor a mydumper backup. A reseed
+request never starts one.
+
+The snapshot the catalogue records for the backup is fetched into a staging
+directory of the source's backup directory (`.archive-restore-stage-*`, one at
+a time per backup directory, shared with the reseed from an archived backup:
+a verification that finds it in use is skipped, "not run"). The levels then
+run on that copy, never on the file at the backup's path, which a newer backup
+may own:
+
+| | mysqldump, splitdump | mydumper |
+|---|---|---|
+| **integrity** | the checks above, on the fetched copy; an encrypted copy has its HMAC checked first | the metadata is finished (`Finished dump at`), a table file exists, the position (file, position and GTID) is the recorded one, and **every** dump file (`.sql`, `.sql.gz`, `.sql.zst`) is read to its end: a compressed file is checked by its checksum; a plain file only read, as mydumper records no size or digest. Not a SQL parse, not a restore |
+| **restore** | integrity, then the load and comparison above, with the same host, credential and timeout | integrity, then the files' SQL is loaded **in-process** (not by myloader) with mydumper's statement boundary (a line ending in `;` with nothing after it: the bodies of triggers, routines and events carry no `DELIMITER`), in the order myloader documents (schemas, tables and sequences, data, triggers, routines and events, then views); each table's rows and each schema's objects are then compared with what the files hold |
+
+The restore level of a mydumper backup is **not a myloader restore**, and its verdict is not myloader's
+(the result says so in its notes, and the dashboard tags it "archive loaded (not myloader)"):
+
+- It does not run threads, myloader's session settings, `--checksum` (the checksums and per-table row
+  counts of the `metadata` file are not compared) or `CHANGE SOURCE`; the definer handling is the one of
+  the splitdump restore (the statement is retried without `DEFINER` unless `backup-restore-definer-strict`).
+- A folder with a schema that has no `-schema-create` file fails at this level, nothing loaded: the
+  product restores a mydumper folder with myloader, which does not support it (from the product's analysis of
+  myloader 0.17.1, not run here). The integrity level notes it.
+- The system schemas (`mysql`, `sys`, ...) are not loaded, as the reseed of a fresh node does not load them.
+- A folder taken with mydumper's LOAD DATA format (`.dat`, `.csv` files) is refused at this level: no SQL
+  file of it carries rows. Only myloader restores it.
+- It can still pass for a folder myloader refuses (a myloader version or option mismatch, a failing
+  `--checksum`), and fail for a folder myloader restores (a construct the statement
+  reader does not handle). The loader was written from mydumper 0.17.1's documented file layout
+  (`doc/implementation/cluster/MYDUMPER_SPLITDUMP_LOAD_TEST_REPORT.md`); it has not yet been run against
+  mydumper-produced files on a real server (named regression test: planned, not run).
+
+When `backup-verification-host` is a replica of the cluster, the restore level
+reseeds that replica from the historical backup, after its own check that the
+primary still serves the backup's position (it refuses otherwise).
+
+The result is the backup's `archiveVerification`, shown as its own tag in the
+backup list (`archive verified`, `archive test restored`, ...). It names what
+was read: `archive.archive`, `archive.snapshot`, `archive.backupId`,
+`archive.artifact`, its sidecars, and the number, size and a SHA-256 digest of
+the files fetched. It never replaces or edits `verification`, the result of a
+verification of the file, and it does not count as the test restore of the
+registered file that `backup-verification-registered-proven` asks for. The run
+history (`verificationRuns`) names the snapshot of each such run. A run
+interrupted by a stop of replication-manager is recorded as failed when it
+starts again. The record of a backup that is not the last of its type is kept
+in the global backup catalogue, not in a backup directory file (the file of its
+path belongs to the newer backup).
+
+A run waits for a backup slot after it is accepted and recorded in the history with the archive and snapshot it
+was accepted for. When it gets its turn it reads that archive and snapshot or nothing: if the catalogue records
+another by then (another archive attached, another snapshot recorded for the backup), the run ends as skipped,
+"not run", naming both, and nothing is fetched. The staging checks the same pair again before it fetches.
+
+The result does not gate a reseed. A reseed by ID of the same backup reads the copy itself and never reads
+`archiveVerification`:
+
+| `archiveVerification` | backup taken by replication-manager | registered backup (`backup-verification-registered-proven`) |
+|---|---|---|
+| absent | the reseed goes on | refused unless its file was test-restored (the file's own `verification`) |
+| passed (either level) | the reseed goes on | as absent: it does not count as that test restore |
+| failed (either level) | the reseed goes on; a warning in the log names the failed level and error when the failure is of the snapshot being fetched | as absent: the file's own failed verification refuses, an archive one does not |
+
+`backup-verification` is not a reseed gate: a test restore can fail for the verification host's sake, and the
+reseed checks the copy as the integrity level does before it touches the replica.
+
+What the result proves: that the copy fetched from that snapshot, identified by
+the digest, read as stated (integrity) or loaded and compared (restore). It does
+not prove that the copy is the bytes the backup run wrote (no digest of a logical
+backup is recorded).
+
+The integrity level of a single-file mysqldump is as strict as its records: a dump written without comments only
+gets a note, and a record that holds no binary log file has no position to match. An empty uncompressed dump whose
+record holds no binary log file therefore passes the integrity level, with a total size of zero (which the record
+does not write: `size` is omitted for zero). The reseed by ID does not accept such a copy: its staging asks for the
+dump header and footer, and the request first checks the recorded position. A passed result says what was read; it
+is neither a test restore nor a restore by myloader, and it does not identify the copy with the original backup.
+
+When a reseed by ID fetches the copy, it compares the digest of the files it fetched with the digest the last
+**passed** result of this backup recorded, for the same archive, snapshot and artifact, and says what it found in
+the log of the request:
+
+| the backup's last archive verification | the reseed |
+|---|---|
+| none | goes on, "no archive verification is recorded" |
+| of another archive, snapshot or backup | goes on, "not of this copy" |
+| failed, or running, for this snapshot | goes on (warning for a failed one) |
+| passed, but it recorded no digest or no file count, or it read another artifact | goes on, "not comparable", whatever the count and the size of the copy |
+| passed, same file count and total size as the copy (a recorded size of zero equals a copy of size zero), **same digest** | goes on: these files are the files that passed (never "the original") |
+| passed, same file count and total size as the copy (zero included), **another digest** | **refused**, nothing is restored: the fetched files do not match what the passed verification recorded |
+| passed, recorded size zero or absent (the record does not write a zero, so the two can not be told apart), and the copy has **another file count or total size** | goes on, "not comparable": the size may be missing |
+| passed, recorded size above zero, **another file count or total size**, over the same scope | **refused**, nothing is restored: the same |
+| passed, recorded size above zero, another file count or total size, but another scope (tool or sidecars) | goes on, "not comparable": the verification may have read other files |
+
+The scope is the artifact, the tool and the sidecars (the integrity sidecar of an encrypted backup, the account
+sidecar of a dump) the verification recorded; the file count, the size and the digest were taken over it. For a passed
+result: one without a digest or a file count, or of another artifact, is not compared with anything. Otherwise a
+copy with as many files and bytes as were recorded (a recorded size of zero, or none, equals a copy of size zero)
+and another digest is refused whatever the recorded scope. Only when the count or the size
+differs do a recorded size of zero or absent and another scope make the result not comparable. The refusal says
+only that the fetched files and the verification record do not match; it does not say which of them is wrong. It is
+no policy on verification: a missing, failed, running or skipped result, or one that is not comparable, is never a
+reason to refuse. The comparison is made at the request, on the files the job then restores (the job refuses when a
+staged file changed after it).
+
+A run on a backup that has no meta file of its own (an older backup kept only in its archive, whose path is a newer
+backup's) is recorded in the backup catalogue (`backups.json`, in the cluster's working directory). The API answers
+only after the catalogue file holds the accepted run (a catalogue that cannot be written refuses the run), and the
+result is written when the run ends; before this, both waited for the next monitoring tick. Only the active
+replication-manager writes the catalogue.
 
 ## Large backups
 
