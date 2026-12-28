@@ -119,12 +119,18 @@ old personal token back, and the next save wrote it everywhere. Reproduced by
   version store already held the token (versions adopted before the fix above, or the token set in the
   config file under `/etc`, which the start makes a version), the first rebuild of the secrets (a restart)
   gave back the token GitLab had just revoked: every pull and push refused. Seen on a standby: renewed on
-  28/10, restarted on 31/10, every pull refused since, and a standby never pushes, so nothing repaired
-  it. Now `keepGitAccessToken` writes the token through the chain as well (`writeGitTokensToChain`, the
+  28/10, restarted on 31/10, every pull refused since. Its daily token check saw the refusal and tried
+  to register again, refused by Cloud18: its account is Developer, not Maintainer, of the domain. Now `keepGitAccessToken` writes the token through the chain as well (`writeGitTokensToChain`, the
   write `keepCloud18GitTokens` uses). Reproduced, and kept as the regression, by
   `TestCloud18PersonalTokenRenewalSurvivesARestart`, `TestCloud18PersonalTokenRenewalOverConfigFileToken`
   and `TestCloud18PersonalTokenRenewalWithoutStoreVersion`. An instance already holding a revoked token
-  still needs the repair of a refused token (below); a refused pull on a standby does not ask it yet.
+  still needs the repair of a refused token (below): the daily token check asks it, on the active and on
+  the standby alike.
+- **A standby's registration never pushes the config (2026-12-28).** `cloud18Register` pushed the config
+  right after registering, on any instance: a standby registering again by itself would have pushed its
+  config. Now only the active pushes (`registerPushesConfig`, the rule of the periodic and the final push);
+  the standby keeps its new tokens and pulls the active's config with them.
+  `TestCloud18StandbyRegistersAgainWithoutPushing`.
 - Guard: `config.PersonalGitTokenRefused` (an instance with `cloud18-git-project-id > 0` never takes a
   personal or OAuth token): `keepGitAccessToken`, the password path of `InitGitConfig`, the personal path
   of `RotateGitAccessToken`, `RotateCloud18PersonalToken`.
