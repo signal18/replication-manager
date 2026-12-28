@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -73,18 +74,29 @@ import (
 //
 // The registered copies need backup-verification-registered-proven off (set in memory, restored).
 // The settings the run changes are in memory and the runner restores the configuration; the archive
-// settings are put back by the run (the entry that was listed stays, the repository and its snapshots
-// stay). It leaves: the backups H1, A and C of the primary and the snapshots of H1 (and of A and
-// C only if the archive were still attached; it is not), the binary logs the fixture wrote and the
-// primary's purged ones, the replica holding the data of the last restore. It removes its two
-// copies and its own schema.
+// settings are put back by the run (the entry that was listed stays, the repository the run created
+// and its snapshots stay: the folder archive-eid-<start> beside the default archive folder, which is
+// the run's own and never reused). It leaves: the snapshots in that repository, the binary logs the
+// fixture wrote and the primary's purged ones, the replica holding the data of the last restore.
+// It removes its two copies, its own schema and the backups of the primary it made (the catalogue
+// records attributed to its own backup jobs H1, A, C and the artifacts they name), and nothing else.
+//
+// What its first backup replaces: nothing, or the run is refused. The product has one artifact path
+// per tool in the primary's backup folder, so a new backup replaces the last one of that tool and
+// retires its record. When anything of the tool is in that folder, or a live record of it points
+// into it, the run is SETUP_INVALID before it changes anything and lists what is there; it takes no
+// consent file, marker or flag and never replaces what it did not create. The folder is read again
+// before the first write. At its end the run removes only what it made, and only when it started
+// from an empty folder and its restores are shown to have ended; what it cannot remove is reported
+// as CLEANUP_FAILED, since the next run refuses until it is gone.
 //
 // Named-only (not in ALL): it restores backups on a replica, may leave it in replication error
 // 1236 on purpose, attaches an archive and purges binary logs. A dedicated, disposable MariaDB
 // master-slave cluster the operator declared (the cluster's exact name in
-// REPMAN_REGTEST_DISPOSABLE_CLUSTERS, in the environment of the server process); any other is a SKIP
-// before anything is changed. Classes in the RESULT line: SKIP, AMBIGUOUS_RESTORE (nothing is
-// cleaned up), SETUP_INVALID, ASSERTION_FAILED, CLEANUP_FAILED, TOPOLOGY_FAILED, PASS.
+// REPMAN_REGTEST_DISPOSABLE_CLUSTERS, in the environment of the server process, as the other named
+// tests that change a cluster do); any other is a SKIP before anything is changed. Classes in the
+// RESULT line: SKIP, AMBIGUOUS_RESTORE (nothing is cleaned up), SETUP_INVALID, ASSERTION_FAILED,
+// CLEANUP_FAILED, TOPOLOGY_FAILED, PASS.
 //
 // Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedExplicitBackupID
 func (regtest *RegTest) TestReseedExplicitBackupID(cl *cluster.Cluster, conf string, test *cluster.Test) bool {
@@ -97,7 +109,8 @@ func (regtest *RegTest) TestReseedExplicitBackupID(cl *cluster.Cluster, conf str
 // requested by its ID. It needs the mydumper and myloader the product uses (a SKIP before anything
 // is changed when they are not there), switches backup-logical-type for the run only (restored), and
 // has the same guards as the mysqldump test: a disposable declared cluster, a repository the run
-// creates, the files and records it would replace listed and consented to beforehand.
+// creates, a primary whose backup folder holds nothing of mydumper (else SETUP_INVALID, nothing
+// replaced), and the removal at its end of the backups it made and nothing else.
 //
 // Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedExplicitBackupIDMydumper
 func (regtest *RegTest) TestReseedExplicitBackupIDMydumper(cl *cluster.Cluster, conf string, test *cluster.Test) bool {
@@ -133,10 +146,11 @@ func eidNewEdgeRun(cl *cluster.Cluster) *edgeRun {
 }
 
 const (
-	eidMarkerCopy     = 5001
-	eidMarkerFallback = 6001
-	eidJobLimit       = 30 * time.Minute
-	eidPushWait       = 15 * time.Minute
+	eidMarkerCopy      = 5001
+	eidMarkerFallback  = 6001
+	eidJobLimit        = 30 * time.Minute
+	eidPushWait        = 15 * time.Minute
+	eidCancelledResult = "cancelled by user"
 	// the password of the cluster's own local test repository: a fixed value, as the other
 	// regression tests of the archive use for a repository of their own
 	eidArchivePassword = "test"
@@ -204,9 +218,10 @@ type eidRun struct {
 	evidence  map[string]any
 	outcomes  map[string]string
 	copies    []string          // the artifacts of the registered copies the run made: its own, the only files it removes
+	copyIDs   map[string]int64  // catalogue IDs attributed to successful copy registrations, separately from file ownership
 	schema    bool              // the run created its schema
 	stage     string            // PREFLIGHT when the run ended before it changed anything, EXECUTED after
-	terminal  map[string]string // the terminal restore outcome, observed once
+	terminal  map[string]string // the terminal restore outcome, cached for the current cleanup boundary
 	gtid      bool
 
 	archiveEntry string // the archive entry the run created, "" when it created none
@@ -219,7 +234,7 @@ type eidRun struct {
 
 	jobs []*eidJob // every restore request the run made (accepted or refused), in order: the basis of the terminal restore outcome
 
-	consent *eidConsent // what the owner agreed the run may replace; nil when there is none or it was not read
+	clean bool // the primary's backup folder was seen empty of the tool (requireEmptyFolder): the only case in which the run removes backups at its end
 
 	settingsSaved    *eidSettings // the settings as found, before the run changed any
 	settingsRestored bool
@@ -593,6 +608,14 @@ func (r *eidRun) request(label string, id int64, start func() error) *eidJob {
 	j.Ended, j.State, j.Result, j.Start, j.End = true, t.State, eidTrim(t.Result, 300), t.Start, t.End
 	j.Payload = eidPayloadKeys(t.Payload)
 	j.NewJob = true
+	if j.Result == eidCancelledResult {
+		// Cancellation closes the job and clears its reservation, even when its restore is still running.
+		j.Ended = false
+		r.ambiguous = fmt.Sprintf("%s: the job was cancelled; its restore is not shown to have ended", label)
+		r.logf(config.LvlErr, "AMBIGUOUS_RESTORE: %s: nothing is cleaned up", r.ambiguous)
+		r.note("request_"+label, j)
+		return j
+	}
 	after, cerr2 := r.counters(s)
 	j.Same = cerr == nil && cerr2 == nil && eidSameCounters(before, after)
 	r.note("request_"+label, j)
@@ -632,6 +655,14 @@ func (r *eidRun) explicit(label string, id int64) *eidJob {
 // ---- the fixture
 
 func (r *eidRun) seedTable() error {
+	created, err := eidSeedFixture(func(q string) error { return eidExec(r.m, q) })
+	r.schema = r.schema || created
+	return err
+}
+
+// eidSeedFixture creates the schema reseedtest, its table and the seed rows with exec. created is true only when its own
+// CREATE DATABASE, which refuses a schema that exists, succeeded: the only thing that makes the schema the run's to drop.
+func eidSeedFixture(exec func(q string) error) (created bool, err error) {
 	stmts := []string{
 		"CREATE DATABASE reseedtest",
 		"CREATE TABLE " + edgeTable + " (id INT PRIMARY KEY, v VARCHAR(64) NOT NULL) ENGINE=InnoDB",
@@ -642,12 +673,12 @@ func (r *eidRun) seedTable() error {
 	}
 	stmts = append(stmts, "INSERT INTO "+edgeTable+" VALUES "+strings.Join(rows, ","))
 	for _, q := range stmts {
-		if err := eidExec(r.m, q); err != nil {
-			return err
+		if err := exec(q); err != nil {
+			return created, err
 		}
-		r.schema = true
+		created = true
 	}
-	return nil
+	return created, nil
 }
 
 func (r *eidRun) addRows(rg eidRange, label string) error {
@@ -718,7 +749,13 @@ func eidTreeSHA256(root string) (string, error) {
 func (r *eidRun) registerCopy(name, from string, marker int, label string) (*backupmgr.BackupMetadata, bool) {
 	e := r.edgeRun
 	path := filepath.Join(e.m.GetMyBackupDirectory(), name)
-	r.copies = append(r.copies, path)
+	if m := e.registered(path); m != nil {
+		return nil, r.invalid("copy %s: catalogue already holds backup %d at that path", name, m.Id)
+	}
+	if err := r.claimCopy(path); err != nil {
+		r.invalid("copy %s: %s", name, err)
+		return nil, false
+	}
 	if err := copyBackupArtifact(from, path, time.Now().Add(-2*time.Hour)); err != nil {
 		r.invalid("copy %s: %s", name, err)
 		return nil, false
@@ -727,15 +764,31 @@ func (r *eidRun) registerCopy(name, from string, marker int, label string) (*bac
 		r.invalid("edit %s: %s", name, err)
 		return nil, false
 	}
+	before := r.catalogueIDs()
 	meta, err := e.register(path)
-	if err != nil || meta == nil || !meta.Discovered || !meta.Completed {
+	if err != nil || meta == nil || !meta.Discovered || !meta.Completed || meta.Dest != path || meta.Source != e.m.URL {
 		r.invalid("register %s: %v %+v", name, err, meta)
 		return nil, false
 	}
-	if !r.claimID(meta.Id, "the registration of "+name) {
-		return nil, false
+	if r.pre[meta.Id] || before[meta.Id] {
+		return nil, r.invalid("register %s: backup %d is not a new catalogue record", name, meta.Id)
 	}
+	if r.copyIDs == nil {
+		r.copyIDs = make(map[string]int64)
+	}
+	r.copyIDs[path] = meta.Id
 	return meta, true
+}
+
+// claimCopy creates the file of a registered copy, which must not exist, and records it for the removal: the run only
+// overwrites and removes a file its own exclusive creation made.
+func (r *eidRun) claimCopy(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	r.copies = append(r.copies, path)
+	return f.Close()
 }
 
 // ---- the run
@@ -743,7 +796,7 @@ func (r *eidRun) registerCopy(name, from string, marker int, label string) (*bac
 func (r *eidRun) run() bool {
 	// the stage is set first: every path through the run has one. PREFLIGHT = nothing durable has been changed: the only
 	// changes are the in-memory settings below, put back by conclude (and by the deferred restore); EXECUTED from the
-	// first action that writes anything (the preservation of what the first backup would replace, then every scenario)
+	// first action that writes anything (the schema of the run, its backups, its archive: every scenario)
 	r.stage = "PREFLIGHT"
 	cl := r.cl
 	e := r.edgeRun
@@ -772,10 +825,11 @@ func (r *eidRun) run() bool {
 	if !r.preflight() {
 		return r.conclude()
 	}
-	r.stage = "EXECUTED" // before the preservation: it copies files, and a failure half way leaves copies
-	if !r.preserveReplaced() {
+	// the folder is read once more, before anything is written: a backup that appeared since the preflight is not the run's
+	if !r.confirmFolderEmpty() {
 		return r.conclude()
 	}
+	r.stage = "EXECUTED" // from here the run writes: the schema, its backups, the archive
 	if r.format == config.ConstBackupLogicalTypeMydumper {
 		r.scenarioMydumper()
 		return r.conclude()
@@ -852,13 +906,15 @@ func (r *eidRun) preflight() bool {
 	if busy, task := e.r.GetReseedingState(); busy {
 		return r.invalid("%s is reseeding (%s)", e.r.URL, task)
 	}
-	if n, err := eidCount(e.m, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='reseedtest'"); err != nil || n != 0 {
-		if err != nil {
-			return r.invalid("the schema reseedtest could not be read on %s (%d, %v): the run only creates its own", e.m.URL, n, err)
+	for _, s := range []*cluster.ServerMonitor{e.m, e.r} {
+		if n, err := eidRealFixtureOps.count(s); err != nil || n != 0 {
+			if err != nil {
+				return r.invalid("the schema reseedtest could not be read on %s (%d, %v): the run only creates its own", s.URL, n, err)
+			}
+			inv := r.fixtureInventory(s)
+			r.note("leftover_fixture", inv.brief())
+			return r.invalid("the schema reseedtest exists on %s: %s", s.URL, eidLeftoverAdvice(inv.tables, inv.edgeColumns, inv.edgeRows, inv.edgeCreated))
 		}
-		inv := r.fixtureInventory(e.m)
-		r.note("leftover_fixture", inv.brief())
-		return r.invalid("the schema reseedtest exists on %s: %s", e.m.URL, eidLeftoverAdvice(inv.tables, inv.edgeColumns, inv.edgeRows, inv.edgeCreated))
 	}
 	c, err := r.channel(e.r)
 	if err != nil || !c.healthy() {
@@ -899,20 +955,13 @@ func (r *eidRun) preflight() bool {
 	if err != nil && !os.IsNotExist(err) {
 		return r.invalid("the cluster's configured archive folder %s cannot be read: %s", existing, err)
 	}
-	// what the first backup replaces: listed always, and refused unless the owner's consent is exactly it
-	inv, err := r.replacementInventory()
+	snapshots, err := eidRepoSnapshotCount(existing)
 	if err != nil {
-		return r.invalid("the backup folder of the primary cannot be read: %s", err)
+		return r.invalid("the configured repository's snapshots cannot be read: %v", err)
 	}
-	r.note("replacement_inventory", inv)
-	if len(inv) > 0 {
-		c, cerr := eidReadConsent(eidConsentPath(cl.Conf.WorkingDir, cl.Name))
-		if cerr == nil {
-			r.consent = c
-		}
-		if err := eidConsentCovers(inv, c); err != nil {
-			return r.invalid("the run's first backup of the primary would overwrite or retire %d existing thing(s) (listed in the replacement_inventory evidence) and the owner's consent for exactly them is not there (%s; consent file %s, read: %v)", len(inv), err, eidConsentPath(cl.Conf.WorkingDir, cl.Name), cerr)
-		}
+	// what the first backup replaces: nothing, or the run is refused (the folder holds something whose owner the run cannot establish)
+	if !r.requireEmptyFolder() {
+		return false
 	}
 	r.pre, r.preRec = map[int64]bool{}, map[int64]string{}
 	for id, m := range cl.GetBackups() {
@@ -924,14 +973,14 @@ func (r *eidRun) preflight() bool {
 		ids = append(ids, id)
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	r.oldRepo, r.oldRepoSnapshots = existing, eidCountDir(filepath.Join(existing, "snapshots"))
+	r.oldRepo, r.oldRepoSnapshots = existing, snapshots
 	r.note("starting_conditions", map[string]any{
 		"replica":         c,
 		"positions":       r.positions(),
 		"catalogue_ids":   ids,
 		"open_warnings":   r.openWarnings(),
 		"archive":         r.archiveOrig,
-		"configured_repo": map[string]any{"path": existing, "entries": len(entries), "snapshots": eidCountDir(filepath.Join(existing, "snapshots")), "used_by_the_run": false},
+		"configured_repo": map[string]any{"path": existing, "entries": len(entries), "snapshots": snapshots, "used_by_the_run": false},
 		"primary":         e.m.URL,
 		"replica_url":     e.r.URL,
 		"binary_logs":     r.binaryLogs(e.m),
@@ -952,6 +1001,15 @@ func eidCountDir(p string) int {
 		return -1
 	}
 	return len(entries)
+}
+
+// A repository not initialized yet has no snapshots directory (-1); other read errors cannot establish that fact.
+func eidRepoSnapshotCount(repo string) (int, error) {
+	entries, err := os.ReadDir(filepath.Join(repo, "snapshots"))
+	if os.IsNotExist(err) {
+		return -1, nil
+	}
+	return len(entries), err
 }
 
 // ---- S1 and F
@@ -1204,7 +1262,7 @@ func (r *eidRun) attachArchive(repo string) bool {
 	if err == nil {
 		// connecting the entry is not enough when the cluster's file pins a mode key (backup-restic-aws):
 		// the projection then leaves backup-archive-mode at none, restic stays off and no restic manager starts
-		// (run 2026-12-22T12:53Z, SETUP_INVALID). The mode setter assigns the mode itself, as the baseline run did.
+		// (the run then ends SETUP_INVALID). The mode setter assigns the mode itself.
 		err = cl.SetBackupArchiveMode(config.ConstBackupArchiveModeResticLocal)
 	}
 	if err != nil {
@@ -1658,7 +1716,7 @@ type eidRange struct {
 }
 
 // The ids every scenario of the named tests writes, in one place: the scenarios of one run share a table whose
-// id is the primary key, and two of them wrote 2001 (S4 and S3: the run of 2026-12-22T13:26Z stopped with a
+// id is the primary key, and two of them wrote 2001 (S4 and S3: a run stopped with a
 // duplicate key). A scenario takes its block from here, a test checks that the blocks, the seed and the marker
 // rows are pairwise disjoint, and that no scenario writes a block it does not name here.
 var (
@@ -1787,15 +1845,8 @@ func (r *eidRun) scenarioHistoricalArchive() bool {
 		"rows_replica": nr, "rows_primary": nm, "newer_backup_id": q.Id, "newer_backup_file_unchanged": func() bool { a, e := eidSHA256(q.Dest); return e == nil && a == qBefore }()})
 	qAfter, err := eidSHA256(q.Dest)
 	e.check("S4 the newer backup's file at the shared destination is unchanged", err == nil && qAfter == qBefore, fmt.Sprintf("%s -> %s (%v)", qBefore, qAfter, err))
-	var left []string
-	if entries, err := os.ReadDir(e.m.GetMyBackupDirectory()); err == nil {
-		for _, en := range entries {
-			if strings.HasPrefix(en.Name(), ".archive-restore-stage-") {
-				left = append(left, en.Name())
-			}
-		}
-	}
-	e.check("S4 no staging directory is left when the job ended", len(left) == 0, fmt.Sprint(left))
+	left, lerr := r.stagingDirs()
+	e.check("S4 no staging directory is left when the job ended", lerr == nil && len(left) == 0, fmt.Sprint(left, lerr))
 	r.note("S4_after_request", map[string]any{"older_recorded_gtid": pCat.BinLogGtid, "older_recorded_file": pCat.BinLogFileName, "older_recorded_pos": pCat.BinLogFilePos,
 		"positions": r.positions(), "channel": func() eidChannel { c, _ := r.channel(e.r); return c }(), "open_warnings": r.openWarnings()})
 
@@ -1905,15 +1956,8 @@ func (r *eidRun) verifyArchivedIntegrity(id int64, snapshot, sharedDest, sharedS
 		}())) && ok
 	after, err := eidSHA256(sharedDest)
 	ok = e.check("S4 the newer backup's file at the shared destination is unchanged by the verification", err == nil && after == sharedSHA, fmt.Sprintf("%s -> %s (%v)", sharedSHA, after, err)) && ok
-	var left []string
-	if entries, err := os.ReadDir(e.m.GetMyBackupDirectory()); err == nil {
-		for _, en := range entries {
-			if strings.HasPrefix(en.Name(), ".archive-restore-stage-") {
-				left = append(left, en.Name())
-			}
-		}
-	}
-	ok = e.check("S4 no staging directory is left when the verification ended", len(left) == 0, fmt.Sprint(left)) && ok
+	left, lerr := r.stagingDirs()
+	ok = e.check("S4 no staging directory is left when the verification ended", lerr == nil && len(left) == 0, fmt.Sprint(left, lerr)) && ok
 	r.notRun = append(r.notRun, "S4 verification: only the integrity level ran; the restore level of a verification (a test restore on a server) is not run by it. The S4 reseed that follows restores the backup itself")
 	if !ok {
 		r.outcomes["S4_verification"] = "FAILED"
@@ -2061,7 +2105,11 @@ func (r *eidRun) purgePast(gtid string, rotate [2]eidRange, scenario string) boo
 func (r *eidRun) scenarioCoverage() {
 	e, cl := r.edgeRun, r.cl
 	// A and C are local backups: the archive is detached again
+	if !r.terminalEstablished() {
+		return
+	}
 	r.settleArchive()
+	r.terminal = nil // this check only authorizes detachment here, not cleanup after S3
 	if len(r.cleanup) > 0 {
 		r.invalid("S3: the archive could not be put back: %v", r.cleanup)
 		return
@@ -2182,16 +2230,23 @@ func (r *eidRun) unlogged(s *cluster.ServerMonitor, q string) error {
 }
 
 // stagingDirs lists the restore work directories the product left under the primary's backup directory.
-func (r *eidRun) stagingDirs() []string {
+// An error means the directory was not read in full: it says nothing about what is absent from it.
+func (r *eidRun) stagingDirs() ([]string, error) {
+	return eidStagingDirs(r.m.GetMyBackupDirectoryPath())
+}
+
+func eidStagingDirs(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
 	var out []string
-	if entries, err := os.ReadDir(r.m.GetMyBackupDirectory()); err == nil {
-		for _, en := range entries {
-			if strings.HasPrefix(en.Name(), ".archive-restore-stage-") {
-				out = append(out, en.Name())
-			}
+	for _, en := range entries {
+		if strings.HasPrefix(en.Name(), ".archive-restore-stage-") {
+			out = append(out, en.Name())
 		}
 	}
-	return out
+	return out, nil
 }
 
 // servedNow tells, from the primary's own oldest binary log, whether gtid can still be served by it.
@@ -2285,7 +2340,7 @@ func (r *eidRun) scenarioUncoveredArchive() bool {
 	if d := e.replicaDiff(); d != "" {
 		return r.invalid("S5: the replica does not equal the primary before the request: %s", d)
 	}
-	dir := r.m.GetMyBackupDirectory()
+	dir := r.m.GetMyBackupDirectoryPath()
 	treeBefore, terr := eidTreeSHA256(dir)
 	if terr != nil {
 		return r.invalid("S5: the backup directory could not be fingerprinted: %s", terr)
@@ -2296,8 +2351,12 @@ func (r *eidRun) scenarioUncoveredArchive() bool {
 		return r.invalid("S5: the replica's row count: %s", ne)
 	}
 	refsBefore := len(bCat.ArchiveRefs)
+	stagedBefore, sberr := r.stagingDirs()
+	if sberr != nil || len(stagedBefore) != 0 {
+		return r.invalid("S5: could not establish that the staging directory inventory is empty before the request: %v %v", stagedBefore, sberr)
+	}
 	r.note("S5_before_request", map[string]any{"backup": b.Id, "snapshot": shortRef(bSnap), "recorded_gtid": bCat.BinLogGtid, "channel": chBefore,
-		"open_warnings": r.openWarnings(), "positions": r.positions(), "replica_rows": nBefore, "staging_dirs": r.stagingDirs(), "request": "ReseedFromBackupID(replica, B)"})
+		"open_warnings": r.openWarnings(), "positions": r.positions(), "replica_rows": nBefore, "staging_dirs": stagedBefore, "staging_dirs_read_error": fmt.Sprint(sberr), "request": "ReseedFromBackupID(replica, B)"})
 
 	jb := r.explicit("S5_B", b.Id)
 	if r.ambiguous != "" {
@@ -2317,8 +2376,8 @@ func (r *eidRun) scenarioUncoveredArchive() bool {
 	mB, ne3 := eidCount(e.r, "SELECT COUNT(*) FROM "+edgeTable+" WHERE id=?", eidMarkerUncovered)
 	e.check("S5 no data of B reached the replica: the row count is unchanged and B's marker is absent", ne2 == nil && ne3 == nil && nAfter == nBefore && mB == 0,
 		fmt.Sprintf("rows %d -> %d (%v), marker %d (%v)", nBefore, nAfter, ne2, mB, ne3))
-	left := r.stagingDirs()
-	e.check("S5 no work directory was created or left (the refusal costs no fetch)", len(left) == 0, fmt.Sprint(left))
+	left, lerr := r.stagingDirs()
+	e.check("S5 no work directory was created or left (the refusal costs no fetch)", lerr == nil && len(left) == 0, fmt.Sprint(left, lerr))
 	treeAfter, terr2 := eidTreeSHA256(dir)
 	e.check("S5 the backup directory is unchanged: no other backup was put in B's place", terr2 == nil && treeAfter == treeBefore, fmt.Sprintf("%s -> %s (%v)", treeBefore, treeAfter, terr2))
 	catAfter := r.catalogueFingerprints()
@@ -2406,8 +2465,8 @@ func (r *eidRun) scenarioUncoveredArchive() bool {
 	nr, e4 := eidCount(e.r, "SELECT COUNT(*) FROM "+edgeTable)
 	nm, e5 := eidCount(e.m, "SELECT COUNT(*) FROM "+edgeTable)
 	e.check("S5 control C: the replica holds every row of the primary and the marker", e4 == nil && e5 == nil && nr == nm+1, fmt.Sprintf("replica %d (%v), primary %d (%v)", nr, e4, nm, e5))
-	left = r.stagingDirs()
-	e.check("S5 control C: no work directory is left when the job ended", len(left) == 0, fmt.Sprint(left))
+	left, lerr = r.stagingDirs()
+	e.check("S5 control C: no work directory is left when the job ended", lerr == nil && len(left) == 0, fmt.Sprint(left, lerr))
 	r.associate("S5_control", c.Id, jc, "not run before the request (the request's own checks read the staged copy)", map[string]any{"marker_id": eidMarkerCovered, "marker_on_replica": cr, "marker_on_primary": cp,
 		"rows_replica": nr, "rows_primary": nm})
 	r.note("S5_after_control", map[string]any{"channel": func() eidChannel { c, _ := r.channel(e.r); return c }(), "positions": r.positions(), "open_warnings": r.openWarnings()})
@@ -2427,35 +2486,12 @@ func (r *eidRun) scenarioUncoveredArchive() bool {
 	return true
 }
 
-// ---- what the run's backups replace
+// ---- what the run's backups replace, and what the run removes at its end (the rule: reseed_primary_backups.go)
 
-// eidReplaced is a thing the run's first backup of the primary overwrites or retires: an artifact in the
-// primary's backup folder (a file or a folder, with the digest of its content) or a catalogue record
-// of a backup whose file it replaces. The backup folder and the artifact names are the product's:
-// one fixed path per tool, so a new backup replaces the last one of that tool, whoever made it, and
-// retires its record (deleted when no archive snapshot holds it, kept as replaced when one does).
-type eidReplaced struct {
-	Kind   string `json:"kind"` // "file", "dir" or "record"
-	Path   string `json:"path,omitempty"`
-	SHA256 string `json:"sha256,omitempty"`
-	ID     int64  `json:"id,omitempty"`
-}
-
-func (a eidReplaced) less(b eidReplaced) bool {
-	if a.Kind != b.Kind {
-		return a.Kind < b.Kind
-	}
-	if a.Path != b.Path {
-		return a.Path < b.Path
-	}
-	return a.ID < b.ID
-}
-
-// eidReplacementInventory lists what a backup of the primary with tool would replace: every entry of
-// the primary's backup folder named for the tool (the artifact, its metadata file, a previous copy),
-// and the records of the backups kept in the catalogue, not archived-only, not registered, whose file
-// is in that folder. digest reads an entry's content.
-func eidReplacementInventory(dir, tool, primary string, records map[int64]*backupmgr.BackupMetadata, digest func(path string) (kind, sum string, err error)) ([]eidReplaced, error) {
+// eidReplacementInventory lists what a backup of the primary with tool would replace: every entry of the primary's backup folder
+// named for the tool (the artifact, its metadata file, a previous copy), and the live records of the backups kept in the catalogue,
+// not archived-only, not registered, whose file is in that folder. facts reads an entry (its kind and size); it reads no content.
+func eidReplacementInventory(dir, tool, primary string, records map[int64]*backupmgr.BackupMetadata, facts func(path string) (kind string, bytes int64, err error)) ([]eidReplaced, error) {
 	var out []eidReplaced
 	entries, err := os.ReadDir(dir)
 	if err != nil && !os.IsNotExist(err) {
@@ -2466,11 +2502,11 @@ func eidReplacementInventory(dir, tool, primary string, records map[int64]*backu
 			continue
 		}
 		p := filepath.Join(dir, en.Name())
-		kind, sum, err := digest(p)
+		kind, n, err := facts(p)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
-		out = append(out, eidReplaced{Kind: kind, Path: p, SHA256: sum})
+		out = append(out, eidReplaced{Kind: kind, Path: p, Bytes: n})
 	}
 	prefix := filepath.Clean(dir) + string(os.PathSeparator)
 	for id, m := range records {
@@ -2483,168 +2519,116 @@ func eidReplacementInventory(dir, tool, primary string, records map[int64]*backu
 	return out, nil
 }
 
-// eidFileDigest reads an entry of the backup folder: a file by its content, a folder by its tree.
-func eidFileDigest(path string) (string, string, error) {
+// eidEntryFacts reads an entry of the backup folder: a file by its size, a folder by the size of the regular files in its tree.
+func eidEntryFacts(path string) (string, int64, error) {
 	st, err := os.Lstat(path)
 	if err != nil {
-		return "", "", err
+		return "", 0, err
 	}
 	switch {
 	case st.IsDir():
-		sum, err := eidTreeSHA256(path)
-		return "dir", sum, err
+		var total int64
+		err := filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.Type().IsRegular() {
+				info, err := d.Info()
+				if err != nil {
+					return err
+				}
+				total += info.Size()
+			}
+			return nil
+		})
+		return "dir", total, err
 	case st.Mode().IsRegular():
-		sum, err := eidSHA256(path)
-		return "file", sum, err
+		return "file", st.Size(), nil
 	}
-	return "", "", fmt.Errorf("neither a file nor a folder (%s)", st.Mode())
-}
-
-// eidConsent is what the owner agreed in writing that the run may replace: exactly the inventory the
-// run computed, with the digests of the contents. A run that finds anything else, or less, or another
-// content, refuses: the consent names the state it was given for.
-type eidConsent struct {
-	Replace []eidReplaced `json:"replace"`
-}
-
-func eidConsentPath(workingDir, clusterName string) string {
-	return filepath.Join(workingDir, clusterName, "eid-replace-consent.json")
-}
-
-func eidReadConsent(path string) (*eidConsent, error) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if st.Size() > 1<<20 {
-		return nil, fmt.Errorf("%s is larger than 1 MiB", path)
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var c eidConsent
-	dec := json.NewDecoder(strings.NewReader(string(b)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&c); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	sort.Slice(c.Replace, func(i, j int) bool { return c.Replace[i].less(c.Replace[j]) })
-	return &c, nil
-}
-
-// eidConsentCovers is nil when the consent is exactly the inventory (an empty inventory needs none).
-func eidConsentCovers(inv []eidReplaced, c *eidConsent) error {
-	if len(inv) == 0 {
-		return nil
-	}
-	if c == nil {
-		return fmt.Errorf("no consent: %d thing(s) would be replaced", len(inv))
-	}
-	if len(c.Replace) != len(inv) {
-		return fmt.Errorf("the consent lists %d thing(s), the run would replace %d", len(c.Replace), len(inv))
-	}
-	for i := range inv {
-		if inv[i] != c.Replace[i] {
-			return fmt.Errorf("the consent does not match what the run would replace: consent %+v, found %+v", c.Replace[i], inv[i])
-		}
-	}
-	return nil
+	return "", 0, fmt.Errorf("neither a file nor a folder (%s)", st.Mode())
 }
 
 // replacementInventory is the run's inventory now.
 func (r *eidRun) replacementInventory() ([]eidReplaced, error) {
-	return eidReplacementInventory(r.m.GetMyBackupDirectory(), r.format, r.m.URL, r.cl.GetBackups(), eidFileDigest)
+	return eidReplacementInventory(r.m.GetMyBackupDirectory(), r.format, r.m.URL, r.cl.GetBackups(), eidEntryFacts)
 }
 
-// preserveReplaced copies what the run's first backup replaces into a folder the run creates, checks
-// each copy against its digest, and writes the catalogue records beside them, all before any backup is
-// taken. The copies are evidence and a way back; they are not the product's way of keeping a backup.
-func (r *eidRun) preserveReplaced() bool {
+// requireEmptyFolder is the run's rule about what its first backup replaces: nothing. It is read in the preflight and again, by
+// confirmFolderEmpty, immediately before the first backup; a folder that holds anything of the tool is refused and listed (SETUP_INVALID),
+// and nothing is replaced, preserved or consented to. clean is set only when the folder was seen empty.
+func (r *eidRun) requireEmptyFolder() bool {
 	inv, err := r.replacementInventory()
 	if err != nil {
-		return r.invalid("the replacement inventory could not be read: %s", err)
+		return r.invalid("the backup folder of the primary cannot be read: %s", err)
 	}
-	if len(inv) == 0 {
-		r.note("replacement_preserved", map[string]any{"things": 0})
-		return true
+	r.note("replacement_inventory", inv)
+	if err := eidRefuseOccupied(inv, r.m.GetMyBackupDirectoryPath(), r.format); err != nil {
+		return r.invalid("%s", err)
 	}
-	// the state the consent was given for must still be the state now (preflight read it a moment ago)
-	if err := eidConsentCovers(inv, r.consent); err != nil {
-		return r.invalid("what the first backup replaces changed since the preflight: %s", err)
-	}
-	dir := filepath.Join(r.cl.Conf.WorkingDir, config.ConstStreamingSubDir, fmt.Sprintf("eid-preserved-%d", r.started.Unix()))
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		return r.invalid("the folder for the preserved copies %s was not created, it may exist: %s", dir, err)
-	}
-	var kept []map[string]any
-	var recs []*backupmgr.BackupMetadata
-	for i, it := range inv {
-		switch it.Kind {
-		case "record":
-			if m := r.cl.GetBackups()[it.ID]; m != nil {
-				recs = append(recs, m)
-			}
-		default:
-			to := filepath.Join(dir, fmt.Sprintf("%02d-%s", i, filepath.Base(it.Path)))
-			if err := eidCopyTree(it.Path, to); err != nil {
-				return r.invalid("preserving %s: %s", it.Path, err)
-			}
-			if _, sum, err := eidFileDigest(to); err != nil || sum != it.SHA256 {
-				return r.invalid("the preserved copy of %s is not the original (%s, %v): nothing is replaced", it.Path, sum, err)
-			}
-			kept = append(kept, map[string]any{"from": it.Path, "to": to, "sha256": it.SHA256})
-		}
-	}
-	b, err := json.MarshalIndent(recs, "", " ")
-	if err == nil {
-		err = os.WriteFile(filepath.Join(dir, "records.json"), b, 0o600)
-	}
-	if err != nil {
-		return r.invalid("the catalogue records could not be preserved: %s", err)
-	}
-	r.note("replacement_preserved", map[string]any{"folder": dir, "copies": kept, "records": len(recs), "inventory": inv})
+	r.clean = true
 	return true
 }
 
-// eidCopyTree copies a file or a folder (regular files only) to a path that does not exist.
-func eidCopyTree(from, to string) error {
-	st, err := os.Lstat(from)
-	if err != nil {
-		return err
+// confirmFolderEmpty is requireEmptyFolder again, at the end of the preflight's reads and before the first thing the run writes:
+// something that appeared in between is not the run's.
+func (r *eidRun) confirmFolderEmpty() bool {
+	r.clean = false
+	return r.requireEmptyFolder()
+}
+
+// removeOwnBackups ends the run's use of the primary's backup folder: the backups it made go, and nothing else (eidRemoveOwned). It
+// runs only when no restore of the run may still be using them (the terminal restore outcome is ENDED or NOT_APPLICABLE); otherwise the
+// backups are kept as evidence and the report says so. It runs after the archive was put back and the registered copies were removed.
+func (r *eidRun) removeOwnBackups() {
+	if r.stage != "EXECUTED" || !r.clean {
+		return
 	}
-	if st.IsDir() {
-		if err := os.Mkdir(to, 0o700); err != nil {
-			return err
-		}
-		entries, err := os.ReadDir(from)
-		if err != nil {
-			return err
-		}
-		for _, en := range entries {
-			if err := eidCopyTree(filepath.Join(from, en.Name()), filepath.Join(to, en.Name())); err != nil {
-				return err
+	term := r.terminalRestore()
+	if st := term["status"]; st != "ENDED" && st != "NOT_APPLICABLE" {
+		r.note("own_backups_kept", map[string]any{"reason": "the terminal restore outcome is " + st + ": " + term["detail"], "own_ids": r.ownIDs()})
+		r.cleanup = append(r.cleanup, "the run's own backups were kept: the terminal restore outcome is "+st+", so a restore may still use them ("+term["detail"]+")")
+		return
+	}
+	if r.cl.IsInBackup() {
+		r.note("own_backups_kept", map[string]any{"reason": "a backup of the cluster is running", "own_ids": r.ownIDs()})
+		r.cleanup = append(r.cleanup, "the run's own backups were kept: a backup of the cluster is running and could be one of them")
+		return
+	}
+	// the records as they are before they are removed: the evidence of what the run's backups were
+	var before []map[string]any
+	for _, id := range r.ownIDs() {
+		if m := r.cl.GetBackups()[id]; m != nil {
+			refs := map[string]string{}
+			for k, v := range m.ArchiveRefs {
+				refs[k] = shortRef(v)
 			}
+			before = append(before, map[string]any{"id": id, "dest": m.Dest, "completed": m.Completed, "replaced": m.Replaced, "original_removed": m.OriginalRemoved, "refs": refs, "fingerprint": eidRecordFingerprint(m)})
 		}
-		return nil
 	}
-	if !st.Mode().IsRegular() {
-		return fmt.Errorf("%s is neither a file nor a folder", from)
+	r.note("own_backups_before_removal", before)
+	res := eidRemoveOwned(r.clean, r.own, r.m.URL, eidOwnedOps{
+		catalogue: r.cl.GetBackups,
+		inventory: r.replacementInventory,
+		remove: func(id int64) error {
+			_, err := r.cl.DeleteBackupByID(id)
+			return err
+		},
+		busy: func(err error) bool {
+			return errors.Is(err, cluster.ErrBackupVerificationRunning) || errors.Is(err, cluster.ErrBackupInProgress) || errors.Is(err, cluster.ErrBackupDiscoveryRunning)
+		},
+		wait: time.Minute, step: 2 * time.Second,
+	})
+	r.note("own_backups_removed", res)
+	r.cleanup = append(r.cleanup, eidOwnedCleanup(res)...)
+}
+
+func (r *eidRun) ownIDs() []int64 {
+	var ids []int64
+	for id := range r.own {
+		ids = append(ids, id)
 	}
-	in, err := os.Open(from)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return err
-	}
-	return out.Close()
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
 }
 
 // ---- the schema of the run: ownership, the decision to drop it, and what is said when it stays
@@ -2805,35 +2789,88 @@ func eidLeftoverAdvice(tables, edgeColumns []string, edgeRows int64, edgeCreated
 // ---- the end
 
 func (r *eidRun) removeCopies() {
-	e := r.edgeRun
 	for _, path := range r.copies {
-		if m := e.registered(path); m != nil {
-			// the product's own discovery may be running (it unregisters a copy whose file is gone, as F removes it):
-			// the request is repeated for a bounded time on that refusal only, and a record that is gone is done
-			if err := eidUnregisterRetry(func() error { return r.cl.UnregisterBackup(m.Id) },
-				func() bool { return e.registered(path) == nil }, cluster.ErrBackupDiscoveryRunning, time.Minute, 2*time.Second); err != nil {
+		if id, owned := r.copyIDs[path]; owned {
+			current := func() *backupmgr.BackupMetadata { return r.cl.BackupMetaMap.Get(id) }
+			unregister := func() error {
+				m := current()
+				if m == nil {
+					return nil // discovery can already have unregistered it
+				}
+				if !m.Discovered || m.Dest != path || m.Source != r.m.URL {
+					return fmt.Errorf("record %d no longer identifies the registered copy", id)
+				}
+				return r.cl.UnregisterBackup(id)
+			}
+			if err := eidUnregisterRetry(unregister, func() bool { return current() == nil }, cluster.ErrBackupDiscoveryRunning, time.Minute, 2*time.Second); err != nil {
 				r.cleanup = append(r.cleanup, fmt.Sprintf("unregister %s: %s", path, err))
 			}
 		}
-		if err := os.RemoveAll(path); err != nil {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			r.cleanup = append(r.cleanup, fmt.Sprintf("remove %s: %s", path, err))
 		}
 	}
 	r.copies = nil
 }
 
-// conclude ends every run once. When something that may still run is not shown to have ended
-// (r.ambiguous) nothing is put back, removed or dropped: the state is the evidence.
-func (r *eidRun) conclude() bool {
+// terminalEstablished is what a teardown needs: no recorded ambiguity and a terminal restore outcome of ENDED or
+// NOT_APPLICABLE. Any other outcome becomes the run's ambiguity, so that the run keeps its state and cannot pass.
+func (r *eidRun) terminalEstablished() bool {
 	if r.ambiguous != "" {
+		return false
+	}
+	term := r.terminalRestore()
+	if st := term["status"]; st == "ENDED" || st == "NOT_APPLICABLE" {
+		return true
+	}
+	r.ambiguous = "the terminal restore outcome is " + term["status"] + ": " + term["detail"]
+	r.logf(config.LvlErr, "AMBIGUOUS_RESTORE: %s: nothing is cleaned up", r.ambiguous)
+	return false
+}
+
+// conclude ends every run once. When something that may still run is not shown to have ended
+// (terminalEstablished) nothing is put back, removed or dropped: the state is the evidence.
+func (r *eidRun) conclude() bool {
+	if !r.terminalEstablished() {
 		r.note("kept", map[string]any{"reason": r.ambiguous, "archive_attached_by_the_run": r.archiveOn, "copies": r.copies, "settings_kept_as_the_run_set_them": true})
 		return false
 	}
+	r.requireOutcomes()
 	r.settleArchive()
-	r.removeCopies()
+	if r.copiesMayBeRemoved() {
+		r.removeCopies()
+	}
+	r.removeOwnBackups()
 	r.restoreSettings()
 	r.finish()
 	return r.class() == "PASS"
+}
+
+// requireOutcomes fails a run that met no setup or assertion failure and still did not establish what both archive tests
+// are for: the older archive-only backup restored (S4), the uncovered one refused (S5) and the covered control restored.
+// A refusal by the baseline, or a scenario that did not run, is not a pass.
+func (r *eidRun) requireOutcomes() {
+	if len(r.setup) > 0 || len(r.failures) > 0 {
+		return
+	}
+	for _, q := range []string{"S4", "S5", "S5_control"} {
+		if r.outcomes[q] != "PASS" {
+			r.failures = append(r.failures, fmt.Sprintf("required outcome %s is not established: %q", q, r.outcomes[q]))
+		}
+	}
+}
+
+// copiesMayBeRemoved is false when a restore of the run is not shown to have ended: it may still read a registered copy.
+func (r *eidRun) copiesMayBeRemoved() bool {
+	if len(r.copies) == 0 {
+		return true
+	}
+	term := r.terminalRestore()
+	if term["status"] != "UNRESOLVED" {
+		return true
+	}
+	r.cleanup = append(r.cleanup, fmt.Sprintf("the registered copies %v were kept: the terminal restore outcome is UNRESOLVED (%s)", r.copies, term["detail"]))
+	return false
 }
 
 // eidFixtureOps is what the end of a run does to the schema it created and how it looks at the result: the DROP on the
@@ -2884,7 +2921,7 @@ func (r *eidRun) dropFixture(drop bool, why, lag string, ops eidFixtureOps) eidF
 // finish drops the run's own schema (only when the run created it, and never while a restore of the run may
 // still use it) and checks that the cluster ends as it was found: the same primary, the replica replicating and
 // equal to it. The drop does not wait for, and is not skipped by, a replica that is behind or broken: the
-// schema belongs to the run and stays on the primary otherwise (the run of 2026-12-23 19:51Z left it there when
+// schema belongs to the run and stays on the primary otherwise (an earlier version left it there when
 // its replica could not catch up); a replica that cannot apply the drop now applies it when it resumes, and
 // that is reported as a topology condition, not hidden. What remains is always said (eidFixtureLeftover).
 func (r *eidRun) finish() {
@@ -2938,7 +2975,7 @@ func (r *eidRun) finish() {
 	r.archiveAccounting()
 }
 
-// ---- the terminal restore outcome (docs/access.md, question 2)
+// ---- the terminal restore outcome (what an operator needs to resolve a run that was left in doubt)
 
 // eidTerminalOutcome says whether the restores the run dispatched have ended, from what was observed and
 // nothing else. It is pure so that it is tested: jobs are the requests the run made, active is what a read-only
@@ -2951,12 +2988,16 @@ func (r *eidRun) finish() {
 //	UNRESOLVED: anything else. A timeout, a cleared flag or a healthy channel establishes nothing.
 //
 // ENDED is "by the flags and the job records only": no process of the restore was individually looked for by the
-// test (the wrapper's runner-side checks of the processes and processlists corroborate it, read only).
+// test (a check of the processes and the processlists by the operator corroborates it, read only).
 func eidTerminalOutcome(jobs []*eidJob, active, unreadable, ambiguous string) (status, detail string) {
 	var parts, doubt []string
 	accepted := 0
 	for _, j := range jobs {
 		switch {
+		case j.Accepted && j.Result == eidCancelledResult:
+			accepted++
+			doubt = append(doubt, j.Label)
+			parts = append(parts, fmt.Sprintf("%s (backup %d) cancelled, its restore's end was NOT shown", j.Label, j.ID))
 		case j.Accepted && j.Ended:
 			accepted++
 			parts = append(parts, fmt.Sprintf("%s (backup %d) ended, job state %d", j.Label, j.ID, j.State))
@@ -2981,7 +3022,7 @@ func eidTerminalOutcome(jobs []*eidJob, active, unreadable, ambiguous string) (s
 		}
 	}
 	if len(doubt) > 0 {
-		return "UNRESOLVED", "a request that did not return as accepted or refused-with-no-change: " + strings.Join(doubt, ", ") + ": " + list
+		return "UNRESOLVED", "a request without a proven end or refusal-with-no-change: " + strings.Join(doubt, ", ") + ": " + list
 	}
 	if unreadable != "" {
 		return "UNRESOLVED", "the members could not be read: " + unreadable + ": " + list
@@ -3001,10 +3042,16 @@ func eidTerminalOutcome(jobs []*eidJob, active, unreadable, ambiguous string) (s
 // eidRestoreActive is the read-only look at every member: a reseeding state or a restore job that is not done.
 // It returns what is active ("" none) and why the look could not be made ("" it could).
 func (r *eidRun) eidRestoreActive() (active, unreadable string) {
-	if r.cl.IsInFailover() {
+	return restoreActiveIn(r.cl)
+}
+
+// restoreActiveIn is that look at the members of a cluster. It reads flags and job records only: no process of a restore is looked
+// for, so a clear answer is "no restore is shown", not a proof that none runs.
+func restoreActiveIn(cl *cluster.Cluster) (active, unreadable string) {
+	if cl.IsInFailover() {
 		return "a failover is in progress", ""
 	}
-	servers := r.cl.GetServers()
+	servers := cl.GetServers()
 	if len(servers) == 0 {
 		return "", "the cluster lists no server"
 	}
@@ -3134,8 +3181,9 @@ func (r *eidRun) archiveAccounting() {
 		recs = append(recs, map[string]any{"id": id, "tool": m.BackupTool, "source": m.Source, "original_removed": m.OriginalRemoved, "refs": refs, "run_created": r.own[id], "before_the_run": r.pre[id]})
 	}
 	after := -1
+	var readErr error
 	if r.oldRepo != "" {
-		after = eidCountDir(filepath.Join(r.oldRepo, "snapshots"))
+		after, readErr = eidRepoSnapshotCount(r.oldRepo)
 	}
 	runSnaps := 0
 	if r.repo != "" {
@@ -3143,8 +3191,10 @@ func (r *eidRun) archiveAccounting() {
 	}
 	r.note("archive_accounting", map[string]any{"records": recs, "run_repo": r.repo, "run_repo_snapshots": runSnaps,
 		"configured_repo": r.oldRepo, "configured_repo_snapshots_before": r.oldRepoSnapshots, "configured_repo_snapshots_after": after,
-		"configured_repo_unchanged": !eidConfiguredRepoChanged(r.oldRepo, r.oldRepoSnapshots, after)})
-	if eidConfiguredRepoChanged(r.oldRepo, r.oldRepoSnapshots, after) {
+		"configured_repo_unchanged": r.oldRepo != "" && readErr == nil && !eidConfiguredRepoChanged(r.oldRepo, r.oldRepoSnapshots, after)})
+	if readErr != nil {
+		r.cleanup = append(r.cleanup, fmt.Sprintf("the configured repository's snapshots could not be read after the run: %v", readErr))
+	} else if eidConfiguredRepoChanged(r.oldRepo, r.oldRepoSnapshots, after) {
 		r.cleanup = append(r.cleanup, fmt.Sprintf("the configured repository %s holds %d snapshot files, it held %d when the run started: the run never writes to it", r.oldRepo, after, r.oldRepoSnapshots))
 	}
 }

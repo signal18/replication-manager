@@ -6,6 +6,7 @@ package regtest
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -303,125 +304,297 @@ func TestEidAttribute(t *testing.T) {
 	}
 }
 
-// What the first backup replaces is listed from the folder and the catalogue, and the run goes on
-// only with a consent that is exactly that list, content digests included.
-func TestEidReplacementInventoryAndConsent(t *testing.T) {
+// What the first backup replaces is listed from the folder and the catalogue; the run goes on only when that list is empty.
+func TestEidReplacementInventoryAndRefusal(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, content string) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
+	primary := "db1:3306"
+	// a clean environment: an empty folder and an empty catalogue need nothing and are not refused
+	inv, err := eidReplacementInventory(dir, "mysqldump", primary, nil, eidEntryFacts)
+	if err != nil || len(inv) != 0 || eidRefuseOccupied(inv, dir, "mysqldump") != nil {
+		t.Fatalf("a clean environment must pass: %+v %v", inv, err)
+	}
+	// a folder that does not exist yet is clean too
+	if inv, err := eidReplacementInventory(filepath.Join(dir, "absent"), "mysqldump", primary, nil, eidEntryFacts); err != nil || len(inv) != 0 {
+		t.Fatalf("an absent folder is clean: %+v %v", inv, err)
+	}
+
 	write("mysqldump.sql.gz", "dump A")
 	write("mysqldump.meta.json", "{}")
 	write("eid-copy-1.sql.gz", "someone's registered copy: not the tool's name")
 	write("mydumper.meta.json", "another tool")
-	primary := "db1:3306"
 	rec := func(id int64, dest string, orig, disc bool, src string) *backupmgr.BackupMetadata {
 		return &backupmgr.BackupMetadata{Id: id, Source: src, BackupTool: "mysqldump", Dest: dest, OriginalRemoved: orig, Discovered: disc}
 	}
 	records := map[int64]*backupmgr.BackupMetadata{
-		1: rec(1, filepath.Join(dir, "mysqldump.sql.gz"), false, false, primary), // the local backup it replaces
+		1: rec(1, filepath.Join(dir, "mysqldump.sql.gz"), false, false, primary), // the local backup it would replace
 		2: rec(2, filepath.Join(dir, "mysqldump.sql.gz"), true, false, primary),  // only in its archive: not touched
 		3: rec(3, filepath.Join(dir, "eid-copy-1.sql.gz"), false, true, primary), // registered: not touched
 		4: rec(4, filepath.Join(dir, "mysqldump.sql.gz"), false, false, "db2:3306"),
 		5: rec(5, "/elsewhere/mysqldump.sql.gz", false, false, primary),
 	}
-	inv, err := eidReplacementInventory(dir, "mysqldump", primary, records, eidFileDigest)
+	inv, err = eidReplacementInventory(dir, "mysqldump", primary, records, eidEntryFacts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(inv) != 3 {
+	if len(inv) != 3 || inv[0].Kind != "file" || inv[1].Kind != "file" || inv[2].Kind != "record" || inv[2].ID != 1 {
 		t.Fatalf("inventory %+v", inv)
 	}
-	if inv[0].Kind != "file" || inv[1].Kind != "file" || inv[2].Kind != "record" || inv[2].ID != 1 {
-		t.Fatalf("inventory %+v", inv)
+	if inv[0].Bytes == 0 || inv[0].Path != filepath.Join(dir, "mysqldump.meta.json") {
+		t.Fatalf("sizes and order %+v", inv)
 	}
-	if inv[0].SHA256 == "" || inv[0].SHA256 == inv[1].SHA256 {
-		t.Fatalf("digests %+v", inv)
+	// an environment with an existing backup is refused, and the refusal says what is there and what to do, with no mention of a file to write
+	err = eidRefuseOccupied(inv, dir, "mysqldump")
+	if err == nil {
+		t.Fatal("an existing backup was accepted")
 	}
-	if err := eidConsentCovers(nil, nil); err != nil {
-		t.Errorf("nothing to replace needs no consent: %v", err)
-	}
-	if err := eidConsentCovers(inv, nil); err == nil {
-		t.Error("no consent accepted")
-	}
-	good := &eidConsent{Replace: append([]eidReplaced(nil), inv...)}
-	if err := eidConsentCovers(inv, good); err != nil {
-		t.Errorf("exact consent refused: %v", err)
-	}
-	for name, mut := range map[string]func(c *eidConsent){
-		"fewer":          func(c *eidConsent) { c.Replace = c.Replace[:2] },
-		"more":           func(c *eidConsent) { c.Replace = append(c.Replace, eidReplaced{Kind: "file", Path: "/x"}) },
-		"another digest": func(c *eidConsent) { c.Replace[0].SHA256 = strings.Repeat("0", 64) },
-		"another record": func(c *eidConsent) { c.Replace[2].ID = 9 },
-		"another path":   func(c *eidConsent) { c.Replace[1].Path = "/other" },
-		"another kind":   func(c *eidConsent) { c.Replace[0].Kind = "dir" },
-	} {
-		c := &eidConsent{Replace: append([]eidReplaced(nil), inv...)}
-		mut(c)
-		if err := eidConsentCovers(inv, c); err == nil {
-			t.Errorf("consent %s accepted", name)
+	for _, want := range []string{"3 thing(s)", "mysqldump.sql.gz", "catalogue record 1", "never replaces what it did not create"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q: %v", want, err)
 		}
 	}
-	// the content changed since the consent was given
-	write("mysqldump.sql.gz", "dump B")
-	inv2, _ := eidReplacementInventory(dir, "mysqldump", primary, records, eidFileDigest)
-	if err := eidConsentCovers(inv2, good); err == nil {
-		t.Error("a consent given for another content was accepted")
+	if strings.Contains(strings.ToLower(err.Error()), "consent") {
+		t.Errorf("the refusal must not ask for a consent: %v", err)
 	}
-	// reading: unknown fields refused, a missing file is an error
-	if _, err := eidReadConsent(filepath.Join(dir, "absent.json")); err == nil {
-		t.Error("absent consent read")
+	// a long list is cut, not dropped
+	var many []eidReplaced
+	for i := 0; i < 9; i++ {
+		many = append(many, eidReplaced{Kind: "file", Path: fmt.Sprintf("/x/%d", i)})
 	}
-	if err := os.WriteFile(filepath.Join(dir, "c.json"), []byte(`{"replace":[],"extra":1}`), 0o600); err != nil {
+	if err := eidRefuseOccupied(many, "/x", "mysqldump"); err == nil || !strings.Contains(err.Error(), "and 4 more") {
+		t.Errorf("a long list: %v", err)
+	}
+	// a mydumper backup is a folder: listed by the size of its tree
+	if err := os.MkdirAll(filepath.Join(dir, "mydumper", "sub"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := eidReadConsent(filepath.Join(dir, "c.json")); err == nil {
-		t.Error("a consent with an unknown field was read")
+	if err := os.WriteFile(filepath.Join(dir, "mydumper", "sub", "a.sql"), []byte("12345"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inv, err = eidReplacementInventory(dir, "mydumper", primary, nil, eidEntryFacts)
+	if err != nil || len(inv) != 2 || inv[0].Kind != "dir" && inv[1].Kind != "dir" {
+		t.Fatalf("mydumper inventory %+v %v", inv, err)
+	}
+	for _, it := range inv {
+		if it.Kind == "dir" && it.Bytes != 5 {
+			t.Errorf("the size of a tree is the sum of its regular files: %+v", it)
+		}
+	}
+	// something that is neither a file nor a folder is an error, not an empty answer
+	if err := os.Symlink("/etc/hostname", filepath.Join(dir, "mysqldump.link")); err == nil {
+		if _, err := eidReplacementInventory(dir, "mysqldump", primary, nil, eidEntryFacts); err == nil {
+			t.Error("a symbolic link in the folder must be an error, not skipped")
+		}
 	}
 }
 
-// A folder (a mydumper backup) is digested by names and contents; a copy of it is the same digest.
-func TestEidTreeDigestAndCopy(t *testing.T) {
-	src := filepath.Join(t.TempDir(), "mydumper")
-	if err := os.MkdirAll(filepath.Join(src, "sub"), 0o700); err != nil {
+// A fake of the primary's backup folder and of the catalogue: what the product does when a record is removed through DeleteBackupByID
+// (the artifact and the metadata file of a live record, the record only of a replaced one), reduced to what the decision depends on.
+type eidFakeFolder struct {
+	dir     string
+	primary string
+	cat     map[int64]*backupmgr.BackupMetadata
+	removed []int64
+	fail    map[int64]error
+	busy    map[int64]int // removals to refuse with the busy error first
+}
+
+func newEidFakeFolder(t *testing.T) *eidFakeFolder {
+	return &eidFakeFolder{dir: t.TempDir(), primary: "db1:3306", cat: map[int64]*backupmgr.BackupMetadata{}, fail: map[int64]error{}, busy: map[int64]int{}}
+}
+
+func (f *eidFakeFolder) put(t *testing.T, name string) {
+	if err := os.WriteFile(filepath.Join(f.dir, name), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for n, c := range map[string]string{"metadata": "m", "db.t-schema.sql": "s", "sub/db.t.00000.sql": "d"} {
-		if err := os.WriteFile(filepath.Join(src, n), []byte(c), 0o600); err != nil {
-			t.Fatal(err)
-		}
+}
+
+// the run's own backups, as the product leaves them: H1 replaced (the record only is left), A archive-only, C the live one
+func (f *eidFakeFolder) firstRun(t *testing.T) {
+	dest := filepath.Join(f.dir, "mysqldump.sql.gz")
+	f.put(t, "mysqldump.sql.gz")
+	f.put(t, "mysqldump.meta.json")
+	f.cat[11] = &backupmgr.BackupMetadata{Id: 11, Source: f.primary, BackupTool: "mysqldump", Dest: dest, Replaced: true}
+	f.cat[12] = &backupmgr.BackupMetadata{Id: 12, Source: f.primary, BackupTool: "mysqldump", Dest: dest, OriginalRemoved: true, Replaced: true}
+	f.cat[13] = &backupmgr.BackupMetadata{Id: 13, Source: f.primary, BackupTool: "mysqldump", Dest: dest}
+}
+
+func (f *eidFakeFolder) ops() eidOwnedOps {
+	return eidOwnedOps{
+		catalogue: func() map[int64]*backupmgr.BackupMetadata { return f.cat },
+		inventory: func() ([]eidReplaced, error) {
+			return eidReplacementInventory(f.dir, "mysqldump", f.primary, f.cat, eidEntryFacts)
+		},
+		remove: func(id int64) error {
+			if f.busy[id] > 0 {
+				f.busy[id]--
+				return cluster.ErrBackupVerificationRunning
+			}
+			if err := f.fail[id]; err != nil {
+				return err
+			}
+			m := f.cat[id]
+			if m == nil {
+				return cluster.ErrBackupNotFound
+			}
+			if !m.Replaced {
+				_ = os.Remove(m.Dest)
+				_ = os.Remove(filepath.Join(f.dir, "mysqldump.meta.json"))
+			}
+			delete(f.cat, id)
+			f.removed = append(f.removed, id)
+			return nil
+		},
+		busy: func(err error) bool { return errors.Is(err, cluster.ErrBackupVerificationRunning) },
+		wait: 50 * time.Millisecond, step: time.Millisecond,
 	}
-	d1, err := eidSHA256(src)
+}
+
+// The three environments of the rule: clean, with a backup that is not the run's, and a second run after the run's own first one.
+func TestEidOwnedRemovalAndRepeatRun(t *testing.T) {
+	own := map[int64]bool{11: true, 12: true, 13: true}
+
+	// the first run on a clean environment: it starts from an empty folder, makes its backups, removes them at its end
+	f := newEidFakeFolder(t)
+	if inv, _ := f.ops().inventory(); eidRefuseOccupied(inv, f.dir, "mysqldump") != nil {
+		t.Fatal("the first run is refused on a clean folder")
+	}
+	f.firstRun(t)
+	// before its end the folder is occupied: a second run now would be refused
+	if inv, _ := f.ops().inventory(); eidRefuseOccupied(inv, f.dir, "mysqldump") == nil {
+		t.Fatal("the run's own backups are not seen by a second run")
+	}
+	res := eidRemoveOwned(true, own, f.primary, f.ops())
+	if res.Skipped != "" || len(res.Failed) != 0 || len(res.Left) != 0 || len(res.Others) != 0 {
+		t.Fatalf("the run's own backups were not all removed: %+v", res)
+	}
+	if fmt.Sprint(res.Removed) != "[13 12 11]" {
+		t.Errorf("newest first: %v", res.Removed)
+	}
+	if lines := eidOwnedCleanup(res); len(lines) != 0 {
+		t.Errorf("a complete removal reports nothing: %v", lines)
+	}
+	// the second run after the run's own first one: the folder is empty again, so it is not refused
+	if inv, _ := f.ops().inventory(); eidRefuseOccupied(inv, f.dir, "mysqldump") != nil {
+		t.Errorf("the second run is refused after a complete removal: %+v", inv)
+	}
+
+	// an environment with an existing backup: refused before the run starts, and a run that did not start from an empty folder removes nothing
+	g := newEidFakeFolder(t)
+	g.firstRun(t) // someone else's
+	if inv, _ := g.ops().inventory(); eidRefuseOccupied(inv, g.dir, "mysqldump") == nil {
+		t.Fatal("an existing backup was accepted")
+	}
+	res = eidRemoveOwned(false, own, g.primary, g.ops())
+	if res.Skipped == "" || len(g.removed) != 0 || len(g.cat) != 3 {
+		t.Errorf("a run that did not start clean removed something: %+v removed %v", res, g.removed)
+	}
+	if lines := eidOwnedCleanup(res); len(lines) != 1 || !strings.Contains(lines[0], "were not removed") {
+		t.Errorf("the skip is visible: %v", lines)
+	}
+
+	// a record that is not the run's is never removed, and its file stays with it: the end says what is left
+	h := newEidFakeFolder(t)
+	h.firstRun(t)
+	res = eidRemoveOwned(true, map[int64]bool{12: true, 13: true}, h.primary, h.ops())
+	if fmt.Sprint(res.Others) != "[11]" || fmt.Sprint(res.Removed) != "[13 12]" {
+		t.Errorf("a foreign record: %+v", res)
+	}
+	if h.cat[11] == nil {
+		t.Error("a record that is not the run's was removed")
+	}
+	if lines := eidOwnedCleanup(res); len(lines) == 0 {
+		t.Errorf("what is left must be reported (the next run refuses): %+v", res)
+	}
+
+	// a file that no record of the run accounts for is left, and reported, not deleted by its name
+	k := newEidFakeFolder(t)
+	k.firstRun(t)
+	k.put(t, "mysqldump.sql.gz.part")
+	res = eidRemoveOwned(true, own, k.primary, k.ops())
+	if len(res.Left) != 1 || !strings.HasSuffix(res.Left[0].Path, "mysqldump.sql.gz.part") {
+		t.Errorf("an unaccounted file: %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(k.dir, "mysqldump.sql.gz.part")); err != nil {
+		t.Errorf("an unaccounted file was deleted: %v", err)
+	}
+	if lines := eidOwnedCleanup(res); len(lines) != 1 || !strings.Contains(lines[0], "mysqldump.sql.gz.part") {
+		t.Errorf("the leftover is named: %v", lines)
+	}
+
+	// a removal the product refuses: reported with the id and the reason, the others are still tried
+	m := newEidFakeFolder(t)
+	m.firstRun(t)
+	m.fail[13] = errors.New("backup is still running")
+	res = eidRemoveOwned(true, own, m.primary, m.ops())
+	if len(res.Failed) != 1 || !strings.Contains(res.Failed[0], "record 13: backup is still running") || fmt.Sprint(res.Removed) != "[12 11]" {
+		t.Errorf("a refused removal: %+v", res)
+	}
+	if len(eidOwnedCleanup(res)) < 2 {
+		t.Errorf("the failure and what it left are both visible: %v", eidOwnedCleanup(res))
+	}
+
+	// a refusal that passes (a verification running) is repeated for a bounded time; one that does not pass is not
+	n := newEidFakeFolder(t)
+	n.firstRun(t)
+	n.busy[13] = 3
+	res = eidRemoveOwned(true, own, n.primary, n.ops())
+	if len(res.Failed) != 0 || fmt.Sprint(res.Removed) != "[13 12 11]" {
+		t.Errorf("a busy refusal is repeated: %+v", res)
+	}
+	p := newEidFakeFolder(t)
+	p.firstRun(t)
+	p.busy[13] = 1 << 30
+	res = eidRemoveOwned(true, own, p.primary, p.ops())
+	if len(res.Failed) != 1 || p.cat[13] == nil {
+		t.Errorf("a refusal that never passes is bounded and reported: %+v", res)
+	}
+
+	// a record the run claimed is the run's whatever server it names (a failover during the run), and one it did not claim is not, whichever
+	// server it names
+	v := newEidFakeFolder(t)
+	v.firstRun(t)
+	v.cat[14] = &backupmgr.BackupMetadata{Id: 14, Source: "db2:3306", BackupTool: "mysqldump", Dest: filepath.Join(v.dir, "other.sql.gz"), Replaced: true}
+	v.cat[15] = &backupmgr.BackupMetadata{Id: 15, Source: "db2:3306", BackupTool: "mysqldump", Dest: filepath.Join(v.dir, "other2.sql.gz"), Replaced: true}
+	res = eidRemoveOwned(true, map[int64]bool{11: true, 12: true, 13: true, 14: true}, v.primary, v.ops())
+	if v.cat[14] != nil || v.cat[15] == nil || len(res.Others) != 0 { // Others lists the primary's folder only; 15 is neither removed nor listed
+		t.Errorf("own record of another source / foreign record of another source: %+v, left %v", res, v.cat)
+	}
+
+	// a record that is already gone is done, not a failure
+	q := newEidFakeFolder(t)
+	q.firstRun(t)
+	delete(q.cat, 12)
+	res = eidRemoveOwned(true, own, q.primary, q.ops())
+	if len(res.Failed) != 0 {
+		t.Errorf("a record already gone: %+v", res)
+	}
+}
+
+// The bespoke consent file of the first version of these tests is gone and nothing replaces it: no code of the regtest package reads a file
+// to decide that the run may replace something.
+func TestNoConsentFileInTheNamedReseedTests(t *testing.T) {
+	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	to := filepath.Join(t.TempDir(), "copy")
-	if err := eidCopyTree(src, to); err != nil {
-		t.Fatal(err)
-	}
-	if d2, _ := eidSHA256(to); d2 != d1 {
-		t.Errorf("copy digest %s, original %s", d2, d1)
-	}
-	if err := eidCopyTree(src, to); err == nil {
-		t.Error("a copy over an existing folder succeeded")
-	}
-	if err := os.WriteFile(filepath.Join(src, "sub", "db.t.00000.sql"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if d3, _ := eidSHA256(src); d3 == d1 {
-		t.Error("a changed byte did not change the digest")
-	}
-	if err := os.Rename(filepath.Join(src, "metadata"), filepath.Join(src, "metadata2")); err != nil {
-		t.Fatal(err)
-	}
-	d4, _ := eidSHA256(src)
-	if err := os.Rename(filepath.Join(src, "metadata2"), filepath.Join(src, "metadata")); err != nil {
-		t.Fatal(err)
-	}
-	if d5, _ := eidSHA256(src); d4 == d5 {
-		t.Error("a renamed file did not change the digest")
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, banned := range []string{"eid-replace-consent", "eidReadConsent", "eidConsentCovers", "eidConsentPath", "preserveReplaced"} {
+			if strings.Contains(string(src), banned) {
+				t.Errorf("%s still holds %q", f, banned)
+			}
+		}
 	}
 }
 
@@ -455,7 +628,7 @@ func TestEidSettingsRestore(t *testing.T) {
 	}
 }
 
-// TestEidAttachWithPinnedModeKey reproduces what the run of 2026-12-22T12:53Z met: a cluster whose file pins
+// TestEidAttachWithPinnedModeKey reproduces a case met in a run: a cluster whose file pins
 // backup-restic-aws. Connecting a run-owned entry alone leaves the mode at none, restic off (no restic
 // manager would start); the mode setter the run now also calls turns it on and keeps the entry's own repository.
 func TestEidAttachWithPinnedModeKey(t *testing.T) {
@@ -508,6 +681,7 @@ func TestEidTerminalOutcome(t *testing.T) {
 		{"a refusal that cannot be shown clean", []*eidJob{refusedDirty}, "", "", "", "UNRESOLVED"},
 		{"a request that never returned", []*eidJob{ended("S1_X", 1), neverReturned}, "", "", "", "UNRESOLVED"},
 		{"accepted, end not shown", []*eidJob{notEnded}, "", "", "", "UNRESOLVED"},
+		{"cancelled row does not prove the restore ended", []*eidJob{{Label: "C", ID: 5, Accepted: true, Ended: true, State: 5, Result: "cancelled by user"}}, "", "", "", "UNRESOLVED"},
 		{"the run is ambiguous", []*eidJob{ended("S1_X", 1)}, "", "", "x did not end", "UNRESOLVED"},
 		{"the members cannot be read", []*eidJob{ended("S1_X", 1)}, "", "a server object is missing", "", "UNRESOLVED"},
 		{"nothing dispatched but the members cannot be read is unresolved", nil, "", "a server object is missing", "", "UNRESOLVED"},
@@ -611,7 +785,7 @@ func TestEidS5Wiring(t *testing.T) {
 	}
 }
 
-// The run of 2026-12-23 19:51Z created reseedtest, its replica could not catch up (the restore of a control
+// A run created reseedtest, its replica could not catch up (the restore of a control
 // failed), and the end of the run returned before the drop: the schema stayed on the primary, the report did not
 // say so, and the next run stopped at its preflight. These tests hold the decision and what is said.
 func TestEidFixtureDecision(t *testing.T) {
@@ -719,12 +893,39 @@ func TestEidStageIsReported(t *testing.T) {
 			t.Errorf("%q must appear once in the run and its report", want)
 		}
 	}
-	at := func(sub string) int { return strings.Index(s, sub) }
-	// PREFLIGHT is the first thing run() does, EXECUTED comes after the preflight passed and BEFORE the preservation writes files
+	at := func(sub string) int {
+		i := strings.Index(s, sub)
+		if i < 0 {
+			t.Errorf("%q is missing: an order that compares with a missing call proves nothing", sub)
+		}
+		return i
+	}
+	// PREFLIGHT is the first thing run() does, EXECUTED comes after the preflight passed and after the folder was read once more,
+	// before the first scenario writes
 	if !(at("func (r *eidRun) run() bool {") < at(`r.stage = "PREFLIGHT"`) && at(`r.stage = "PREFLIGHT"`) < at("saved := eidReadSettings(cl.Conf)") &&
 		at("saved := eidReadSettings(cl.Conf)") < at("if !r.preflight() {") && at("if !r.preflight() {") < at(`r.stage = "EXECUTED"`) &&
-		at(`r.stage = "EXECUTED"`) < at("if !r.preserveReplaced() {")) {
-		t.Error("the stage is PREFLIGHT from the first line of run, and EXECUTED only after the preflight passed and before the preservation")
+		at("if !r.confirmFolderEmpty() {") < at(`r.stage = "EXECUTED"`) && at(`r.stage = "EXECUTED"`) < at("r.scenarioLocal()")) {
+		t.Error("the stage is PREFLIGHT from the first line of run, and EXECUTED only after the preflight passed and the folder was read again, before the scenarios")
+	}
+	// the rule about what the first backup replaces: refused in the preflight, read again before the writes, removal of the run's own at the end
+	pf0 := s[at("func (r *eidRun) preflight() bool {"):]
+	pf0 = pf0[:strings.Index(pf0, "\n}\n")]
+	if !strings.Contains(pf0, "r.requireEmptyFolder()") {
+		t.Error("the preflight must refuse a backup folder that holds anything of the tool")
+	}
+	cc := s[at("func (r *eidRun) conclude() bool {"):]
+	cc = cc[:strings.Index(cc, "\n}\n")]
+	for _, w := range []string{"r.settleArchive()", "r.removeCopies()", "r.removeOwnBackups()", "r.finish()"} {
+		if !strings.Contains(cc, w) {
+			t.Errorf("conclude() does not call %s", w)
+		}
+	}
+	if !(strings.Index(cc, "r.settleArchive()") < strings.Index(cc, "r.removeCopies()") && strings.Index(cc, "r.removeCopies()") < strings.Index(cc, "r.removeOwnBackups()") &&
+		strings.Index(cc, "r.removeOwnBackups()") < strings.Index(cc, "r.finish()")) {
+		t.Error("the run's own backups are removed after the archive is put back and the copies removed, and before the final checks")
+	}
+	if !strings.Contains(cc, "!r.terminalEstablished()") || strings.Index(cc, "!r.terminalEstablished()") > strings.Index(cc, "r.settleArchive()") {
+		t.Error("nothing is removed when a restore may still run (an end that is not established returns first)")
 	}
 	// the preflight itself writes nothing: no statement that changes data or a file, no job request
 	pf := s[at("func (r *eidRun) preflight() bool {"):]

@@ -73,6 +73,25 @@ same size and position, and two dumps at the same position with the same GTID. T
 atomic capture (restic scans a live directory); the record and artifact are observed in the same
 snapshot.
 
+## What holds for an archive-only backup and what for a local one chosen by id
+
+`ReseedFromBackupID` takes two routes. A record whose original was removed (`OriginalRemoved`) goes to `reseedFromArchivedBackup`
+(this document). Any other record goes to `JobReseedLogicalBackupFromPathWithOptions` with the record's `Dest`, as before this change.
+The guarantees below were read from the source (`ProcessReseedLogical` and its callees), not assumed; only the generation row is common.
+
+| | archive-only (staged) | local, chosen by id |
+|---|---|---|
+| what the request carries to the job | the staged selection (`staged_backup_*`: id, tool, source, snapshot, destination, position, the digest of the staged files) | the path (`backup_path`) of the record's `Dest`; no `selected_backup_id`, so the job's `recheckSelectedReseedBackup` does not run |
+| the file is gone or replaced before the job reads it | refused: the job rechecks the record, the snapshot, the work directory and its digest; the restore uses the staged copy, "never another backup, whatever the path is" | gone: `acceptLogicalPayloadPath` (not selected) returns no path, the job logs "falling back to discovered backup" and resolves a backup as a default reseed does (what it resolves is not examined here). Present but changed: restored as it is; the change check (`backupFileLocked`) ran at the request, and `chosenArtifactUnchanged` repeats it at the job only for a request that chose its backup, which an explicit-ID request does not |
+| replication-position coverage | checked at the request on the recorded position and on the position of the copy, and again by the job (`recheckStagedArchiveBackup`) | the request checks that the record has a position (`hasReplicationPosition`); the job's own recheck by id does not run (no `selected_backup_id`) |
+| the dispatcher and the request | a publication mark (`reseedPublishing`) holds the dispatch until the request has stored its job | none: the mark is set only by the staged request |
+| a copy staged by the request | removed by the owner of the moment (request, cancel or job) at every exit | none is made |
+| generation per reservation | yes | yes: every reservation and every state armed by name takes a generation, the job's end writes only under its own (`whileOwningReservation`) |
+
+The regtest `testReseedExplicitBackupID` observes the local row rather than asserting it (F and S3: "what the build does there is the
+finding"); a native PASS of that test does not say the local route behaves as the archive-only one. This change does not alter the local route
+except through the generation (a job whose reservation was released and taken again by another owner leaves the new owner's state alone).
+
 ## Settings
 
 `backup-verification` and `backup-verification-level` decide the automatic verification after a
@@ -422,8 +441,8 @@ in the journal, in the `terminal_restore_outcome` evidence and in the RESULT lin
 job's record shows its end and, three polls in a row, no member shows a reseeding state or a restore job not done
 ("by the flags and the job records only": no process is individually verified); `UNRESOLVED` otherwise, including
 a job whose end was not shown, a member that cannot be read, or a request whose outcome is unknown. A timeout, a cleared
-flag or a healthy channel establishes nothing. It writes nothing to the cluster. The wrapper does not read it (it
-removes markers on a PASS only); it is what the person clearing a marker reads for question 2.
+flag or a healthy channel establishes nothing. It writes nothing to the cluster. It is what an operator needs to resolve a
+run that was left in doubt.
 
 The scenarios of one run write into one table whose id is the primary key. The id blocks they write (the seed, S2, S4, S4b,
 the S3 rotation, S3 and the three marker rows) are declared once (`eidRowPlan`), every scenario takes its block from
@@ -449,15 +468,46 @@ makes the catalogue gain a second record and the run stops; the test also refuse
 backup registered. The records that were in the catalogue at the start are fingerprinted and reported at the end if
 they changed or left, as evidence only.
 
-What the first backup replaces is checked before it, not reported after. The primary's backup folder has one fixed
+What the first backup replaces is decided before it, and is nothing. The primary's backup folder has one fixed
 artifact path per tool, so a new backup overwrites the last one of that tool and retires its record (deleted when no
-archive snapshot holds it). The run lists those files and records with the digest of each, refuses to go on unless the
-owner's consent file (`<working dir>/<cluster>/eid-replace-consent.json`) is exactly that list, copies the files into a
-folder it creates (`eid-preserved-<start>`) with their records, and checks each copy by digest before the first backup.
-Its registered copies are named for the run, so a copy of an earlier run is never taken for its own.
+archive snapshot holds it). The run lists what is in the folder under the tool's name and the live catalogue records of that
+tool that point into it, with sizes, and refuses (`SETUP_INVALID`, stage `PREFLIGHT`, nothing changed) when the list is not
+empty: whose that state is cannot be established, so it is neither replaced nor preserved. There is no consent file, marker or
+flag. The folder is read again immediately before the run's first write. The same rule applies to `testReseedSQLJobsMode`, whose
+local backup replaces the same artifact (`regtest/reseed_primary_backups.go`).
+
+At its end the run removes the backups it made and nothing else: the catalogue records it attributed to its own backup jobs
+(the id was not in the catalogue before, the job started after the request, the only new logical record of the primary),
+newest first, through `DeleteBackupByID` (the artifact and its metadata file for a live record, the record alone for a replaced
+one), and reads the folder again. It does so only when it started from a folder it saw empty and its restores are shown to have
+ended (the terminal restore outcome is `ENDED` or `NOT_APPLICABLE`, the same observation that gates the drop of the schema) and
+no backup of the cluster runs. Otherwise the backups are kept as evidence and the end says so. A record that is not the run's is
+never removed; a file that no record of the run accounts for is left and named. Anything left is a `cleanup` entry
+(`CLEANUP_FAILED`): the next run refuses until it is gone. The records are written to the evidence (`own_backups_before_removal`,
+`own_backups_removed`) first. The run's archive repository (`archive-eid-<start>`, created by the run with an exclusive `mkdir`) and
+its snapshots stay, as evidence, and are never reused. The removal of the run's own backups through `DeleteBackupByID` is covered
+by Go tests of the decision (clean, existing, repeat run, refused removal, foreign record) and has not been run against a live cluster.
+Its registered copies are named for the run and each file is created exclusively. Cleanup unregisters only the new record attributed
+to that registration, not a record that merely names the same path. Copies stay when the terminal restore outcome is `UNRESOLVED`.
+
+Both archive names pass only when S4 restored the older backup, S5 refused the uncovered one and the S5 control restored the
+covered one: a run with no failure but without all three (a baseline that refuses S4, a scenario not run) ends as
+`ASSERTION_FAILED`. Staging checks read the path without creating it; unreadable staging or configured snapshot inventories cannot pass.
+`testReseedExplicitBackupIDCleanupReport` takes what its deferred cleanup finds into its native result.
+
+`testReseedSQLJobsMode` runs its C1/C3 cancels only after successful publication and observation of the open row, reservation and selected
+backup. It does not attempt another cancel in failure teardown: a task name alone cannot identify its own reservation. A cancel releases
+the reservation and closes the row whether or not the job had started, so it does not show that a restore returned. The successful end of
+E1 proves that its restore and any earlier dispatched restore have ended (one logical reseed of a server is dispatched at a time).
+A run that made a request and did not reach that end keeps the schema and backup even when a restore may not have started. Otherwise
+they are removed only when, in addition, three looks in a row find no restore on any member: the flags and job records
+(`restoreActiveIn`) and the replica's sessions for a statement of a restore (`restoreInFlight`, as the reseed coverage tests use it).
+What is kept stays as evidence, and the end says why (`CLEANUP_FAILED`, `cleanup_kept`). The looks are samples, not a proof that no
+process exists. The schema is the run's only when its own `CREATE DATABASE` succeeded, and after the drop it is read on both members:
+whatever is not shown gone is reported.
 
 The schema the run creates (`reseedtest`) is the run's own, and only the run's own CREATE DATABASE establishes that:
-a schema that merely has the name is never dropped. At the end the run drops it after recording both members' view of it
+a schema that merely has the name is never dropped. Preflight checks for the fixture on both members. At the end the run drops it after recording both members' view of it
 (`fixture_before_drop`), unless a restore of the run is not shown to have ended (then it stays, and the report says so and
 why). A replica that is behind or has stopped does not keep the run from dropping it on the primary (an earlier version
 returned before the drop in that case and left the schema, and the next run stopped at its preflight); the replica is
@@ -466,8 +516,8 @@ reported as a topology condition and the drop reaches it when it resumes. Whatev
 columns of `edge`, rows, creation time) and whether that has the shape of the fixture; the shape is not ownership, so the
 run does not drop it: its owner preserves it and removes it, and the run is repeated. The result carries `stage`, set
 on the first line of the run: `PREFLIGHT` while nothing durable has been changed (the preflight only reads; the run's
-in-memory settings are changed and put back), `EXECUTED` from before the preservation of what the first backup would
-replace, which is the first action that writes. `SETUP_INVALID` alone does not say which: a failed restore control also
+in-memory settings are changed and put back), `EXECUTED` from the second read of the backup folder, just before the first action
+that writes. `SETUP_INVALID` alone does not say which: a failed restore control also
 ends as `SETUP_INVALID`, with the stage `EXECUTED`. A run that ended in its preflight reports no `cleanup` and no
 `topology` entry of its own (the configured repository is compared only when it was read).
 

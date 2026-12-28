@@ -106,7 +106,7 @@ func (r *eidRun) seedCleanupFixture(label string) bool {
 	return true
 }
 
-func (r *eidRun) cleanupRun() bool {
+func (r *eidRun) cleanupRun() (ok bool) {
 	r.stage = "PREFLIGHT"
 	e := r.edgeRun
 	cl := r.cl
@@ -130,12 +130,15 @@ func (r *eidRun) cleanupRun() bool {
 		return r.invalid("the replica is not caught up: %s", lag)
 	}
 	r.stage = "EXECUTED" // from the first statement that writes
-	// whatever happens, the schema this test created is not left behind: dropped for real, and only if it exists and the test created it
-	defer func() {
-		if !r.schema {
+	// whatever happens, the schema this test created is not left behind: dropped for real, and only if it exists and the test owns it.
+	// Once a case's DROP is accepted, it cannot claim a schema created after that DROP. The reads still decide whether cleanup is confirmed.
+	created := false
+	released := func() { created, r.schema = true, false }
+	defer r.concludeAfter(&ok, func() {
+		if !r.schema && !created {
 			return
 		}
-		if n, err := eidCount(e.m, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='reseedtest'"); err == nil && n > 0 {
+		if n, err := eidCount(e.m, "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name='reseedtest'"); r.schema && err == nil && n > 0 {
 			if err := eidExec(e.m, "DROP DATABASE IF EXISTS reseedtest"); err != nil {
 				r.cleanup = append(r.cleanup, "the schema reseedtest, created by this test, could not be dropped on the primary: "+err.Error())
 			}
@@ -151,7 +154,7 @@ func (r *eidRun) cleanupRun() bool {
 		if c, ok := r.waitHealthy(3 * time.Minute); !ok {
 			r.topology = append(r.topology, fmt.Sprintf("the replica's channel is not healthy at the end: %+v", c))
 		}
-	}()
+	})
 
 	why := "the test created the schema and no restore is involved"
 	said := func(lists ...[]string) string { return strings.Join(append([]string{}, flatten(lists)...), " | ") }
@@ -177,6 +180,9 @@ func (r *eidRun) cleanupRun() bool {
 	// B. control: the DROP is real and confirmed on the primary, the replica is reported behind (simulated); the truth about the replica is read
 	r.outcomes["B"] = "NOT_RUN"
 	end = r.dropFixture(true, why, eidSimLag, eidRealFixtureOps)
+	if end.DropErr == "" {
+		released()
+	}
 	cleanup, topology = eidFixtureLeftover(end, e.m.URL, e.r.URL)
 	r.note("case_B_confirmed_drop_replica_behind", map[string]any{"simulated": []string{eidSimLag}, "end": end, "cleanup": cleanup, "topology": topology})
 	r.check("B1 the DROP was accepted and the schema is gone from the primary (read)", end.DropErr == "" && end.PrimaryLeft == 0, fmt.Sprintf("DropErr=%q primary %d", end.DropErr, end.PrimaryLeft))
@@ -196,6 +202,9 @@ func (r *eidRun) cleanupRun() bool {
 	r.outcomes["C"] = "NOT_RUN"
 	if r.seedCleanupFixture("C") {
 		end = r.dropFixture(true, why, "", eidRealFixtureOps)
+		if end.DropErr == "" {
+			released()
+		}
 		cleanup, topology = eidFixtureLeftover(end, e.m.URL, e.r.URL)
 		r.note("case_C_nothing_simulated", map[string]any{"simulated": []string{}, "end": end, "cleanup": cleanup, "topology": topology})
 		r.check("C1 the schema is gone from both members (read)", end.DropErr == "" && end.PrimaryLeft == 0 && end.ReplicaLeft == 0, fmt.Sprintf("%+v", end))
@@ -214,6 +223,9 @@ func (r *eidRun) cleanupRun() bool {
 			return eidRealFixtureOps.count(s)
 		}
 		end = r.dropFixture(true, why, eidSimLag, ops)
+		if end.DropErr == "" {
+			released()
+		}
 		cleanup, topology = eidFixtureLeftover(end, e.m.URL, e.r.URL)
 		r.note("case_D_accepted_primary_unread_replica_behind", map[string]any{"simulated": []string{eidSimReadErr, eidSimLag}, "end": end, "cleanup": cleanup, "topology": topology})
 		r.check("D1 the DROP was accepted and the primary count is unknown", end.DropErr == "" && end.PrimaryLeft == -1, fmt.Sprintf("DropErr=%q primary %d", end.DropErr, end.PrimaryLeft))
@@ -245,6 +257,13 @@ func outcomeOf(failures []string, c string) string {
 }
 
 func (r *eidRun) cleanupConcluded() bool { return r.class() == "PASS" }
+
+// concludeAfter runs the deferred end of a run and then takes what that end recorded into the native result: a cleanup or
+// topology failure found there makes a result that was true false.
+func (r *eidRun) concludeAfter(ok *bool, end func()) {
+	end()
+	*ok = *ok && r.cleanupConcluded()
+}
 
 // reportCleanupRun is the RESULT and OUTCOMES lines of the run, in the format of the explicit-ID test: the class, the stage, and the
 // terminal restore outcome (no restore is dispatched by this test).
