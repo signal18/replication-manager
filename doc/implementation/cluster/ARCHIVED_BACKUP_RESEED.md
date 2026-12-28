@@ -288,9 +288,10 @@ before the lock is released, so no part of an operation that timed out runs late
 PostgreSQL take no connection here and are unchanged.
 
 The budget is tested in Go (`srv_job_entrylock_connbound_test.go`) with a fake database/sql driver: a connection that waits until
-its context ends, and a small model of the jobs table. A real handshake stall and the jobs table mode on a server are not covered
-by a regtest: no test injects a stall. The jobs table mode is exercised by the named regtest `testReseedSQLJobsMode`
-(publication, the cancel's UPDATE of a real row, the close of the row); the other named reseed tests run in the API jobs mode.
+its context ends, and a small model of the jobs table. The normal path of the jobs table mode ran on a server: the named regtest
+`testReseedSQLJobsMode` (publication, the cancel's UPDATE of a real row, the close of the row) passed on a MariaDB 11.8.10 pair.
+A real connection or handshake stall was not run on a server, and no regtest injects one. The other named reseed tests run in the
+API jobs mode.
 
 What an unclosed row does (source-verified; the model of the Go tests follows these predicates, it was not run on a server).
 The row the request inserted is in state 0, not done. The next request for the same task is refused while the latest row of
@@ -486,7 +487,7 @@ never removed; a file that no record of the run accounts for is left and named. 
 (`CLEANUP_FAILED`): the next run refuses until it is gone. The records are written to the evidence (`own_backups_before_removal`,
 `own_backups_removed`) first. The run's archive repository (`archive-eid-<start>`, created by the run with an exclusive `mkdir`) and
 its snapshots stay, as evidence, and are never reused. The removal of the run's own backups through `DeleteBackupByID` is covered
-by Go tests of the decision (clean, existing, repeat run, refused removal, foreign record) and has not been run against a live cluster.
+by Go tests of the decision (clean, existing, repeat run, refused removal, foreign record); the two archive tests removed their own backups this way on a MariaDB 11.8.10 pair.
 Its registered copies are named for the run and each file is created exclusively. Cleanup unregisters only the new record attributed
 to that registration, not a record that merely names the same path. Copies stay when the terminal restore outcome is `UNRESOLVED`.
 

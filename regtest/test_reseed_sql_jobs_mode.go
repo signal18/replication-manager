@@ -56,7 +56,7 @@ import (
 // cancellations close a row and clear a reservation, but do not prove a restore stopped. Without terminal evidence the fixture stays.
 //
 // Evidence: log lines named TEST reseed sql jobs mode (EVIDENCE <key> <json> for the rows of the jobs table at each step, RESULT <json>).
-// Named-only, not in ALL. Not run by its author: it needs a run on a suitable disposable cluster.
+// Named-only, not in ALL. It needs a declared disposable cluster.
 // Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedSQLJobsMode
 func (regtest *RegTest) TestReseedSQLJobsMode(cl *cluster.Cluster, conf string, test *cluster.Test) bool {
 	if why := sjmSkip(cl); why != "" {

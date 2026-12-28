@@ -19,8 +19,8 @@ package cluster
 // change the rows their WHERE clause names, the SELECT of jobInsertTask returns the task's last row): the number of rows an
 // UPDATE affects is the number the model's rows give, never a constant. It is not MariaDB: it does not parse SQL, it recognises
 // the statements of these code paths by their text, so what it shows is how replication-manager reacts to those predicates, not
-// that a real server accepts the statements (the jobs table mode has no runtime coverage: the lab runs used the API mode).
-// A real handshake stall is not reproduced.
+// that a real server accepts the statements. The normal path of the jobs table mode runs on a server in the named regtest
+// testReseedSQLJobsMode (publication, cancel, close of the row). No test reproduces a real connection or handshake stall.
 //
 // What is real: ReseedFromBackupID, storeReseedEntryHeldBy, whileOwningReservation, closeLogicalReseedJobRow, JobsCancelTasks, the
 // reservations and their generations, the staged copy of an archived backup and its removal, the locks. A complete job (a
