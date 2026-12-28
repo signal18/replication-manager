@@ -20,49 +20,6 @@ current implementation after the config-sync rework (commits `6197888df`, `678df
 
 The rework below only touches the **config repo** save+push. The `.pull` BO channel is untouched.
 
-## The -pull repository repairs itself (28/12/2026)
-
-The `.pull` clone is read-only for replication-manager: the remote is always right, so the local
-clone can always be brought back on it, by the instance itself, on the active and on the standby
-alike (`PullCloud18Configs` runs on both). Before, any pull error deleted `.pull/.git` and recloned
-at once, every pull cycle, and `CloneConfigFromGit` returned "already up-to-date" as an error, so
-an unchanged repository was recloned every cycle too; a clone that could not finish within its
-timeout left `.pull` without a repository for good, and a refused pull token was never renewed
-(only a refused push asks the renewal, and the standby never pushes).
-
-One classifier, `manager.ClassifyPullFailure` (`config/manager/pull_repair.go`), and one sync,
-`ConfigManager.SyncPullRepo`, called from `server.syncPullRepo` (`server/server_git_pull_repair.go`):
-
-| Failure | Action | State |
-|---|---|---|
-| none / up-to-date / empty remote | nothing | cleared |
-| network, timeout, connection refused, git server 5xx or 429 | `.git` kept, next try spaced | GWARN003@git |
-| token refused (401, 403) | `.git` kept, forced token renewal (`rotateCloud18GitTokens(conf, true)`, the push side's renewal), then the registration again through the Cloud18 realm when GitLab refuses it (GWARN022 when a person is needed) | GERR003@git, reason "the git server refused the pull token" |
-| repository not found | `.git` kept | GERR003@git |
-| anything else: the remote history rewritten (non-fast-forward, an orphan commit pushed with force), missing objects, a corrupt or missing `.git` | fetch + hard reset to the remote (`config.ForcePullFromRepo`, which now returns its errors); when that fails, a fresh shallow clone into `<working dir>/.tmp/repman-pull-clone-*`, its `.git` swapped in (`swapGitMetadata`, the old one kept until the new one is in place), then the remote head checked out over the working tree | cleared when repaired, GERR003@git when not |
-
-- The clone is never removed before its replacement exists: a failed clone leaves `.pull` as it
-  was. Untracked files of the working tree stay. A side clone left by a crash is removed by the
-  next one (never more than one on disk, F3).
-- The tries after a failure are spaced in pull cycles (`pullRetry`): 1, 2, 4, then every 8 cycles
-  while it keeps failing, reset by a success. No new setting: the spacing follows the existing pull
-  cadence. During a git server outage an instance asks it at most every 8 cycles, and never reclones.
-- The token renewal is safe on a pair: each instance has its own project tokens, named after its
-  arbitration unique id (`cloud18Declare`, #2528), and the renewal rotates the token it holds
-  (self rotation), so a standby's renewal never revokes the active's token.
-- An index replication-manager may not open is removed and the reset made again, before any
-  reclone: a git command run as root inside `.pull` (`git status` refreshes the index) rewrites
-  `.git/index` as root, and every pull and reset of the replication-manager user then fails with
-  "open .pull/.git/index: permission denied" (seen on a dev instance, 28/12: one needless reclone).
-  The index is derived data and its directory is the instance's own. Inspect `.pull` as the
-  replication-manager user, never as root.
-- A successful repair logs a WARN line "Cloud18 pull repository repaired by itself (reset|reclone)".
-- Tests: `config/manager/pull_repair_test.go` (a local git remote: first clone, plain pull,
-  rewritten history reset without reclone, corrupt `.git` recloned aside and swapped, failed reclone
-  keeps the directory, 502/503/refused keep `.git` as a warning, 401/403 an error),
-  `server/server_git_pull_repair_test.go` (spacing, the renewal asked on a standby, GERR003 vs
-  GWARN003).
-
 ## Save is an event; the work is a callback
 
 Config persistence is split so the heavy work never rides a caller's goroutine or the monitor tick:

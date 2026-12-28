@@ -398,13 +398,7 @@ func (cm *ConfigManager) classifyGitOperationError(operation string, err error) 
 			status.Recoverable, status.Reason = classifyRecoverableGitSyncError(err)
 		}
 	case gitOperationPull:
-		var pe *PullSyncError
-		if errors.As(err, &pe) {
-			// the -pull sync classified it already (pull_repair.go): one classifier
-			status.Recoverable, status.Reason = pe.Class == PullFailureTransient, pe.Reason
-		} else {
-			status.Recoverable, status.Reason = classifyRecoverableGitSyncError(err)
-		}
+		status.Recoverable, status.Reason = classifyRecoverableGitSyncError(err)
 	}
 
 	if status.Reason == "" {
@@ -834,11 +828,6 @@ func classifyRecoverableGitSyncError(err error) (bool, string) {
 		return true, "empty remote repository"
 	}
 
-	// the git server or the network failing (5xx, timeout, refused): tried again later
-	if reason, ok := gitNetworkFailure(err); ok {
-		return true, reason
-	}
-
 	if errors.Is(err, io.EOF) {
 		return true, "unexpected EOF"
 	}
@@ -873,7 +862,15 @@ func classifyRecoverableGitSyncError(err error) (bool, string) {
 		"couldn't find remote ref",
 		"reference does not exist",
 		"unable to resolve reference",
+		"connection reset",
+		"connection refused",
+		"connection timed out",
+		"timeout",
+		"temporary",
 		"eof",
+		"tls handshake timeout",
+		"network is unreachable",
+		"no route to host",
 	}
 	for _, sub := range recoverableSubstrings {
 		if strings.Contains(msg, sub) {

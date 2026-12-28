@@ -36,7 +36,6 @@ import (
 	masker "github.com/ggwhite/go-masker"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/filemode"
 	git_obj "github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	git_https "github.com/go-git/go-git/v5/plumbing/transport/http"
@@ -3165,53 +3164,10 @@ func (conf *Config) FetchRemoteRootFiles(dir string, user string, tok string, pr
 	return out, nil
 }
 
-// PullConfigFromGit pulls origin into the existing clone at dir (bounded by gitNetworkTimeout).
-// An up-to-date clone or an empty remote is no error: nil means the clone holds the remote's
-// head. A repository the server does not know asks for the GitLab projects (CreateGitlabProjects),
-// as the clone does. Every other error is returned as go-git gives it, for the caller to classify
-// (the -pull repair, config/manager/pull_repair.go).
-func (conf *Config) PullConfigFromGit(user string, tok string, dir string) error {
-	auth := &git_https.BasicAuth{
-		Username: user, // yes, this can be anything except an empty string
-		Password: tok,
-	}
-	r, err := git.PlainOpen(dir)
-	if err != nil {
-		if conf.IsEligibleForPrinting(ConstLogModGit, LvlErr) {
-			log.Errorf("Git error : cannot PlainOpen : %s", err)
-		}
-		return err
-	}
-	w, err := r.Worktree()
-	if err != nil {
-		if conf.IsEligibleForPrinting(ConstLogModGit, LvlErr) {
-			log.Errorf("Git error : cannot Worktree : %s", err)
-		}
-		return err
-	}
-	// Bounded: go-git has no default network timeout and a hung pull
-	// holds the git mutex forever, freezing config saves and the main loop.
-	ctx, cancel := context.WithTimeout(context.Background(), gitNetworkTimeout)
-	defer cancel()
-	err = w.PullContext(ctx, &git.PullOptions{
-		RemoteName:   "origin",
-		Auth:         auth,
-		SingleBranch: true,
-		Force:        true,
-	})
-	if err == nil || errors.Is(err, git.NoErrAlreadyUpToDate) || errors.Is(err, transport.ErrEmptyRemoteRepository) {
-		return nil
-	}
-	if errors.Is(err, transport.ErrRepositoryNotFound) {
-		conf.CreateGitlabProjects()
-	} else if conf.IsEligibleForPrinting(ConstLogModGit, LvlErr) {
-		log.Errorf("Git error : cannot Pull : %s", err)
-	}
-	return err
-}
-
 func (conf *Config) CloneConfigFromGit(url string, user string, tok string, dir string) error {
 	var err error
+	var r *git.Repository
+	var w *git.Worktree
 
 	auth := &git_https.BasicAuth{
 		Username: user, // yes, this can be anything except an empty string
@@ -3224,7 +3180,47 @@ func (conf *Config) CloneConfigFromGit(url string, user string, tok string, dir 
 
 	path := dir
 	if _, err = os.Stat(path + "/.git"); err == nil {
-		err = conf.PullConfigFromGit(user, tok, path)
+
+		// We instantiate a new repository targeting the given path (the .git folder)
+		r, err = git.PlainOpen(path)
+		if err != nil {
+			if conf.IsEligibleForPrinting(ConstLogModGit, LvlErr) {
+				log.Errorf("Git error : cannot PlainOpen : %s", err)
+			}
+			return err
+		}
+
+		// Get the working directory for the repository
+		w, err = r.Worktree()
+		if err != nil {
+			if conf.IsEligibleForPrinting(ConstLogModGit, LvlErr) {
+				log.Errorf("Git error : cannot Worktree : %s", err)
+			}
+			return err
+		}
+		// Pull the latest changes from the origin remote and merge into the current branch
+		//git_ex.Info("git pull origin")
+		// Bounded: go-git has no default network timeout and a hung pull
+		// holds the git mutex forever, freezing config saves and the main loop.
+		ctx, cancel := context.WithTimeout(context.Background(), gitNetworkTimeout)
+		defer cancel()
+		err = w.PullContext(ctx, &git.PullOptions{
+			RemoteName:   "origin",
+			Auth:         auth,
+			SingleBranch: true,
+			//RemoteURL:    url,
+			Force: true,
+		})
+		if err != nil && err != git.NoErrAlreadyUpToDate && err != transport.ErrEmptyRemoteRepository {
+			if err == transport.ErrRepositoryNotFound {
+				conf.CreateGitlabProjects()
+			} else {
+				if conf.IsEligibleForPrinting(ConstLogModGit, LvlErr) {
+					log.Errorf("Git error : cannot Pull : %s", err)
+				}
+			}
+		}
+
 	} else {
 		// Clone the given repository to the given directory
 		//git_ex.Info("git clone %s %s --recursive", url, path)
@@ -3434,86 +3430,44 @@ func (conf *Config) PushConfigToGit(url string, tok string, user string, dir str
 	return err
 }
 
-// ForcePullFromRepo brings a read-only clone back on its remote whatever happened to the history:
-// it fetches origin (bounded by gitNetworkTimeout, forced, shallow) and hard resets the current
-// branch and the working tree to the remote branch. It is the repair of a pull refused because the
-// remote history was rewritten (non-fast-forward, an orphan commit pushed with force): no reclone.
-// Every error is returned; files the repository does not track are left in place.
+// PullAndMergeWithConflictResolution pulls and merges changes, handling conflicts manually.
 func ForcePullFromRepo(r *git.Repository, url string, auth *git_https.BasicAuth) error {
-	ctx, cancel := context.WithTimeout(context.Background(), gitNetworkTimeout)
-	defer cancel()
-	err := r.FetchContext(ctx, &git.FetchOptions{
+	// Fetch the changes from the remote repository
+	err := r.Fetch(&git.FetchOptions{
 		RemoteName: "origin",
 		Auth:       auth,
 		RemoteURL:  url,
 		Force:      true,
-		Depth:      1,
 	})
-	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+	if err != nil && err.Error() != "already up-to-date" {
 		return fmt.Errorf("cannot fetch from repository %s: %w", url, err)
 	}
+
+	// Get the local and remote references
 	localRef, err := r.Head()
 	if err != nil {
 		return fmt.Errorf("cannot get local HEAD reference: %w", err)
 	}
-	remoteRef, err := r.Reference(plumbing.NewRemoteReferenceName("origin", localRef.Name().Short()), true)
+
+	// Get the remote reference for the same branch (assuming you are pulling from the same branch)
+	remoteRefName := plumbing.NewRemoteReferenceName("origin", localRef.Name().Short())
+	remoteRef, err := r.Reference(remoteRefName, true)
 	if err != nil {
 		return fmt.Errorf("cannot get remote reference: %w", err)
 	}
-	w, err := r.Worktree()
-	if err != nil {
-		return fmt.Errorf("cannot open the working tree: %w", err)
-	}
-	return ResetTrackedFiles(r, w, remoteRef.Hash())
-}
 
-// ResetTrackedFiles hard resets the branch, the index and the working tree to commit, on the files
-// the commit or the current index track only: a plain go-git hard reset also deletes every file the
-// index does not track (data applied next to the clone, a file the old clone never had), which a
-// clone or a pull never does.
-func ResetTrackedFiles(r *git.Repository, w *git.Worktree, commit plumbing.Hash) error {
-	c, err := r.CommitObject(commit)
-	if err != nil {
-		return fmt.Errorf("cannot read commit %s: %w", commit, err)
-	}
-	tree, err := c.Tree()
-	if err != nil {
-		return fmt.Errorf("cannot read the tree of %s: %w", commit, err)
-	}
-	seen := map[string]bool{}
-	var files []string
-	add := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			files = append(files, name)
+	w, _ := r.Worktree()
+	if err = w.Reset(&git.ResetOptions{Commit: remoteRef.Hash(), Mode: git.HardReset}); err == nil {
+		if err := w.Pull(&git.PullOptions{
+			RemoteName: "origin",
+			Auth:       auth,
+			RemoteURL:  url,
+			Force:      true,
+		}); err != nil {
+			fmt.Printf("git error: %s", err.Error())
 		}
 	}
-	walker := git_obj.NewTreeWalker(tree, true, nil)
-	defer walker.Close()
-	for {
-		name, entry, werr := walker.Next()
-		if werr == io.EOF {
-			break
-		}
-		if werr != nil {
-			return fmt.Errorf("cannot walk the tree of %s: %w", commit, werr)
-		}
-		if entry.Mode != filemode.Dir {
-			add(name)
-		}
-	}
-	if idx, ierr := r.Storer.Index(); ierr == nil {
-		for _, e := range idx.Entries {
-			add(e.Name) // a file the remote removed is removed here too
-		}
-	}
-	if len(files) == 0 {
-		// an empty tree and an empty index: nothing to check out (no Files would mean every file)
-		return w.Reset(&git.ResetOptions{Commit: commit, Mode: git.SoftReset})
-	}
-	if err := w.Reset(&git.ResetOptions{Commit: commit, Mode: git.HardReset, Files: files}); err != nil {
-		return fmt.Errorf("cannot reset to %s: %w", commit, err)
-	}
+
 	return nil
 }
 
