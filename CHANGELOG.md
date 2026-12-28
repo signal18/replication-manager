@@ -5,10 +5,13 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.0.6] - Unreleased
+## [4.0.6] - 2026-12-28
 
 A release of the 4.0 line: a reseed checks that the primary still covers the backup it restores, a returning old master holding data is never restored
-over automatically, and the configuration save hardened. Also the orchestrators (type entries, Proxmox and
+over automatically, a renewed Cloud18 git token is no longer lost at the next restart, a standby that registers
+again by itself never pushes the configuration, and the configuration save hardened. The code is organised in
+plugin families under `plugins/` (orchestrators, proxies, monitors, logs, archives, alerts, credential stores),
+each behind its interface; the plugin set is published as wire 5. Also the orchestrators (type entries, Proxmox and
 OpenStack VMs, the script contract), Vigie, the assistant of the GUI, and the retirement of the SSH monitoring
 tunnel.
 
@@ -21,6 +24,17 @@ tunnel.
   refused (409); a key file that gives no key is an error line at start.
 
 ### Fixed
+- Cloud18 git: an instance that renews its personal git token keeps the renewed token after a restart. The renewal
+  wrote the new token beside the server's credential store, which is read first: on an instance whose store
+  already held the token (or whose token is set in the configuration file under `/etc`), the first restart after a
+  renewal brought back the token GitLab had just revoked, and every pull and push was refused from then on. The
+  renewed token is now written through the credential store, like the project tokens.
+- Cloud18 registration: a standby never pushes the configuration. An instance whose token GitLab refuses registers
+  again by itself through Cloud18 (its daily token check); that registration pushed the configuration on any
+  instance, the standby of a pair included. Only the active instance pushes now; the standby keeps its new tokens
+  and pulls the active's configuration.
+- Configurator: the filterset `mariadb.engine.backhole` is renamed `blackhole`: the BLACKHOLE discovery tag never
+  matched it (#2696).
 - Reseed: the default reseed checks that the current primary still holds the binary logs a backup needs before
   restoring it (#2398, #2663). After a failover a replica could be restored from an old backup whose GTID the
   primary no longer had, and stop on error 1236. A logical reseed takes the newest considered backup that passes,
@@ -42,6 +56,14 @@ tunnel.
 - Packages: the plugin signer is built for the build machine, not the package target (#2621, #2622).
 
 ### Added
+- Configurator: a server's configuration holds only the options of its database release series (24 MariaDB and 14
+  MySQL series embedded), values imposed by version under one precedence; PostgreSQL is not judged by a series
+  (#2696). Off-switch `prov-db-config-series-filter`, on by default.
+- Configurator overlay `share/configurator/overlay`: files a contribution adds or replaces in a server's
+  configuration archive, one directory per database product, applied before the archive's checksum; the host
+  scripts (install, bootstrap, start, upgrade) per product, packaging and OS are overlay files (#2696).
+- Pre and post scripts around every orchestrator action, `prov-<type>-<action>-pre-script` and
+  `-post-script`, one wrapper; the older keys are read as aliases; the failover keeps its own hooks (#2693).
 - Orchestrators (#2634, #2658, #2657): named `[orchestrator.<name>]` blocks; one entry per type, inherited by its
   clusters, extra instances of a type, edited by the instance admin in Setup, Orchestrators. At the first start
   the upgrade migration creates each type's entry from the instance's values and attaches every cluster that ran
@@ -69,6 +91,15 @@ tunnel.
   instance settings (#2638).
 
 ### Changed
+- Plugins: the code is organised in families under `plugins/` (orchestrators: OpenSVC, Kubernetes, on-premise,
+  localhost, SlapOS, the script contract; proxies: ProxySQL, HAProxy, MaxScale, MyProxy, Consul, Sphinx, the
+  sharding proxy; monitors: the database monitor's reads and checks, the app product monitors; logs, archives,
+  alerts, credential stores). The common code calls each family's interface only. Proxmox runs as an enterprise
+  orchestrator plugin only (#2686, #2688, #2691, #2696, #2697, #2702).
+- Plugin set wire 5: one wire number for the published set, raised whenever a family's wire goes up; the
+  orchestrator wire 2 makes it 5. A 4.0.6 instance loads the wire 5 set its back office delivers; the builds
+  before keep wire 4.
+- Images: a 3.x release tag builds its own versioned images only, never `nightly`, `dev`, `latest` or `arb`.
 - The SSH monitoring tunnel is retired (#2669, #2670): `monitoring-tunnel-host`, `-credential`, `-key-path` are
   read and ignored with a warning. It covered SQL only and stopped the whole monitor on any SSH error.
 - replication-manager no longer calls the CRM for the personal credit, the sign-in bootstrap, the reachability
