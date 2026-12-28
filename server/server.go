@@ -144,6 +144,7 @@ type ReplicationManager struct {
 	clustersReady                atomic.Bool                        `json:"-"` // set once every cluster's Init (ACL users loaded) is done: /api/login answers 503 before, never 401
 	gitSyncBusy                  atomic.Bool                        `json:"-"`
 	cloud18PullBusy              atomic.Bool                        `json:"-"`
+	cloud18PullRetry             pullRetry                          `json:"-"` // the spacing of the -pull tries after a failure (server_git_pull_repair.go)
 	peerHealthBusy               atomic.Bool                        `json:"-"`
 	// sbHeartbeatFailUntil (unix seconds) severs the peer heartbeat both ways
 	// to simulate this node being isolated from its peer — the server-level

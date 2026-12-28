@@ -738,6 +738,10 @@ func (repman *ReplicationManager) PullCloud18Configs() {
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlErr, "Git manager not initialized")
 		return
 	}
+	// after a failure the tries are spaced (pullRetry): a git server down is not asked every cycle
+	if repman.Conf.GitUrlPull != "" && !repman.cloud18PullRetry.due() {
+		return
+	}
 	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Queue Pulling Cloud18 Configs")
 	repman.ConfigManager.GitPullDir() // Queue the pull
 	repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Waiting for Pulling Cloud18 Configs")
@@ -761,16 +765,11 @@ func (repman *ReplicationManager) PullCloud18Configs() {
 		// directory blocks the checkout of the ../plugins symlink the -pull repo now
 		// ships, which aborts the whole pull. Normalize it up front.
 		repman.normalizePullPluginSymlinks(pullDir)
-		err := repman.Conf.CloneConfigFromGit(repman.Conf.GitUrlPull, repman.Conf.GitUsername, repman.Conf.GitPullToken(), pullDir)
-		if err != nil {
-			os.RemoveAll(pullDir + "/.git")
-			repman.normalizePullPluginSymlinks(pullDir) // clear any remaining conflict before the retry
-			err = repman.Conf.CloneConfigFromGit(repman.Conf.GitUrlPull, repman.Conf.GitUsername, repman.Conf.GitPullToken(), pullDir)
-			if err != nil {
-				pullErr = err
-				repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlErr, "Error pulling cloud18 git config: %v", err)
-				return
-			}
+		// repaired by itself, on the active and the standby alike: never the .git removed before
+		// its replacement exists (server_git_pull_repair.go)
+		if err := repman.syncPullRepo(pullDir); err != nil {
+			pullErr = err
+			return
 		}
 
 		repman.applyPullDir(pullDir, false)
