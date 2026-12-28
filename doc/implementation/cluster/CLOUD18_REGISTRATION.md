@@ -113,6 +113,18 @@ old personal token back, and the next save wrote it everywhere. Reproduced by
   (`SetAll`, a new version as the newest, the server's file written at once), then the registration given
   to every cluster (`shareCloud18Registration`). An unchanged token makes no version.
 - The adoption of the server secrets kept in a cluster's file skips the git tokens (dropped with the copy).
+- **The personal token too (2026-12-28).** `keepGitAccessToken` (the renewal of a personal token,
+  `rotateCloud18PersonalToken`, and the token minted by the password path of `InitGitConfig`) wrote the
+  new token into `conf.Secrets` and the dynamic config only, beside the chain. On an instance whose
+  version store already held the token (versions adopted before the fix above, or the token set in the
+  config file under `/etc`, which the start makes a version), the first rebuild of the secrets (a restart)
+  gave back the token GitLab had just revoked: every pull and push refused. Seen on a standby: renewed on
+  28/10, restarted on 31/10, every pull refused since, and a standby never pushes, so nothing repaired
+  it. Now `keepGitAccessToken` writes the token through the chain as well (`writeGitTokensToChain`, the
+  write `keepCloud18GitTokens` uses). Reproduced, and kept as the regression, by
+  `TestCloud18PersonalTokenRenewalSurvivesARestart`, `TestCloud18PersonalTokenRenewalOverConfigFileToken`
+  and `TestCloud18PersonalTokenRenewalWithoutStoreVersion`. An instance already holding a revoked token
+  still needs the repair of a refused token (below); a refused pull on a standby does not ask it yet.
 - Guard: `config.PersonalGitTokenRefused` (an instance with `cloud18-git-project-id > 0` never takes a
   personal or OAuth token): `keepGitAccessToken`, the password path of `InitGitConfig`, the personal path
   of `RotateGitAccessToken`, `RotateCloud18PersonalToken`.

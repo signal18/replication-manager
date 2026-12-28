@@ -327,7 +327,7 @@ func (repman *ReplicationManager) rotateCloud18PersonalToken(conf *config.Config
 		return err
 	}
 	if rotated {
-		keepGitAccessToken(conf, conf.GetDecryptedValue("git-acces-token"))
+		repman.keepGitAccessToken(conf, conf.GetDecryptedValue("git-acces-token"))
 		repman.shareCloud18Registration(conf)
 		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlInfo, "Cloud18 personal git token renewed by itself until %s", conf.Cloud18GitTokenExpires)
 		repman.saveCloud18Registration(conf)
