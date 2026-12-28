@@ -5,10 +5,11 @@ All notable changes to replication-manager will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [3.1.58] - Unreleased
+## [3.1.58] - 2026-12-28
 
-A maintenance release of the 3.1 line: dependency update and configuration save hardening, and the plugin signer
-built for the build machine. Topology, monitoring and failover are unchanged.
+A maintenance release of the 3.1 line: a renewed Cloud18 git token is no longer lost at the next restart, a standby
+that registers again by itself never pushes the configuration, a dependency update and configuration save
+hardening, and the plugin signer built for the build machine. Topology, monitoring and failover are unchanged.
 
 ### Changed (dependencies and hardening)
 - `github.com/klauspost/compress` 1.18.7 to 1.20.2 in every Go module (#2652, backport of #2650). The peer
@@ -19,6 +20,15 @@ built for the build machine. Topology, monitoring and failover are unchanged.
   is refused (409); a key file that gives no key is an error line at start.
 
 ### Fixed
+- Cloud18 git: an instance that renews its personal git token keeps the renewed token after a restart. The renewal
+  wrote the new token beside the server's credential store, which is read first: on an instance whose store
+  already held the token (or whose token is set in the configuration file under `/etc`), the first restart after a
+  renewal brought back the token GitLab had just revoked, and every pull and push was refused from then on. The
+  renewed token is now written through the credential store, like the project tokens.
+- Cloud18 registration: a standby never pushes the configuration. An instance whose token GitLab refuses registers
+  again by itself through Cloud18 (its daily token check); that registration pushed the configuration on any
+  instance, the standby of a pair included. Only the active instance pushes now; the standby keeps its new tokens
+  and pulls the active's configuration.
 - Packages: the plugin signer is built for the build machine, not the package target (#2621, #2623).
 
 ## [3.1.57] - 2026-12-16
