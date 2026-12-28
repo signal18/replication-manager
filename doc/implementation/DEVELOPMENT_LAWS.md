@@ -276,28 +276,44 @@ This is T2 (don't reimplement what already exists) at the repository level, and
 it pairs with T9→T10 — the issue is where you discover the branch/PR that already
 exists before you open a duplicate.
 
-**T21. NEVER hand-edit the OpenSVC modulesets — they are generated exports and
-the collector is the reference.** `share/opensvc/moduleset_*.json` are exports
-of the OpenSVC collector's compliance rulesets: to change a config template,
-update the ruleset variable ON the collector (UI or
-`SetRulesetVariableValue`), then export and copy the JSON into `share/`. A code
-change that needs a template change ships only the Go getter and the
-`%%ENV:...%%` placeholder wiring (inert until the ruleset references it), plus a
-PR section giving the exact ruleset text to apply on the collector — see PR
-#1753 for the pattern. Instances pick updated modulesets up through the
-enterprise-compliance plugin (`prov-auto-update-compliance`, preserved variables
-never overwritten). A hand-edited share JSON diverges from the reference and is
-overwritten at the next export. Additionally, a branch that carries a moduleset
-export MUST first verify that no other active branch or open PR also modifies
-that moduleset file (`git diff origin/develop...origin/<branch> -- share/opensvc/`
-over the open branches): the file is replaced whole at each export, so two
-concurrent branches touching it guarantee a conflict or a silently lost ruleset
-change — coordinate the export order with the other branch's author (T20 at the
-moduleset level). Ideally the moduleset export is committed on `develop` itself
-— one lineage for the one reference, mirroring the collector — and a feature
-branch that depends on it cherry-picks that export commit; carrying an export
-inside a feature branch is the exception, and is what triggers the
-concurrent-branch check above.
+**T21. The collector is the base of the configurator modulesets: never hand-edit a moduleset
+export; a change without the collector goes to the overlay, by a pull request.** The configurator's
+modulesets (config fragments, file properties, filtersets) are the OpenSVC collector's compliance,
+the knowledge base. Its exports `share/opensvc/moduleset_*.json` are embedded in the binary, edited
+on the collector and exported from it (UI or `SetRulesetVariableValue`, then the export copied into
+`share/`), never by hand: the next export replaces a hand edit. So:
+- The decompiled copy `share/opensvc/modulesets/<moduleset>/` and the links of the overlay are
+  generated from the exports (`make modulesets`); `make modulesets-check` fails on any drift.
+  Neither is ever edited.
+- A change made without the collector (a contributor, a partner, a file the collector cannot hold,
+  dbjobs_new above 64 KB) is a file of the overlay `share/configurator/overlay/<top>/<branch>/<path
+  in the archive>`, in a commit or a pull request like any code: a real file adds a file to the
+  servers' archive or, at the path of a collector file, replaces it, in the ruleset branch whose
+  filter must select it. The database servers have one `<top>` per product (`mariadb`, `mysql`,
+  `percona`, each with the branches of the one database compliance): a server takes its product's
+  only, and a file common to the products is one file, the others a relative symbolic link to it.
+  The host scripts (install, bootstrap, start, upgrade) are overlay files too
+  (`<product>/<deb|rpm|package/...>/bootstrap/<arch>/`, `proxy/<type>/bootstrap/<arch>/`), never
+  rulesets of the collector; only the entry bootstrap is served, built from them.
+- Signal18 loads the contributions it accepts into the collector, at its own pace; the overlay copy
+  is then removed. The collector feed (`tools/moduleset feed`) is optional and wired into no build;
+  its connection comes from the environment only (`COLLECTOR_API`, `COLLECTOR_USER`,
+  `COLLECTOR_PASSWORD`), never from the repository (T15, T31).
+- A code change that needs a template change ships the Go getter and the `%%ENV:...%%`
+  placeholder wiring (inert until the ruleset references it), plus a PR section giving the exact
+  ruleset text to apply on the collector (PR #1753), or the file in the overlay.
+- Our own instances can get a new export before a release: the back office delivers it as the pull
+  copy to named instances only, never to every paid instance (on-premise clients get release
+  snapshots). Instances pick it up through the accept flow (its CRC; preserved variables are never
+  overwritten).
+- A branch that carries an export first checks that no other open branch carries the same export
+  (`git diff origin/develop...origin/<branch> -- share/opensvc/moduleset_<moduleset>.json`): the
+  file is replaced whole at each export, two branches with it guarantee a conflict or a lost change
+  (T20 at the moduleset level). Ideally the export is committed on `develop` itself.
+Example (2026-12-24): the exports were made the build of the repository tree in the morning, the
+direction undone the same day: the collector stays the base, the overlay receives what does not
+come from it (the jobs script first). Guide: doc/implementation/cluster/configurator/MODULESET_TREE.md
+and OVERLAY.md.
 
 **T22. Infrastructure & environment questions are answered by the infrastructure
 reference — never guessed.** Anything about the DEV or PRODUCTION infrastructure —

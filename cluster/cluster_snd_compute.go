@@ -20,15 +20,12 @@ import (
 // Proxies and apps are the two Compute kinds; both read their APUReading from the
 // ResourceManager (survives ServerMonitor/Cluster recreation) and emit every tick.
 
-// graphiteTokenReplacer: what a name may not carry in a graphite path segment, and what replaces it.
-var graphiteTokenReplacer = strings.NewReplacer("`", "", "?", "", " ", "_", ".", "-", "(", "-", ")", "-", "/", "_", "<", "-", "'", "-", "\"", "-", ":", "-")
-
 // GraphiteToken: a name as one segment of a graphite path, the ONE cleaner of every series repman
 // writes: a database server's host (mysql.<host>, dbu.<cluster>.<host>: graphiteHostname), a
 // proxy's backend (proxy.<type><id>.<rw|ro>-<backend>), a Compute unit (apu.<cluster>.<unit>), an
 // app (app.<cluster>.<app>), a network unit, an agent, a backup's table. Exported so the API hands
 // the GUI the exact token a series keys on; the GUI's carbonHost (Pages/Graphs) is its mirror.
-func GraphiteToken(s string) string { return graphiteTokenReplacer.Replace(s) }
+func GraphiteToken(s string) string { return graphite.Token(s) }
 
 // consumedAPUForEmit mirrors ConsumedDBUForEmit on the Compute track: floor each axis at
 // 1 (the reserved restart minimum) so a unit that is down or has not yet pushed still

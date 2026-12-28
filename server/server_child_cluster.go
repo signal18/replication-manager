@@ -20,7 +20,7 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/cluster/configurator"
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 	"github.com/signal18/replication-manager/config"
 	repmanmcp "github.com/signal18/replication-manager/mcp"
 	"github.com/signal18/replication-manager/utils/version"

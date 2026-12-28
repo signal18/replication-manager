@@ -12,6 +12,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -42,7 +43,7 @@ func TestWaitReplicaReachTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { db.Close() })
-		s := &ServerMonitor{Host: "db2", Port: "3306", URL: "db2:3306", ClusterGroup: c, DBVersion: mariadb,
+		s := &ServerMonitor{Observation: rdbms.Observation{DBVersion: mariadb}, Host: "db2", Port: "3306", URL: "db2:3306", ClusterGroup: c,
 			Conn: sqlx.NewDb(db, "sqlmock"), State: stateSlave,
 			SlaveStatus: runningReplicaStatus("binlog.000023", "464629870")}
 		c.Servers = []*ServerMonitor{s}

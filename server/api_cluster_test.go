@@ -16,6 +16,8 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	haproxyprx "github.com/signal18/replication-manager/plugins/proxies/haproxy"
+	proxysqlprx "github.com/signal18/replication-manager/plugins/proxies/proxysql"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -639,7 +641,7 @@ func TestSetClusterSetting_HaproxyMode_IgnoresOtherProxyTypes(t *testing.T) {
 	repman := newTestRepmanWithCluster(t, cl.Name, cl)
 
 	cl.Conf.HaproxyMode = "runtimeapi"
-	proxysql := &cluster.ProxySQLProxy{Proxy: cluster.Proxy{
+	proxysql := &proxysqlprx.ProxySQLProxy{Proxy: cluster.Proxy{
 		ClusterGroup: cl,
 		Datadir:      t.TempDir(),
 		Type:         config.ConstProxySqlproxy,
@@ -889,9 +891,9 @@ func newTestClusterForAPI(t *testing.T) *cluster.Cluster {
 
 // newTestProxyForReprov appends a proxy with a writable Datadir (cookies are
 // marker files under it) so a test can assert on its reprov cookie.
-func newTestProxyForReprov(t *testing.T, cl *cluster.Cluster) *cluster.HaproxyProxy {
+func newTestProxyForReprov(t *testing.T, cl *cluster.Cluster) *haproxyprx.HaproxyProxy {
 	t.Helper()
-	prx := &cluster.HaproxyProxy{Proxy: cluster.Proxy{
+	prx := &haproxyprx.HaproxyProxy{Proxy: cluster.Proxy{
 		ClusterGroup: cl,
 		Datadir:      t.TempDir(),
 		Type:         config.ConstProxyHaproxy,

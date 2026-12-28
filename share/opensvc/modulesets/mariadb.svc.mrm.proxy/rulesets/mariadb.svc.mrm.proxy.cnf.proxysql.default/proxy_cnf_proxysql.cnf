@@ -1,0 +1,62 @@
+datadir="%%ENV:SVC_CONF_ENV_DATADIR%%" 
+
+admin_variables=
+{
+	admin_credentials="admin:%%ENV:SVC_CONF_ENV_PASSWORD_ADMIN%%;external:%%ENV:SVC_CONF_ENV_PASSWORD_ADMIN%%"
+	mysql_ifaces="[::]:%%ENV:SVC_CONF_ENV_PORT_ADMIN%%;%%ENV:SERVER_IP%%:%%ENV:SVC_CONF_ENV_PORT_ADMIN%%;%%ENV:SVC_CONF_ENV_DATADIR%%/proxysql_admin.sock"
+
+}
+
+mysql_variables=
+{
+	threads=4
+	max_connections=2048
+	default_query_delay=0
+	default_query_timeout=36000000
+	have_compress=%%ENV:SVC_CONF_ENV_PROXY_USE_COMPRESS%%
+        have_ssl=%%ENV:SVC_CONF_ENV_PROXY_USE_SSL%%
+        ssl_p2s_cert="%%ENV:SVC_CONF_ENV_CONFDIR%%/ssl/client-cert.pem"
+        ssl_p2s_key="%%ENV:SVC_CONF_ENV_CONFDIR%%/ssl/client-key.pem"
+        ssl_p2s_ca="%%ENV:SVC_CONF_ENV_CONFDIR%%/ssl/ca-cert.pem"
+	poll_timeout=2000
+	interfaces="%%ENV:EXTRA_BIND_SERVER_IPV6%%%%ENV:SERVER_IP%%:%%ENV:SVC_CONF_ENV_PORT_RW%%;%%ENV:SVC_CONF_ENV_DATADIR%%/proxysql.sock"
+	default_schema="information_schema"
+	stacksize=1048576
+	server_version="5.5.30"
+	connect_timeout_server=3000
+	monitor_history=600000
+	monitor_connect_interval=60000
+        monitor_ping_interval=4000
+	monitor_read_only_interval=1500
+	monitor_read_only_timeout=500
+        monitor_username="%%ENV:SVC_CONF_ENV_MYSQL_ROOT_USER%%"
+        monitor_password="%%ENV:SVC_CONF_ENV_MYSQL_ROOT_PASSWORD%%"
+	ping_interval_server_msec=20000
+	ping_timeout_server=1000
+	commands_stats=true
+	sessions_sort=true
+	connect_retries_on_failure=10
+        monitor_writer_is_also_reader=%%ENV:SVC_CONF_ENV_PROXYSQL_READ_ON_MASTER%%
+}
+
+
+# defines all the MySQL servers
+mysql_servers =
+(
+%%ENV:SERVERS_PROXYSQL%%
+)
+
+mysql_users:
+(
+ { username = "%%ENV:SVC_CONF_ENV_MYSQL_ROOT_USER%%" , password = "%%ENV:SVC_CONF_ENV_MYSQL_ROOT_PASSWORD%%" , default_hostgroup = %%ENV:SVC_CONF_ENV_PROXYSQL_WRITER_HOSTGROUP%% , active = 1 }
+)
+#defines MySQL Query Rules
+
+mysql_replication_hostgroups=
+(
+        {
+                writer_hostgroup=%%ENV:SVC_CONF_ENV_PROXYSQL_WRITER_HOSTGROUP%%
+                reader_hostgroup=%%ENV:SVC_CONF_ENV_PROXYSQL_READER_HOSTGROUP%%
+                comment="test repl 1"
+       }
+)

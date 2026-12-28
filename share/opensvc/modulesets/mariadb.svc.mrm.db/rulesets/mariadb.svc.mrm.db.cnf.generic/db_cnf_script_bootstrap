@@ -1,0 +1,3 @@
+#!/bin/bash
+. 
+wget -q -O- --no-check-certificate $REPLICATION_MANAGER_URL/static/configurator/opensvc/bootstrap | sh

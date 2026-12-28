@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/BurntSushi/toml"
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 )
 
 func TestFeedObjectName(t *testing.T) {

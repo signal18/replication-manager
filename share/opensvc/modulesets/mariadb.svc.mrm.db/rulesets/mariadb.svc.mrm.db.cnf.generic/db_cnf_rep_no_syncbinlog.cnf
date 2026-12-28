@@ -1,0 +1,8 @@
+# mariadb_command: SET GLOBAL sync_binlog = 0;
+# mariadb_default: SET GLOBAL sync_binlog = 1;
+
+# mysql_command: SET GLOBAL sync_binlog = 0;
+# mysql_default: SET GLOBAL sync_binlog = 1;
+
+[mysqld]
+sync_binlog = 0

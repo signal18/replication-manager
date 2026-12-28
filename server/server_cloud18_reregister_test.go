@@ -394,3 +394,39 @@ func TestCloud18OldInstanceNotMaintainerAsksAPerson(t *testing.T) {
 		t.Fatalf("GWARN022 does not say why: %q", why)
 	}
 }
+
+// A standby whose personal token GitLab refuses (its daily token check) registers again through the
+// realm like the active, and gets its own project tokens; it never pushes the config (a standby
+// never overwrites the config repository): only the active's registration pushes.
+func TestCloud18StandbyRegistersAgainWithoutPushing(t *testing.T) {
+	guardNoROPC(t)
+	f, issuer := newRegisterFakes(t)
+	rm := reregRepman(t, f, issuer)
+	c := rm.Conf
+	rm.Status = ConstMonitorStandby
+	refused := c.GetDecryptedValue("git-acces-token")
+	logins := f.logins
+	if err := rm.rotateCloud18GitTokens(c, true); err != nil {
+		t.Fatalf("a refused token on a standby: %v", err)
+	}
+	if f.logins != logins+1 {
+		t.Fatal("the standby did not register again through the realm")
+	}
+	if state, msg, _ := regResult(t, rm); state != RegStateOK {
+		t.Fatalf("the standby not registered again: %s %q", state, msg)
+	}
+	if c.GetDecryptedValue("git-acces-token") == refused || gwarn022(rm) != "" {
+		t.Fatal("the standby keeps the refused token, or asks a person")
+	}
+	rm.ConfigManager = manager.NewConfigManager(config.NewLogrusWrapper(c, rm.Logrus))
+	if rm.registerPushesConfig(c) {
+		t.Fatal("a standby's registration pushes the config")
+	}
+	rm.Status = ConstMonitorActif
+	if !rm.registerPushesConfig(c) {
+		t.Fatal("the active's registration does not push the config")
+	}
+	if rm.registerPushesConfig(&config.Config{}) {
+		t.Fatal("a registration of another config pushes the running one")
+	}
+}

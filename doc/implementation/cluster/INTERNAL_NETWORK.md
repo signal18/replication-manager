@@ -28,7 +28,7 @@ orchestrators exactly like the DBU sensor (`resolve_dbu_cgroup`):
 
 | unit | script | namespace read | what the counters cover |
 |---|---|---|---|
-| database | `share/scripts/dbjobs_new.sh` `read_net_counters` | `/proc/<mariadbd pid>/net/dev` when the process is visible, else `/proc/net/dev` | OpenSVC: the pod `eth0` (the jobs container shares the pod netns). On premise: the DB host NICs, replication and backups included |
+| database | `share/configurator/overlay/mariadb/generic/init/dbjobs_new` `read_net_counters` | `/proc/<mariadbd pid>/net/dev` when the process is visible, else `/proc/net/dev` | OpenSVC: the pod `eth0` (the jobs container shares the pod netns). On premise: the DB host NICs, replication and backups included |
 | proxy (OpenSVC) | `share/scripts/app_job.sh` sidecar | `/proc/net/dev` (sidecar shares the pod netns) | the pod `eth0` |
 | app (OpenSVC) | same sidecar, now attached to apps too | idem | the pod `eth0` |
 | proxy (on premise) | none: fallback on the proxy's own counters, HAProxy stat `bin/bout` summed over the backend servers, ProxySQL `BYTES_RECEIVED/BYTES_SENT` | — | SQL traffic only, flagged `source=status` |

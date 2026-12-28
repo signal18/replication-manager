@@ -16,7 +16,7 @@ One plugin name, `repl-mariadb-postgresql-cdc`, two editions of the same destina
 
 | Edition | Built in | What it applies |
 |---|---|---|
-| **public** | replication-manager: `cluster/replplugin/plugins/postgres` (binary `replplugin-postgres`), the destination `cdc/pgdest.PostgreSQL` (a package of the public CDC core, so only this plugin links the pgx driver) | **table mode**: tables copied as they are (indexes of mode `table`), the type mapping, the PostgreSQL connection, COPY, the position, the RANGE partitions |
+| **public** | replication-manager: `plugins/replication/postgres` (binary `replplugin-postgres`), the destination `cdc/pgdest.PostgreSQL` (a package of the public CDC core, so only this plugin links the pgx driver) | **table mode**: tables copied as they are (indexes of mode `table`), the type mapping, the PostgreSQL connection, COPY, the position, the RANGE partitions |
 | **enterprise** | plugin-signer `source/repl-mariadb-postgresql-cdc` (`release/4.0.1`), built with the Go build tag `enterprise` and signed (`scripts/build-sign-enterprise.sh`), binary `repl-mariadb-postgresql-cdc` | table mode, and the **index mode**: the same `pgdest.PostgreSQL` with the set-based apply by source key added |
 
 - An instance ships one edition or the other. Its manifest says which: `edition` (`public` or

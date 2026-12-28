@@ -25,12 +25,12 @@ confirmed live, not just inferred from reading the code (see
 $ go test ./cluster/... -count=1
 ok  	github.com/signal18/replication-manager/cluster	28.763s
 ok  	github.com/signal18/replication-manager/cluster/configurator	0.085s
-ok  	github.com/signal18/replication-manager/cluster/logplugin	2.167s
-ok  	github.com/signal18/replication-manager/cluster/logplugin/plugins/plugin-binlog-cleartext-password	0.007s
-ok  	github.com/signal18/replication-manager/cluster/logplugin/plugins/plugin-binlog-creditcard-leak	0.006s
-ok  	github.com/signal18/replication-manager/cluster/logplugin/plugins/plugin-schema-lob-compression	0.005s
-ok  	github.com/signal18/replication-manager/cluster/logplugin/plugins/plugin-schema-row-size	0.004s
-ok  	github.com/signal18/replication-manager/cluster/logplugin/plugins/wire	0.004s
+ok  	github.com/signal18/replication-manager/plugins/logs	2.167s
+ok  	github.com/signal18/replication-manager/plugins/logs/plugin-binlog-cleartext-password	0.007s
+ok  	github.com/signal18/replication-manager/plugins/logs/plugin-binlog-creditcard-leak	0.006s
+ok  	github.com/signal18/replication-manager/plugins/logs/plugin-schema-lob-compression	0.005s
+ok  	github.com/signal18/replication-manager/plugins/logs/plugin-schema-row-size	0.004s
+ok  	github.com/signal18/replication-manager/plugins/logs/wire	0.004s
 (remaining logplugin/plugin-* packages: [no test files], exit 0)
 
 $ go test ./router/maxscale/... -count=1

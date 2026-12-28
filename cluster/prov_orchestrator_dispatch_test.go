@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"errors"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -48,20 +49,25 @@ func (o *recordingOrchestrator) record(op string) error {
 	return nil
 }
 
-func (o *recordingOrchestrator) ProvisionDatabaseService(*ServerMonitor) error {
-	return o.record("ProvisionDatabaseService")
+// Provision records a database's provisioning, Start and Stop a database's and a proxy's, under
+// the names the per-kind methods had (legacyOp).
+func (o *recordingOrchestrator) Provision(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.unsupportedOrchestrator.Provision(d)
+	}
+	return o.record(legacyOp("Provision", d))
 }
-func (o *recordingOrchestrator) StartDatabaseService(*ServerMonitor) error {
-	return o.record("StartDatabaseService")
+func (o *recordingOrchestrator) Start(d ServiceDescription, node string) error {
+	if d.Kind != orchestrators.KindDatabase && d.Kind != orchestrators.KindProxy {
+		return o.unsupportedOrchestrator.Start(d, node)
+	}
+	return o.record(legacyOp("Start", d))
 }
-func (o *recordingOrchestrator) StopDatabaseService(*ServerMonitor) error {
-	return o.record("StopDatabaseService")
-}
-func (o *recordingOrchestrator) StartProxyService(DatabaseProxy) error {
-	return o.record("StartProxyService")
-}
-func (o *recordingOrchestrator) StopProxyService(DatabaseProxy) error {
-	return o.record("StopProxyService")
+func (o *recordingOrchestrator) Stop(d ServiceDescription, node string) error {
+	if d.Kind != orchestrators.KindDatabase && d.Kind != orchestrators.KindProxy {
+		return o.unsupportedOrchestrator.Stop(d, node)
+	}
+	return o.record(legacyOp("Stop", d))
 }
 
 func newDispatchTestCluster(t *testing.T, typ string) (*Cluster, *ServerMonitor, *recordingOrchestrator) {
@@ -150,11 +156,11 @@ func TestProxyOrchestratorResolution(t *testing.T) {
 		t.Fatalf("HAProxy standby: %s, want %s", got, config.ConstOrchestratorLocalhost)
 	}
 	sql := &fakeProxy{name: "proxysql1", proxyType: config.ConstProxySqlproxy, cluster: cl}
-	if got := cl.proxyOrchestrator(sql); got != Orchestrator(orch) {
+	if got := unwrapOrchestrator(cl.proxyOrchestrator(sql)); got != Orchestrator(orch) {
 		t.Fatalf("ProxySQL: %v, want the cluster's orchestrator", got)
 	}
 	cl.Conf.HaproxyMode = "runtimeapi"
-	if got := cl.proxyOrchestrator(standby); got != Orchestrator(orch) {
+	if got := unwrapOrchestrator(cl.proxyOrchestrator(standby)); got != Orchestrator(orch) {
 		t.Fatalf("HAProxy runtimeapi: %v, want the cluster's orchestrator", got)
 	}
 }
@@ -221,9 +227,10 @@ func TestProxyServiceReturnsItsResult(t *testing.T) {
 	logger.SetOutput(io.Discard)
 	cl := &Cluster{Name: "sends", Conf: &config.Config{}, Logrus: logger}
 	prx := &fakeProxy{name: "p1", cluster: cl}
+	local := newLocalhostOrchestrator(cl, "local")
 	for name, op := range map[string]func(DatabaseProxy) error{
-		"localhost unprovision": cl.LocalhostUnprovisionProxyService, "onpremise unprovision": cl.OnPremiseUnprovisionProxyService,
-		"localhost start": cl.LocalhostStartProxyService, "onpremise start": cl.OnPremiseStartProxyService,
+		"localhost unprovision": func(p DatabaseProxy) error { return local.Unprovision(fakeProxyDescription(cl, p)) }, "onpremise unprovision": func(p DatabaseProxy) error { return cl.onPremiseServices().Unprovision(fakeProxyDescription(cl, p)) },
+		"localhost start": func(p DatabaseProxy) error { return local.Start(fakeProxyDescription(cl, p), "") }, "onpremise start": func(p DatabaseProxy) error { return cl.onPremiseServices().Start(fakeProxyDescription(cl, p), "") },
 	} {
 		done := make(chan error, 1)
 		go func() { done <- op(prx) }()
@@ -305,4 +312,12 @@ func (x *c) f() { x.errorChan <- nil }
 	if sends != 1 || fields != 1 {
 		t.Fatalf("%d sends, %d fields found, want 1 and 1", sends, fields)
 	}
+}
+
+// fakeProxyDescription is the description of a fake proxy that has no identity getters: a
+// description of its kind that resolves to it (serviceOf).
+func fakeProxyDescription(cl *Cluster, p DatabaseProxy) ServiceDescription {
+	d := ServiceDescription{Kind: orchestrators.KindProxy, Namespace: cl.Name, ID: "fake"}
+	cl.registerService(serviceKey(d), serviceRef{proxy: p})
+	return d
 }

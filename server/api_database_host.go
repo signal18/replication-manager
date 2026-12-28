@@ -124,7 +124,7 @@ func (repman *ReplicationManager) hostAction(w http.ResponseWriter, r *http.Requ
 // @Failure 501 {object} map[string]string "The orchestrator does not drive the hosts"
 // @Router /api/clusters/{clusterName}/servers/{serverName}/actions/host-stop [post]
 func (repman *ReplicationManager) handlerMuxServerHostStop(w http.ResponseWriter, r *http.Request) {
-	repman.hostAction(w, r, "stop", true, func(o cluster.Orchestrator, s *cluster.ServerMonitor) error { return o.StopHost(s) })
+	repman.hostAction(w, r, "stop", true, func(o cluster.Orchestrator, s *cluster.ServerMonitor) error { return o.Stop(s.ClusterGroup.DescribeDatabaseHost(s), "") })
 }
 
 // handlerMuxServerHostStart starts the VM of a server.
@@ -142,7 +142,7 @@ func (repman *ReplicationManager) handlerMuxServerHostStop(w http.ResponseWriter
 // @Failure 501 {object} map[string]string "The orchestrator does not drive the hosts"
 // @Router /api/clusters/{clusterName}/servers/{serverName}/actions/host-start [post]
 func (repman *ReplicationManager) handlerMuxServerHostStart(w http.ResponseWriter, r *http.Request) {
-	repman.hostAction(w, r, "start", false, func(o cluster.Orchestrator, s *cluster.ServerMonitor) error { return o.StartHost(s) })
+	repman.hostAction(w, r, "start", false, func(o cluster.Orchestrator, s *cluster.ServerMonitor) error { return o.Start(s.ClusterGroup.DescribeDatabaseHost(s), "") })
 }
 
 // handlerMuxServerHostReboot reboots the VM of a server.
@@ -160,7 +160,7 @@ func (repman *ReplicationManager) handlerMuxServerHostStart(w http.ResponseWrite
 // @Failure 501 {object} map[string]string "The orchestrator does not drive the hosts"
 // @Router /api/clusters/{clusterName}/servers/{serverName}/actions/host-reboot [post]
 func (repman *ReplicationManager) handlerMuxServerHostReboot(w http.ResponseWriter, r *http.Request) {
-	repman.hostAction(w, r, "reboot", true, func(o cluster.Orchestrator, s *cluster.ServerMonitor) error { return o.RebootHost(s) })
+	repman.hostAction(w, r, "reboot", true, func(o cluster.Orchestrator, s *cluster.ServerMonitor) error { return o.Restart(s.ClusterGroup.DescribeDatabaseHost(s), "", "") })
 }
 
 // hostStatusResponse is the host status as the API serves it.
@@ -191,7 +191,7 @@ func (repman *ReplicationManager) handlerMuxServerHostStatus(w http.ResponseWrit
 	if !ok {
 		return
 	}
-	st, err := mycluster.Orchestrator().HostStatus(node)
+	st, err := mycluster.Orchestrator().HostStatus(mycluster.DescribeDatabaseHost(node))
 	if err != nil {
 		code := http.StatusBadGateway
 		if errors.Is(err, cluster.ErrOrchestratorNotSupported) {

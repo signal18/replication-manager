@@ -17,7 +17,7 @@ import (
 	"github.com/pelletier/go-toml"
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // LoadClusterConfigFromDisk is wired by the server package (server/regtest_api.go): the
@@ -66,7 +66,7 @@ func (regtest *RegTest) TestCredentialPersistTagReload(cl *cluster.Cluster, conf
 
 	chain := cl.CredentialChain()
 	if err := chain.CanSet(key); err != nil {
-		logf(config.LvlErr, "FAIL %s takes no change here, nothing to test: %s", key, credstore.Reason(err))
+		logf(config.LvlErr, "FAIL %s takes no change here, nothing to test: %s", key, kvstore.Reason(err))
 		return false
 	}
 	original := cl.Conf.GetDecryptedValue(key)
@@ -150,7 +150,7 @@ func (regtest *RegTest) TestCredentialPersistTagReload(cl *cluster.Cluster, conf
 		}
 		before := cl.Conf.GetDecryptedValue(pinned)
 		code, body := api("/settings/actions/set/" + pinned + "/" + url.PathEscape(before))
-		if code != http.StatusConflict || !strings.Contains(body, credstore.ErrChangeRefused.Error()) {
+		if code != http.StatusConflict || !strings.Contains(body, kvstore.ErrChangeRefused.Error()) {
 			logf(config.LvlErr, "FAIL %s is pinned in a config file, no store keeps versions, and the API did not refuse it with 409 (%d)", pinned, code)
 			return false
 		}
@@ -195,7 +195,7 @@ func (regtest *RegTest) TestCredentialPersistTagReload(cl *cluster.Cluster, conf
 	if k, _ := started.LoadEncrytionKey(); k == nil {
 		started.SecretKey = cl.Conf.SecretKey
 	}
-	credstore.NewConfigChain(&started, nil).Refresh()
+	kvstore.NewConfigChain(&started, nil).Refresh()
 	if started.GetDecryptedValue(key) != marker {
 		logf(config.LvlErr, "FAIL %s in the config a start builds from disk is not the value set at runtime", key)
 		return false

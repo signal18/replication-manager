@@ -1,0 +1,7 @@
+# mariadb_version: 5.3.0 
+# mariadb_documentation: https://mariadb.com/kb/en/block-based-join-algorithms/
+# mariadb_command: SET GLOBAL join_cache_level = 8;
+# mariadb_default: SET GLOBAL join_cache_level = 2;
+
+[mariadb]
+join_cache_level = 8

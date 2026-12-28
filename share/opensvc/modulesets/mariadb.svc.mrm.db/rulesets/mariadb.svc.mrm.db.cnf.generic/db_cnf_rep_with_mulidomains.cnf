@@ -1,0 +1,5 @@
+# mariadb_command: SET GLOBAL gtid_domain_id = %%ENV:SVC_CONF_ENV_SERVER_ID%%;
+# mariadb_default: SET GLOBAL gtid_domain_id = 0;
+
+[mariadb]
+gtid_domain_id = %%ENV:SVC_CONF_ENV_SERVER_ID%%

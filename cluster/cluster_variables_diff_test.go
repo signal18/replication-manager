@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -25,7 +26,7 @@ func TestVariablesDiffSkipsNodeAddresses(t *testing.T) {
 		v.Set("GROUP_REPLICATION_LOCAL_ADDRESS", host+":33061")
 		v.Set("WSREP_NODE_ADDRESS", host)
 		v.Set("INNODB_PARALLEL_READ_THREADS", parallelReadThreads)
-		return &ServerMonitor{URL: url, Variables: v, ClusterGroup: cl}
+		return &ServerMonitor{Observation: rdbms.Observation{Variables: v}, URL: url, ClusterGroup: cl}
 	}
 	cl.master = node("db1:3306", "db1", "4")
 	cl.slaves = []*ServerMonitor{node("db2:3306", "db2", "4"), node("db3:3306", "db3", "4")}

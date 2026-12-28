@@ -1,0 +1,18 @@
+{
+  "fset_name": null,
+  "ruleset_name": "postgres.svc.mrm.db.cnf",
+  "variables": [],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [
+    "postgres.svc.mrm.db.cnf.generic",
+    "postgres.svc.mrm.db.cnf.walsizing"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1180,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

@@ -96,7 +96,7 @@ func TestGeneratedDBConfigSingleFile(t *testing.T) {
 		}
 		c.SetTags(TypeDB, tags)
 		datadir := t.TempDir()
-		if err := c.GenerateDatabaseConfig(datadir, t.TempDir(), "/usr", map[string]string{}, "test", true, unknown); err != nil {
+		if err := c.GenerateDatabaseConfig(datadir, t.TempDir(), "/usr", map[string]string{}, "test", true, &DBConfigFacts{Unknown: unknown}); err != nil {
 			t.Fatal(err)
 		}
 		return filepath.Join(datadir, "init/etc/mysql/conf.d")

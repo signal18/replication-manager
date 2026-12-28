@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	phpmon "github.com/signal18/replication-manager/plugins/monitors/php"
+
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
 )
@@ -217,13 +219,13 @@ func TestAppConfiguratorView(t *testing.T) {
 	if strings.Contains(script, "pm.status_path") || len(v.Tags) != 0 {
 		t.Fatalf("the pool status is rendered without its tag:\n%s", script)
 	}
-	if err := cl.AddTypeTag(configurator.TypePHP, phpStatusTag, "monitor:php"); err != nil {
+	if err := cl.AddTypeTag(configurator.TypePHP, phpmon.StatusTag, "monitor:php"); err != nil {
 		t.Fatal(err)
 	}
 	v = cl.AppConfiguratorView(app)
 	script, _ = cl.AppConfiguratorScript(app)
-	if !strings.Contains(script, "listen "+phpFPMStatusPort+";") || !strings.Contains(script, "pm.status_path = /fpm-status") || len(v.Tags) != 1 || v.Tags[0] != phpStatusTag {
-		t.Fatalf("the php render with the tag status serves no pool status on %s (tags %v):\n%s", phpFPMStatusPort, v.Tags, script)
+	if !strings.Contains(script, "listen "+phpmon.FPMStatusPort+";") || !strings.Contains(script, "pm.status_path = /fpm-status") || len(v.Tags) != 1 || v.Tags[0] != phpmon.StatusTag {
+		t.Fatalf("the php render with the tag status serves no pool status on %s (tags %v):\n%s", phpmon.FPMStatusPort, v.Tags, script)
 	}
 	php.AppMonitorMode = "http"
 	if v := cl.AppConfiguratorView(app); v.Type != "" || v.Error != "" || len(v.Files) != 0 {

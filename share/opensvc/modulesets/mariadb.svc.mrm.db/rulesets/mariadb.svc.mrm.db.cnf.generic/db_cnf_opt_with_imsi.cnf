@@ -1,0 +1,7 @@
+# mariadb_version: 10.3.0 
+# mariadb_documentation: https://mariadb.com/kb/en/index_merge-sort_intersection/
+# mariadb_command: SET GLOBAL optimizer_switch='index_merge_sort_intersection=on';
+# mariadb_default: SET GLOBAL optimizer_switch='index_merge_sort_intersection=off';
+
+[mariadb]
+optimizer_switch='index_merge_sort_intersection=on'

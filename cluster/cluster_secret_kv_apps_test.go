@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore/vaultfake"
+	"github.com/signal18/replication-manager/plugins/kvstore/vault/vaultfake"
 )
 
 // appSecretsTestApp is an app holding one of each secret an app can carry (#2306), stored the

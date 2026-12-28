@@ -1,0 +1,12 @@
+#!/bin/bash
+FILE=%%ENV:SVC_CONF_ENV_BASE_DIR%%/data/replication_manager_schema/snapback.frm    
+if [ -f $FILE ]; then
+   echo "Need snapback $FILE exists."
+   LASTSNAP=`zfs list -r -t all |grep zp%%ENV:SERVICES_SVCNAME%%.vol | grep daily | sort -r | head -n 1  | cut -d" " -f1`
+   %%ENV:SERVICES_SVCNAME%% stop
+   zfs rollback $LASTSNAP
+   %%ENV:SERVICES_SVCNAME%% start
+
+else
+   echo "No need snapback File $FILE does not exist."
+fi

@@ -1,0 +1,35 @@
+[mysqld-5.5]
+ignore_db_dir=.system
+[mysqld-5.6]
+ignore_db_dir=.system
+[mysqld-5.7]
+ignore_db_dir=.system
+
+[mysqld]
+tmpdir = ./.system/tmp
+log_error = ./.system/logs/error.log
+slow_query_log_file = ./.system/logs/slow-query.log
+general_log_file= ./.system/logs/general.log 
+innodb_data_home_dir = ./.system/innodb
+innodb_log_group_home_dir = ./.system/innodb/redo
+loose_innodb_undo_directory  = ./.system/innodb/undo
+log_bin= ./.system/repl/%%ENV:SVC_CONF_ENV_BINARY_LOG_NAME%%
+log_bin_index= ./.system/repl/%%ENV:SVC_CONF_ENV_BINARY_LOG_NAME%%.index 
+relay_log = ./.system/repl/relay-bin
+relay_log_index= ./.system/repl/relay-bin.index
+slave_load_tmpdir = ./.system/repl
+
+[mariadb]
+loose_ignore_db_dir=.system
+loose_ignore_db_dirs=.system
+loose_ignore_db_dirs=lost+found
+aria_log_dir_path = ./.system/aria
+loose_server_audit_file_path =  ./.system/logs/audit.log
+loose_sql_error_log_filename = ./.system/logs/sql-error.log 
+
+# MySQL 8 finds undo tablespaces by scanning folders and skips hidden ones (.system):
+# undo stays in the data directory there, or a restart after initialize fails (MY-013039, #1857).
+[mysqld-8.0]
+loose_innodb_undo_directory = ./
+[mysqld-8.4]
+loose_innodb_undo_directory = ./

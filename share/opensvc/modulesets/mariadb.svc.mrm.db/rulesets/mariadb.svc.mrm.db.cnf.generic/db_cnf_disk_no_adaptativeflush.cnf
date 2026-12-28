@@ -1,0 +1,14 @@
+# mariadb_version: 5.5
+# mariadb_documentation: https://mariadb.com/kb/en/innodb-system-variables/#innodb_adaptive_flushing
+# mariadb_mdev: https://jira.mariadb.org/browse/MDEV-24109
+# mariadb_advice: >10.5.7 
+# mysql_version: 5.5
+# mysql_documentation: https://dev.mysql.com/doc/refman/8.0/en/innodb-buffer-pool-flushing.html
+# mariadb_command: SET GLOBAL innodb_adaptive_flushing = 0;
+# mariadb_default: SET GLOBAL innodb_adaptive_flushing = 1;
+
+# mysql_command: SET GLOBAL innodb_adaptive_flushing = 0;
+# mysql_default: SET GLOBAL innodb_adaptive_flushing = 1;
+
+[mariadb]
+innodb_adaptive_flushing = 0

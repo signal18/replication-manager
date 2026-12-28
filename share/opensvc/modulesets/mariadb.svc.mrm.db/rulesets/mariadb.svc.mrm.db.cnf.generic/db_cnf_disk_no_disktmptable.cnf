@@ -1,0 +1,4 @@
+# mariadb_command: SET GLOBAL tmdpir = "/tmp";
+# mysql_command: SET GLOBAL tmdpir = "/tmp";
+[mysqld]
+tmpdir=/tmp

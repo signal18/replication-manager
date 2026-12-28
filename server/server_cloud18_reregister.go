@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // The automatic re-registration (CLOUD18_REGISTRATION.md "Register again by itself"). A successful
@@ -124,7 +124,7 @@ func (repman *ReplicationManager) eraseCloud18Account(conf *config.Config) {
 		repman.serverSecrets.setMu.Lock()
 		err := repman.setServerSecretLocked("cloud18-gitlab-password", "")
 		if err == nil || errors.Is(err, errServerSecretNotPersisted) {
-			if _, after := repman.serverVersionStore().Prune("cloud18-gitlab-password", false, func(versions []credstore.FileVersion) []credstore.FileVersion {
+			if _, after := repman.serverVersionStore().Prune("cloud18-gitlab-password", false, func(versions []kvstore.FileVersion) []kvstore.FileVersion {
 				return versions[len(versions)-1:]
 			}); after > 0 {
 				err = repman.writeServerSecretFile()

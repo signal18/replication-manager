@@ -1,0 +1,36 @@
+{
+  "fset_name": "rabbitmq.disk.diskguard",
+  "ruleset_name": "rabbitmq.svc.mrm.db.cnf.diskguard",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/rabbitmq/conf.d/92-cloud18-diskguard.conf",
+          "fmt": "@file:rabbitmq_diskguard_conf.conf"
+        }
+      },
+      "var_updated": "2026-12-09 16:30:09",
+      "var_name": "rabbitmq_diskguard_conf",
+      "id": 6412
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1229,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

@@ -22,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,7 +34,9 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/hpcloud/tail"
 	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/gtid"
@@ -53,6 +54,9 @@ type ServerMonitor struct {
 	monitorPhase         atomic.Int32 // the phase of the check in flight (serverPhase*), read by CheckLate
 	lastCheck            atomic.Int32 // the outcome of the last check that reached a verdict (serverCheck*): answeredLastCheck
 	flashbackBinlogReset atomic.Pointer[flashbackBinlogReset]
+	// dbConfigResult: what the last rendering of its configuration left out or imposed (#2696,
+	// srv_cnf_series.go), asserted as config states each tick
+	dbConfigResult atomic.Pointer[configurator.DBConfigResult]
 	// the last binlog drop the flashback rejoin refused, with the guard that failed: WARN0365 for a day
 	flashbackDropRefused atomic.Pointer[flashbackDropRefusal]
 	// the last flashback rejoin stopped before RESET MASTER, its lost transactions not saved: ERR00141 for a day
@@ -206,16 +210,18 @@ type ServerMonitor struct {
 	CrossClusterLink         bool              `json:"crossClusterLink"`
 	// ParentLinkStopped: the WARN0368 of this server (its link from its parent cluster stopped),
 	// set by its cluster's check, so a parent's table shows the stopped link of its child's master
-	ParentLinkStopped          string                `json:"parentLinkStopped,omitempty"` // a replication link between two clusters (parent and child), whatever its plugin (cluster_external_replica.go)
-	MasterStatus               dbhelper.MasterStatus `json:"masterStatus"`
-	SlaveStatus                *dbhelper.SlaveStatus `json:"-"`
-	ReplicationSourceName      string                `json:"replicationSourceName"`
-	DBVersion                  *version.Version      `json:"dbVersion"`
-	Version                    int                   `json:"-"`
-	QPS                        int64                 `json:"qps"`
-	ReplicationGroupCommitSize float64               `json:"replicationGroupCommitSize"` // avg binlog group commit size over the last tick (Binlog_commits / Binlog_group_commits deltas): the commit concurrency a slave can apply in parallel; 0 when no commit in the tick
-	ReplicationParallelThreads int64                 `json:"replicationParallelThreads"` // slave_parallel_threads (MariaDB) / slave_parallel_workers (MySQL) as the server runs it -- the workers, to compare with the group commit size
-	lastParallelModeEnforce    time.Time             `json:"-"`                          // last STOP/SET/START of slave_parallel_mode by CheckSlaveSettings (rate limit)
+	ParentLinkStopped     string                `json:"parentLinkStopped,omitempty"` // a replication link between two clusters (parent and child), whatever its plugin (cluster_external_replica.go)
+	MasterStatus          dbhelper.MasterStatus `json:"masterStatus"`
+	SlaveStatus           *dbhelper.SlaveStatus `json:"-"`
+	ReplicationSourceName string                `json:"replicationSourceName"`
+	// rdbms.Observation: what the database monitor read (DBVersion, Variables, Status, PrevStatus) and
+	// its engine predicates (plugins/monitors/rdbms), promoted
+	rdbms.Observation
+	Version                    int       `json:"-"`
+	QPS                        int64     `json:"qps"`
+	ReplicationGroupCommitSize float64   `json:"replicationGroupCommitSize"` // avg binlog group commit size over the last tick (Binlog_commits / Binlog_group_commits deltas): the commit concurrency a slave can apply in parallel; 0 when no commit in the tick
+	ReplicationParallelThreads int64     `json:"replicationParallelThreads"` // slave_parallel_threads (MariaDB) / slave_parallel_workers (MySQL) as the server runs it -- the workers, to compare with the group commit size
+	lastParallelModeEnforce    time.Time `json:"-"`                          // last STOP/SET/START of slave_parallel_mode by CheckSlaveSettings (rate limit)
 
 	// when the managed channel last received from its source and its heartbeat period, for
 	// the false-positive heartbeat check (#2208, srv_heartbeat.go)
@@ -234,7 +240,6 @@ type ServerMonitor struct {
 	ReplicationHealth  string                  `json:"replicationHealth"`
 	EventStatus        []dbhelper.Event        `json:"eventStatus"`
 	FullProcessList    []dbhelper.Processlist  `json:"-"`
-	Variables          *config.StringsMap      `json:"-"`
 	GraphiteHost       published[string]       `json:"graphiteHost"` // this server's <host> in its mysql.<host>.* graphite series (graphiteHostname), for the dashboard graphs (#2063)
 	PrevVariables      *config.StringsMap      `json:"-"`
 	SensitiveVariables *config.StringsMap      `json:"-"`
@@ -244,8 +249,6 @@ type ServerMonitor struct {
 	SqlErrorLog        s18log.HttpLog          `json:"-"`
 	AuditLog           s18log.HttpLog          `json:"-"`
 	SlowLog            s18log.SlowLog          `json:"-"`
-	Status             *config.StringsMap      `json:"-"`
-	PrevStatus         *config.StringsMap      `json:"-"`
 	PFSQueries         *dbhelper.PFSQueriesMap `json:"-"` //PFS queries
 	PFSInstruments     *config.StringsMap      `json:"pfsInstruments"`
 	SlowPFSQueries     *dbhelper.PFSQueriesMap `json:"-"` //PFS queries from slow
@@ -445,29 +448,29 @@ type SlaveVariables struct {
 type serverList []*ServerMonitor
 
 const (
-	stateFailed      string = "Failed"
-	stateMaster      string = "Master"
-	stateSlave       string = "Slave"
-	stateSlaveErr    string = "SlaveErr"
-	stateSlaveLate   string = "SlaveLate"
-	stateMaintenance string = "Maintenance"
-	stateUnconn      string = "StandAlone"
-	stateErrorAuth   string = "ErrorAuth"
-	stateSuspect     string = "Suspect"
+	stateFailed      string = config.ConstStateFailed
+	stateMaster      string = config.ConstStateMaster
+	stateSlave       string = config.ConstStateSlave
+	stateSlaveErr    string = config.ConstStateSlaveErr
+	stateSlaveLate   string = config.ConstStateSlaveLate
+	stateMaintenance string = config.ConstStateMaintenance
+	stateUnconn      string = config.ConstStateUnconn
+	stateErrorAuth   string = config.ConstStateErrorAuth
+	stateSuspect     string = config.ConstStateSuspect
 	stateShard       string = "Shard"
 	stateProv        string = "Provision"
 	stateMasterAlone string = "MasterAlone"
-	stateRelay       string = "Relay"
-	stateRelayErr    string = "RelayErr"
-	stateRelayLate   string = "RelayLate"
+	stateRelay       string = config.ConstStateRelay
+	stateRelayErr    string = config.ConstStateRelayErr
+	stateRelayLate   string = config.ConstStateRelayLate
 	// an index link of a CDC child (cdc:index-<index>) in its child's servers table: a replica row
 	// of its own, an index, not a server (replicationLinkState)
 	stateSlaveIdx     string = "SlaveIdx"
 	stateSlaveIdxErr  string = "SlaveIdxErr"
 	stateSlaveIdxLate string = "SlaveIdxLate"
-	stateWsrep        string = "Wsrep"
-	stateWsrepDonor   string = "WsrepDonor"
-	stateWsrepLate    string = "WsrepUnsync"
+	stateWsrep        string = config.ConstStateWsrep
+	stateWsrepDonor   string = config.ConstStateWsrepDonor
+	stateWsrepLate    string = config.ConstStateWsrepLate
 	stateProxyRunning string = "ProxyRunning"
 	stateProxyDesync  string = "ProxyDesync"
 	stateAppRunning   string = "AppRunning"
@@ -1334,21 +1337,12 @@ func (server *ServerMonitor) Refresh() error {
 	}
 	server.CheckVersion()
 
+	// the engine Refresh (plugins/monitors/rdbms): the reads of this check, each applied below
+	// where it always was, with its log line and its states
+	reads, _ := rdbms.Monitor.Refresh(context.Background(), server.Conn, &server.Observation, server.refreshSettings())
+
 	if cluster.Conf.MxsBinlogOn {
-		var isMaxscale bool
-		var mxsVersionNum int
-		if cluster.MaxscaleUsesPinloki() {
-			// pinloki doesn't recognize @@maxscale_version -- it echoes the
-			// literal text back instead of erroring, which used to crash
-			// MariaDBVersion() (nil regex match, unchecked index). Its own
-			// self-ID is @@version_comment = "pinloki"; no numeric version
-			// is available this way, so MxsVersion stays 0.
-			isMaxscale = dbhelper.IsMaxscalePinloki(server.Conn)
-		} else {
-			mxsversion, _ := dbhelper.GetMaxscaleVersion(server.Conn)
-			isMaxscale = mxsversion != ""
-			mxsVersionNum = dbhelper.MariaDBVersion(mxsversion)
-		}
+		isMaxscale, mxsVersionNum := reads.Maxscale, reads.MaxscaleVersion
 		if isMaxscale {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlInfo, "Found Maxscale")
 			server.IsMaxscale = true
@@ -1366,32 +1360,18 @@ func (server *ServerMonitor) Refresh() error {
 		server.PrevMonitorTime = server.MonitorTime
 		server.MonitorTime = time.Now().Unix()
 		logs := ""
-		server.DBVersion, logs, err = dbhelper.GetDBVersion(server.Conn)
+		server.DBVersion, logs, err = reads.Version.Value, reads.Version.Logs, reads.Version.Err
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database version %s %s", server.URL, err)
+		server.renderOnceVersionKnown() // a configuration rendered before the version was known (#2696)
 
 		// the server's own variables read: its GTID_EXECUTED is the complete set (a MySQL/Percona 5.7+ variables table cuts it at
 		// 1,024 characters) and is there only when this read completed, the one value server.Variables, GTIDExecuted, GTIDBinlogPos
 		// and CurrentGtid are all made from
-		vars, logs, err := dbhelper.GetServerVariables(server.Conn, server.DBVersion)
-		gtidExecuted, gtidRead := vars["GTID_EXECUTED"]
+		// the engine Refresh made the PostgreSQL HOSTNAME and kept the last acquired GTID set when this read
+		// acquired none (the variables are rebuilt below from what was read)
+		vars, logs, err := reads.Variables.Value, reads.Variables.Logs, reads.Variables.Err
+		gtidExecuted, gtidRead := reads.GTIDExecuted, reads.GTIDRead
 		checkedGTID := server.DBVersion.IsMySQLOrPerconaGreater57() // the MySQL/Percona 5.7+ path: the only one whose GTID snapshot is published below
-		if err == nil && server.DBVersion != nil && server.DBVersion.IsPostgreSQL() {
-			if _, ok := vars["HOSTNAME"]; !ok {
-				// PostgreSQL has no hostname setting: the graphite series of the server
-				// (mysql.<hostname>.*) and the dashboard graphs key on it, so the monitored
-				// name stands for it; without it every metric was named mysql..* and no
-				// graph ever showed for a PostgreSQL server
-				// uppercased like every value GetVariables returns (the graphs look up the
-				// uppercased host: PG1-PG-LOGICAL-SVC-CLOUD18)
-				vars["HOSTNAME"] = strings.ToUpper(server.Host)
-			}
-		}
-		if !gtidRead && checkedGTID && server.GTIDBinlogPos != nil {
-			// this read did not acquire a GTID set (it failed, or the row is missing): server.Variables, rebuilt below from what was read,
-			// keeps the last set a read did acquire, the one the GTID fields hold, so the raw and the derived values agree. That
-			// set is not fresh. With no such set (a first read that failed) the key stays absent: no empty set stands for it.
-			vars["GTID_EXECUTED"] = server.GTIDExecuted
-		}
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database variables %s %s", server.URL, err)
 		if err != nil {
 			// a read that failed keeps the last variables a read completed: replaced by what this one
@@ -1417,7 +1397,7 @@ func (server *ServerMonitor) Refresh() error {
 			}
 		}
 
-		vars, _, err = dbhelper.GetServerVariablesCase(server.Conn, server.DBVersion, "LOWER")
+		vars, err = reads.CaseVariables.Value, reads.CaseVariables.Err
 		if err != nil {
 			return nil // the last complete read stays, as for server.Variables above
 		}
@@ -1577,8 +1557,11 @@ func (server *ServerMonitor) Refresh() error {
 
 			server.HaveSlowQueryLog = server.HasLogSlowQuery()
 			server.HavePFS = server.HasLogPFS()
-			if server.HavePFS && !server.HasAnyReseedingState() && (!cluster.IsInBackup() || server != cluster.GetBackupServer()) {
-				server.HavePFSSlowQueryLog = server.HasLogPFSSlowQuery()
+			if server.HavePFS && reads.PFSConsumers.Done {
+				// read when no reseed of the server runs and it is not the server of a running backup
+				consumers := reads.PFSConsumers
+				cluster.LogSQL(consumers.Logs, consumers.Err, server.URL, "Monitor", config.LvlDbg, "Could not get PFS consumer %s %s", server.URL, consumers.Err)
+				server.HavePFSSlowQueryLog = consumers.Value["SLOW_QUERY_PFS"] == "ON"
 			}
 			server.HaveMySQLGTID = server.HasMySQLGTID()
 			server.RelayLogSize, _ = strconv.ParseUint(server.Variables.Get("RELAY_LOG_SPACE_LIMIT"), 10, 64)
@@ -1612,11 +1595,11 @@ func (server *ServerMonitor) Refresh() error {
 			// group replication is MySQL/Percona: its role was read in the MariaDB branch
 			// only, so never on a server that can run it (#2170)
 			if cluster.Conf.MultiMasterGrouprep {
-				server.IsGroupReplicationMaster, err = dbhelper.IsGroupReplicationMaster(server.Conn, server.DBVersion, server.Host)
+				server.IsGroupReplicationMaster, err = reads.GroupReplicationMaster.Value, reads.GroupReplicationMaster.Err
 				if err != nil {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not check group replication master: %s", err)
 				}
-				server.IsGroupReplicationSlave, err = dbhelper.IsGroupReplicationSlave(server.Conn, server.DBVersion, server.Host)
+				server.IsGroupReplicationSlave, err = reads.GroupReplicationSlave.Value, reads.GroupReplicationSlave.Err
 				if err != nil {
 					cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "Could not check group replication slave: %s", err)
 				}
@@ -1632,11 +1615,9 @@ func (server *ServerMonitor) Refresh() error {
 			}
 			server.ServerID = uint64(sid)
 
-			server.EventStatus, logs, err = dbhelper.GetEventStatus(server.Conn, server.DBVersion)
+			server.EventStatus, logs, err = reads.Events.Value, reads.Events.Logs, reads.Events.Err
 			cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get events status %s %s", server.URL, err)
-			if err != nil {
-				cluster.SetState("ERR00073", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00073"], server.URL), ErrFrom: "MON"})
-			}
+			server.openReadChecks(rdbms.ChecksEvents, reads) // ERR00073
 			if cluster.StateMachine.GetHeartbeats()%30 == 0 {
 				server.SaveInfos()
 				if !server.GetCluster().hasDesignatedMaster() && server.GetCluster().GetTopology() != config.TopoMultiMasterWsrep {
@@ -1662,7 +1643,7 @@ func (server *ServerMonitor) Refresh() error {
 		} // end not postgress
 
 		// get Users
-		users, logs, err := dbhelper.GetUsers(server.Conn, server.DBVersion)
+		users, logs, err := reads.Users.Value, reads.Users.Logs, reads.Users.Err
 		server.Users = dbhelper.FromNormalGrantsMap(server.Users, users)
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get database users %s %s", server.URL, err)
 
@@ -1687,11 +1668,9 @@ func (server *ServerMonitor) Refresh() error {
 
 		if cluster.Conf.MonitorProcessList {
 
-			server.FullProcessList, logs, err = dbhelper.GetProcesslistTable(server.Conn, server.DBVersion, server.GetCluster().Conf.MonitorProcessListInactive, server.GetCluster().Conf.MonitorProcessListTransactions, server.GetCluster().Conf.MonitorProcessListInformationSchema, server.GetCluster().Conf.MonitorProcessListLimit, "", server.GetCluster().Conf.MonitorProcessListQueryLength)
+			server.FullProcessList, logs, err = reads.ProcessList.Value, reads.ProcessList.Logs, reads.ProcessList.Err
 			cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get process %s %s", server.URL, err)
-			if err != nil {
-				cluster.SetState("ERR00075", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["ERR00075"], err), ServerUrl: server.URL, ErrFrom: "MON"})
-			}
+			server.openReadChecks(rdbms.ChecksProcessList, reads) // ERR00075
 		}
 	}
 	if server.InCaptureMode {
@@ -1699,7 +1678,7 @@ func (server *ServerMonitor) Refresh() error {
 	}
 
 	logs := ""
-	server.MasterStatus, logs, err = dbhelper.GetMasterStatus(server.Conn, server.DBVersion)
+	server.MasterStatus, logs, err = reads.MasterStatus.Value, reads.MasterStatus.Logs, reads.MasterStatus.Err
 	cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get master status %s %s", server.URL, err)
 	if err != nil {
 		// binary log might be closed for that server
@@ -1712,24 +1691,20 @@ func (server *ServerMonitor) Refresh() error {
 	}
 
 	if !server.DBVersion.IsPostgreSQL() {
-		server.BinlogDumpThreads, logs, err = dbhelper.GetBinlogDumpThreads(server.Conn, server.DBVersion)
-		if err != nil {
-			if strings.Contains(err.Error(), "Errcode: 28 ") || strings.Contains(err.Error(), "errno: 28 ") {
-				// No space left on device
-				server.IsFull = true
-				cluster.SetState("WARN0100", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0100"], server.URL, err), ServerUrl: server.URL, ErrFrom: "CONF"})
-				return nil
-			}
+		server.BinlogDumpThreads, logs, err = reads.BinlogDumpThreads.Value, reads.BinlogDumpThreads.Logs, reads.BinlogDumpThreads.Err
+		if rdbms.DiskFull(err) {
+			// No space left on device
+			server.IsFull = true
+			server.openReadChecks(rdbms.ChecksBinlogDumpThreads, reads) // WARN0100
+			return nil
 		}
 		server.IsFull = false
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get binlogDumpthreads status %s %s", server.URL, err)
-		if err != nil {
-			cluster.SetState("ERR00014", state.State{ErrType: config.LvlErr, ErrDesc: fmt.Sprintf(clusterError["ERR00014"], server.URL, err), ServerUrl: server.URL, ErrFrom: "CONF"})
-		}
+		server.openReadChecks(rdbms.ChecksBinlogDumpThreads, reads) // ERR00014
 
 		if cluster.Conf.MonitorInnoDBStatus {
 			// SHOW ENGINE INNODB STATUS
-			engine, logs, err := dbhelper.GetEngineInnoDBVariables(server.Conn)
+			engine, logs, err := reads.EngineInnoDB.Value, reads.EngineInnoDB.Logs, reads.EngineInnoDB.Err
 			server.EngineInnoDB = config.FromNormalStringMap(server.EngineInnoDB, engine)
 			cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get engine innodb status %s %s", server.URL, err)
 		}
@@ -1743,7 +1718,7 @@ func (server *ServerMonitor) Refresh() error {
 		}
 
 		if server.HaveDiskMonitor {
-			server.Disks, logs, err = dbhelper.GetDisks(server.Conn, server.DBVersion)
+			server.Disks, logs, err = reads.Disks.Value, reads.Disks.Logs, reads.Disks.Err
 			cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get disks %s %s", server.URL, err)
 		}
 		if cluster.Conf.MonitorScheduler {
@@ -1756,16 +1731,16 @@ func (server *ServerMonitor) Refresh() error {
 		// the WAL senders and the unused replication slots of this server, its binlog dump
 		// threads as on MariaDB/MySQL: shown, and a hint only for the topology discovery, which
 		// arms a primary from its standbys' and subscribers' own status (#2508)
-		server.BinlogDumpThreads, logs, err = dbhelper.GetBinlogDumpThreads(server.Conn, server.DBVersion)
+		server.BinlogDumpThreads, logs, err = reads.BinlogDumpThreads.Value, reads.BinlogDumpThreads.Logs, reads.BinlogDumpThreads.Err
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get WAL senders %s %s", server.URL, err)
 		// a logical subscriber that received a replicated DDL may have a new table to subscribe
 		server.postgresRefreshSubscriptionOnDDL()
 		// the WAL archive (backup-binlogs) must not pile segments up in pg_wal
-		server.postgresCheckWalArchiver()
+		server.postgresCheckWalArchiver(reads)
 	}
 
 	// a container cap armed by a start or a provision is applied once the server is up
-	server.ApplyOpenSVCPGCapIfPending()
+	cluster.serviceOrchestrator().ApplyResourceCap(cluster.describeServiceIdentity(server))
 
 	// Set channel source name is dangerous with multi cluster
 
@@ -1846,7 +1821,7 @@ func (server *ServerMonitor) Refresh() error {
 		return nil
 	}
 	server.PrevStatus = config.FromStringSyncMap(server.PrevStatus, server.Status)
-	status, logs, err := dbhelper.GetStatus(server.Conn, server.DBVersion, server.HasLogMutex(), server.HasLogLatch(), server.HasLogPFSMemory())
+	status, logs, err := reads.Status.Value, reads.Status.Logs, reads.Status.Err
 	if err != nil {
 		cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get status  %s %s", server.URL, err)
 	}
@@ -1862,7 +1837,7 @@ func (server *ServerMonitor) Refresh() error {
 	server.IsWsrepPrimary = server.HasWsrepPrimary()
 	server.AddReplicationTag(server.IsWsrepPrimary && server.IsMariaDB(), "PRIMARY")
 	if server.HasLogMutex() || server.HasLogLatch() {
-		pfsinstruments, logs, err := dbhelper.GetPFSVariablesInstruments(server.Conn)
+		pfsinstruments, logs, err := reads.PFSInstruments.Value, reads.PFSInstruments.Logs, reads.PFSInstruments.Err
 		server.PFSInstruments = config.FromNormalStringMap(server.PFSInstruments, pfsinstruments)
 		if err != nil {
 			cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get PFS insruments %s %s", server.URL, err)
@@ -1896,29 +1871,27 @@ func (server *ServerMonitor) Refresh() error {
 	}
 	server.refreshReplicationParallelism()
 
-	if server.HasHighNumberSlowQueries() {
-		cluster.SetState("WARN0088", state.State{ErrType: config.LvlInfo, ErrDesc: fmt.Sprintf(clusterError["WARN0088"], server.URL), ServerUrl: server.URL, ErrFrom: "MON"})
-	}
-	server.setColumnstoreDownState()
+	server.openChecks(rdbms.ChecksSlowQueries) // WARN0088
+	server.openChecks(rdbms.ChecksColumnstore) // ERR00142: ColumnStore served no query at its last probe
 	// monitor plugins
 	if !server.DBVersion.IsPostgreSQL() {
 		if cluster.StateMachine.GetHeartbeats()%60 == 0 {
 			if cluster.Conf.MonitorPlugins {
-				plugins, _, _ := dbhelper.GetPlugins(server.Conn, server.DBVersion)
+				plugins := reads.Plugins.Value
 				server.Plugins = dbhelper.FromNormalPluginsMap(server.Plugins, plugins)
 				server.HaveMetaDataLocksLog = server.HasInstallPlugin("METADATA_LOCK_INFO")
 				server.HaveQueryResponseTimeLog = server.HasInstallPlugin("QUERY_RESPONSE_TIME")
 				server.HaveDiskMonitor = server.HasInstallPlugin("DISK")
 				server.checkEnginesBundle()
-				server.checkColumnstoreEngine()
+				server.checkColumnstoreEngine(reads.ColumnstoreProbe)
 				server.HaveSQLErrorLog = server.HasInstallPlugin("SQL_ERROR_LOG")
 			}
-			server.BinlogDumpThreads, logs, err = dbhelper.GetBinlogDumpThreads(server.Conn, server.DBVersion)
+			server.BinlogDumpThreads, logs, err = reads.PluginsBinlogDumpThreads.Value, reads.PluginsBinlogDumpThreads.Logs, reads.PluginsBinlogDumpThreads.Err
 			if err != nil {
-				if strings.Contains(err.Error(), "Errcode: 28 ") || strings.Contains(err.Error(), "errno: 28 ") {
+				if rdbms.DiskFull(err) {
 					// No space left on device
 					server.IsFull = true
-					cluster.SetState("WARN0100", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0100"], server.URL, err), ServerUrl: server.URL, ErrFrom: "CONF"})
+					server.openReadChecks(rdbms.ChecksPluginsDiskFull, reads) // WARN0100
 					return nil
 				} else {
 					cluster.LogSQL(logs, err, server.URL, "Monitor", config.LvlDbg, "Could not get plugins  %s %s", server.URL, err)
@@ -1927,10 +1900,8 @@ func (server *ServerMonitor) Refresh() error {
 			server.IsFull = false
 		}
 		if server.DBVersion.Suffix != "ShardProxy" && server.HaveMetaDataLocksLog {
-			server.MetaDataLocks, _, err = dbhelper.GetMetaDataLock(server.Conn, server.DBVersion)
-			if err != nil {
-				cluster.SetState("WARN0122", state.State{ErrType: config.LvlWarn, ErrDesc: fmt.Sprintf(clusterError["WARN0122"], fmt.Sprintf("Could not get Metat data locks  %s %s", server.URL, err.Error())), ErrFrom: "SRV", ServerUrl: server.URL})
-			}
+			server.MetaDataLocks = reads.MetaDataLocks.Value
+			server.openReadChecks(rdbms.ChecksMetaDataLocks, reads) // WARN0122
 		}
 	}
 	server.CheckMaxConnections()
@@ -1940,6 +1911,41 @@ func (server *ServerMonitor) Refresh() error {
 		go server.FetchDatabaseStats()
 	}
 	return nil
+}
+
+// refreshSettings: what the engine reads of a check depend on, from the configuration and from
+// what the previous checks found, copied for one engine Refresh.
+func (server *ServerMonitor) refreshSettings() rdbms.RefreshSettings {
+	cluster := server.ClusterGroup
+	conf := cluster.Conf
+	s := rdbms.RefreshSettings{
+		Host:                         server.Host,
+		MaxscaleBinlog:               conf.MxsBinlogOn,
+		MaxscalePinloki:              conf.MxsBinlogOn && cluster.MaxscaleUsesPinloki(),
+		GroupReplication:             conf.MultiMasterGrouprep,
+		ProcessList:                  conf.MonitorProcessList,
+		ProcessListInactive:          conf.MonitorProcessListInactive,
+		ProcessListTransactions:      conf.MonitorProcessListTransactions,
+		ProcessListInformationSchema: conf.MonitorProcessListInformationSchema,
+		ProcessListLimit:             conf.MonitorProcessListLimit,
+		ProcessListQueryLength:       conf.MonitorProcessListQueryLength,
+		InnoDBStatus:                 conf.MonitorInnoDBStatus,
+		PFSMutex:                     conf.MonitorPFSMutex,
+		PFSLatch:                     conf.MonitorPFSLatch,
+		PFSMemory:                    conf.MonitorPFSMemory,
+		Plugins:                      conf.MonitorPlugins,
+		PluginsTick:                  cluster.StateMachine.GetHeartbeats()%60 == 0,
+		PFSSlowQuery:                 !server.HasAnyReseedingState() && (!cluster.IsInBackup() || server != cluster.GetBackupServer()),
+		ColumnstoreTimeout:           columnstoreProbeTimeout,
+		DiskMonitor:                  server.HaveDiskMonitor,
+		MetaDataLocks:                server.HaveMetaDataLocksLog,
+		GTIDKnown:                    server.GTIDBinlogPos != nil,
+		GTIDExecuted:                 server.GTIDExecuted,
+	}
+	if s.PluginsTick && s.Plugins {
+		s.ColumnstoreSchema, s.ColumnstoreTable = server.columnstoreProbeTable()
+	}
+	return s
 }
 
 // freeze rejects the writes of the master a switchover demotes and shoots its transactions. It returns the
@@ -2174,27 +2180,6 @@ func (server *ServerMonitor) FlushTables() (string, error) {
 		return "", errors.New("No database connection pool")
 	}
 	return dbhelper.FlushTables(server.Conn)
-}
-
-func (server *ServerMonitor) Uprovision() {
-	cluster := server.ClusterGroup
-	// one provisioning operation of the cluster at a time (#1769)
-	cluster.provisioningMutex.Lock()
-	defer cluster.provisioningMutex.Unlock()
-	if err := cluster.OpenSVCUnprovisionDatabaseService(server); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not unprovision database service %s: %s", server.ServiceName, err)
-	}
-}
-
-func (server *ServerMonitor) Provision() {
-	cluster := server.ClusterGroup
-	// one provisioning operation of the cluster at a time (#1769); the result is returned now
-	// (design 2.2): sent on the old shared channel with no reader, it blocked this goroutine
-	cluster.provisioningMutex.Lock()
-	defer cluster.provisioningMutex.Unlock()
-	if err := cluster.OpenSVCProvisionDatabaseService(server); err != nil {
-		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision database service %s: %s", server.ServiceName, err)
-	}
 }
 
 func (server *ServerMonitor) KillThread(id string) (string, error) {
@@ -2669,6 +2654,28 @@ func (server *ServerMonitor) Shutdown() error {
 	return nil
 }
 
+// PrepareScriptUpgrade runs on the live connection what an upgrade script (the on-premise
+// onpremise-ssh-upgrade-db-script) does not do before its own stop: innodb_fast_shutdown=0, and
+// SHUTDOWN WAIT FOR ALL SLAVES on a MariaDB 10.4+ master, unlike StopDatabaseServiceClean on the
+// container upgrade path. Each failure is logged, never returned: the script runs anyway.
+func (server *ServerMonitor) PrepareScriptUpgrade() {
+	cluster := server.ClusterGroup
+	if server.Conn != nil {
+		if _, err := server.Conn.Exec("SET GLOBAL innodb_fast_shutdown = 0"); err != nil {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
+				"Failed to set innodb_fast_shutdown=0 on %s: %s", server.URL, err)
+		}
+		if server.IsMaster() && server.DBVersion.IsMariaDB() && server.DBVersion.Major >= 10 && server.DBVersion.Minor >= 4 {
+			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
+				"Master %s: issuing SHUTDOWN WAIT FOR ALL SLAVES before upgrade", server.URL)
+			if _, err := server.Conn.Exec("SHUTDOWN WAIT FOR ALL SLAVES"); err != nil {
+				cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlWarn,
+					"SHUTDOWN WAIT FOR ALL SLAVES failed on %s: %s", server.URL, err)
+			}
+		}
+	}
+}
+
 // ShutdownClean performs a clean shutdown suitable for version upgrades.
 // Sets innodb_fast_shutdown=0 so InnoDB performs a full purge and change buffer
 // merge before stopping — required for safe major version upgrades where redo log
@@ -2849,38 +2856,9 @@ func (server *ServerMonitor) CpuFromStatWorkLoad(start_time time.Time) time.Time
 	}
 }
 
-func (server *ServerMonitor) GetWorkingOrchestratorNode() error {
-	cluster := server.ClusterGroup
-	if cluster.GetOrchestrator() != config.ConstOrchestratorOpenSVC {
-		return nil
-	}
-
-	srvname := server.ServiceName
-
-	svc := cluster.OpenSVCConnect()
-	agents, err := svc.GetServiceNodeFromState(srvname)
-	if err != nil {
-		return fmt.Errorf("unable to get database agent from OpenSVC: %v", err)
-	}
-
-	if len(agents) == 0 {
-		return fmt.Errorf("no database agents found for service %s", srvname)
-	}
-
-	server.workingAgentMu.Lock()
-	defer server.workingAgentMu.Unlock()
-	if !slices.Contains(agents, server.Agent) {
-		server.WorkingAgent = agents[0]
-	} else {
-		server.WorkingAgent = server.Agent
-	}
-
-	return nil
-}
-
 // refreshResolvedIP keeps IP current for GetServerFromURL's IP-based match
 // (server.IP == url / server.IP+":"+server.Port == url, cluster/cluster_get.go)
-// and for ServerMonitor.RuntimeAPIAddr (cluster/srv_get.go), which
+// and for proxies.Server.RuntimeAPIAddr (plugins/proxies/cluster.go), which
 // haproxy-mode=runtimeapi's Runtime API reconciliation drives HAProxy with
 // once haproxy-api-bootstrap-servers is enabled. SetCredential()
 // (cluster/srv_set.go) already resolves it via this same
@@ -2986,4 +2964,14 @@ func linksUseGTID(links ReplicationList) bool {
 		}
 	}
 	return false
+}
+
+// GetWorkingOrchestratorNode sets the server's working agent to the node its backend runs its
+// service on (DatabaseWorkingNode): nothing on a backend that does not tell.
+func (server *ServerMonitor) GetWorkingOrchestratorNode() error {
+	_, err := server.ClusterGroup.serviceOrchestrator().WorkingNode(server.ClusterGroup.describeServiceIdentity(server))
+	if errors.Is(err, ErrOrchestratorNotSupported) {
+		return nil
+	}
+	return err
 }

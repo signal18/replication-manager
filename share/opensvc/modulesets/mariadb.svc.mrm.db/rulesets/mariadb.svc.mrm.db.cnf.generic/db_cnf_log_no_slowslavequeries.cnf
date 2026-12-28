@@ -1,0 +1,7 @@
+# mariadb_command: SET GLOBAL log_slow_slave_statements = 0;
+# mysql_command: SET GLOBAL log_slow_slave_statements = 0;
+# mariadb_default: SET GLOBAL log_slow_slave_statements = 1;
+# mysql_default: SET GLOBAL log_slow_slave_statements = 1;
+
+[mysqld]
+log_slow_slave_statements = 0

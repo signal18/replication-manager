@@ -1,0 +1,35 @@
+{
+  "$style": {
+    "indent": "    ",
+    "itemSep": ",",
+    "keySep": ": ",
+    "ascii": false,
+    "finalNewline": true
+  },
+  "modulesets": [
+    {
+      "modules": [
+        {
+          "autofix": false,
+          "modset_mod_name": "mariadb.node.packages"
+        }
+      ],
+      "rulesets": [
+        "mariadb.node.packages"
+      ],
+      "modset_name": "mariadb.node.packages",
+      "modulesets": [],
+      "publications": [
+        "MariaDB"
+      ],
+      "id": 14,
+      "responsibles": [
+        "MariaDB"
+      ]
+    }
+  ],
+  "filtersets": [],
+  "rulesets": [
+    "mariadb.node.packages"
+  ]
+}

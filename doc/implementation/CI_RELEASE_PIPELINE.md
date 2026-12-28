@@ -123,17 +123,17 @@ depend on the last tag build having published a plugin set for the current wire 
   build runs queues, matching the old Jenkins `concurrentBuild: false`.
 - The root `Jenkinsfile` and its Mattermost plumbing are dead code and can be removed once
   nobody references the old Jenkins job.
-- **The CDC core module tag** (`doc/implementation/cluster/CDC_CORE.md`): `cluster/replplugin/cdc`
+- **The CDC core module tag** (`doc/implementation/cluster/CDC_CORE.md`): `plugins/replication/cdc`
   is a Go module of its own, imported by destination plugins kept in other repositories. At
-  each release that changes it, push the module tag `cluster/replplugin/cdc/vX.Y.Z` (same
+  each release that changes it, push the module tag `plugins/replication/cdc/vX.Y.Z` (same
   `X.Y.Z` as the release tag) on the release commit, next to `vX.Y.Z`:
-  `git tag cluster/replplugin/cdc/vX.Y.Z <commit> && git push origin cluster/replplugin/cdc/vX.Y.Z`.
+  `git tag plugins/replication/cdc/vX.Y.Z <commit> && git push origin plugins/replication/cdc/vX.Y.Z`.
   No workflow creates it.
 
 ## The CI workflow (`ci.yml`)
 
 Two jobs on GitHub-hosted runners, no secret: `go` (the three builds by their tags, `go test` of the
-module, `go test` of `cluster/replplugin/cdc`) and `dashboard` (`npm ci` and `npm run build` in
+module, `go test` of `plugins/replication/cdc`) and `dashboard` (`npm ci` and `npm run build` in
 `share/dashboard_react`). Until 4.0.1 no workflow built or tested a branch or a pull request: only the
 CLA check ran on them.
 

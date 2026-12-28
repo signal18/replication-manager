@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.optimizer.sequence",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.opt_withsequence",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/50_with_opt_sequence.cnf\",\"target\":\"../replication-manager.d/with_opt_sequence.cnf\"}",
+      "var_updated": "2024-07-29 19:04:18",
+      "var_name": "db_link_sequence",
+      "id": 6194
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1116,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

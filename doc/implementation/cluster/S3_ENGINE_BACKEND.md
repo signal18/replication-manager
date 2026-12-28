@@ -138,7 +138,7 @@ the next config render, no cookie is set).
 
 ## The CDC refusal
 
-`cdc.TargetRefuser` (cluster/replplugin/cdc/destination.go): a destination that needs something of
+`cdc.TargetRefuser` (plugins/replication/cdc/destination.go): a destination that needs something of
 the target server. The core asks it before making or loading anything: at `-create` every table
 gets the reason, at an index's schema (`applySchema`) the apply stops with it.
 `cdc.S3EngineRefusal` is the S3 destination's: `dbhelper.GetS3EngineBackend` reads the S3 engine's

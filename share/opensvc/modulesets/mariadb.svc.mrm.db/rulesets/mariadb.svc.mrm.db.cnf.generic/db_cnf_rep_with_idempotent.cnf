@@ -1,0 +1,8 @@
+#mariadb_command: SET GLOBAL slave_exec_mode='IDEMPOTENT';
+#mariadb_default: SET GLOBAL slave_exec_mode='STRICT';
+
+#mysql_command: SET GLOBAL slave_exec_mode='IDEMPOTENT';
+#mysql_default: SET GLOBAL slave_exec_mode='STRICT';
+
+[mysqld]
+loose_slave_exec_mode=IDEMPOTENT

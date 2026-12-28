@@ -1,0 +1,56 @@
+{
+  "fset_name": "php.monitor.status",
+  "ruleset_name": "php.svc.mrm.db.cnf.monitorstatus",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/php/8.4/fpm/pool.d/zzz-cloud18-status.conf",
+          "fmt": "@file:php_fpm_status_pool.conf"
+        }
+      },
+      "var_updated": "2026-12-08 15:47:14",
+      "var_name": "php_fpm_status_pool",
+      "id": 6397
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/nginx/conf.d/zz-cloud18-fpm-status.conf",
+          "fmt": "@file:php_fpm_status_nginx.conf"
+        }
+      },
+      "var_updated": "2026-12-08 15:47:14",
+      "var_name": "php_fpm_status_nginx",
+      "id": 6398
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1207,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

@@ -49,7 +49,7 @@ import (
 var errJobCanceledByUser = errors.New("job canceled by user")
 
 // PhysicalRestoreMeta is the structured result partialRestore()
-// (share/scripts/dbjobs_new.sh) reports back through the jobs table's
+// (share/configurator/overlay/mariadb/generic/init/dbjobs_new) reports back through the jobs table's
 // payload column once a hot physical restore finishes: the GTID/binlog
 // position it confirmed on the destination from the prepared backup's own
 // info files. Shell only extracts and reports this -- resetting the binlog
@@ -272,7 +272,7 @@ func (cluster *Cluster) recordedGTIDBinlogState(gtid string) string {
 // applyPhysicalRestorePositional re-points the managed replication channel at
 // the binlog file/position the restore itself confirmed (from
 // mariadb_backup_binlog_info/xtrabackup_binlog_info, via
-// share/scripts/dbjobs_new.sh's partialRestore()), for a MySQL/Percona target
+// share/configurator/overlay/mariadb/generic/init/dbjobs_new's partialRestore()), for a MySQL/Percona target
 // with no GTID to recover through applyPhysicalRestoreGTID. Without this, a
 // non-GTID MySQL/Percona target keeps whatever CHANGE MASTER coordinates
 // pointSlaveToMasterAutoDetect's positional branch computed *before* the

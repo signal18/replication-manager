@@ -1,0 +1,8 @@
+# mariadb_command: set global binlog_format='ROW';
+# mariadb_default: set global binlog_format='MIXED';
+
+# mysql_command: set global binlog_format='ROW';
+# mysql_default: set global binlog_format='MIXED';
+
+[mysqld]
+loose_binlog_format=ROW

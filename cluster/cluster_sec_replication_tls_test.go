@@ -2,9 +2,11 @@ package cluster
 
 import (
 	"database/sql"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
 	"testing"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -25,7 +27,7 @@ func tlsTestServer(t *testing.T, c *Cluster, host, release string, vars map[stri
 	t.Cleanup(func() { db.Close() })
 	mock.MatchExpectationsInOrder(false)
 	v, _ := version.NewVersionFromString("MariaDB", release+"-MariaDB")
-	s := &ServerMonitor{URL: host + ":3306", Host: host, Port: "3306", ClusterGroup: c, Conn: sqlx.NewDb(db, "sqlmock"), DBVersion: v}
+	s := &ServerMonitor{Observation: rdbms.Observation{DBVersion: v}, URL: host + ":3306", Host: host, Port: "3306", ClusterGroup: c, Conn: sqlx.NewDb(db, "sqlmock")}
 	for _, name := range []string{"SSL_CERT", "SSL_CA", "HAVE_SSL"} {
 		for i := 0; i < 4; i++ {
 			rows := sqlmock.NewRows([]string{"Value"})
@@ -94,7 +96,7 @@ func TestReplicationTLSForUnreachablePrimary(t *testing.T) {
 	c := &Cluster{Name: "c1", Conf: &config.Config{ProvOrchestrator: config.ConstOrchestratorOpenSVC}}
 	replica, _ := tlsTestServer(t, c, "db2", "12.3.3", nil)
 	v, _ := version.NewVersionFromString("MariaDB", "12.3.3-MariaDB")
-	down := &ServerMonitor{URL: "db1:3306", Host: "db1", Port: "3306", ClusterGroup: c, DBVersion: v}
+	down := &ServerMonitor{Observation: rdbms.Observation{DBVersion: v}, URL: "db1:3306", Host: "db1", Port: "3306", ClusterGroup: c}
 	c.Servers = []*ServerMonitor{down, replica}
 	if got := replica.ReplicationTLSFor("db1", "3306", true); got != (ReplicationTLS{}) {
 		t.Fatalf("an unreadable primary names nothing: %+v", got)
@@ -137,11 +139,11 @@ func TestCheckReplicationTLS(t *testing.T) {
 		return nativeRows([]dbhelper.SlaveStatus{{MasterHost: ns("db1"), MasterPort: ns("3306"), MasterSSLAllowed: ns(allowed), MasterSSLCAFile: ns(ca), MasterSSLVerifyServerCert: ns(verify)}}...)
 	}
 	servers := []*ServerMonitor{
-		{URL: "zeroconf:3306", State: stateSlave, DBVersion: maria, Replications: rep("Yes", "", "Yes")},
-		{URL: "verifyoff:3306", State: stateSlave, DBVersion: maria, Replications: rep("Yes", "", "No")},
-		{URL: "old:3306", State: stateSlave, DBVersion: old, Replications: rep("Yes", "", "Yes")},
-		{URL: "withca:3306", State: stateSlave, DBVersion: old, Replications: rep("Yes", "/ca.pem", "No")},
-		{URL: "plain:3306", State: stateSlave, DBVersion: old, Replications: rep("No", "", "No")},
+		{URL: "zeroconf:3306", State: stateSlave, Observation: rdbms.Observation{DBVersion: maria}, Replications: rep("Yes", "", "Yes")},
+		{URL: "verifyoff:3306", State: stateSlave, Observation: rdbms.Observation{DBVersion: maria}, Replications: rep("Yes", "", "No")},
+		{URL: "old:3306", State: stateSlave, Observation: rdbms.Observation{DBVersion: old}, Replications: rep("Yes", "", "Yes")},
+		{URL: "withca:3306", State: stateSlave, Observation: rdbms.Observation{DBVersion: old}, Replications: rep("Yes", "/ca.pem", "No")},
+		{URL: "plain:3306", State: stateSlave, Observation: rdbms.Observation{DBVersion: old}, Replications: rep("No", "", "No")},
 	}
 	c := &Cluster{Name: "c1", Conf: &config.Config{}, Servers: servers}
 	c.SecurityStateMachine = new(state.StateMachine)
@@ -163,7 +165,7 @@ func TestCheckReplicationTLS(t *testing.T) {
 func TestCheckReplicationTLSHandshakeFailure(t *testing.T) {
 	ns := func(v string) sql.NullString { return sql.NullString{String: v, Valid: true} }
 	maria, _ := version.NewVersionFromString("MariaDB", "12.3.3-MariaDB")
-	s := &ServerMonitor{URL: "db2:3306", State: stateSlaveErr, DBVersion: maria, Replications: nativeRows([]dbhelper.SlaveStatus{{MasterHost: ns("db1"), MasterPort: ns("3306"), MasterSSLAllowed: ns("Yes"), MasterSSLCAFile: ns("/etc/mysql/ssl/ca-cert.pem"), MasterSSLVerifyServerCert: ns("Yes"), LastIOErrno: ns("2026")}}...)}
+	s := &ServerMonitor{Observation: rdbms.Observation{DBVersion: maria}, URL: "db2:3306", State: stateSlaveErr, Replications: nativeRows([]dbhelper.SlaveStatus{{MasterHost: ns("db1"), MasterPort: ns("3306"), MasterSSLAllowed: ns("Yes"), MasterSSLCAFile: ns("/etc/mysql/ssl/ca-cert.pem"), MasterSSLVerifyServerCert: ns("Yes"), LastIOErrno: ns("2026")}}...)}
 	c := &Cluster{Name: "c1", Conf: &config.Config{}, Servers: []*ServerMonitor{s}}
 	c.SecurityStateMachine = new(state.StateMachine)
 	c.SecurityStateMachine.Init()

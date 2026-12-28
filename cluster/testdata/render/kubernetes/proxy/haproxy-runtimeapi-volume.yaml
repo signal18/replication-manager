@@ -1,0 +1,109 @@
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    proxy-type: haproxy
+  name: c1-haproxy1-claim
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+status: {}
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    proxy-type: haproxy
+  name: c1-haproxy1-deployment
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: repication-manager
+      tag: haproxy1
+  strategy: {}
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        app: repication-manager
+        tag: haproxy1
+    spec:
+      containers:
+      - image: haproxy:2.8
+        imagePullPolicy: IfNotPresent
+        name: haproxy1
+        ports:
+        - containerPort: 3306
+          name: admin
+          protocol: TCP
+        - containerPort: 0
+          name: write
+          protocol: TCP
+        - containerPort: 0
+          name: read
+          protocol: TCP
+        - containerPort: 0
+          name: stat
+          protocol: TCP
+        resources: {}
+        volumeMounts:
+        - mountPath: /usr/local/etc/haproxy
+          name: haproxy1-data
+          subPath: .system/etc-haproxy
+      initContainers:
+      - command:
+        - sh
+        - -c
+        - mkdir -p /tmp/cfg /usr/local/etc/haproxy ; MKDIR_STATUS=$? ; if wget -T
+          8 -qO /dev/null http://repman.example:10001/api/clusters/c1/servers/haproxy1.c1.svc.cluster/3306/need-config-fetch
+          2>/dev/null; then if wget -T 8 -qO /tmp/config.tar.gz http://repman.example:10001/api/clusters/c1/servers/haproxy1.c1.svc.cluster/3306/config
+          2>/dev/null; then if tar xzf /tmp/config.tar.gz -C /tmp/cfg 2>/dev/null;
+          then cp -r /tmp/cfg/etc/haproxy/. /usr/local/etc/haproxy/ 2>/dev/null; cp
+          /tmp/cfg/init/checkmaster /usr/local/etc/haproxy/checkmaster 2>/dev/null;
+          cp /tmp/cfg/init/checkslave /usr/local/etc/haproxy/checkslave 2>/dev/null;
+          chmod +x /usr/local/etc/haproxy/checkmaster /usr/local/etc/haproxy/checkslave
+          2>/dev/null; fi; fi; fi ; exit "$MKDIR_STATUS"
+        image: alpine
+        name: haproxy1-init
+        resources: {}
+        volumeMounts:
+        - mountPath: /usr/local/etc/haproxy
+          name: haproxy1-data
+          subPath: .system/etc-haproxy
+      volumes:
+      - name: haproxy1-data
+        persistentVolumeClaim:
+          claimName: c1-haproxy1-claim
+status: {}
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    proxy-type: haproxy
+  name: haproxy1
+spec:
+  ports:
+  - name: admin
+    port: 3306
+    protocol: TCP
+    targetPort: 0
+  - name: write
+    port: 0
+    protocol: TCP
+    targetPort: 0
+  - name: read
+    port: 0
+    protocol: TCP
+    targetPort: 0
+  - name: stat
+    port: 0
+    protocol: TCP
+    targetPort: 0
+  selector:
+    app: repication-manager
+    tag: haproxy1
+status:
+  loadBalancer: {}

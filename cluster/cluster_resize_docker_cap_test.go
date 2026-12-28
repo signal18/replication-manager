@@ -23,7 +23,7 @@ func TestOpenSVCMemoryResizeUnderDockerCap(t *testing.T) {
 	c.StateMachine = new(state.StateMachine)
 	c.StateMachine.Init()
 	for _, grow := range []bool{true, false} {
-		applied, err := c.openSVCResize(s, grow)
+		applied, err := c.openSVC().ResizeMemory(c.openSVCDatabaseOf(s))
 		if err != nil || applied {
 			t.Fatalf("grow %v: applied %v err %v: the docker cap binds, nothing may be applied live", grow, applied, err)
 		}

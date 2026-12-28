@@ -1,0 +1,5 @@
+[mysqld]
+# mariadb_command: EXECUTE IMMEDIATE IF(@@bind_address='%%ENV:SERVER_IP%%',"SELECT 'Unchanged bind_address'", "set global bind_address = '%%ENV:SERVER_IP%%'");
+# mariadb_default: set global bind_address ='0.0.0.0';
+
+bind-address=%%ENV:SERVER_IP%%

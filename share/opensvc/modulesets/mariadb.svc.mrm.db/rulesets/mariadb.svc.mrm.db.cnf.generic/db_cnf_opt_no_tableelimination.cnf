@@ -1,0 +1,7 @@
+# mariadb_version: 5.1.0 
+# mariadb_documentation: https://mariadb.com/kb/en/table-elimination-user-interface/
+# mariadb_command: SET GLOBAL optimizer_switch='table_elimination=off';
+# mariadb_default: SET GLOBAL optimizer_switch='table_elimination=on';
+
+[mariadb]
+optimizer_switch ='table_elimination=off'

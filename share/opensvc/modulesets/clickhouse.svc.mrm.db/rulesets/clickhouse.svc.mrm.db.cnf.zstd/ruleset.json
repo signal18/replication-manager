@@ -1,0 +1,36 @@
+{
+  "fset_name": "clickhouse.storage.zstd",
+  "ruleset_name": "clickhouse.svc.mrm.db.cnf.zstd",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/clickhouse-server/config.d/zz-cloud18-zstd.xml",
+          "fmt": "@file:clickhouse_zstd_config.xml"
+        }
+      },
+      "var_updated": "2026-12-09 16:29:16",
+      "var_name": "clickhouse_zstd_config",
+      "id": 6406
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1223,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

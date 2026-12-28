@@ -17,7 +17,7 @@ There are two plugin types:
 
 | Type | Where it lives | How it is invoked |
 |------|---------------|-------------------|
-| **Built-in** | Compiled into the repman binary (`cluster/logplugin/plugin_*.go`) | Called directly as Go functions via the `LogPlugin` interface |
+| **Built-in** | Compiled into the repman binary (`plugins/logs/plugin_*.go`) | Called directly as Go functions via the `LogPlugin` interface |
 | **External** | Standalone executable in `<WorkingDir>/plugins/` | Spawned as a child process; communicates via JSON on stdin/stdout |
 
 This guide focuses on **external plugins**, which is the recommended path for
@@ -30,9 +30,9 @@ custom or third-party detection logic.
 The fastest way to write a plugin is to copy an existing one:
 
 ```
-cluster/logplugin/plugins/plugin-innodb-corruption/main.go   # minimal — error log only
-cluster/logplugin/plugins/plugin-workload-tags/main.go        # uses ServerStatus + ServerVariables
-cluster/logplugin/plugins/plugin-workload-pfs-digest/main.go  # uses PFS + EXPLAIN + Graphite
+plugins/logs/plugin-innodb-corruption/main.go   # minimal — error log only
+plugins/logs/plugin-workload-tags/main.go        # uses ServerStatus + ServerVariables
+plugins/logs/plugin-workload-pfs-digest/main.go  # uses PFS + EXPLAIN + Graphite
 ```
 
 Each demonstrates the complete lifecycle: decode the JSON request from stdin,
@@ -62,7 +62,7 @@ Wire v1/v2/v3 plugins continue to work — new fields are additive.
 
 ### Request
 
-Defined in `cluster/logplugin/plugins/wire/wire.go`:
+Defined in `plugins/logs/wire/wire.go`:
 
 ```go
 type Request struct {
@@ -494,7 +494,7 @@ The config map is forwarded to external plugins via `req.Config` in the wire
 protocol. Use the helper functions from the `wire` package to read values:
 
 ```go
-import "github.com/signal18/replication-manager/cluster/logplugin/plugins/wire"
+import "github.com/signal18/replication-manager/plugins/logs/wire"
 
 threshold := wire.CfgFloat(req.Config, "sleep-ratio-threshold",
     wire.EnvFloat("REPMAN_CONNECTION_STORM_SLEEP_RATIO_THRESHOLD", 0.60))
@@ -593,7 +593,7 @@ If your plugin lives inside the repman source tree you can import the shared
 wire package:
 
 ```go
-import "github.com/signal18/replication-manager/cluster/logplugin/plugins/wire"
+import "github.com/signal18/replication-manager/plugins/logs/wire"
 
 func main() {
     var req wire.Request
@@ -608,7 +608,7 @@ func main() {
 ## Naming Convention
 
 Binaries **must** be named `plugin-<name>` (no extension). The loader at
-`cluster/logplugin/external.go` skips any file that does not match this prefix.
+`plugins/logs/external.go` skips any file that does not match this prefix.
 The name (e.g. `plugin-innodb-corruption`) becomes the plugin's identifier in
 the registry and in log messages.
 
@@ -624,7 +624,7 @@ CGO_ENABLED=0 go build -ldflags "-w -s" -o plugin-mycheck .
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-w -s" -o plugin-mycheck .
 ```
 
-If your plugin lives in `cluster/logplugin/plugins/plugin-mycheck/main.go` the
+If your plugin lives in `plugins/logs/plugin-mycheck/main.go` the
 Makefile will build it automatically:
 
 ```bash
@@ -633,7 +633,7 @@ make plugins
 ```
 
 The Makefile discovers plugins by scanning for `main.go` files under
-`cluster/logplugin/plugins/`.
+`plugins/logs/`.
 
 ---
 
@@ -817,7 +817,7 @@ replication-manager-plugin-signer/
 The wire version is read directly from source:
 
 ```go
-// cluster/logplugin/plugins/wire/wire.go
+// plugins/logs/wire/wire.go
 WireVersion = 4
 ```
 
@@ -1025,12 +1025,12 @@ still work from PFS data alone.
 
 | File | Purpose |
 |------|---------|
-| `cluster/logplugin/logplugin.go` | `LogPlugin` interface, `LogSource`, `EvaluateResult`, `PluginManifest` types |
-| `cluster/logplugin/external.go` | External binary loader, manifest/prerequisites loading, 5s timeout |
-| `cluster/logplugin/plugin_manifests.go` | Built-in plugin `Manifest()` implementations |
-| `cluster/logplugin/plugins/wire/wire.go` | Shared JSON wire types v2 (import or copy) |
-| `cluster/logplugin/plugins/plugin-*/main.go` | Official plugin implementations |
-| `cluster/logplugin/plugins/plugin-*/*.manifest.json` | Plugin manifest sidecar files |
+| `plugins/logs/logplugin.go` | `LogPlugin` interface, `LogSource`, `EvaluateResult`, `PluginManifest` types |
+| `plugins/logs/external.go` | External binary loader, manifest/prerequisites loading, 5s timeout |
+| `plugins/logs/plugin_manifests.go` | Built-in plugin `Manifest()` implementations |
+| `plugins/logs/wire/wire.go` | Shared JSON wire types v2 (import or copy) |
+| `plugins/logs/plugin-*/main.go` | Official plugin implementations |
+| `plugins/logs/plugin-*/*.manifest.json` | Plugin manifest sidecar files |
 | `cluster/srv_log_plugins.go` | Server integration: snapshot creation, tick loop, state injection |
 | `server/api_cluster.go` | `/api/clusters/{name}/plugins` endpoint (serves manifest) |
 | `share/dashboard_react/src/Pages/Settings/PluginsSettings.jsx` | Dynamic manifest-driven settings UI |

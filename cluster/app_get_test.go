@@ -24,7 +24,9 @@ func newSubstitutionTestCluster(t *testing.T) (cluster *Cluster, appWithRoutes *
 		&ServerMonitor{Id: "1", Host: "10.0.0.1", Port: "3306", ClusterGroup: cluster},
 	}
 	cluster.Proxies = []DatabaseProxy{
-		&HaproxyProxy{Proxy: Proxy{Id: "prx1", Name: "prx1", Type: "haproxy", Host: "10.0.0.5", Port: "3307", Version: "1.0.0", ClusterGroup: cluster}},
+		newTestKindProxy(cluster, config.ConstProxyHaproxy, func(b *Proxy) {
+			*b = Proxy{Id: "prx1", Name: "prx1", Type: "haproxy", Host: "10.0.0.5", Port: "3307", Version: "1.0.0", ClusterGroup: cluster}
+		}),
 	}
 
 	appWithRoutes = &App{
@@ -270,7 +272,7 @@ func TestGetAppsSubstitutionJSon_ConcurrentServerRefreshNoRace(t *testing.T) {
 // GetAppsSubstitutionJSon reader.
 func TestGetAppsSubstitutionJSon_ConcurrentProxyRefreshNoRace(t *testing.T) {
 	cluster, appWithRoutes, _ := newSubstitutionTestCluster(t)
-	proxy := cluster.Proxies[0].(*HaproxyProxy)
+	proxy := testBaseOf(cluster.Proxies[0])
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup

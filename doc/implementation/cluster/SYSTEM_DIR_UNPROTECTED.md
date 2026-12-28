@@ -51,7 +51,7 @@ backup and every mysqldump reseed from such a server failed. mydumper already ra
 The physical reseed and flashback (and the partial restore they run) stage in `<datadir>/.system`:
 `backup` (the received backup, moved into the datadir file by file, so it must be on the datadir's
 disk), `mrm_defs_ro` / `mrm_defs_run` (the definitions server), `orphan-quarantine-*`. These stay
-in the datadir. What changes is who removes `.system` (`share/scripts/dbjobs_new.sh`):
+in the datadir. What changes is who removes `.system` (`share/configurator/overlay/mariadb/generic/init/dbjobs_new`):
 
 - `reset_backupdir`, the first step of every restore job, calls `system_dir_claim`: when `.system`
   does not exist, the run creates it with the cookie `.system/.mrm_created` holding its process
@@ -73,7 +73,7 @@ a server is never removed (F1).
 
 ## Tests
 
-- The claim and release (`share/scripts/dbjobs_new.sh` functions), run on a Linux host on a fake
+- The claim and release (`share/configurator/overlay/mariadb/generic/init/dbjobs_new` functions), run on a Linux host on a fake
   datadir: a restore removes the `.system` it created; a `.system` in place with a binlog is kept; a
   killed run whose child is alive keeps it, then removes it once the group is gone; an empty datadir
   creates nothing at `/`.

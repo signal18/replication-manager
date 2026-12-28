@@ -19,7 +19,7 @@
 set -u
 command -v docker >/dev/null || { echo "FAIL: docker is required"; exit 2; }
 cd "$(dirname "$0")/../../../.." || exit 2
-SCRIPT=share/scripts/dbjobs_new.sh
+SCRIPT=share/configurator/overlay/mariadb/generic/init/dbjobs_new
 P=mbt_$$; PW=pw; fail=0; ran=0
 IMAGES=("$@"); [ ${#IMAGES[@]} -gt 0 ] || IMAGES=(mariadb:10.6 mariadb:10.11 mariadb:11.8)
 ok() { echo "  ok:   $*"; }

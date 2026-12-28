@@ -1,0 +1,69 @@
+{
+  "$style": {
+    "indent": "\t",
+    "itemSep": ", ",
+    "keySep": ": ",
+    "ascii": true,
+    "finalNewline": true
+  },
+  "modulesets": [
+    {
+      "modules": [],
+      "rulesets": [
+        "postgres.svc.mrm.db.cnf"
+      ],
+      "modset_name": "postgres.svc.mrm.db",
+      "modulesets": [
+        "postgres.svc.mrm.db.cnf"
+      ],
+      "publications": [
+        "replication-manager"
+      ],
+      "id": 359,
+      "responsibles": [
+        "replication-manager"
+      ]
+    },
+    {
+      "modules": [],
+      "rulesets": [
+        "postgres.svc.mrm.db.cnf"
+      ],
+      "modset_name": "postgres.svc.mrm.db.cnf",
+      "modulesets": [],
+      "publications": [
+        "replication-manager"
+      ],
+      "id": 360,
+      "responsibles": [
+        "replication-manager"
+      ]
+    }
+  ],
+  "filtersets": [
+    {
+      "fset_stats": false,
+      "id": 444,
+      "filters": [
+        {
+          "filter": {
+            "f_op": "=",
+            "f_field": "tag_name",
+            "f_value": "walsizing",
+            "f_table": "v_tags",
+            "id": 400
+          },
+          "f_order": 0,
+          "f_log_op": "AND",
+          "filterset": null
+        }
+      ],
+      "fset_name": "postgres.storage.walsizing"
+    }
+  ],
+  "rulesets": [
+    "postgres.svc.mrm.db.cnf",
+    "postgres.svc.mrm.db.cnf.generic",
+    "postgres.svc.mrm.db.cnf.walsizing"
+  ]
+}

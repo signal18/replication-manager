@@ -1,0 +1,17 @@
+# 10.5.5
+[mariadb]
+character_set_server = utf8
+plugin-load-add=ha_columnstore.so
+plugin-maturity=beta
+
+# Enable compression by default on create, set to NONE to turn off
+#columnstore_compression_type=SNAPPY
+
+# ColumnStore local query flag
+#columnstore_local_query=0
+
+#columnstore_diskjoin_smallsidelimit=0
+#columnstore_diskjoin_largesidelimit=0
+#columnstore_diskjoin_bucketsize=100
+# a session's join and aggregation memory before a disk join (MB): the columnstore share's join part
+#%%ENV:SVC_CONF_ENV_COLUMNSTORE_MEMORY%%loose_columnstore_um_mem_limit=%%ENV:SVC_CONF_ENV_COLUMNSTORE_UM_MEMORY%%

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/opensvc"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 	ini "gopkg.in/ini.v1"
 )
 
@@ -27,9 +28,9 @@ func TestIsOpenSVCAlreadyExists(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := isOpenSVCAlreadyExists(tt.err)
+			got := osvcbackend.IsAlreadyExists(tt.err)
 			if got != tt.want {
-				t.Fatalf("isOpenSVCAlreadyExists(%v) = %v, want %v", tt.err, got, tt.want)
+				t.Fatalf("osvcbackend.IsAlreadyExists(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
 	}
@@ -41,16 +42,16 @@ func TestNormalizeOpenSVCV3ProvisionDelay(t *testing.T) {
 		delay int
 		want  int
 	}{
-		{name: "negative uses default", delay: -1, want: defaultOpenSVCV3ProvisionDelay},
+		{name: "negative uses default", delay: -1, want: osvcbackend.DefaultV3ProvisionDelay},
 		{name: "zero allowed", delay: 0, want: 0},
 		{name: "positive unchanged", delay: 3, want: 3},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := normalizeOpenSVCV3ProvisionDelay(tt.delay)
+			got := osvcbackend.NormalizeV3ProvisionDelay(tt.delay)
 			if got != tt.want {
-				t.Fatalf("normalizeOpenSVCV3ProvisionDelay(%d) = %d, want %d", tt.delay, got, tt.want)
+				t.Fatalf("osvcbackend.NormalizeV3ProvisionDelay(%d) = %d, want %d", tt.delay, got, tt.want)
 			}
 		})
 	}

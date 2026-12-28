@@ -18,7 +18,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"slices"
 
-	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/plugins/logs"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/graphite"
 	"github.com/signal18/replication-manager/utils/s18log"
@@ -776,6 +776,7 @@ func (cluster *Cluster) CheckLogPlugins() {
 		cluster.WorkloadRemediations = cluster.GetWorkloadRemediationPlan()
 		cluster.SchemaStates = cluster.SchemaStateMachine.GetOpenStates()
 		cluster.assertToolsVersionsConfigState()
+		cluster.assertConfigSeriesStates()
 		cluster.checkReprovDynamicResource()
 		cluster.checkAPITokenIssuers()
 		cluster.ConfigStates = cluster.ConfigStateMachine.GetOpenStates()
@@ -900,6 +901,7 @@ func (cluster *Cluster) CheckLogPlugins() {
 		workload = append(workload, s)
 	}
 	cluster.assertToolsVersionsConfigState()
+	cluster.assertConfigSeriesStates()
 	cluster.checkReprovDynamicResource()
 	cluster.checkAPITokenIssuers()
 	cluster.ConfigStates = cluster.ConfigStateMachine.GetOpenStates()

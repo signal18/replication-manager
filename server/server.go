@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.org/x/sync/singleflight"
 	"hash"
 	"hash/crc64"
 	"io"
@@ -30,6 +29,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+
+	"golang.org/x/sync/singleflight"
 
 	"net/http"
 	_ "net/http/pprof"
@@ -55,13 +56,20 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
 	"github.com/signal18/replication-manager/etc"
 	"github.com/signal18/replication-manager/graphite"
 	repmanmcp "github.com/signal18/replication-manager/mcp"
 	"github.com/signal18/replication-manager/opensvc"
 	"github.com/signal18/replication-manager/peer"
+	"github.com/signal18/replication-manager/plugins/kvstore"
+
+	// the proxy implementations under plugins/proxies register their kind at init
+	// the alert channels under plugins/alerts register their kind at init
+	_ "github.com/signal18/replication-manager/plugins/alerts/builtin"
+	_ "github.com/signal18/replication-manager/plugins/monitors/builtin"
+	"github.com/signal18/replication-manager/plugins/proxies"
+	_ "github.com/signal18/replication-manager/plugins/proxies/builtin"
 	"github.com/signal18/replication-manager/regtest"
 	"github.com/signal18/replication-manager/repmanv3"
 	"github.com/signal18/replication-manager/share"
@@ -82,7 +90,7 @@ import (
 var RepMan *ReplicationManager
 
 type ReplicationManager struct {
-	credChain                    *credstore.Chain // CredentialChain (#2075)
+	credChain                    *kvstore.Chain // CredentialChain (#2075)
 	credChainMu                  sync.Mutex
 	orchestratorBlocksMu         sync.Mutex                         // serializes the orchestrators API changes (api_orchestrators.go)
 	orchestratorEvents           orchestratorEventProvenance        // the blocks' event-log provenance (orchestrator_blocks_eventlog.go)
@@ -1035,14 +1043,13 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.IntVar(&conf.PRXServersBackendMaxConnections, "proxy-servers-backend-max-connections", 1000, "Max connections on backends ")
 	flags.StringVar(&conf.PRXServersChangeStateScript, "proxy-servers-state-change-script", "", "Proxy state change script")
 
-	externalprx := new(cluster.ExternalProxy)
-	externalprx.AddFlags(flags, conf)
+	proxies.AddKindFlags(config.ConstProxyExternal, flags, conf)
 
-	maxscaleprx := new(cluster.MaxscaleProxy)
-	maxscaleprx.AddFlags(flags, conf)
+	// the proxies under plugins/proxies: their kinds are registered by the init of their packages,
+	// which Go runs before this package's (the import of plugins/proxies above)
+	proxies.AddKindFlags(config.ConstProxyMaxscale, flags, conf)
 
-	proxyjanitorprx := new(cluster.ProxyJanitor)
-	proxyjanitorprx.AddFlags(flags, conf)
+	proxies.AddKindFlags(config.ConstProxyJanitor, flags, conf)
 
 	// TODO: this seems dead code / unimplemented
 	// start
@@ -1051,20 +1058,14 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	// (mysqlrouter-pass) appears in any instance. The config fields remain.
 	// end of dead code
 
-	mdbsprx := new(cluster.MariadbShardProxy)
-	mdbsprx.AddFlags(flags, conf)
-	haprx := new(cluster.HaproxyProxy)
-	haprx.AddFlags(flags, conf)
-	proxysqlprx := new(cluster.ProxySQLProxy)
-	proxysqlprx.AddFlags(flags, conf)
-	sphinxprx := new(cluster.SphinxProxy)
-	sphinxprx.AddFlags(flags, conf)
+	proxies.AddKindFlags(config.ConstProxySpider, flags, conf)
+	proxies.AddKindFlags(config.ConstProxyHaproxy, flags, conf)
+	proxies.AddKindFlags(config.ConstProxySqlproxy, flags, conf)
+	proxies.AddKindFlags(config.ConstProxySphinx, flags, conf)
 
-	myproxyprx := new(cluster.MyProxyProxy)
-	myproxyprx.AddFlags(flags, conf)
+	proxies.AddKindFlags(config.ConstProxyMyProxy, flags, conf)
 
-	consulprx := new(cluster.ConsulProxy)
-	consulprx.AddFlags(flags, conf)
+	proxies.AddKindFlags(config.ConstProxyConsul, flags, conf)
 
 	flags.BoolVar(&conf.Spider, "spider", false, "Turn on spider detection")
 
@@ -1339,6 +1340,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.ProvDBResourceRaisedOverPlanScript, "prov-db-resource-raised-over-plan-script", "", "Client-overridable hook fired PER SERVICE when the dynamic resize raises a server's resource PAST its plan (the borrow: cgroup cap = plan + borrow). Non-zero exit VETOES the over-plan grow; empty = allowed. Args: host port cluster; plan/target/borrow DBU-per-node via env REPMAN_PLAN_DBU/TARGET_DBU/BORROW_DBU.")
 	flags.BoolVar(&conf.ProvDBForceWriteConfig, "prov-db-force-write-config", false, "Force write to config files without Signal18 header on provision")
 	flags.BoolVar(&conf.ProvDBConfigSingleFile, "prov-db-config-single-file", false, "Database configuration in one file: the configurator's tags merged into conf.d/replication-manager.cnf (their fragments kept in replication-manager.d), the options the server's config check found unknown left out; off: one conf.d fragment per tag (#1495). Taken at the next configuration push and restart")
+	flags.BoolVar(&conf.ProvDBConfigSeriesFilter, "prov-db-config-series-filter", true, "Database configuration by release series: the options the server's release series does not know (its embedded option list, by the server's version) are left out of its rendered configuration, its preserved files included, with a config state for each preserved value left out; off: the configuration is rendered unfiltered, as before #2696. Taken at the next configuration push and restart")
 	flags.BoolVar(&conf.ProvDBConfigPreserve, "prov-db-config-preserve", true, "Preserve values in config files. If set to false, the 99_preserved.cnf will not be copied to the config.tar.gz")
 	flags.StringVar(&conf.ProvDBHttpProxy, "prov-db-http-proxy", "", "HTTP(S) proxy the database containers use for HTTP and HTTPS (the S3 engine, ColumnStore and DuckDB storage), for an infrastructure whose containers cannot reach IPv4 directly (IPv6 only): one URL (http://[2001:db8::1]:3128), or node=URL pairs separated by commas, one per orchestrator node (each database uses its node's proxy). Written as http_proxy/https_proxy in the database container's environment at the next service definition push and restart. Empty: no proxy")
 	flags.StringVar(&conf.ProvDBNoProxy, "prov-db-no-proxy", "", "With prov-db-http-proxy: more names, domains (.example.com) and ranges (2001:db8::/32) the database containers reach without the proxy, comma separated; localhost, 127.0.0.1, ::1 and the orchestrator's service names (.svc.<cluster>) are always excluded")
@@ -1429,14 +1431,56 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.SlapOSMaxscalePartitions, "slapos-maxscale-partitions", "", "List maxscale slapos partitions path")
 	flags.StringVar(&conf.SlapOSShardProxyPartitions, "slapos-shardproxy-partitions", "", "List spider slapos partitions path")
 	flags.StringVar(&conf.SlapOSSphinxPartitions, "slapos-sphinx-partitions", "", "List sphinx slapos partitions path")
-	flags.StringVar(&conf.ProvDbBootstrapScript, "prov-db-bootstrap-script", "", "Database bootstrap script")
-	flags.StringVar(&conf.ProvProxyBootstrapScript, "prov-proxy-bootstrap-script", "", "Proxy bootstrap script")
-	flags.StringVar(&conf.ProvDbCleanupScript, "prov-db-cleanup-script", "", "Database cleanup script")
-	flags.StringVar(&conf.ProvProxyCleanupScript, "prov-proxy-cleanup-script", "", "Proxy cleanup script")
-	flags.StringVar(&conf.ProvDbStartScript, "prov-db-start-script", "", "Database start script")
-	flags.StringVar(&conf.ProvProxyStartScript, "prov-proxy-start-script", "", "Proxy start script")
-	flags.StringVar(&conf.ProvDbStopScript, "prov-db-stop-script", "", "Database stop script")
-	flags.StringVar(&conf.ProvProxyStopScript, "prov-proxy-stop-script", "", "Proxy stop script")
+	flags.StringVar(&conf.ProvDbProvisionPreScript, "prov-db-provision-pre-script", "", "Script run on the replication-manager host before the provision of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbProvisionPostScript, "prov-db-provision-post-script", "", "Script run on the replication-manager host after the provision of a database (formerly prov-db-bootstrap-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbUnprovisionPreScript, "prov-db-unprovision-pre-script", "", "Script run on the replication-manager host before the unprovision of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbUnprovisionPostScript, "prov-db-unprovision-post-script", "", "Script run on the replication-manager host after the unprovision of a database (formerly prov-db-cleanup-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbStartPreScript, "prov-db-start-pre-script", "", "Script run on the replication-manager host before the start of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbStartPostScript, "prov-db-start-post-script", "", "Script run on the replication-manager host after the start of a database (formerly prov-db-start-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbStopPreScript, "prov-db-stop-pre-script", "", "Script run on the replication-manager host before the stop of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbStopPostScript, "prov-db-stop-post-script", "", "Script run on the replication-manager host after the stop of a database (formerly prov-db-stop-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbRestartPreScript, "prov-db-restart-pre-script", "", "Script run on the replication-manager host before the restart of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbRestartPostScript, "prov-db-restart-post-script", "", "Script run on the replication-manager host after the restart of a database: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbFreezePreScript, "prov-db-freeze-pre-script", "", "Script run on the replication-manager host before the freeze of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbFreezePostScript, "prov-db-freeze-post-script", "", "Script run on the replication-manager host after the freeze of a database: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbUnfreezePreScript, "prov-db-unfreeze-pre-script", "", "Script run on the replication-manager host before the unfreeze of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbUnfreezePostScript, "prov-db-unfreeze-post-script", "", "Script run on the replication-manager host after the unfreeze of a database: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbUpdateConfigPreScript, "prov-db-update-config-pre-script", "", "Script run on the replication-manager host before the update-config of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbUpdateConfigPostScript, "prov-db-update-config-post-script", "", "Script run on the replication-manager host after the update-config of a database: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvDbUpgradePreScript, "prov-db-upgrade-pre-script", "", "Script run on the replication-manager host before the upgrade of a database: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvDbUpgradePostScript, "prov-db-upgrade-post-script", "", "Script run on the replication-manager host after the upgrade of a database: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvProxyProvisionPreScript, "prov-proxy-provision-pre-script", "", "Script run on the replication-manager host before the provision of a proxy: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvProxyProvisionPostScript, "prov-proxy-provision-post-script", "", "Script run on the replication-manager host after the provision of a proxy (formerly prov-proxy-bootstrap-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvProxyUnprovisionPreScript, "prov-proxy-unprovision-pre-script", "", "Script run on the replication-manager host before the unprovision of a proxy: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvProxyUnprovisionPostScript, "prov-proxy-unprovision-post-script", "", "Script run on the replication-manager host after the unprovision of a proxy (formerly prov-proxy-cleanup-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvProxyStartPreScript, "prov-proxy-start-pre-script", "", "Script run on the replication-manager host before the start of a proxy: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvProxyStartPostScript, "prov-proxy-start-post-script", "", "Script run on the replication-manager host after the start of a proxy (formerly prov-proxy-start-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvProxyStopPreScript, "prov-proxy-stop-pre-script", "", "Script run on the replication-manager host before the stop of a proxy: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvProxyStopPostScript, "prov-proxy-stop-post-script", "", "Script run on the replication-manager host after the stop of a proxy (formerly prov-proxy-stop-script): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppProvisionPreScript, "prov-app-provision-pre-script", "", "Script run on the replication-manager host before the provision of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppProvisionPostScript, "prov-app-provision-post-script", "", "Script run on the replication-manager host after the provision of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppUnprovisionPreScript, "prov-app-unprovision-pre-script", "", "Script run on the replication-manager host before the unprovision of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppUnprovisionPostScript, "prov-app-unprovision-post-script", "", "Script run on the replication-manager host after the unprovision of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppStartPreScript, "prov-app-start-pre-script", "", "Script run on the replication-manager host before the start of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppStartPostScript, "prov-app-start-post-script", "", "Script run on the replication-manager host after the start of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppStopPreScript, "prov-app-stop-pre-script", "", "Script run on the replication-manager host before the stop of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppStopPostScript, "prov-app-stop-post-script", "", "Script run on the replication-manager host after the stop of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppRestartPreScript, "prov-app-restart-pre-script", "", "Script run on the replication-manager host before the restart of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppRestartPostScript, "prov-app-restart-post-script", "", "Script run on the replication-manager host after the restart of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppUpdateConfigPreScript, "prov-app-update-config-pre-script", "", "Script run on the replication-manager host before the update-config of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppUpdateConfigPostScript, "prov-app-update-config-post-script", "", "Script run on the replication-manager host after the update-config of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvAppReloadPreScript, "prov-app-reload-pre-script", "", "Script run on the replication-manager host before the reload of an app: args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvAppReloadPostScript, "prov-app-reload-post-script", "", "Script run on the replication-manager host after the reload of an app: args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvHostProvisionPreScript, "prov-host-provision-pre-script", "", "Script run on the replication-manager host before the provision of a host (VM): args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvHostProvisionPostScript, "prov-host-provision-post-script", "", "Script run on the replication-manager host after the provision of a host (VM): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvHostUnprovisionPreScript, "prov-host-unprovision-pre-script", "", "Script run on the replication-manager host before the unprovision of a host (VM): args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvHostUnprovisionPostScript, "prov-host-unprovision-post-script", "", "Script run on the replication-manager host after the unprovision of a host (VM): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvHostStartPreScript, "prov-host-start-pre-script", "", "Script run on the replication-manager host before the start of a host (VM): args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvHostStartPostScript, "prov-host-start-post-script", "", "Script run on the replication-manager host after the start of a host (VM): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvHostStopPreScript, "prov-host-stop-pre-script", "", "Script run on the replication-manager host before the stop of a host (VM): args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvHostStopPostScript, "prov-host-stop-post-script", "", "Script run on the replication-manager host after the stop of a host (VM): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
+	flags.StringVar(&conf.ProvHostRebootPreScript, "prov-host-reboot-pre-script", "", "Script run on the replication-manager host before the reboot of a host (VM): args host port user cluster, credentials and context in the environment; a failure cancels the action; empty: none")
+	flags.StringVar(&conf.ProvHostRebootPostScript, "prov-host-reboot-post-script", "", "Script run on the replication-manager host after the reboot of a host (VM): args host port user cluster, credentials and context in the environment; a failure opens a state, the action stays done; empty: none")
 	flags.StringVar(&conf.ProvDbActionScript, "prov-db-action-script", "", "Client script that replaces the action step (restart, upgrade, reprovision, apply-config) of a database in the cluster action workflow; args: action member host port cluster, credentials in the environment")
 	flags.StringVar(&conf.ProvProxyActionScript, "prov-proxy-action-script", "", "Client script that replaces the action step of a proxy in the cluster action workflow; args: action member host port cluster, credentials in the environment")
 	flags.StringVar(&conf.ProvAppActionScript, "prov-app-action-script", "", "Client script that replaces the action step of an app in the cluster action workflow; args: action member host port cluster, credentials in the environment")
@@ -1460,7 +1504,7 @@ func (repman *ReplicationManager) AddFlags(flags *pflag.FlagSet, conf *config.Co
 	flags.StringVar(&conf.ProxmoxAPIToken, "proxmox-api-token", "", "Proxmox VE API token user@realm!tokenid=secret (a secret: encrypted in the config, never logged)")
 	flags.BoolVar(&conf.ProxmoxAPIInsecure, "proxmox-api-insecure", false, "Accept the Proxmox VE API certificate without verification (a lab only)")
 	flags.StringVar(&conf.ProvOrchestratorScript, "prov-orchestrator-script", "", "Executable of the script orchestrator: <script> <action> <kind> <host> <port> <cluster>, secrets in its environment only")
-	flags.IntVar(&conf.ProvOrchestratorScriptTimeout, "prov-orchestrator-script-timeout", 600, "Seconds one run of the orchestrator executable may take (provision, unprovision, host provision); the other actions a third of it")
+	flags.IntVar(&conf.ProvOrchestratorScriptTimeout, "prov-orchestrator-script-timeout", 600, "Seconds one run of the orchestrator executable may take (provision, unprovision, host provision, host start, stop and reboot); the other actions a third of it")
 	flags.StringVar(&conf.ProvOrchestratorScriptEnv, "prov-orchestrator-script-env", "", "KEY=VALUE,KEY=VALUE added to the orchestrator executable's environment, never a secret")
 	flags.StringVar(&conf.ProvDbHostVmids, "prov-db-host-vmids", "", "The VM under each database server, host=node/vmid pairs comma separated (db1=pve1/101,db2=pve2/102)")
 	flags.StringVar(&conf.ProvDbHostTemplate, "prov-db-host-template", "", "The Proxmox template (node/vmid) a database server's VM is cloned from at its provisioning when the server has no VM in prov-db-host-vmids; empty: no VM is created")
@@ -2127,7 +2171,11 @@ func (repman *ReplicationManager) InitConfig(conf config.Config, init_git bool) 
 			v := secRead.Get(f)
 			if v != nil {
 				// under its current name: a legacy name of a secret is not in the secret
-				// registry, the saves would write it in clear (F9)
+				// registry, the saves would write it in clear (F9). A section setting both names
+				// keeps the current one's value (initAlias)
+				if config.IsAliasKey(f) && secRead.InConfig(config.CanonicalKey(f)) {
+					continue
+				}
 				ImmuableMap[config.CanonicalKey(f)] = v
 			}
 		}
@@ -2742,10 +2790,19 @@ func CleanupDynamicConfig(clustImmuableMap map[string]interface{}, cf viper.Vipe
 
 }*/
 
+// initAlias reads each legacy name (GetKeyAliasMap) as its current key. A section that sets both
+// keeps the current key's value: viper's alias moves the legacy value over it, so the current
+// value is put back above it (the new key wins).
 func (repman *ReplicationManager) initAlias(v *viper.Viper) {
 	aliasMap := config.GetKeyAliasMap()
 
 	for oldName, newName := range aliasMap {
+		if v.InConfig(oldName) && v.InConfig(newName) {
+			keep := v.Get(newName)
+			v.RegisterAlias(oldName, newName)
+			v.Set(newName, keep)
+			continue
+		}
 		v.RegisterAlias(oldName, newName)
 	}
 }
@@ -5453,12 +5510,12 @@ func (repman *ReplicationManager) SetIsSavingConfig(val bool) {
 // CredentialChain is the server's credential store chain for its own config (#2075): the
 // global settings read and write credentials through it. Built for the current Conf, again
 // when a reload replaces it.
-func (repman *ReplicationManager) CredentialChain() *credstore.Chain {
+func (repman *ReplicationManager) CredentialChain() *kvstore.Chain {
 	repman.credChainMu.Lock()
 	defer repman.credChainMu.Unlock()
 	if repman.credChain == nil || repman.credChain.Conf() != repman.Conf {
 		// the server secrets' versions first, as a cluster's (CREDENTIAL_STORES.md "Two levels")
-		repman.credChain = credstore.NewVersionedChain(repman.Conf, repman.Save, repman.serverVersionStore())
+		repman.credChain = kvstore.NewVersionedChain(repman.Conf, repman.Save, repman.serverVersionStore())
 		// each change of a server secret goes to every server credential store
 		repman.credChain.OnSet(repman.onServerCredentialChange)
 	}

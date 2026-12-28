@@ -1,0 +1,62 @@
+{
+  "fset_name": null,
+  "ruleset_name": "postgres.svc.mrm.db.cnf.generic",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/postgresql/replication-manager.d/01_memory.conf",
+          "mode": "%%ENV:CNF_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:pg_cnf_default_memory.conf"
+        }
+      },
+      "var_updated": "2026-10-05 18:19:21",
+      "var_name": "pg_cnf_default_memory",
+      "id": 6373
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/postgresql/replication-manager.d/02_vacuum.conf",
+          "mode": "%%ENV:CNF_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:pg_cnf_default_vacuum.conf"
+        }
+      },
+      "var_updated": "2026-10-05 18:19:24",
+      "var_name": "pg_cnf_default_vacuum",
+      "id": 6374
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1181,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

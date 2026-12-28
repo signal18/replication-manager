@@ -22,22 +22,55 @@ the Slack channel carries.
 
 ## Now
 
-- `cluster/alert_channel.go`: `AlertChannel` (`Name`, `Enabled`, `Accepts`, `Send`, `Timeout`)
+The family lives under `plugins/alerts` (2026-12-24), in the layout of every plugins family: the
+family directory holds the interface, each implementation is a package of its own, and no
+package of the family imports `cluster` (`go list -deps ./plugins/alerts/... | grep -x
+github.com/signal18/replication-manager/cluster` is empty).
+
+```
+plugins/alerts/               AlertChannel, AlertEvent, the cluster view (Cluster), the kind
+                              registry (RegisterKind, NewChannels) and the bounded queues
+                              (Registry: Dispatch, Check, Status, Stop)
+plugins/alerts/builtin/       links the built-in channels (the server imports it)
+plugins/alerts/alertstest/    the fake cluster view of the channel tests
+plugins/alerts/mail/          the alert email
+plugins/alerts/script/        alert-script
+plugins/alerts/slack/         the Slack hooks (alert-slack-url, cloud18)
+plugins/alerts/pushover/      Pushover
+plugins/alerts/teams/         Teams
+plugins/alerts/alertmanager/  Prometheus Alertmanager
+plugins/alerts/telegram/      Telegram
+```
+
+- `plugins/alerts/alerts.go`: `AlertChannel` (`Name`, `Enabled`, `Accepts`, `Send`, `Timeout`)
   and `AlertEvent` (kind, time, the legacy `alert.Alert` payload, the state and its domain, the
-  log level, the rendered texts and the logrus fields the hooks read).
-- `cluster/alert_channel_registry.go`: the registry (`newAlertChannelList`, built at first use,
-  like `newOrchestratorList`), `dispatchAlert`, one bounded queue and one worker per channel,
-  `CheckAlertChannels` (each monitor tick), `stopAlertChannels` (last phase of `Cluster.Stop`,
-  waits 5 s at most).
-- One file per family: `alert_channel_mail.go` (mail, script), `alert_channel_chat.go`
-  (Slack, Pushover, Teams), `alert_channel_alertmanager.go`, `alert_channel_telegram.go`;
-  the HTTP clients of the new backends in `utils/alert/alertmanager` and `utils/alert/telegram`
-  (net/http and JSON, no new dependency).
-- `alert_channel_dispatch_test.go` (`TestNoAlertSendOutsideRegistry`): a hook fired on
-  `LogSlack`/`LogPushover`, a call to `EmailMessage`, `sendMsTeams`, `BashScriptAlert`,
-  `PostMeetMessage`, an `exec` of `AlertScript`, or `alertmanager.New`/`telegram.New` outside
-  `cluster/alert_channel_*.go` fails the test. Configuration calls on the hooks (`Activate`,
-  `SetURL`, `IsHookActive`) are not sends.
+  log level, the rendered texts and the logrus fields the hooks read), and `Cluster`, the view a
+  channel reads: the live configuration, the log, the panic file, the instance address, the HA
+  state machine, the suppression flag, the mail recipients, the mailer and the WARN0138 counter,
+  the Slack, Pushover and cluster loggers. `*cluster.Cluster` implements it
+  (`cluster/alert_channel_view.go`).
+- `plugins/alerts/registry.go`: each channel package registers its kind at init with its
+  `Order` (the order the channels were called in before: mail, script, Slack, Pushover, Teams,
+  Alertmanager, Telegram, which the status API keeps; `TestBuiltinChannelOrder`); `Registry` holds
+  one bounded queue and one worker per channel, `Dispatch`, `Check` (the drop and failure lists
+  and the resend), `Status`, `Stop` (waits 5 s at most).
+- What stays in `cluster` reads or writes cluster state: `cluster/alert_channel_registry.go`
+  builds the registry at first use (`alertChannels`), `dispatchAlert`, `CheckAlertChannels`
+  (opens WARN0362 and WARN0363 in the cluster's state machine, resend on the active monitor only),
+  `stopAlertChannels` (last phase of `Cluster.Stop`), `GetAlertChannelStatus`,
+  `SendAlertHookMessage`; `alert_channel_settings.go` (the settings API writes the cluster's
+  configuration and its credential chain); the call sites that build the events (`CheckAlert`,
+  `SendAlert`, `LogModuleWithFieldsPrintf`, `logPrintStateTo`) and their gating.
+- The HTTP clients of the new backends stay in `utils/alert/alertmanager` and
+  `utils/alert/telegram` (net/http and JSON, no new dependency). The script's output tail is
+  `misc.TailBuffer` (4096 bytes, as the cluster's `capBuffer` default it used before), its process
+  group `orchestrators.OwnProcessGroup`.
+- `plugins/alerts/dispatch_test.go` (`TestNoAlertSendOutsideRegistry`): a hook fired on
+  `LogSlack`/`LogPushover` (or on the view's `GetLogSlack()`/`GetLogPushover()`), a call to
+  `EmailMessage`, `sendMsTeams`, `BashScriptAlert`, `PostMeetMessage`, an `exec` of
+  `AlertScript`, or `alertmanager.New`/`telegram.New` outside `plugins/alerts/` fails the test
+  (it reads cluster, server, mcp, regtest, utils/alert and the family). Configuration calls on
+  the hooks (`Activate`, `SetURL`, `IsHookActive`) are not sends.
 
 ### No behaviour change for the existing channels
 
@@ -137,9 +170,13 @@ Script). The three secrets follow `doc/implementation/config/SECRET_KEYS_FLAT.md
   failure, every peer down is, and no credential reaches the error.
 - `utils/alert/telegram`: sendMessage to every chat; the token redacted from an API refusal,
   a transport error and a timeout; MarkdownV2 escaping.
-- `cluster/alert_channel_test.go`: the queue bound and drop-oldest with WARN0362 while a channel
-  blocks, `dispatchAlert` never waits; WARN0363 from a refusing Telegram without the token;
-  Alertmanager fire and resolve end to end from `CheckAlert` against a fake server (labels,
-  `startsAt`/`endsAt`, bearer); the resend reconciliation; the off-switches; the routing table of
-  the chat channels; intervention suppression.
-- `cluster/alert_channel_dispatch_test.go`: the lock.
+- `cluster/alert_channel_test.go` (the real channels, through `plugins/alerts/builtin`): the
+  queue bound and drop-oldest with WARN0362 while a channel blocks, `dispatchAlert` never waits;
+  WARN0363 from a refusing Telegram without the token; Alertmanager fire and resolve end to end
+  from `CheckAlert` against a fake server (labels, `startsAt`/`endsAt`, bearer); the off-switches;
+  the routing table of the chat channels; intervention suppression; a panic in a send.
+- `plugins/alerts/registry_test.go`: a send ignoring its context fails at its timeout, one stuck
+  goroutine per channel at most; the built-in order.
+- `plugins/alerts/alertmanager`: the resend reconciliation, the severity map.
+  `plugins/alerts/script`: the script and its children killed at the timeout.
+- `plugins/alerts/dispatch_test.go`: the lock.

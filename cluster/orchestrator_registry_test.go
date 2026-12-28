@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 )
 
 // A flat configuration (prov-orchestrator and the orchestrator's keys at cluster level) and
@@ -118,10 +119,10 @@ func TestOrchestratorResolvesClusterOrchestrator(t *testing.T) {
 	if orch == nil {
 		t.Fatal("Orchestrator() returned nil")
 	}
-	if _, ok := orch.(*nullOrchestrator); !ok {
+	if _, ok := unwrapOrchestrator(orch).(*nullOrchestrator); !ok {
 		t.Fatalf("Orchestrator() of an unknown type is a %T, want *nullOrchestrator", orch)
 	}
-	if err := orch.StartDatabaseService(nil); !errors.Is(err, ErrOrchestratorNotSupported) {
+	if err := orch.Start(unknown.describeServiceIdentity(nil), ""); !errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatalf("null orchestrator start: %v", err)
 	}
 	if len(unknown.Orchestrators) != 0 {
@@ -139,7 +140,7 @@ func TestOrchestratorResolvesClusterOrchestrator(t *testing.T) {
 
 	// a cluster without configuration (a test fixture) answers a null orchestrator too
 	bare := &Cluster{}
-	if _, ok := bare.Orchestrator().(*nullOrchestrator); !ok {
+	if _, ok := bare.rawOrchestrator().(*nullOrchestrator); !ok {
 		t.Fatal("a cluster without Conf must answer a null orchestrator")
 	}
 }
@@ -157,12 +158,41 @@ func TestOrchestratorNotSupportedWraps(t *testing.T) {
 	if err.Error() != want {
 		t.Fatalf("got %q, want %q", err.Error(), want)
 	}
-	wrapped := openSVCNotSupported(ErrOpenSVCAbortNotSupported)
+	wrapped := osvcbackend.NotSupportedAPI(ErrOpenSVCAbortNotSupported)
 	if !errors.Is(wrapped, ErrOrchestratorNotSupported) || !errors.Is(wrapped, ErrOpenSVCAbortNotSupported) {
 		t.Fatalf("the OpenSVC abort refusal must be both sentinels: %v", wrapped)
 	}
 	other := errors.New("daemon down")
-	if openSVCNotSupported(other) != other {
+	if osvcbackend.NotSupportedAPI(other) != other {
 		t.Fatal("an ordinary error must pass through unchanged")
+	}
+}
+
+// The two resolutions of the common code (#2686): serviceOrchestrator() for the sites that
+// dispatched on GetOrchestrator() (proxmox, script, openstack reuse the on-premise backend),
+// Orchestrator() for the sites that read the configured type (the host facet, the layout).
+func TestServiceOrchestratorAndConfiguredOrchestrator(t *testing.T) {
+	for _, typ := range []string{config.ConstOrchestratorProxmox, config.ConstOrchestratorScript, config.ConstOrchestratorOpenStack} {
+		cl := &Cluster{Name: "t", Conf: &config.Config{ProvOrchestrator: typ}}
+		svc, conf := cl.serviceOrchestrator(), cl.Orchestrator()
+		if svc.Type() != config.ConstOrchestratorOnPremise || svc.Type() != cl.GetOrchestrator() {
+			t.Errorf("%s: serviceOrchestrator().Type() = %q, GetOrchestrator() = %q, want both on-premise", typ, svc.Type(), cl.GetOrchestrator())
+		}
+		if !svc.Traits().UpgradesByScript || !svc.Traits().AlwaysProvisioned {
+			t.Errorf("%s: the service backend must carry the on-premise traits", typ)
+		}
+		if conf.Type() != typ || !conf.Traits().HasHost {
+			t.Errorf("%s: Orchestrator() is the configured backend with its host facet, got %q HasHost=%v", typ, conf.Type(), conf.Traits().HasHost)
+		}
+		if svc.Traits().HasHost {
+			t.Errorf("%s: the host facet is the configured backend's, never the service backend's", typ)
+		}
+	}
+	for _, typ := range []string{config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes, config.ConstOrchestratorOnPremise,
+		config.ConstOrchestratorLocalhost, config.ConstOrchestratorSlapOS} {
+		cl := &Cluster{Name: "t", Conf: &config.Config{ProvOrchestrator: typ}}
+		if got := cl.serviceOrchestrator().Type(); got != typ || got != cl.GetOrchestrator() {
+			t.Errorf("%s: serviceOrchestrator().Type() = %q, want the type itself", typ, got)
+		}
 	}
 }

@@ -1,0 +1,108 @@
+{
+  "fset_name": null,
+  "ruleset_name": "mariadb.svc.mrm.proxy.cnf.haproxy",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/haproxy/haproxy_check.cfg",
+          "mode": "%%ENV:BINDED_DIR_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:proxy_cnf_haproxy.cfg"
+        }
+      },
+      "var_updated": "2026-09-03 10:51:08",
+      "var_name": "proxy_cnf_haproxy",
+      "id": 6004
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/checkslave",
+          "mode": 755,
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:proxy_cnf_checkslave"
+        }
+      },
+      "var_updated": "2026-09-03 10:52:24",
+      "var_name": "proxy_cnf_checkslave",
+      "id": 6005
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/checkmaster",
+          "mode": 755,
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:proxy_cnf_checkmaster"
+        }
+      },
+      "var_updated": "2026-09-03 10:52:49",
+      "var_name": "proxy_cnf_checkmaster",
+      "id": 6006
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/haproxy/haproxy.cfg",
+          "mode": "%%ENV:BINDED_DIR_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:proxy_cnf_haproxy_runtime_api.cfg"
+        }
+      },
+      "var_updated": "2026-09-03 10:51:42",
+      "var_name": "proxy_cnf_haproxy_runtime_api",
+      "id": 6190
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1038,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

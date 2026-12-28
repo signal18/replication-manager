@@ -1,0 +1,36 @@
+{
+  "fset_name": "valkey.log.slowlog",
+  "ruleset_name": "valkey.svc.mrm.db.cnf.slowlog",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-valkey.conf",
+          "fmt": "@file:valkey_slowlog_conf.conf"
+        }
+      },
+      "var_updated": "2026-12-09 16:30:27",
+      "var_name": "valkey_slowlog_conf",
+      "id": 6414
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1231,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

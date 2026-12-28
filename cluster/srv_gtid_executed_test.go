@@ -15,6 +15,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/s18log"
@@ -52,9 +53,9 @@ func gtidTestServer(t *testing.T) (*ServerMonitor, sqlmock.Sqlmock) {
 	}
 	mock.MatchExpectationsInOrder(false)
 	t.Cleanup(func() { db.Close() })
-	srv := &ServerMonitor{URL: "db1:3306", Host: "db1", Port: "3306", ClusterGroup: cl, Conn: sqlx.NewDb(db, "mysql"), DBVersion: electionVersion("MySQL", 8, 4),
-		Variables: config.NewStringsMap(), SensitiveVariables: config.NewStringsMap(), Status: config.NewStringsMap(), Datadir: t.TempDir(),
-		VariablesMap: config.NewVariablesMap(), EngineInnoDB: config.NewStringsMap(), PrevStatus: config.NewStringsMap(), PFSInstruments: config.NewStringsMap(),
+	srv := &ServerMonitor{Observation: rdbms.Observation{DBVersion: electionVersion("MySQL", 8, 4), Variables: config.NewStringsMap(), Status: config.NewStringsMap(), PrevStatus: config.NewStringsMap()}, URL: "db1:3306", Host: "db1", Port: "3306", ClusterGroup: cl, Conn: sqlx.NewDb(db, "mysql"),
+		SensitiveVariables: config.NewStringsMap(), Datadir: t.TempDir(),
+		VariablesMap: config.NewVariablesMap(), EngineInnoDB: config.NewStringsMap(), PFSInstruments: config.NewStringsMap(),
 		Plugins: dbhelper.NewPluginsMap(), Users: dbhelper.NewGrantsMap(), BinaryLogFiles: dbhelper.NewBinaryLogMetaMap(), WorkLoad: config.NewWorkLoadsMap(),
 		JobResults: config.NewTasksMap(), DelayStat: new(ServerDelayStat)}
 	// what the constructor does after the maps (newServerMonitor): the workload series start from the current one

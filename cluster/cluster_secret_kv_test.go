@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
-	"github.com/signal18/replication-manager/config/credstore/vaultfake"
+	"github.com/signal18/replication-manager/plugins/kvstore"
+	"github.com/signal18/replication-manager/plugins/kvstore/vault/vaultfake"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -461,7 +461,7 @@ func TestPruneSecretHistory(t *testing.T) {
 	}
 	// rule 9: the last version a config file held stays with the head
 	enc := cl.Conf.EncryptSecretValue
-	vs.Replace("replication-credential", []credstore.FileVersion{
+	vs.Replace("replication-credential", []kvstore.FileVersion{
 		{HashValue: enc("r:cfg"), FromConfigFile: true}, {HashValue: enc("r:x")}, {HashValue: enc("r:3")}})
 	if s, _ := cl.PruneSecretHistory("replication-credential", false, "tester"); s.VersionsRemoved != 1 || s.VersionsKept != 2 {
 		t.Fatalf("held with a config file version %+v", s)

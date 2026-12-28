@@ -1,0 +1,11 @@
+<!-- tag analytic (clickhouse.optimizer.analytic): a join switches to a disk-backed algorithm when its hash table outgrows memory,
+     a GROUP BY on the sorting key reads in order, and one insert may write many partitions (a CDC load of many days) -->
+<clickhouse>
+    <profiles>
+        <default>
+            <join_algorithm>auto</join_algorithm>
+            <optimize_aggregation_in_order>1</optimize_aggregation_in_order>
+            <max_partitions_per_insert_block>10000</max_partitions_per_insert_block>
+        </default>
+    </profiles>
+</clickhouse>

@@ -7,12 +7,12 @@ package cluster
 import (
 	"fmt"
 
-	"github.com/signal18/replication-manager/cluster/logplugin"
+	"github.com/signal18/replication-manager/plugins/logs"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
 // System tables behind the server's release (#2022): the config plugin
-// config-system-tables (cluster/logplugin) raises ERR00116 from what the last logical
+// config-system-tables (plugins/logs) raises ERR00116 from what the last logical
 // backup and the server's error log say; its remediation is the server action
 // upgrade-system-tables, the mariadbupgrade dbjob.
 

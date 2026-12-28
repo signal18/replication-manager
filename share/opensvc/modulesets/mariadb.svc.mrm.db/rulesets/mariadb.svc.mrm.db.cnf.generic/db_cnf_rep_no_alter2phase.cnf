@@ -1,0 +1,6 @@
+# mariadb_command: set global binlog_alter_two_phase=OFF;
+# mariadb_default: set global binlog_alter_two_phase=ON;
+
+[mysqld]
+# https://jira.mariadb.org/browse/MDEV-33057
+loose_binlog_alter_two_phase=0

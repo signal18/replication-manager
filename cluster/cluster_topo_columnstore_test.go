@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/manager"
 	"github.com/sirupsen/logrus"

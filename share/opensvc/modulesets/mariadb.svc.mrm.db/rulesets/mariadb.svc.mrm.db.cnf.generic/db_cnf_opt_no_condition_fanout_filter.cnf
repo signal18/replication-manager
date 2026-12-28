@@ -1,0 +1,7 @@
+# mysql_documentation: http://oysteing.blogspot.com/2017/03/mysql-57-improved-join-order-by-taking.html
+# mysql_version: 5.7.0
+# mysql_command: SET GLOBAL optimizer_switch='condition_fanout_filter=off';
+# mysql_default: SET GLOBAL optimizer_switch='condition_fanout_filter=on';
+
+[mysqld]
+optimizer_switch='condition_fanout_filter=off'

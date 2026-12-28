@@ -21,6 +21,7 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/version"
@@ -450,8 +451,8 @@ func stalledPrimary(t *testing.T) (*sqlx.DB, *atomic.Int32) {
 // and a request choosing a backup is bounded the same.
 func TestLogicalBackupServesMaster_UnresponsivePrimaryIsBounded(t *testing.T) {
 	cluster, db1, db2 := newReseedCoverageCluster(t)
-	db3 := &ServerMonitor{Id: "3", Host: "db3", Port: "3306", URL: "db3:3306", State: stateSlave, ClusterGroup: cluster,
-		DBVersion: mariaVersion(t), Datadir: t.TempDir(), JobResults: config.NewTasksMap()}
+	db3 := &ServerMonitor{Observation: rdbms.Observation{DBVersion: mariaVersion(t)}, Id: "3", Host: "db3", Port: "3306", URL: "db3:3306", State: stateSlave, ClusterGroup: cluster,
+		Datadir: t.TempDir(), JobResults: config.NewTasksMap()}
 	cluster.Servers = serverList{db1, db2, db3}
 	addLogicalBackup(t, db1, 1, time.Now(), "0-10141662-1")
 	addLogicalBackup(t, db2, 2, time.Now().Add(time.Minute), "0-15733912-6")

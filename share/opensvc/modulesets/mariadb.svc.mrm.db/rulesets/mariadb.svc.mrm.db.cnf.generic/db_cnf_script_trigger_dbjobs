@@ -1,0 +1,3 @@
+#!/bin/bash -ue
+
+svcmgr -s %%ENV:SVC_PATH%% docker exec -i %%ENV:SVC_NAMESPACE%%..%%ENV:SVC_NAME%%.container.2001 /bin/bash -c "/docker-entrypoint-initdb.d/dbjobs"

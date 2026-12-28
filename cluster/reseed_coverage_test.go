@@ -15,6 +15,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/state"
@@ -375,9 +376,9 @@ func newReseedCoverageCluster(t *testing.T) (*Cluster, *ServerMonitor, *ServerMo
 	cluster.WorkloadStateMachine = &state.StateMachine{}
 	cluster.WorkloadStateMachine.Init()
 	mk := func(id, host string, st string) *ServerMonitor {
-		return &ServerMonitor{
+		return &ServerMonitor{Observation: rdbms.Observation{DBVersion: mariaVersion(t)},
 			Id: id, Host: host, Port: "3306", URL: host + ":3306", State: st,
-			ClusterGroup: cluster, DBVersion: mariaVersion(t), Datadir: t.TempDir(),
+			ClusterGroup: cluster, Datadir: t.TempDir(),
 			JobResults: config.NewTasksMap(),
 		}
 	}

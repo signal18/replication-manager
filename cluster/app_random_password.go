@@ -13,7 +13,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	"github.com/signal18/replication-manager/utils/misc"
 )
 
@@ -48,7 +48,7 @@ func (cluster *Cluster) ApplyAppRandomPassword(appcnf *config.AppConfig) error {
 	appcnf.AppRandomPassword = cluster.Conf.GetEncryptedString(pass)
 	// a version in the credential stores, under apps/<app name> (#2227)
 	name, _ := misc.SplitHostPortApp(appcnf.AppHost)
-	cluster.CopySecret(credstore.KindApps, name, "app-random-password", pass)
+	cluster.CopySecret(kvstore.KindApps, name, "app-random-password", pass)
 	return nil
 }
 

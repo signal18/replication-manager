@@ -2,7 +2,7 @@
 
 Issue #2602, pull request #2603. Code: `server/server_git.go` (`gitPluginCopyFile`, the pull
 sync), `cluster/cluster_replplugin.go` (the supervisor: `replPluginNewBuild`,
-`probeReplPluginWire`, `replPluginBusy`), `cluster/replplugin/cdc/capture.go` (`-wire`),
+`probeReplPluginWire`, `replPluginBusy`), `plugins/replication/cdc/capture.go` (`-wire`),
 `config/config.go` (`plugin-upgrade`).
 
 ## The delivery path

@@ -133,7 +133,7 @@ relative to the repository root; line numbers are those of `3fe5c6578`.
 | domain of a service | `cluster/cluster_get.go:GetDomain:372,378`, `GetDomainHeadCluster:391,397` | `prov-orchestrator-cluster` | `k8sClusterDomain` | "" | "" | "" | by name |
 | plan disk for the binlog budget | `cluster/srv_binlog_budget.go:152` | yes | yes | 0 | 0 | 0 | by name |
 | provisioned TLS CA path | `cluster/srv_set.go:1165` | yes | yes | own | own | own | by name |
-| container orchestrator | `cluster/configurator/distribution.go:isContainerOrchestrator:128` | yes | yes | no | no | no | by name |
+| container orchestrator | `cluster/configurator/configurator_get.go:isContainerOrchestrator` | yes | yes | no | no | no | by name |
 | config rendering paths | `cluster/configurator/configurator.go:962,1383,1393,1397`, `cluster/srv_cnf.go:147-186`, `cluster/srv_get.go:208,1519` | container paths | container paths | host paths | `server.Datadir` | partition paths | layout by name |
 | settings refused by orchestrator | `cluster/cluster_set.go:2239,2278` (xtrabackup image, run-as UID) | yes | yes | refused | refused | refused | explicit |
 | Kubernetes resource sensor | `cluster/prov_k8s_db.go:962` | - | yes | - | - | - | correct, by name |
@@ -223,7 +223,7 @@ type OrchestratorInfo interface {
 // A trait is a fact about the backend, not a per-cluster setting: the settings that
 // refine it (prov-net-cni, haproxy-mode) stay where they are and are tested beside it.
 type OrchestratorTraits struct {
-	IsContainer         bool // configurator/distribution.go isContainerOrchestrator; TLS CA path; xtrabackup image; run-as UID
+	IsContainer         bool // configurator/configurator_get.go isContainerOrchestrator; TLS CA path; xtrabackup image; run-as UID
 	HasDNS              bool // prx_has.go, app_has.go HasDNS
 	HasSharedSecret     bool // store_orchestrator.go: a secret object the services read
 	HasPlacement        bool // agents mean something: prov-db-agents, placementNode, CheckClusterServiceAgents
@@ -348,16 +348,18 @@ What stays out of the interface, on purpose:
 - **The orchestration itself.** `ProvisionServices`, `Unprovision`, `RestartDatabaseService`'s
   stop-wait-start, `UpgradeDatabaseService`'s two-phase pull, the rolling loops, the
   cookies, the failover state, the `provisioningMutex`, the client script hooks
-  (`ProvisionDatabaseScript` and the others of `cluster/prov_scripts.go`) are the
+  (the pre and post scripts of `cluster/prov_action_scripts.go`) are the
   orchestration layer in `cluster/prov.go`. They call the interface; they are not in it.
   The Galera provision order and the engine-app case of a PostgreSQL member stay there too.
 - **The resizer.** `resourceResizer` (`cluster/cluster_resize_dynamic.go`) is already an
   interface with four implementations; the switch that picks one becomes
   `cluster.orchestrator(server).Resizer()` on `OrchestratorInfo` later, not in the first
   steps. Listed in 5.
-- **The scripts of F6.** The `prov-db-*-script` and `prov-proxy-*-script` hooks run around
-  every backend's operation, as today. They are not the script backend of #338 (section 4):
-  a hook runs in addition to the backend; the script backend is the backend.
+- **The scripts of F6.** The client's pre and post scripts (`prov-<type>-<action>-pre-script`,
+  `-post-script`, #2693, `PROV_ACTION_SCRIPTS.md`) run around every backend's action, from one
+  place: `scriptedOrchestrator`, the orchestrator as the accessors hand it out, and the five
+  database actions whose generic path is in `prov.go`. They are not the script backend of #338
+  (section 4): a hook runs in addition to the backend; the script backend is the backend.
 
 ### 2.2 Synchronous methods, the `errorChan` stays in the orchestration layer
 
@@ -456,7 +458,7 @@ terminal, 6 the configuration model (section 5).
 | `StopDatabaseService` | today | today | today | step 2: `LocalhostStopDatabaseService` (exists, the switch never calls it) | today (SQL shutdown) | hook |
 | `RestartDatabaseService` | today (`rid`) | today (repull) | step 2: `onpremise-ssh-restart-db-script` when set, else the backend's own stop then `OnPremiseStartDatabaseService` over one session | step 2: the process stopped then `LocalhostStartDatabaseService` | step 3: the partition's service restarted | hook `restart` |
 | `FreezeDatabaseService`, `UnfreezeDatabaseService` | today (v3); v2: the frozen flag | step 2: the frozen flag | step 2: the frozen flag | step 2 | step 2 | hook `freeze`/`unfreeze`, else the flag |
-| `UpdateDatabaseServiceConfig` | today | today | step 4: the release the next upgrade installs, pinned on the host (`<onpremise-credentials-dir>/../DB_RELEASE`, the repository URL from `configurator/distribution.go` `ResolveRepoURL`) | step 4: the same locally | step 3: the partition's software release | hook `update-service-config` |
+| `UpdateDatabaseServiceConfig` | today | today | step 4: the release the next upgrade installs, pinned on the host (`<onpremise-credentials-dir>/../DB_RELEASE`, the repository URL from `config/catalog_distribution.go` `ResolveRepoURL`) | step 4: the same locally | step 3: the partition's software release | hook `update-service-config` |
 | `RefreshDatabaseServiceDefinition` | today (`OpenSVCUpdateDatabaseTemplate`) | step 4: the full Deployment spec, not only the image (#1775) | step 4: the configurator's bundle (`config.tar.gz`) pushed to the host over the session, the service reloaded by the start script | step 4: the bundle written locally, the process reloaded | step 3: the bundle into the partition | hook `refresh-service-definition` |
 | `UpgradeDatabaseService` | step 2: the backend runs the two-phase pull itself (`UpdateDatabaseServiceConfig(forcePull)`, restart, clean), so the caller has no fallback | step 2: the same | today (`onpremise-ssh-upgrade-db-script`) | step 2: the upgrade script run locally, same contract | step 3: the partition's software release changed and the service restarted | hook `upgrade` |
 | `DatabaseServiceDefinition` | today (`GetDatabaseServiceConfig`) | today (`K8SGetDatabaseManifests`) | step 4: the rendered bundle | step 4 | step 3 | hook `service-definition` |
@@ -772,6 +774,7 @@ the credentials, which never go on the command line (F10: visible in `ps`).
 | Variable | Value |
 |---|---|
 | `REPLICATION_MANAGER_ORCHESTRATOR` | the orchestrator's name |
+| `REPLICATION_MANAGER_ORCHESTRATOR_WIRE_VERSION` | the contract's wire version (below), from 2 on: an executable of another wire refuses the run |
 | `REPLICATION_MANAGER_ACTION`, `REPLICATION_MANAGER_KIND` | as argv, for scripts that read env only |
 | `REPLICATION_MANAGER_SERVER_HOST`, `REPLICATION_MANAGER_SERVER_PORT`, `REPLICATION_MANAGER_SERVER_NAME`, `REPLICATION_MANAGER_SERVER_ID` | the service |
 | `REPLICATION_MANAGER_DB_USER`, `REPLICATION_MANAGER_DB_PASSWORD` | the database credential (#338: "bdd user, bdd password"), in the environment only |
@@ -802,8 +805,10 @@ with the field names of `OrchestratorTraits`; `layout` a JSON object with the fi
 of `ServiceLayout`; `check` nothing. **Standard error** is logged at WARNING line by line.
 
 **Exit codes**: `0` success; `3` not supported (`ErrOrchestratorNotSupported`: the caller
-takes its generic path or refuses, 2.3); any other non-zero, or a kill on timeout, is a
-failure: the error carries the action, the host and the last stderr line, state ERR00149
+takes its generic path or refuses, 2.3); `4` refused for good by the infrastructure (a
+credential, a privilege, no such machine: a failure as below, wrapping `ErrOrchestratorRefused`,
+that a wait does not retry: the rolling host step's wait for a rebooted host stops at once); any
+other non-zero, or a kill on timeout, is a failure: the error carries the action, the host and the last stderr line, state ERR00149
 opens on the server (2.4), and the operation reports the error to its caller exactly as a
 Kubernetes API error would.
 
@@ -816,6 +821,44 @@ The user reproduces the action by running the same command with the same
 already runs provisioning per server in parallel under `provisioningMutex`. A script that
 cannot run concurrently takes its own lock. Each run has the timeout above: no run blocks
 the monitor without a deadline (F2).
+
+**Wire version** (`pluginsig.OrchestratorWireVersion`, signed into each delivered executable,
+14.2): the version of this contract, raised when what an executable receives changes in a way an
+older one would misread.
+
+| Wire | What it carries |
+|---|---|
+| 1 | the host actions of a database server's VM (14.3) |
+| 2 | the host actions of a proxy's VM too: `provision-host`, `unprovision-host` and `host-status` with `kind = proxy` (`prov-proxy-host-template`; ProxySQL and HAProxy proxies, `proxyGetsHost`), the proxy's size and data directory, and `REPLICATION_MANAGER_HOST_PORTS`, the service's TCP ports. An executable of wire 1 knew no proxy (one created a database's VM for it) |
+
+A replication-manager runs a delivered executable of its own wire only: another wire is refused
+before anything is asked of it, even where no public key is configured to verify signatures (the
+signature trailer's meta is read, not verified, by `pluginsig.ReadMeta`). An unsigned executable
+carries no wire: wherever the public key is configured (every package and image ships it) it is
+refused as unsigned before the wire is asked; with no key (a source or development build) no
+plugin is verified, as before, and only the executable's own check of
+`REPLICATION_MANAGER_ORCHESTRATOR_WIRE_VERSION` (wire 2 and later) stands. Signal18 never
+delivered an unsigned one: the orchestrator family was added after the embedded signature. The
+refusal is a state: ERR00149 for each host action that needed the executable (`refused`, the
+executable and both wires named) on its server or proxy; the provisioning that asked for a VM stops
+with the reason, the unprovisioning keeps the VM and its entry. Any other action takes
+replication-manager's own path, as the delivered executables' exit 3 to it gives, and opens nothing:
+nothing failed (that holds because they implement the host actions only, `hostActions`, which
+`TestHostActionsListed` keeps equal to the contract's host actions: a delivered executable that
+implements a service action needs a refusal to fail that action instead). A refusal is the
+executable's, not the action's: the next call that finds the executable accepted, or gone, closes
+every refusal of the orchestrator, whatever action then runs (an exit 3 never closes a failure, so a
+refusal kept until "the same action succeeds" could outlive its cause). Only a call looks at the
+executable, never the monitoring tick (verifying a signature reads the whole binary): on Proxmox the
+creation of a VM or the destruction of a recorded one, on the script and OpenStack backends any
+action. An installation fixed in between keeps its ERR00149 until that next call. A client's own
+script (`prov-orchestrator-script`)
+is not signed and carries no wire: its author follows this table, and may check
+`REPLICATION_MANAGER_ORCHESTRATOR_WIRE_VERSION`, as the delivered executables do (their contract
+module refuses a run of another wire, the replication plugins' rule). The plugin build signs an
+executable only for the wire its manifest declares (`"wire"`, none = 1;
+`share/scripts/orchestrator_wire_check.sh` in `make plugins-enterprise`): an executable whose source
+does not speak this build's wire is never signed for it, and a publishing build fails instead.
 
 ### 4.3 What #338 asked that this changes
 
@@ -1198,7 +1241,7 @@ itself and no backend touches: the order and the switchover, the maintenance fla
 server (set before, cleared after, restored on every error path as today), the waits
 (`WaitDatabaseFailed`, `WaitDatabaseStart`, `WaitRejoin`, `WaitSyncToMaster`,
 `waitRollingReseed`, the binlog backup), the failover state of the cluster, the states of
-the servers (ERR00149 on a failed step, 2.4), the client hooks of `prov_scripts.go` around
+the servers (ERR00149 on a failed step, 2.4), the client pre and post scripts of `prov_action_scripts.go` around
 each backend call, the cookies, the logs. A backend sees one server at a time and the
 action asked of it; it never sees the cluster's order.
 
@@ -1267,8 +1310,8 @@ prov-orchestrator-script-env = "ANSIBLE_INVENTORY=/etc/ansible/hosts,PROXMOX_API
 Another cluster of the same instance stays on its own orchestrator; the setting is
 reloadable like every other, and immutable when set under `/etc`. Turning it off is
 `prov-orchestrator` back to its previous value. Before step 2b exists, the same client can
-already approximate the flow with the hooks of `prov_scripts.go` (`prov-db-stop-script`,
-`prov-db-start-script`), which run around the on-premise backend's own stop and start:
+already approximate the flow with the post scripts of the actions (`prov-db-stop-post-script`,
+`prov-db-start-post-script`, formerly `prov-db-stop-script`, `prov-db-start-script`), which run around the on-premise backend's own stop and start:
 they cannot replace them and have no `upgrade` step, so they do not cover the reboot;
 that is the gap step 2b closes.
 
@@ -1325,6 +1368,10 @@ default `false`), and the host upgrade itself is the client's script (F6): repma
 it does not patch a kernel. A `RebootHost` that fails, or a host that does not come back
 within the timeout, is ERR00149 on the server, the rolling stops at it with its maintenance
 flag on, as any failed step.
+
+*(Since 2026-12-24 this backend is no longer public: `prov-orchestrator = proxmox` runs the
+script contract with the delivered orchestrator-proxmox, which holds the REST client and the
+actions below; section 17.6. The design text is kept as written.)*
 
 **The backend.** `orchestrator_proxmox.go`, `type proxmoxOrchestrator`, embedding the
 on-premise adapter's service operations (SSH into the guest for provision, start, stop,
@@ -1499,10 +1546,12 @@ executable's source in the plugin repository.
 - **`prov-proxy-host-template`** (`node/vmid`, the same validation; empty, the default: off, T14):
   `OnPremiseProvisionProxyService` asks for the proxy's VM first (`provisionHostFirst`) and
   `OnPremiseUnprovisionProxyService` destroys it after (`unprovisionHostAfter`), only when it
-  carries the cluster's tag. Only ProxySQL gets a VM (`proxyGetsHost`): HAProxy has no on-premise
-  bootstrap script yet (`repository/debian/haproxy`), so its VM would be created for an
-  installation that fails, and waits for that script; the other proxies have no on-premise
-  installation, a VM would stay empty; a sharding proxy keeps its database path. The proxies' VMs are recorded in `prov-db-host-vmids` beside the servers' (the
+  carries the cluster's tag. The proxies the on-premise path installs get a VM (`proxyGetsHost`):
+  ProxySQL, and HAProxy since its on-premise bootstrap exists (10.6.2), except an HAProxy in
+  `haproxy-mode = standby`, which runs on the monitor's own host (`proxyRunsOnMonitor`); the other
+  proxies have no on-premise installation, a VM would stay empty; a sharding proxy keeps its
+  database path. `TestProxyHostBootstraps` fails when a type gets a VM without a bootstrap on each
+  of the three paths. The proxies' VMs are recorded in `prov-db-host-vmids` beside the servers' (the
   one list of the VMs repman drives, keyed by the service's `host:port`): no new setting for it. A
   proxy's entry is looked up by its `host:port` only, never by a bare host or name an operator's
   entry for a database server may use. An empty `HostTarget` is refused.
@@ -1555,6 +1604,77 @@ executable's source in the plugin repository.
   image is a setting change (URL and checksum together). A checksum is required: an empty or
   malformed one is refused before anything is downloaded, a wrong one fails the download task and
   nothing is created.
+
+#### 10.6.2 The on-premise installation of HAProxy; one bootstrap runner for every service
+
+The on-premise backend installed HAProxy with a sequence that removed `/etc/haproxy/haproxy.cfg`
+and copied `/bootstrap/etc/haproxy.cfg`, a file no bootstrap wrote: there was no HAProxy
+bootstrap, its download failed, and every on-premise HAProxy provisioning failed. That missing
+script is what kept HAProxy out of the proxies that get a VM (10.6.1).
+
+- **The bootstrap** (`static/configurator/onpremise/repository/debian/haproxy/bootstrap`, the
+  same file under `repository/redhat` and `package/linux`, the paths the `rpm` and `package` tags
+  select through `onPremiseBootstrapPath`; `TestProxyHostBootstraps` keeps the three identical, as
+  the ProxySQL ones are): it logs in (the main URL, then the DR ones), fetches the proxy's
+  configuration archive (`/api/clusters/<cluster>/servers/<host>/<port>/config`, the archive the
+  container orchestrators fetch), takes `etc/haproxy/haproxy.cfg` (the runtime API
+  configuration), or with `REPLICATION_MANAGER_HAPROXY_MODE=externalcheck` the external-check one
+  (`etc/haproxy/haproxy_check.cfg`) and its checks (`init/checkmaster`, `init/checkslave`, installed
+  in `/usr/bin`, where that configuration calls them). It checks the file with `haproxy -c` before
+  it replaces `/etc/haproxy/haproxy.cfg`, the file the distribution's service reads (an operator's
+  file found there before the first one is kept once, `haproxy.cfg.before-repman`), enables and
+  restarts the service, and fails unless the service runs. The external checks are installed with
+  the file, once `haproxy -c` accepted it; each file is written beside its destination and renamed
+  over it. When the service does not start on the new file (a port another service holds:
+  `haproxy -c` does not bind), the previous file and checks are put back the same way (a check that
+  did not exist before is removed) and the service restarted on them, so a proxy that ran is not
+  left down; at a first installation there is nothing to put back, the service stays down with the
+  reason. Every failure exits non-zero with its reason. It is never traced. What it downloads lives
+  in a directory of its own (`mktemp -d`, private to root, removed on exit): no predictable name in
+  `/tmp`; an archive entry with an absolute path or a `..` is refused before anything is
+  extracted, and a login answer that is not a token (a JWT) is no login. The password and the
+  token reach `wget` through files of that directory (`--post-file`, `WGETRC`), never its
+  arguments (F10). The archive's TLS keys are not copied: the TCP-mode
+  configuration uses none. Like the bootstrap's own download (`onPremiseBootstrapCommand`) and the
+  other bootstraps, the archive is fetched without verifying replication-manager's certificate
+  (`--no-check-certificate`, often self-signed): the provisioning trusts the network between
+  replication-manager and the host; a CA setting for the whole chain is a follow-up.
+- **The package is not the bootstrap's** (the rule of 10.6.1: the bootstraps configure, they do
+  not install): a created VM gets `haproxy` from its packages step (`guestPackagesScript`), a host of
+  the operator has the distribution's package installed by the operator, as for ProxySQL and
+  MariaDB; the bootstrap refuses with that reason when `haproxy` is missing.
+- **One bootstrap runner** (`onPremiseRunBootstrap`, T2), the database servers' way, for the
+  proxies too: a proxy's bootstrap used the public URL (`api-public-url`, by default
+  `https://127.0.0.1:10005`), while the database hosts get `monitoring-address:api-port`. Now the
+  proxy's `GetSshEnv` (single-quoted values, as a database server's: a password with a quote, a
+  dollar sign or a backslash reaches the script unchanged) and the command go to one shell on its
+  input, and a failure returns its last lines with the secrets masked (F10). HAProxy's
+  environment adds `REPLICATION_MANAGER_HAPROXY_MODE` (`haproxy-mode`), also seen by the
+  `onpremise-ssh-start-proxy-script` and stop scripts.
+- **Unprovisioning:** nothing is removed on a host of the operator (as for ProxySQL); a VM
+  replication-manager created is destroyed after (10.6.1).
+- **The runtime changes are not written back to the file** (12.3, unchanged here): at a
+  switchover replication-manager moves the write backend's `leader` slot through the runtime API
+  (`haproxy-mode = runtimeapi`, the default); `/etc/haproxy/haproxy.cfg` keeps the leader of the
+  provisioning, and at a cluster's first provisioning (the proxies are provisioned before the
+  replication is bootstrapped, no server is the master yet) `GetConfigProxyModule`'s placeholder
+  `192.0.2.1`, which takes no connection. A restart by hand reloads that leader, and the active
+  replication-manager's next monitoring pass repoints it ("HAProxy has leader in cluster but not in
+  ... fixing it to master"; on the lab the first query after the restart already reached the
+  primary).
+  Writing the file at each runtime change is section 12's step (the switch, the hook, the drift
+  state), not this one. `haproxy-mode = externalcheck` makes no runtime change: its file lists every
+  server and HAProxy's own checks ask replication-manager which one is the master (the proxy's host
+  must then reach replication-manager's HTTP port).
+- **MaxScale gets no on-premise installation here.** Its package comes from MariaDB's signed
+  repository the way ProxySQL's comes from ProxySQL's, and replication-manager generates a
+  configuration for MaxScale 2.5 and later (`maxscale-pinloki.cnf`, `maxscale-mode`), but: the
+  on-premise backend has no MaxScale path at all (no bootstrap, no provisioning, start or stop
+  branch: a new installation, not a missing script), MaxScale keeps its runtime changes in its own
+  persisted configuration directory, which a bootstrap would have to reset as the ProxySQL one
+  resets its database, and its licence (BSL 1.1; for 24.02 production use "with a total of less
+  than three server instances" without a subscription, GPL after the change date) makes an
+  automatic installation on a client's VM a product decision. `proxyGetsHost` stays false for it.
 
 ## 11. The secret facet on every backend: on-premise first
 
@@ -1750,7 +1870,7 @@ never writes. The on-premise case of 12.1 would have been a state the day it hap
 
 | Proxy | Runtime change today | Where it is made | Configuration today, per orchestrator |
 |---|---|---|---|
-| HAProxy | `add server`, `del server`, `set server ... addr`, `set server ... fqdn`, `set server ... state maint/ready`, `set weight` through the Runtime API (stats socket) | `cluster/prx_haproxy.go`: `reconcileReadBackendServers`, `completeOrRollbackPendingAdd`, `removeReadBackendServer`, `SetMaintenance`, `setReadBackendMaintenance`, `Failover`, `BackendsStateChange`; `router/haproxy/runtime_api.go`, `runtime.go` | **localhost and `haproxy-mode = standby`:** `HaproxyProxy.Init()` renders `haproxy_config.template` to the local `haproxy.cfg` and reloads (`prx_haproxy.go:306-364`): materialized. **OpenSVC, Kubernetes:** the container fetches the generated configuration at start when `prov-proxy-start-fetch-config` is on (`startReappliesProxyConfig`): materialized at the next start, not written at the change. **On-premise:** `OnPremiseProvisionHaProxyService` copies `/bootstrap/etc/haproxy.cfg` to `/etc/haproxy/haproxy.cfg` and starts the service at provision (`prov_onpremise_haproxy.go:24`); **nothing rewrites it afterwards**: the client's case. `startReappliesProxyConfig` says so (on-premise never reapplies on start). **The first fix of step 3.** |
+| HAProxy | `add server`, `del server`, `set server ... addr`, `set server ... fqdn`, `set server ... state maint/ready`, `set weight` through the Runtime API (stats socket) | `cluster/prx_haproxy.go`: `reconcileReadBackendServers`, `completeOrRollbackPendingAdd`, `removeReadBackendServer`, `SetMaintenance`, `setReadBackendMaintenance`, `Failover`, `BackendsStateChange`; `router/haproxy/runtime_api.go`, `runtime.go` | **localhost and `haproxy-mode = standby`:** `HaproxyProxy.Init()` renders `haproxy_config.template` to the local `haproxy.cfg` and reloads (`prx_haproxy.go:306-364`): materialized. **OpenSVC, Kubernetes:** the container fetches the generated configuration at start when `prov-proxy-start-fetch-config` is on (`startReappliesProxyConfig`): materialized at the next start, not written at the change. **On-premise:** the HAProxy bootstrap writes the generated configuration to `/etc/haproxy/haproxy.cfg` and restarts the service at provision (10.6.2; before it, the provisioning copied a file no bootstrap wrote and failed); **nothing rewrites it afterwards**: the client's case. `startReappliesProxyConfig` says so (on-premise never reapplies on start). **The first fix of step 3.** |
 | ProxySQL | `INSERT`/`UPDATE`/`DELETE mysql_servers`, `LOAD MYSQL SERVERS TO RUNTIME`, the query rules, the users, through the admin interface | `router/proxysql/proxysql.go`: `AddServerAsReader`, `AddServerAsWriter`, `SetOffline`, `SetOnline`, `SetReader`, `SetWriter`, `DropReader`, `DropWriter`, `ReplaceWriter`, `AddUser`, `LoadQueryRulesToRuntime`; `cluster/prx_proxysql.go` | the proxy persists its own runtime through `SAVE MYSQL SERVERS TO DISK` (`proxysql.go:518`), `SAVE ... VARIABLES TO DISK` (533, 538): materialized in ProxySQL's own database on every orchestrator, as long as the proxy starts from that database and not from a configuration file (`prov-proxy-start-fetch-config` on OpenSVC and Kubernetes re-fetches the generated one). The drift check covers the case where a restart loads the file instead. |
 | MaxScale | `SetServer`, `ClearServer` (maintenance, drain), `SetMasterAcceptReads`, `RestartMonitor` through the REST API (`PATCH`) or maxadmin | `router/maxscale/maxscale.go` | MaxScale persists REST changes in its own persisted configuration directory (its behaviour, to be verified in step 3); the generated `maxscale.cnf` is fetched at start on OpenSVC and Kubernetes; on-premise and localhost the file is the provision's. |
 | Shard proxy (Spider) | the server and connection definitions changed in SQL on failover and backend change | `cluster/prx_mariadbshardproxy.go`: `Failover`, `BackendsStateChange` | the definitions live in the proxy's own system tables: materialized by the database itself. |
@@ -2043,11 +2163,26 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
   replication plugins are: the plugin directory must be writable by replication-manager's user
   only, or a binary could be replaced between the check and the run.
 - A delivered executable is the plugin family `orchestrator` (`pluginsig.FamilyOf`: the prefix
-  `orchestrator-`, wire 1 = this contract): the signer signs it and the delivery from the `-pull`
-  repository copies it like the other plugin families. Without the family both refused it
-  (`unknown plugin family`), and a publishing plugin build fails when one enterprise plugin is
-  not signed: the plugin source of the executables reaches the signer's main only after this
-  change is in the replication-manager that builds the plugins.
+  `orchestrator-`, its wire = this contract's version, 2 since the proxies' VMs: 4.2): the signer
+  signs it and the delivery from the `-pull` repository copies it like the other plugin families.
+  Without the family both refused it (`unknown plugin family`), and a publishing plugin build fails
+  when one enterprise plugin is not signed: the plugin source of the executables reaches the
+  signer's main only after this change is in the replication-manager that builds the plugins.
+- **One orchestrator wire per published set.** The releases of a line and set wire share one set
+  directory, replaced at each publish (`plugins/<platform>/<line>/embedded/[nightly/]wire-v<N>/`),
+  and an instance runs only the executables of its own orchestrator wire: a release of wire 2
+  publishing into the set of the wire-1 releases would have left those with executables they
+  refuse. So the orchestrator wire 2 raised the set wire (`pluginsig.PluginSetWireVersion`, the
+  Makefile's `PLUGIN_SET_WIRE`) from 4 to 5, the rule for any family wire, never a set name of its
+  own (`wire-v4-orchestrator2`, the first form, was never published). The wire-1 releases keep
+  `wire-v4/` and their release symlinks, a wire-2 release publishes `wire-v5/` with its symlink
+  pointing there. The back office follows a release's symlink; for a nightly it reads the set of the
+  build's own wire from the signer's `release-lines.json` (`embeddedWires`: set wire 5 from
+  `v4.0.3-477`, the develop build that brought orchestrator wire 2), updated with the bump.
+  The licence builder needs nothing: it builds the
+  per-seat `plugin-licence` (a log plugin, keyed by the log wire) and, for an air-gapped seat, the
+  public plugins of the requested release from that release's own source, all of one wire; it
+  builds no enterprise executable.
 - Exit 3 takes the generic path: the on-premise backend over SSH (database and proxy
   lifecycle, check, nodes, upgrade). The rolling upgrade's upgrade step goes through the
   backend, so a script cluster runs its `upgrade` action (10.3).
@@ -2071,7 +2206,7 @@ removal from a service definition is the backend's, and only OpenSVC v3 has one 
 
 | Action | Kind | Extra environment | Answer (one JSON object, the last line of stdout) | Exit 3 |
 |---|---|---|---|---|
-| `provision-host` | database, proxy | `REPLICATION_MANAGER_HOST_NAME`, `_CORES`, `_MEMORY_MB`, `_DISK_GB`, `_DATA_VOLUME_TYPE`, `_DATA_FS` (prov-db-disk-fs), `_DATA_DIR` (the data directory), `_SSH_PORT` (onpremise-ssh-port), `_USER`, `_PUBLIC_KEY`, `_TAG`, `_DOMAIN`, `_TEMPLATE` (the kind's), `_IMAGE_URL`, `_IMAGE_CHECKSUM` (a missing template's image and its SHA-512), `_NETWORK`, `_ADDRESS` | `vmid`, `node`, `address` (and on a failure after the creation, `vmid` with a non-zero exit: the VM is recorded for the unprovisioning) | nothing to create |
+| `provision-host` | database, proxy | `REPLICATION_MANAGER_HOST_NAME`, `_CORES`, `_MEMORY_MB`, `_DISK_GB`, `_DATA_VOLUME_TYPE`, `_DATA_FS` (prov-db-disk-fs), `_DATA_DIR` (the data directory), `_SSH_PORT` (onpremise-ssh-port), `_USER`, `_PUBLIC_KEY`, `_TAG`, `_DOMAIN`, `_TEMPLATE` (the kind's), `_IMAGE_URL`, `_IMAGE_CHECKSUM` (a missing template's image and its SHA-512), `_NETWORK`, `_ADDRESS`, `_PORTS` (the TCP ports the service listens on, comma separated: a database server's port; a proxy's admin port, then its write, read and read-write ports, each once) | `vmid`, `node`, `address` (and on a failure after the creation, `vmid` with a non-zero exit: the VM is recorded for the unprovisioning) | nothing to create |
 | `unprovision-host` | database, proxy | `_HOST_NODE`, `_HOST_VMID`, `_HOST_TAG`, `_HOST_DOMAIN` (its DNS record) | `state`: `destroyed`, `absent` (the entry goes) or `kept` (a VM without the tag) | the VM and its entry kept |
 | `host-status` | database (proxy: the stale-entry check before a creation) | `_HOST_NODE`, `_HOST_VMID` | `vmid`, `node`, `state` (`running`, `stopped`, `paused`, `absent`, `unknown`), `uptime` (s) | not supported (501) |
 | `host-start`, `host-stop`, `host-reboot` | database | `_HOST_NODE`, `_HOST_VMID` | nothing required | not supported (501) |
@@ -2083,15 +2218,20 @@ After a grown volume replication-manager grows the filesystem of the data direct
 `_DATA_FS`, `_DATA_DIR` and `_SSH_PORT` were added when the OpenStack executable left the
 public tree: its guest formats and mounts the data volume at the first boot (cloud-init) and its
 security group opens the SSH and database ports, which the variables above did not carry; the
-domain on `unprovision-host` is where its DNS record goes. The answer comes as the last line of
+domain on `unprovision-host` is where its DNS record goes. `_PORTS` came with the proxies' VMs
+(10.6.2): the contract carried one port, a proxy's admin port, so a backend that opens a firewall
+for the VM it creates (a security group) left the proxy's client ports closed
+(`hostServicePorts`, the same rule for every executable, the client's own included). The proxy
+kind and `_PORTS` are the contract's wire 2 (4.2): a delivered executable of wire 1 is refused. The answer comes as the last line of
 stdout; an executable answers the VM as soon as it exists (a line with `vmid`), so a failure or
 a kill at the timeout after still leaves it recorded for the unprovisioning.
 
 The two delivered executables (`orchestrator-proxmox`, `orchestrator-openstack`) are commercial:
 their source, tests and lab notes live in the plugin repository (`source/orchestrator-*`), built
 and signed by the plugin pipeline as the other enterprise plugins. `orchestrator-proxmox` answers
-`provision-host`, `unprovision-host`, `host-status` and the power actions (exit 3 for the rest:
-the cluster's own Proxmox backend keeps the host actions shipped since 4.0.1);
+`provision-host`, `unprovision-host`, `host-status`, the power actions and `check` (exit 3 for the
+rest: the database and proxy services take the on-premise path; since 17.6 it is the only Proxmox
+code, the public tree has none);
 `orchestrator-openstack` answers the seven host actions and `check` (a sign-in), exit 3 for the
 database and proxy services, which take the on-premise path over SSH. Its `host-status` uptime
 counts from the later of Nova's launch time and the boot it last asked (a `repman-boot` server
@@ -2112,3 +2252,315 @@ The design is `doc/implementation/cluster/ONPREMISE_REMOTE_TUNNEL.md`. The maint
 - it is enterprise by default.
 
 Its new keys and open questions wait for his approval there.
+
+## 15. The common code calls the interface only (#2686)
+
+### 15.1 The rule
+
+The common code of the `cluster` package (every file but `orchestrator_<backend>.go` and
+`prov_<backend>*.go`) names no backend: no `GetOrchestrator()` or `config.ConstOrchestrator*`
+comparison, no `switch` on the type, no call to an `OpenSVC*`, `K8S*`, `Localhost*`,
+`OnPremise*`, `SlapOS*` function. It calls the interface:
+
+```go
+func (cluster *Cluster) ProvisionDatabaseServer(server *ServerMonitor) error {
+	return cluster.orchestrator(server).ProvisionDatabaseService(server)
+}
+```
+
+and reads a fact about the backend from `Traits()`. Under the interface an implementation can be
+a plugin (the script contract). `TestNoOrchestratorDispatchOutsideRegistry` keeps the count of
+the dispatch lines per file and only lets it shrink.
+
+What the common code may call:
+
+| Call | When |
+|---|---|
+| `cluster.orchestrator(server)`, `cluster.Orchestrator()` | an operation the configured backend runs, the script contract's actions included (provision, start, stop, upgrade, the host facet, the resizer) |
+| `cluster.serviceOrchestrator()` | an operation that dispatched on `GetOrchestrator()`: the backend whose own service operations the type reuses (proxmox, script, openstack: the on-premise one, as `serviceOrchestratorType`). The path keeps the backend it ran before this change |
+| `cluster.proxyOrchestrator(prx)`, `cluster.proxyServiceOrchestrator(prx)` | the same for a proxy (the localhost backend for an HAProxy in standby mode) |
+| `.Traits()` | a fact: `IsContainer`, `HasDNS`, `HasPlanDisk`, `UpgradesByScript`, `HostIsLocal`, `AlwaysProvisioned`, `RunsInPartition`, `StartAppliesConfig`, `VolumeOwnedByStorage`, `DefinitionPushedBeforeRestart`, `HasServiceConfigKeys`... |
+
+A method returns `ErrOrchestratorNotSupported` where the concept does not exist; the caller maps
+it to what its old default branch did (nothing, nil, the generic path), so the behaviour of each
+backend stays the one it had.
+
+### 15.2 What moved
+
+- `prov.go`: the configuration update, the upgrade (`UpgradesByScript`), the deployment refresh
+  on start (`RefreshDatabaseServiceDefinition`), the restart (`RestartDatabaseService`, then the
+  generic stop, wait, start), the password rotation (`RotateDatabasePassword`), the freeze, the
+  test bootstrap (`PrepareTestDatabase`), the pg cap of OpenSVC (`ArmDatabaseResourceCap`); the
+  OpenSVC and Kubernetes helpers left `prov.go` for `prov_opensvc_db.go`, `prov_k8s_db.go`.
+- New interface methods: `ArmDatabaseResourceCap`, `ApplyDatabaseResourceCap`,
+  `PrepareTestDatabase`, `DatabaseResizer`, `ResizeDatabaseCPU`, `PushDatabaseServiceDefinition`,
+  `RunsJobsContainer`, `ApplyDatabaseTagDefaults`, `FreeServicePort`, `ServiceDomain`,
+  `RefreshProxyWorkingAgent`, `AppResourceCap`, `ApplyAppResourceCap`, `AppConfigKey`,
+  `SetAppConfigKey`, `WithdrawDroppedApp`, `FollowAdminPassword`, `WriteClusterConfigKey`,
+  `CheckDatabaseSecret`, `ScrapeResourceSensors`; `ServerSecretStore` takes the plugin. Each has
+  its row in `TestOrchestratorMatrix`.
+- The OpenSVC code of the common files moved to `prov_opensvc_resize.go`,
+  `prov_opensvc_app_resize.go`, `prov_opensvc_store.go`, `prov_opensvc_secret.go`,
+  `prov_opensvc_db_node.go`, `prov_opensvc_prx_node.go`, `prov_opensvc_compute_sensor.go`; the
+  Kubernetes resizer and store were renamed `prov_k8s_resize.go`, `prov_k8s_store.go`.
+
+### 15.3 Left for the maintainer
+
+- `cluster.go` StateProcessing (the service plan DBU seeded on on-premise, localhost or an empty
+  type) and `cluster_sec_galera_sst.go` (the SST account check skipped on on-premise or an empty
+  type): monitoring tick code that tells an empty type from an unknown one, which no trait says.
+- `cluster_chk.go` CheckOnPremiseSSHKey and CheckOnPremiseSSHConnect, `srv_job.go`,
+  `srv_job_backup.go`, `srv_volume_snapshot.go` (`OnPremiseConnect`): the SSH session to a
+  database host, used by the jobs whatever the backend when onpremise-ssh is on; it belongs to a
+  host session helper, not to a backend, and its place is a choice.
+- `app_resize_dynamic.go` ResizeAppDynamicResources: the app live resize is not gated on the
+  backend and reaches the OpenSVC reload on any (reloadAppConfiguration, now in
+  `prov_opensvc_app_resize.go`); gating it changes behaviour.
+- The script contract's `update-service-config`, `refresh-service-definition`, `restart`,
+  `freeze`, `unfreeze`, `nodes`, `working-node` actions: the common code never called them, it
+  keeps the on-premise path there (`serviceOrchestrator`); which of them the common code should
+  reach is a product choice.
+- `prov_host_guest.go`: left to the pending on-premise HAProxy work that changes the file.
+
+### 15.4 Phase 2: one package per backend, under `plugins/`
+
+The boundary becomes the compiler's. Every family of implementations behind an interface follows
+one layout (the maintainer's, 2026-12-22), a top-level `plugins/` tree:
+
+```
+plugins/
+  orchestrators/   the interface; onpremise/ opensvc/ script/ k8s/ slapos/ localhost/ (Proxmox: the enterprise plugin, 17.6)
+  proxies/         the interface and its capability interfaces; proxysql/ haproxy/ maxscale/ shardproxy/ ...
+  monitors/        the interface; rdbms/ valkey/ manticore/ elasticsearch/ ...
+  replication/     the contract (wire); binlog/ postgresql/ cdc/ ...   (today plugins/replication)
+  archives/        the contract; restic/ plakar/ pbs/                  (today plugins/archives)
+  snapshots/
+  logs/            the contract; errorlog/ slowlog/ ...                (today plugins/logs)
+  assistant/                                                            (today plugins/assistant)
+```
+
+- The family directory holds the interface or the contract; each subdirectory is one
+  implementation, built in or external (an external one is its own Go module and binary). The
+  signer repository mirrors it as `source/<family>/<name>`.
+- `plugins/orchestrators` holds the `Orchestrator` interface and the types it names (traits,
+  layout, terminal, host status, storage, service instance) and the narrow interfaces the backends
+  reach the cluster through (the cluster's settings, its log, its states, its servers' identity and
+  cookies, the credentials it serves), which `*Cluster`, `*ServerMonitor`, `*App` and the proxies
+  implement. Each backend imports it and never `cluster`; `cluster` imports the backends only in
+  its registry.
+- The plugin binary names, manifests, wire versions and the layout of the delivered set do not
+  change: the back office's plugin injection, the `-pull` repositories and the installed instances
+  keep finding and loading the same files (the Makefile plugin targets and the signer build are
+  checked at each move).
+- One family per pull request, in this order: orchestrators, proxies, monitors; the existing plugin
+  families (replication, archives, logs, assistant) later, one pull request each.
+- Orchestrators, by real use: on-premise (the narrow interfaces proven there, section 17), OpenSVC
+  (its proxy provisioning after the proxies), script, Kubernetes, then SlapOS and localhost moved
+  mechanically. Proxmox leaves the public tree for the enterprise plugin (the maintainer, 2026-12-23;
+  17.6). The plan, the method sets and the import graph are in the pull request of #2686.
+
+## 16. Proxies: what every proxy does, and its capabilities (#2688)
+
+`DatabaseProxy` (cluster/prx.go) is what every proxy does. What a proxy adds is a capability: a
+small interface named after the capability, never after a product (cluster/prx_capability.go). The
+common code asks for the capability by a type assertion on it, as monitor.go asks a monitored
+object's (`if r, ok := pri.(QueryRuleRouter); ok`), never for `*ProxySQLProxy`; a proxy declares a
+capability by implementing it, and a new proxy gets the behaviour with no change in the common code.
+
+| Capability | What it adds | Implemented by |
+|---|---|---|
+| `QueryRuleRouter` | its query rules (the cluster's rule inventory), the sharding host group and query rules | ProxySQL |
+| `TableSharder` | a table spread over several servers (a vtable) | the sharding proxy |
+| `MonitorAccountHolder` | its own monitoring account, following the cluster's monitoring password | ProxySQL |
+| `AdminAccountHolder` | its own admin account: the password rotation, the admin credential | ProxySQL |
+| `DatabaseUsersHolder` | a database with its own users: a credential change reaches them | the sharding proxy |
+| `ProvisionedSettingsHolder` | the settings its provisioned service was rendered with | HAProxy |
+| `ActiveBootstrapper` | a bootstrap run again when the monitor becomes Active | ProxySQL |
+| `MonitorReleaser` | a background listener stopped with its monitor | MyProxy |
+| `ReadOnMasterPusher` | proxy-servers-read-on-master applied live when the setting changes | MaxScale |
+| `FailoverFalsePositiveChecker` | the master still seen running before a failover (failover-falsepositive-maxscale) | MaxScale |
+
+`TestNoConcreteProxyTypeOutsideItsImplementation` (cluster/proxy_dispatch_test.go) counts the
+concrete proxy type assertions per file and only lets the count shrink. Left: the backends' proxy
+provisioning (the next step: a proxy describes itself, its service, packages and files, and the
+backend does the same generic gesture for all), the pending on-premise HAProxy work, the proxies'
+own files, and two assertions on the base `*Proxy` that never match, since no proxy is a bare
+`*Proxy` (cluster_has.go HasAllProxyUp, which therefore never sees a proxy down, and
+srv_log_plugins.go, which never adds a proxy version, #2690). The MaxScale false-positive check of
+the failover asks `FailoverFalsePositiveChecker` since MaxScale moved to plugins/proxies/maxscale:
+the proxies' package split is in doc/implementation/plugins/proxies/PACKAGE_SPLIT.md.
+
+### 16.1 The proxies describe themselves to the orchestrators (#2691)
+
+The orchestrator knows no product: the proxy gives its data, the orchestrator does the same
+gesture for every proxy.
+
+| Capability | What the proxy gives | Implemented by | Used by |
+|---|---|---|---|
+| `ContainerProxy` | `ProxyContainer`: its image variable, its mounts per storage layout (the service's volume or its pod directory), its run arguments, entrypoint and command, its environment | HAProxy, ProxySQL, MaxScale, sharding proxy, Sphinx | OpenSVC (`openSVCProxyContainerSection`, container#prx) |
+| `EnginesBundleProxy` | the engines its official database image needs and the image the bundle runs in | sharding proxy | OpenSVC (container#04, ENGINES_BUNDLE.md) |
+| `ScheduledTaskProxy` | `ProxyTask`: a script of its service run on a schedule | Sphinx (the reindex) | OpenSVC (task#01) |
+| `TemplatedProxy` | its placement (proxy, database or Sphinx agents), its server list separator, two push orderings, and its own whole service template, unchanged | HAProxy, ProxySQL, MaxScale, sharding proxy, Sphinx | OpenSVC v2 agent and collector API (opensvc-use-collector-api) |
+| `SelfServingProxy` | already answering, so not provisioned again | sharding proxy | OpenSVC v2 and collector API |
+| `HostProcessProxy` | its own process on the monitor's host: provision, unprovision, start, stop | HAProxy, ProxySQL, sharding proxy | localhost |
+
+`TestOpenSVCProxyKindSectionsGolden` (testdata/opensvc_proxy_sections.golden.json, 80 cases:
+every kind, container type, storage layout, HAProxy, MaxScale and Sphinx mode) was recorded from
+develop before the change and proves the rendered definitions unchanged. The on-premise backend
+comes after the pending on-premise HAProxy work, which rewrites the same files; the OpenSVC v2
+collector-API path (no future) keeps its templates, moved unchanged into the proxies' own files.
+
+## 17. Phase 2, first backend: on-premise in `plugins/orchestrators/onpremise` (#2696)
+
+The first step of 15.4: the boundary between the common code and one backend is the compiler's.
+No behaviour changes: the same commands reach the same hosts in the same order, with the same
+log lines and errors; no setting, default, HA path, plugin binary, manifest or wire version is
+touched.
+
+### 17.1 The packages and the import graph
+
+```
+plugins/orchestrators              the family: the contract's value types (OrchestratorTraits,
+                                   ServiceLayout, ServiceInstance, Storage, Agent and its SMT
+                                   methods, TerminalTarget/Request/Command, HostStatus,
+                                   ErrOrchestratorNotSupported) and the narrow interfaces a
+                                   backend sees: Host (the cluster: its log), Database (a server:
+                                   name, host, URL, its script environment, the wait-start cookie,
+                                   the SQL shutdown, the upgrade preamble).
+                                   Imports nothing of the cluster.
+plugins/orchestrators/onpremise    the backend: Backend (database services, nodes, terminal login,
+                                   traits) and onpremise.Host (what it needs of the cluster beyond
+                                   the family's Host). Imports the family, config, cluster/hostsession.
+cluster/hostsession                the SSH session to a service's host (Config, Dial, Run,
+                                   RunScript): the one client configuration every SSH connection
+                                   uses, whatever the backend (the jobs, the volume snapshots, the
+                                   monitor's SSH check, the terminal, the guests of a host backend).
+                                   Imports nothing of the cluster.
+cluster                            keeps the Orchestrator interface; aliases the moved types under
+                                   their names (same types, same JSON); its adapter
+                                   orchestrator_onpremise.go is the only file that imports the backend.
+```
+
+The backend cannot import `cluster`: `cluster` imports it, and Go refuses the cycle. So the backend
+can only use what `onpremise.Host` and `orchestrators.Database` declare.
+
+### 17.2 Why an adapter stays in the cluster
+
+The `Orchestrator` interface takes the cluster's own types (`*ServerMonitor`, `DatabaseProxy`,
+`*App`, `HostTarget`, `ResourceResizer`, `orchestratorStore`). Moving it to the family now would
+change the signatures of every backend at once (OpenSVC, Kubernetes, localhost, SlapOS, script,
+Proxmox) and of the action-script wrapper (prov_action_scripts.go): the opposite of one backend per
+step. So the interface stays where it is until its parameters are the family's narrow interfaces,
+and each moved backend is wired by an adapter, `cluster/orchestrator_<name>.go`, which:
+
+- converts the cluster's types into the backend's (`onPremiseDatabase`: a nil `*ServerMonitor`
+  stays a nil `Database`, never an interface holding a nil pointer);
+- implements the backend's `Host` (`onPremiseHost`: the orchestrator log module, the SSH settings,
+  the servers in the cluster's order, the database tags, the start and upgrade scripts, the
+  bootstrap command, the redaction of a guest's output);
+- keeps the cluster's own part of a call: the VM of a backend that drives the hosts around a
+  database's provisioning (`provisionHostFirst`, `unprovisionHostAfter`: common orchestration, the
+  host facet of another backend), the change-script resizer, the layouts.
+
+The adapter keeps its methods, so the backends built over it (script, OpenStack and Proxmox embed
+`*onPremiseOrchestrator`) and the action-script wrapper (#2694) are unchanged, and the matrix test
+still reads the methods each adapter declares.
+
+### 17.3 What moved, what stayed
+
+| Moved to `plugins/orchestrators/onpremise` | from |
+|---|---|
+| provision (the bootstrap over SSH), start (the start script), stop (SQL shutdown), upgrade (the upgrade script), the node list with its capacity commands (`NodeCommands`), the terminal login, the traits | `cluster/prov_onpremise_db.go` (removed), `cluster/orchestrator_onpremise.go` |
+
+| Moved to `cluster/hostsession` | from |
+|---|---|
+| the SSH client configuration, the dial, the bounded runner of the monitor (#2532), the output cap, the script runner | `cluster/prov_onpremise_db.go` |
+
+| Stayed in `cluster`, and why | file |
+|---|---|
+| `OnPremiseGetSSHKey`, `OnPremiseConnect`, `OnPremiseSSHRun`, `runGuestScript`, `dbConnectTimeout`: wrappers over hostsession for the jobs, the snapshots, the SSH check, the terminal, the host step of the rolling upgrade (every backend) | `cluster/host_session.go` |
+| the innodb_fast_shutdown / SHUTDOWN WAIT FOR ALL SLAVES preamble of a script upgrade: SQL of the server (T1), now `ServerMonitor.PrepareScriptUpgrade` | `cluster/srv.go` |
+| the redaction of a guest's output (it holds the cluster's secrets: the backend asks, F10) | `cluster/orchestrator_onpremise.go` |
+| the on-premise proxy services: they branch on the proxy kinds (sharding proxy, ProxySQL, HAProxy) and the open on-premise HAProxy pull request rewrites them; they move with the proxies' on-premise capability (16.1). The sharding proxy's database server is provisioned and started through `onPremiseServices()`, the adapter without the client's action scripts, as before | `cluster/prov_onpremise_prx.go`, `_haproxy.go`, `_proxysql.go` |
+| the settings of the on-premise SSH (`SetOnPremiseSSH*`): settings of the cluster, not orchestration | `cluster/cluster_set_onpremise.go` |
+
+Two small consolidations made the move possible without a copy (T2): `lastLines` (the archive
+plugins and the bootstrap) is `misc.LastLines`, and the localhost backend's database stop, which
+called the on-premise one, is the same two lines of its own (a SQL shutdown).
+
+### 17.4 The lock
+
+- The compiler: the backend package cannot reach the cluster's internals.
+- `TestOrchestratorBackendImportedByItsAdapterOnly` (cluster/orchestrator_plugins_test.go): no
+  non-test file of cluster, server or mcp imports a backend package except its adapter, and every
+  moved backend is imported by its adapter (`orchestratorBackendAdapters`, one line per moved
+  backend).
+- `TestNoOrchestratorDispatchOutsideRegistry`: its counts go down (the adapter 12 to 5, the proxy
+  file 9 to 8, localhost 11 to 10, prov_onpremise_db.go gone) and `cluster/host_session.go` is
+  listed with its two calls of the common SSH session.
+- The backend's own tests run without a cluster (plugins/orchestrators/onpremise/onpremise_test.go,
+  a fake Host); the SSH tests of the cluster (`TestOnPremiseGetNodes*`, `TestOnPremiseSSHRun*`)
+  run unchanged through the adapter and the wrappers.
+
+### 17.5 OpenSVC next
+
+OpenSVC is 11 656 lines using 268 exported and 123 unexported members of the cluster package
+(measure of #2686). It moves file by file, each a step with its golden files unchanged:
+
+1. the family grows the narrow interfaces OpenSVC needs, read from its code: the secret store
+   writer (`orchestratorStore`, `initCredential`), the app (`AppTarget`), the cluster's settings it
+   renders, its states;
+2. the definition renderers (`prov_opensvc_db*.go`, the v3 sections) and their golden tests, the
+   first to move: pure functions of a server and the settings;
+3. the secrets and the store (`prov_opensvc_secret.go`, `prov_opensvc_store.go`), then resize,
+   cgroup, certificates, volume push, the compute sensor;
+4. the apps (`prov_opensvc_app*.go`);
+5. its proxy provisioning last, after the proxies' capability interfaces cover it (16.1).
+
+### 17.6 Proxmox leaves the public repository (the maintainer, 2026-12-23)
+
+**Done 2026-12-24** (develop; the plugin on the signer's main, `source/orchestrator-proxmox`):
+`cluster/orchestrator_proxmox.go`, its test and `utils/proxmox` deleted; the registry builds the
+script contract for `proxmox`; the "refused for good" is the contract's exit 4
+(`ErrOrchestratorRefused`), mapped by the plugin from a 4xx other than 408 and 429 on
+`host-status`; the template check is the plugin's (`provision-host`); the plugin answers `check`
+(`/version`); a delivered executable is not asked for a VM without a template. Two things differ
+from the built-in code, both accepted: without the delivered plugin the host actions answer not
+supported, and a host power action (start, stop, reboot) is bounded by the whole
+`prov-orchestrator-script-timeout` (600 s by default, as `prov-db-host-reboot-timeout`; the power
+actions of the contract now get the whole timeout, for every executable) rather than by the
+rolling step's own deadline (`hostActionDeadline`, gone). The plan as written:
+
+Everything Proxmox goes to the enterprise plugin (`source/orchestrators/proxmox` in the signer
+repository), never to `plugins/orchestrators/`. It is the step after this one, its own pull
+request. What it needs:
+
+- **The seam is the script contract**, which exists: Proxmox's VM creation and destruction already
+  run the delivered orchestrator-proxmox (`provision-host`, `unprovision-host`). The power and
+  status actions that still call the Proxmox API from the cluster (`orchestrator_proxmox.go`:
+  `StopHost`, `StartHost`, `RebootHost`, `HostStatus`, `Check`) map to the contract's existing host
+  actions (`host-stop`, `host-start`, `host-reboot`, `host-status`), implemented by the plugin.
+- **What leaves**: `cluster/orchestrator_proxmox.go` (and its test), `utils/proxmox`, and the
+  Proxmox knowledge the common code still holds: the `*proxmox.APIError` check of the rolling host
+  step (`cluster_roll_host.go waitHostBack`), which becomes an answer of the contract (a
+  host-status that refuses for good: an exit code of its own); the node/vmid check of
+  `prov-db-host-template` and `prov-proxy-host-template` (`parseHostTemplate`, called by
+  cluster_set.go), which becomes the plugin's (the contract's `provision-host` refuses a template it
+  cannot read); the Proxmox wording of prov_host_guest.go (the default "Proxmox: " prefix of
+  `logHostVM`, the comments of `hostVMRef` and `hostVMTag`). `prov_host_guest.go` is otherwise
+  generic: it already serves OpenStack and the client's script.
+- **What stays public, for OpenStack and the client's own script**: `HostTarget`, the guest spec
+  (`hostGuestSpecFor`), the guest readiness waits (SSH, DNS, cloud-init), the packages and the
+  data-volume grow scripts, `provisionHostThroughContract` / `unprovisionHostThroughContract`,
+  `recordHostVM` / `prov-db-host-vmids`, `HostOrchestrator` in the interface and the host step of the
+  rolling upgrade.
+- **An existing `orchestrator = proxmox` keeps working**: the type `proxmox`, its settings
+  (`proxmox-api-url`, `proxmox-api-token`, `proxmox-api-insecure`, the host templates) and
+  `prov-db-host-vmids` stay; the registry builds the script-contract backend for it, as it does for
+  `openstack` (`newScriptOrchestrator(cluster, name, ConstOrchestratorProxmox)`), and the Proxmox
+  settings reach the plugin in its environment (`ownKeysEnv`, already). Without the delivered
+  plugin every action answers exit 3, so the cluster keeps the on-premise path, as an OpenStack
+  cluster without its plugin does: the host power actions then answer "not supported" where the
+  built-in code answered today. That difference is the maintainer's to accept.
+- This pull request gives Proxmox no new dependency: it still embeds `*onPremiseOrchestrator`,
+  whose methods and fields are unchanged.

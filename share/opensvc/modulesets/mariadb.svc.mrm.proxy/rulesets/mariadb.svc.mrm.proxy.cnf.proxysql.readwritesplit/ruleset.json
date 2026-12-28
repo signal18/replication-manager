@@ -1,0 +1,39 @@
+{
+  "fset_name": "proxy.route.readwritesplit",
+  "ruleset_name": "mariadb.svc.mrm.proxy.cnf.proxysql.readwritesplit",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/proxysql/proxysql.cnf",
+          "mode": "%%ENV:BINDED_DIR_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:proxy_cnf_proxysql.cnf"
+        }
+      },
+      "var_updated": "2023-06-21 11:22:34",
+      "var_name": "proxy_cnf_proxysql",
+      "id": 6101
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1066,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

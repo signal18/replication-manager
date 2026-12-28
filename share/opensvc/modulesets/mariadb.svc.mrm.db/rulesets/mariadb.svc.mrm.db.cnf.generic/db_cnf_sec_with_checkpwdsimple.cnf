@@ -1,0 +1,15 @@
+# mariadb_command: INSTALL SONAME 'simple_password_check';SET GLOBAL strict_password_validation=ON;
+# mariadb_default: UNINSTALL SONAME 'simple_password_check';
+# mysql_command: /*!80001 INSTALL COMPONENT 'file://component_validate_password'*/ ; INSTALL PLUGIN validate_password SONAME 'validate_password.so'; SET GLOBAL validate_password.policy = MEDIUM; SET GLOBAL validate_password.length = 8; SET GLOBAL validate_password.mixed_case_count = 1; SET GLOBAL validate_password.number_count = 1 ; SET GLOBAL validate_password.special_char_count = 1;
+
+[mariadb]
+plugin_load_add=simple_password_check
+loose_strict_password_validation=ON
+
+[mysqld]
+plugin-load-add=validate_password
+loose_validate_password.policy = MEDIUM
+loose_validate_password.length = 8
+loose_validate_password.mixed_case_count = 1
+loose_validate_password.number_count = 1
+loose_validate_password.special_char_count = 1

@@ -1,0 +1,2 @@
+GET /api/object/path/c1/svc/db2
+POST /api/node/name/node2/instance/path/c1/svc/db2/action/stop

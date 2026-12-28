@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.log.nologslowqueries",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.log_noslowqueries",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/55_no_log_slowqueries.cnf\",\"target\":\"../replication-manager.d/no_log_slowqueries.cnf\"}",
+      "var_updated": "2024-07-29 18:59:42",
+      "var_name": "db_link_nologslowqueries",
+      "id": 6245
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1138,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

@@ -234,7 +234,7 @@ func (cluster *Cluster) IsProvisioned() bool {
 	cluster.Lock()
 	defer cluster.Unlock()
 
-	if cluster.GetOrchestrator() == config.ConstOrchestratorOnPremise {
+	if cluster.serviceOrchestrator().Traits().AlwaysProvisioned {
 		return true
 	}
 	if cluster.Conf.Hosts == "" {

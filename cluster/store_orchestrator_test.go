@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -86,7 +86,7 @@ func TestServerOrchestratorStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := w.(*openSVCStore)
-	if s.namespace != "system" || s.object != "repman" || !s.prefixed {
+	if s.Namespace != "system" || s.Object != "repman" || !s.Prefixed {
 		t.Fatalf("OpenSVC server object: %+v", s)
 	}
 	if _, err := k8s.ServerOrchestratorStore(config.ConstSecretKvPluginOpenSVC, ""); err == nil {
@@ -99,7 +99,7 @@ func TestServerOrchestratorStore(t *testing.T) {
 		t.Fatal("a vault entry through an orchestrator")
 	}
 	// the cluster's own sink keeps its env object and unprefixed keys
-	if own := osvc.openSVCStore(); own.namespace != "c1" || own.object != "env" || own.prefixed {
+	if own := osvc.openSVCStore(); own.Namespace != "c1" || own.Object != "env" || own.Prefixed {
 		t.Fatalf("cluster env sink changed: %+v", own)
 	}
 	if _, _, err := s.ReadCurrent("api-credentials"); err != errPrefixedReadCurrent {
@@ -109,10 +109,10 @@ func TestServerOrchestratorStore(t *testing.T) {
 	if _, _, err := kw.(*k8sStore).ReadCurrent("api-credentials"); err != errPrefixedReadCurrent {
 		t.Fatalf("a server Kubernetes store's drift read: %v", err)
 	}
-	if storeKey(true, credstore.StoreItem{Path: "acme_host_paris", Key: "api-credentials"}) != "acme_host_paris_api-credentials" {
+	if storeKey(true, kvstore.StoreItem{Path: "acme_host_paris", Key: "api-credentials"}) != "acme_host_paris_api-credentials" {
 		t.Fatal("server key")
 	}
-	if storeKey(false, credstore.StoreItem{Path: "x", Key: "MYSQL_ROOT_PASSWORD"}) != "MYSQL_ROOT_PASSWORD" {
+	if storeKey(false, kvstore.StoreItem{Path: "x", Key: "MYSQL_ROOT_PASSWORD"}) != "MYSQL_ROOT_PASSWORD" {
 		t.Fatal("cluster key")
 	}
 }
@@ -126,8 +126,8 @@ func TestServerKubernetesStoreWritesItsSecretOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := fake.NewSimpleClientset()
-	items := []credstore.StoreItem{{Entry: "k", Path: "acme_host_paris", Key: "api-credentials", Version: credstore.Version{Value: "admin:x"}}}
-	if failed, err := w.(*k8sStore).writeWith(context.Background(), client, items, credstore.Timeout(5*time.Second)); err != nil || len(failed) != 0 {
+	items := []kvstore.StoreItem{{Entry: "k", Path: "acme_host_paris", Key: "api-credentials", Version: kvstore.Version{Value: "admin:x"}}}
+	if failed, err := w.(*k8sStore).WriteWith(context.Background(), client, items, kvstore.Timeout(5*time.Second)); err != nil || len(failed) != 0 {
 		t.Fatalf("write: %v %v", failed, err)
 	}
 	sec, err := client.CoreV1().Secrets("infra").Get(context.Background(), "repman-system", metav1.GetOptions{})

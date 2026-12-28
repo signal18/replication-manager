@@ -1,0 +1,4 @@
+# mariadb_command: INSTALL SONAME 'ha_mroonga';
+
+[mariadb]
+plugin-load-add=ha_mroonga.so

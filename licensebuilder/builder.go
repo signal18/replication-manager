@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/signal18/replication-manager/cluster/pluginsig"
+	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/utils/githelper"
 )
 
@@ -561,7 +561,7 @@ func (b *Builder) exec(dir string, env []string, name string, args ...string) er
 }
 
 // collectPlugins reads build/plugins/* of a source tree. Each binary carries its signature
-// (embedded by the Makefile's signing, cluster/pluginsig); a binary of a source tree built
+// (embedded by the Makefile's signing, plugins/signature); a binary of a source tree built
 // before it has its detached share/plugins/<name>.sig, read then.
 func collectPlugins(src string) ([]Plugin, error) {
 	entries, err := os.ReadDir(filepath.Join(src, "build", "plugins"))

@@ -1,0 +1,147 @@
+{
+  "check": {
+    "kind": "",
+    "product": "",
+    "flavor": "rustfs",
+    "version": "1.0.7",
+    "role": "standalone",
+    "values": {
+      "flavor": "rustfs",
+      "health": "ok",
+      "missing_drives": "0",
+      "read_quorum": "true",
+      "ready": "true",
+      "storage_status": "connected",
+      "unavailable_drives": "1",
+      "version": "1.0.7",
+      "write_quorum": "true"
+    },
+    "counters": {},
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR021",
+        "severity": "WARN",
+        "text": "degraded: drives missing [], unavailable [/data2], "
+      }
+    ],
+    "error": "",
+    "status": "DEGRADED",
+    "statusLevel": ""
+  },
+  "degraded": {
+    "kind": "",
+    "product": "",
+    "flavor": "rustfs",
+    "version": "1.0.7",
+    "role": "standalone",
+    "values": {
+      "degraded_reasons": "drive /data1 missing",
+      "flavor": "rustfs",
+      "health": "ok",
+      "missing_drives": "1",
+      "read_quorum": "true",
+      "ready": "true",
+      "storage_status": "connected",
+      "unavailable_drives": "0",
+      "version": "1.0.7",
+      "write_quorum": "true"
+    },
+    "counters": {},
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR021",
+        "severity": "WARN",
+        "text": "degraded: drives missing [/data1], unavailable [], drive /data1 missing"
+      }
+    ],
+    "error": "",
+    "status": "DEGRADED",
+    "statusLevel": ""
+  },
+  "graphs_full": {
+    "kind": "",
+    "product": "",
+    "flavor": "rustfs",
+    "version": "1",
+    "role": "standalone",
+    "values": {
+      "flavor": "rustfs",
+      "health": "ok",
+      "missing_drives": "0",
+      "read_quorum": "false",
+      "ready": "true",
+      "unavailable_drives": "0",
+      "version": "1",
+      "write_quorum": "false"
+    },
+    "counters": {},
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR021",
+        "severity": "ERROR",
+        "text": "not ready (read quorum false, write quorum false, storage , )"
+      }
+    ],
+    "error": "",
+    "status": "NOT READY",
+    "statusLevel": ""
+  },
+  "no_write_quorum": {
+    "kind": "",
+    "product": "",
+    "flavor": "rustfs",
+    "version": "1.0.7",
+    "role": "standalone",
+    "values": {
+      "degraded_reasons": "drive /data1 missing",
+      "flavor": "rustfs",
+      "health": "ok",
+      "missing_drives": "1",
+      "read_quorum": "true",
+      "ready": "false",
+      "storage_status": "connected",
+      "unavailable_drives": "0",
+      "version": "1.0.7",
+      "write_quorum": "false"
+    },
+    "counters": {},
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR021",
+        "severity": "ERROR",
+        "text": "not ready (read quorum true, write quorum false, storage connected, drive /data1 missing)"
+      }
+    ],
+    "error": "",
+    "status": "NOT READY",
+    "statusLevel": ""
+  },
+  "ready": {
+    "kind": "",
+    "product": "",
+    "flavor": "rustfs",
+    "version": "1.0.7",
+    "role": "standalone",
+    "values": {
+      "flavor": "rustfs",
+      "health": "ok",
+      "missing_drives": "0",
+      "read_quorum": "true",
+      "ready": "true",
+      "storage_status": "connected",
+      "unavailable_drives": "0",
+      "version": "1.0.7",
+      "write_quorum": "true"
+    },
+    "counters": {},
+    "links": null,
+    "findings": null,
+    "error": "",
+    "status": "READY",
+    "statusLevel": ""
+  }
+}

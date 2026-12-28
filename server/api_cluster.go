@@ -36,8 +36,8 @@ import (
 	"github.com/gorilla/mux"
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/cluster/configurator"
-	"github.com/signal18/replication-manager/cluster/logplugin"
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/plugins/logs"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
@@ -3861,6 +3861,8 @@ func (repman *ReplicationManager) switchClusterSettings(mycluster *cluster.Clust
 		mycluster.Conf.ProvDBConfigPreserve = !mycluster.Conf.ProvDBConfigPreserve
 	case "prov-db-config-single-file":
 		mycluster.Conf.ProvDBConfigSingleFile = !mycluster.Conf.ProvDBConfigSingleFile
+	case "prov-db-config-series-filter":
+		mycluster.Conf.ProvDBConfigSeriesFilter = !mycluster.Conf.ProvDBConfigSeriesFilter
 	case "prov-db-start-fetch-config":
 		mycluster.Conf.ProvDbStartFetchConfig = !mycluster.Conf.ProvDbStartFetchConfig
 		mycluster.CheckNeedConfigFetch()
@@ -4605,7 +4607,7 @@ func GetApiChangeLogFormat(name, value string) (string, []interface{}) {
 		return "API receive set setting %s to ****", []interface{}{name}
 	default:
 		logValue := value
-		if _, ok := base64LogValueSettings[name]; ok {
+		if _, ok := base64LogValueSettings[name]; ok || config.IsProvActionScriptKey(name) {
 			if decoded, ok := decodeBase64LogValue(value); ok {
 				logValue = decoded
 			}
@@ -4720,7 +4722,7 @@ var onPremiseSSHSettings = map[string]bool{
 // immutableClusterSetting refuses a change of an on-premise SSH setting the immutable
 // configuration sets (T16): the operator's, on the host, changed there.
 func immutableClusterSetting(mycluster *cluster.Cluster, name string) error {
-	if onPremiseSSHSettings[name] && mycluster.Conf.IsVariableImmutable(name) {
+	if (onPremiseSSHSettings[name] || config.IsProvActionScriptKey(name)) && mycluster.Conf.IsVariableImmutable(name) {
 		return fmt.Errorf("%s: %w", name, errImmutableGlobalSetting)
 	}
 	// a key the cluster's orchestrator block sets is the block's: changed in the block
@@ -4770,6 +4772,22 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 	}
 	if isProvAppTemplateRepoSetting(name) && !mycluster.Conf.ProvAppTemplateRepoAllowOverride {
 		return errors.New("cluster override is disabled for prov-app-template-repo* settings")
+	}
+	if config.IsProvActionScriptKey(name) {
+		// a pre or post script of an orchestrator action (prov-<type>-<action>-pre-script): a
+		// program of the replication-manager host, base64 like every value that holds a path, an
+		// executable or empty (no script). The instance admin's (ACL: global-settings)
+		val, err := base64.StdEncoding.DecodeString(value)
+		if err != nil {
+			return errors.New("unable to decode")
+		}
+		_, storeValue, err := resolveExecutablePath(string(val), name)
+		if err != nil {
+			return err
+		}
+		*mycluster.Conf.ProvActionScriptField(name) = storeValue
+		mycluster.ConfigManager.SaveConfig(mycluster, false)
+		return nil
 	}
 
 	switch name {
@@ -6701,6 +6719,8 @@ func (repman *ReplicationManager) setClusterSetting(mycluster *cluster.Cluster, 
 		mycluster.Conf.ProvDBConfigPreserve = applyIsActive(mycluster.Conf.ProvDBConfigPreserve, isactive)
 	case "prov-db-config-single-file":
 		mycluster.Conf.ProvDBConfigSingleFile = applyIsActive(mycluster.Conf.ProvDBConfigSingleFile, isactive)
+	case "prov-db-config-series-filter":
+		mycluster.Conf.ProvDBConfigSeriesFilter = applyIsActive(mycluster.Conf.ProvDBConfigSeriesFilter, isactive)
 	case "prov-db-start-fetch-config":
 		mycluster.Conf.ProvDbStartFetchConfig = applyIsActive(mycluster.Conf.ProvDbStartFetchConfig, isactive)
 		mycluster.CheckNeedConfigFetch()
@@ -9273,8 +9293,8 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaUniversalTable(w http.R
 			return
 		}
 		for _, pri := range mycluster.Proxies {
-			if pr, ok := pri.(*cluster.MariadbShardProxy); ok {
-				go mycluster.ShardSetUniversalTable(pr, vars["schemaName"], vars["tableName"])
+			if pr, ok := pri.(cluster.TableSharder); ok {
+				go pr.SetUniversalTable(vars["schemaName"], vars["tableName"])
 			}
 		}
 	} else {
@@ -9309,10 +9329,10 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaReshardTable(w http.Res
 			return
 		}
 		for _, pri := range mycluster.Proxies {
-			if pr, ok := pri.(*cluster.MariadbShardProxy); ok {
+			if pr, ok := pri.(cluster.TableSharder); ok {
 				clusters := mycluster.GetClusterListFromShardProxy(mycluster.Conf.MdbsProxyHosts)
 				if vars["clusterList"] == "" {
-					mycluster.ShardProxyReshardTable(pr, vars["schemaName"], vars["tableName"], clusters)
+					pr.ReshardTable(vars["schemaName"], vars["tableName"], cluster.ShardingClusters(clusters))
 				} else {
 					var clustersFilter map[string]*cluster.Cluster
 					for _, c := range clusters {
@@ -9320,7 +9340,7 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaReshardTable(w http.Res
 							clustersFilter[c.GetName()] = c
 						}
 					}
-					mycluster.ShardProxyReshardTable(pr, vars["schemaName"], vars["tableName"], clustersFilter)
+					pr.ReshardTable(vars["schemaName"], vars["tableName"], cluster.ShardingClusters(clustersFilter))
 				}
 			}
 		}
@@ -9378,8 +9398,8 @@ func (repman *ReplicationManager) handlerMuxClusterSchemaMoveTable(w http.Respon
 
 	// Find shard proxy and move table
 	for _, pri := range mycluster.Proxies {
-		if pr, ok := pri.(*cluster.MariadbShardProxy); ok {
-			mycluster.ShardProxyMoveTable(pr, vars["schemaName"], vars["tableName"], destcluster)
+		if pr, ok := pri.(cluster.TableSharder); ok {
+			pr.MoveTable(vars["schemaName"], vars["tableName"], destcluster)
 			return
 		}
 	}

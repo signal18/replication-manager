@@ -12,6 +12,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/dbhelper"
 	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/state"
@@ -57,7 +58,7 @@ func newElectionCluster(t *testing.T, flavor string, major, minor int, masterFai
 	}
 	cl.StateMachine.Init()
 	ver := electionVersion(flavor, major, minor)
-	master := &ServerMonitor{URL: "m:3306", Host: "m", Port: "3306", ClusterGroup: cl, SourceClusterName: cl.Name, DBVersion: ver, Variables: config.NewStringsMap()}
+	master := &ServerMonitor{Observation: rdbms.Observation{DBVersion: ver, Variables: config.NewStringsMap()}, URL: "m:3306", Host: "m", Port: "3306", ClusterGroup: cl, SourceClusterName: cl.Name}
 	if masterFailed {
 		master.State = stateFailed
 	} else {
@@ -80,8 +81,8 @@ func newElectionCluster(t *testing.T, flavor string, major, minor int, masterFai
 		// a MySQL or Percona candidate that reports GTID sets is a server running with GTID (gtid_mode ON): the monitor's flag
 		// HaveMySQLGTID, which HasGTIDReplication (and so the received position of the failover election) follows
 		mysqlGTID := (flavor == "MySQL" || flavor == "Percona") && (c.executed != "" || c.retrieved != "")
-		s := &ServerMonitor{URL: c.url, Name: c.url, Host: c.url, Port: "3306", ClusterGroup: cl, SourceClusterName: cl.Name, DBVersion: ver,
-			Conn: sqlx.NewDb(db, "sqlmock"), Variables: vars, Prefered: c.prefered, State: stateSlave, DelayStat: new(ServerDelayStat), HaveMySQLGTID: mysqlGTID}
+		s := &ServerMonitor{Observation: rdbms.Observation{DBVersion: ver, Variables: vars}, URL: c.url, Name: c.url, Host: c.url, Port: "3306", ClusterGroup: cl, SourceClusterName: cl.Name,
+			Conn: sqlx.NewDb(db, "sqlmock"), Prefered: c.prefered, State: stateSlave, DelayStat: new(ServerDelayStat), HaveMySQLGTID: mysqlGTID}
 		if !c.noStatus {
 			s.Replications = s.replicationsOfRows(dbhelper.SlaveStatus{
 				ConnectionName:      sql.NullString{String: "", Valid: true},

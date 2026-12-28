@@ -8,7 +8,7 @@ package cluster
 
 import (
 	"fmt"
-	"github.com/signal18/replication-manager/cluster/archiveplugin/wire"
+	"github.com/signal18/replication-manager/plugins/archives/wire"
 	"os"
 	"path"
 	"path/filepath"

@@ -13,7 +13,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // TestCredentialVersionsRotation is the real-cluster regtest of the versioned credential
@@ -67,7 +67,7 @@ func (regtest *RegTest) credentialVersionsRotation(cl *cluster.Cluster, withVaul
 		return fail("no vault entry (secret-kv) enabled in KV mode")
 	}
 	if err := cl.CredentialChain().CanSet(key); err != nil {
-		return fail("%s takes no change here: %s", key, credstore.Reason(err))
+		return fail("%s takes no change here: %s", key, kvstore.Reason(err))
 	}
 	token, err := APIToken(cl, config.GrantClusterRotatePasswords, config.GrantClusterSettings, config.GrantDBConfigFlag)
 	if err != nil {

@@ -1,0 +1,8 @@
+# mariadb_command: SET GLOBAL require_secure_transport = ON;
+# mariadb_default: SET GLOBAL require_secure_transport = OFF;
+
+# mysql_command: SET GLOBAL require_secure_transport = ON;
+# mysql_default: SET GLOBAL loose_require_secure_transport = OFF;
+
+[mysqld]
+loose_require_secure_transport = ON

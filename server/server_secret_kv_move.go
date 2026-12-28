@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // The move (CREDENTIAL_STORES.md "The move"): when the instance's name changes (one of the
@@ -42,7 +42,7 @@ type serverKvMove struct {
 }
 
 // serverKvVersionID names one version of one secret, for the move's progress.
-func serverKvVersionID(it credstore.StoreItem) string {
+func serverKvVersionID(it kvstore.StoreItem) string {
 	return it.Key + "\x00" + it.Version.At.UTC().Format(time.RFC3339Nano) + "\x00" + fmt.Sprint(it.Version.By)
 }
 
@@ -53,18 +53,18 @@ func serverKvMoving(e config.SecretKvConfig, name string) bool {
 
 // serverKvMoveItems is every kept version of every server secret at path, each secret's
 // oldest first; the current value alone when the version store keeps none.
-func (repman *ReplicationManager) serverKvMoveItems(entry, path string) []credstore.StoreItem {
+func (repman *ReplicationManager) serverKvMoveItems(entry, path string) []kvstore.StoreItem {
 	keys := make([]string, 0, len(serverSecretKeys))
 	for key := range serverSecretKeys {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	var items []credstore.StoreItem
+	var items []kvstore.StoreItem
 	for _, key := range keys {
 		kept := repman.serverVersionStore().Versions(key)
 		if len(kept) == 0 {
 			if v := repman.serverSecretVersion(key); v.Value != "" {
-				items = append(items, credstore.StoreItem{Entry: entry, Path: path, Key: key, Version: v})
+				items = append(items, kvstore.StoreItem{Entry: entry, Path: path, Key: key, Version: v})
 			}
 			continue
 		}
@@ -73,7 +73,7 @@ func (repman *ReplicationManager) serverKvMoveItems(entry, path string) []credst
 			if value == "" {
 				continue
 			}
-			items = append(items, credstore.StoreItem{Entry: entry, Path: path, Key: key, Version: credstore.Version{Value: value, At: fv.At(), By: fv.WrittenBy}})
+			items = append(items, kvstore.StoreItem{Entry: entry, Path: path, Key: key, Version: kvstore.Version{Value: value, At: fv.At(), By: fv.WrittenBy}})
 		}
 	}
 	return items
@@ -242,7 +242,7 @@ func (repman *ReplicationManager) moveServerKvOnce(e config.SecretKvConfig, m *s
 		return fmt.Errorf("the store is off")
 	}
 	k := &repman.serverSecretKv
-	timeout := credstore.Timeout(time.Duration(repman.Conf.SecretKvWriteTimeout) * time.Second)
+	timeout := kvstore.Timeout(time.Duration(repman.Conf.SecretKvWriteTimeout) * time.Second)
 	for _, it := range repman.serverKvMoveItems(e.Name, repman.Conf.ServerSecretKvFolder(e, m.to)) {
 		id := serverKvVersionID(it)
 		k.mu.Lock()
@@ -254,7 +254,7 @@ func (repman *ReplicationManager) moveServerKvOnce(e config.SecretKvConfig, m *s
 		if done {
 			continue
 		}
-		if _, err := w.WriteAll(context.Background(), []credstore.StoreItem{it}, timeout); err != nil {
+		if _, err := w.WriteAll(context.Background(), []kvstore.StoreItem{it}, timeout); err != nil {
 			return err
 		}
 		k.mu.Lock()
@@ -270,9 +270,9 @@ func (repman *ReplicationManager) moveServerKvOnce(e config.SecretKvConfig, m *s
 	if from == config.ConstSecretKvWrittenAsNewPlace {
 		return nil // a new place: no old place to leave a marker at
 	}
-	marker := credstore.StoreItem{Entry: e.Name, Path: repman.Conf.ServerSecretKvFolder(e, from), Key: ConstServerKvMovedTo,
-		Version: credstore.Version{Value: m.to, At: time.Now().UTC(), By: repman.Conf.ArbitrationSasUniqueId}}
-	if _, err := w.WriteAll(context.Background(), []credstore.StoreItem{marker}, timeout); err != nil {
+	marker := kvstore.StoreItem{Entry: e.Name, Path: repman.Conf.ServerSecretKvFolder(e, from), Key: ConstServerKvMovedTo,
+		Version: kvstore.Version{Value: m.to, At: time.Now().UTC(), By: repman.Conf.ArbitrationSasUniqueId}}
+	if _, err := w.WriteAll(context.Background(), []kvstore.StoreItem{marker}, timeout); err != nil {
 		// the secrets are at the new place: the marker is information, a read-only old place
 		// must not hold the entry behind forever
 		repman.Logrus.Warnf("Server credential store %s: the secrets are at %s, but %s could not be written at the old place %s: %s", e.Name, m.to, ConstServerKvMovedTo, from, err)
@@ -282,7 +282,7 @@ func (repman *ReplicationManager) moveServerKvOnce(e config.SecretKvConfig, m *s
 
 // recordServerKvWrittenAs: an entry's first successful write records the name it holds the
 // secrets under, from where the write went (the name may have changed since it was queued).
-func (repman *ReplicationManager) recordServerKvWrittenAs(entry string, items []credstore.StoreItem) {
+func (repman *ReplicationManager) recordServerKvWrittenAs(entry string, items []kvstore.StoreItem) {
 	repman.recordServerKvAlias(entry, items)
 	e, ok := repman.Conf.SecretKvActiveEntryAt(config.SecretKvLevelServer, entry)
 	if !ok || e.WrittenAs != "" || len(items) == 0 {
@@ -316,7 +316,7 @@ func (repman *ReplicationManager) recordServerKvWrittenAs(entry string, items []
 // until then the saved host is the old one, so a restart before the marker is written (the
 // queue is in memory) finds the move again at the next write and queues the markers again. The
 // move waiting for its marker is kept in memory (aliasPending) so the WARN is said once per run.
-func (repman *ReplicationManager) recordServerKvAlias(entry string, items []credstore.StoreItem) {
+func (repman *ReplicationManager) recordServerKvAlias(entry string, items []kvstore.StoreItem) {
 	e, ok := repman.Conf.SecretKvEntryAt(config.SecretKvLevelServer, entry)
 	if !ok {
 		return
@@ -335,7 +335,7 @@ func (repman *ReplicationManager) recordServerKvAlias(entry string, items []cred
 	for _, it := range items {
 		// the old host's marker, naming the key of the move waiting for it: the move is done
 		if pending != "" && it.Key == ConstServerKvMovedTo && it.Alias && it.Path == saved &&
-			it.Version.Value == (credstore.StoreItem{Path: pending, Key: apiCredentialsKey}).PrefixedKey() {
+			it.Version.Value == (kvstore.StoreItem{Path: pending, Key: apiCredentialsKey}).PrefixedKey() {
 			markerWritten = true
 		}
 	}
@@ -370,9 +370,9 @@ func (repman *ReplicationManager) recordServerKvAlias(entry string, items []cred
 		return // queued already, waiting for its marker
 	}
 	// the keys as the writer names them (StoreItem.PrefixedKey: <path>_<key>)
-	newKey := credstore.StoreItem{Path: host, Key: apiCredentialsKey}.PrefixedKey()
-	oldKey := credstore.StoreItem{Path: saved, Key: apiCredentialsKey}.PrefixedKey()
-	oldMarker := credstore.StoreItem{Path: saved, Key: ConstServerKvMovedTo}.PrefixedKey()
+	newKey := kvstore.StoreItem{Path: host, Key: apiCredentialsKey}.PrefixedKey()
+	oldKey := kvstore.StoreItem{Path: saved, Key: apiCredentialsKey}.PrefixedKey()
+	oldMarker := kvstore.StoreItem{Path: saved, Key: ConstServerKvMovedTo}.PrefixedKey()
 	msg := fmt.Sprintf("Server credential store %s: the user list is now kept under %s (api-public-url changed); %s keeps the value it had, passwords included, and is no longer updated, %s names the new key: delete %s in the orchestrator once nothing reads it", entry, newKey, oldKey, oldMarker, oldKey)
 	repman.Logrus.Warn(msg)
 	repman.logSecurityEvent("server_secret_kv_alias_moved", entry, "", msg)
@@ -381,11 +381,11 @@ func (repman *ReplicationManager) recordServerKvAlias(entry string, items []cred
 	// for its marker (a second change meanwhile) gets one too. A failed write is requeued by the
 	// runner (StoreQueue.Requeue).
 	now := time.Now().UTC()
-	marker := func(at string) credstore.StoreItem {
-		return credstore.StoreItem{Entry: entry, Path: at, Key: ConstServerKvMovedTo, Alias: true,
-			Version: credstore.Version{Value: newKey, At: now, By: repman.Conf.ArbitrationSasUniqueId}}
+	marker := func(at string) kvstore.StoreItem {
+		return kvstore.StoreItem{Entry: entry, Path: at, Key: ConstServerKvMovedTo, Alias: true,
+			Version: kvstore.Version{Value: newKey, At: now, By: repman.Conf.ArbitrationSasUniqueId}}
 	}
-	markers := []credstore.StoreItem{marker(saved), marker(host)}
+	markers := []kvstore.StoreItem{marker(saved), marker(host)}
 	if pending != "" && pending != saved && pending != host {
 		markers = append(markers, marker(pending))
 	}

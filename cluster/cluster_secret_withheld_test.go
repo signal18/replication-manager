@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 	"github.com/signal18/replication-manager/utils/crypto"
 	"github.com/signal18/replication-manager/utils/state"
 )
@@ -232,7 +232,7 @@ func TestResticPasswordChangeRefusedBeforeTheRepository(t *testing.T) {
 	cl := newNoKeyCluster(t, map[string]interface{}{})
 	cl.Conf.BackupRestic = true
 	err := cl.ChangeResticRepoPassword("MARKERNEW")
-	if !errors.Is(err, credstore.ErrNoEncryptionKeyConfig) {
+	if !errors.Is(err, kvstore.ErrNoEncryptionKeyConfig) {
 		t.Fatalf("restic password change without a key: %v, want the refusal", err)
 	}
 	if strings.Contains(err.Error(), "MARKER") {

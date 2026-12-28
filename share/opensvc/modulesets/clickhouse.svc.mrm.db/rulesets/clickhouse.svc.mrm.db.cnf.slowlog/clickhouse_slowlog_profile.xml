@@ -1,0 +1,9 @@
+<!-- tag slowlog (clickhouse.log.slowlog): system.query_log keeps the queries of 1 s or more only -->
+<clickhouse>
+    <profiles>
+        <default>
+            <log_queries>1</log_queries>
+            <log_queries_min_query_duration_ms>1000</log_queries_min_query_duration_ms>
+        </default>
+    </profiles>
+</clickhouse>

@@ -1,0 +1,8 @@
+# mariadb_version: 10.4.0 
+# mariadb_documentation: https://mariadb.com/kb/en/condition-pushdown-into-in-subqueries/
+# mariadb_command: SET GLOBAL optimizer_switch='condition_pushdown_for_subquery=off';
+# mariadb_default: SET GLOBAL optimizer_switch='condition_pushdown_for_subquery=on';
+
+
+[mariadb]
+optimizer_switch='condition_pushdown_for_subquery=off'

@@ -1,0 +1,7 @@
+# mariadb_command: SET GLOBAL innodb_print_all_deadlocks = 0;
+# mysql_command: SET GLOBAL innodb_print_all_deadlocks = 0;
+# mariadb_default: SET GLOBAL innodb_print_all_deadlocks = 1;
+# mysql_default: SET GLOBAL innodb_print_all_deadlocks = 1;
+
+[mysqld]
+innodb_print_all_deadlocks=0

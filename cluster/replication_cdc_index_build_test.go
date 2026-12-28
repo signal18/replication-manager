@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 )
 
 // The progress of a version being built: the percent of its phase (rows loaded against the rows

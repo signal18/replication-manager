@@ -17,7 +17,7 @@
 set -u
 command -v docker >/dev/null || { echo "FAIL: docker is required"; exit 2; }
 cd "$(dirname "$0")/../../../.." || exit 2
-SCRIPT=share/scripts/dbjobs_new.sh
+SCRIPT=share/configurator/overlay/mariadb/generic/init/dbjobs_new
 OLD_REF=${OLD_REF:-$(git log -1 --format=%H -S'etc/mysql/check.d' -- "$SCRIPT" 2>/dev/null)^}
 P=sfc_$$; fail=0; ran=0
 IMAGES=("$@"); [ ${#IMAGES[@]} -gt 0 ] || IMAGES=(mariadb:11.8 mysql:8.4)

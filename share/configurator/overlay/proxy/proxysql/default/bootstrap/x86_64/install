@@ -1,0 +1,12 @@
+#!/bin/sh
+# The product part of the installation of ProxySQL in a guest replication-manager created (a VM
+# backend; never on a host of the client). replication-manager runs it inside its own installer
+# (prepareCreatedGuest): after its first lines (set -e; need, the packages to install; fresh_db;
+# proxysql_repo; jemalloc, the allocator preload of prov-db-docker-jemalloc-preload; wget when
+# missing), before the installation of need with apt-get or dnf, which then calls after_install.
+# It holds no single quote: it runs inside a single-quoted sh -c.
+command -v proxysql >/dev/null 2>&1 || { need="$need proxysql"; proxysql_repo=1; }
+after_install() {
+  # started again at each boot of the guest
+  systemctl enable proxysql 2>/dev/null || true
+}

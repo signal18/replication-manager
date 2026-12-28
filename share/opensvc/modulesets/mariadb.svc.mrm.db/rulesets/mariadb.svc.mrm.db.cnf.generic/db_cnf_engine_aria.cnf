@@ -1,0 +1,12 @@
+# ARIA
+# ----
+
+# mariadb_command: EXECUTE IMMEDIATE IF(@@aria_pagecache_buffer_size= %%ENV:SVC_CONF_ENV_ARIA_CACHE_SIZE%%*1024*1024,"SELECT 'Unchanged aria_pagecache_buffer_size'",  "SET GLOBAL aria_pagecache_buffer_size = %%ENV:SVC_CONF_ENV_ARIA_CACHE_SIZE%%*1024*1024");SET GLOBAL aria_group_commit = hard;EXECUTE IMMEDIATE IF(@@aria_pagecache_file_hash_size=1024,"SELECT 'Unchanged aria_pagecache_file_hash_size'","SET GLOBAL aria_pagecache_file_hash_size = 1024");
+
+[mariadb]
+
+aria_pagecache_buffer_size = %%ENV:SVC_CONF_ENV_ARIA_CACHE_SIZE%%M
+aria_group_commit = hard
+#aria_used_for_temp_tables = 1
+aria_pagecache_file_hash_size = 1024
+#aria_block_size=1024

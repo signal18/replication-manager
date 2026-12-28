@@ -7,7 +7,7 @@ package cluster
 import (
 	"testing"
 
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 )
 
 // The index stream of a stream TOML, and the capture's checkpoint counters kept in its State.

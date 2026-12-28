@@ -1,0 +1,39 @@
+{
+  "fset_name": "mariadb.replication.masterslave",
+  "ruleset_name": "mariadb.svc.mrm.proxy.cnf.masterslave.pinloki",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/maxscale/maxscale-pinloki.cnf",
+          "mode": "%%ENV:BINDED_DIR_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:proxy_cnf_maxscale_pinloki.cnf"
+        }
+      },
+      "var_updated": "2026-09-04 14:15:41",
+      "var_name": "proxy_cnf_maxscale_pinloki",
+      "id": 6366
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1178,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

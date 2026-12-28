@@ -1,0 +1,8 @@
+#mariadb_command: SET GLOBAL binlog_row_event_max_size = 8*1024;
+#mariadb_default: SET GLOBAL binlog_row_event_max_size=128*1024;
+
+#mysql_command: SET GLOBAL binlog_row_event_max_size = 8*1024;
+#mysql_default: SET GLOBAL binlog_row_event_max_size = 128*1024;
+
+[mysql]
+loose_binlog_row_event_max_size = 8K  

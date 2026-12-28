@@ -9,6 +9,7 @@ import (
 
 	"github.com/signal18/replication-manager/cluster"
 	"github.com/signal18/replication-manager/config"
+	proxysqlprx "github.com/signal18/replication-manager/plugins/proxies/proxysql"
 	"github.com/signal18/replication-manager/router/proxysql"
 	"github.com/signal18/replication-manager/utils/misc"
 )
@@ -42,9 +43,9 @@ func (regtest *RegTest) TestProxySQLStaleOfflineRowRecovery(cl *cluster.Cluster,
 	}
 	host, port := misc.Unbracket(master.Host), master.Port
 
-	var proxies []*cluster.ProxySQLProxy
+	var proxies []*proxysqlprx.ProxySQLProxy
 	for _, prx := range cl.Proxies {
-		if p, ok := prx.(*cluster.ProxySQLProxy); ok && !p.IsIgnored() {
+		if p, ok := prx.(*proxysqlprx.ProxySQLProxy); ok && !p.IsIgnored() {
 			proxies = append(proxies, p)
 		}
 	}
@@ -54,7 +55,7 @@ func (regtest *RegTest) TestProxySQLStaleOfflineRowRecovery(cl *cluster.Cluster,
 
 	// connect is called per check: a connection kept across the wait would see
 	// nothing wrong if ProxySQL restarted underneath.
-	withConn := func(p *cluster.ProxySQLProxy, f func(psql *proxysql.ProxySQL) bool) bool {
+	withConn := func(p *proxysqlprx.ProxySQLProxy, f func(psql *proxysql.ProxySQL) bool) bool {
 		psql, err := p.Connect()
 		if err != nil {
 			logf(config.LvlErr, "could not connect to ProxySQL %s: %s", p.Name, err)

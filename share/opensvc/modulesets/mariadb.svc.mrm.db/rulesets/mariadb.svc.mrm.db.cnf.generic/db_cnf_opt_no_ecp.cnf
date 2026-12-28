@@ -1,0 +1,11 @@
+# mariadb_version: 5.3.0
+# mariadb_deprecated: 10.1.0
+# mariadb_documentation: https://mariadb.com/kb/en/index-condition-pushdown/
+# mysql_version: 5.5.0
+# mariadb_command: SET GLOBAL optimizer_switch='engine_condition_pushdown=off';
+# mariadb_default: SET GLOBAL optimizer_switch='engine_condition_pushdown=on';
+
+
+
+[mariadb]
+optimizer_switch='engine_condition_pushdown=off'

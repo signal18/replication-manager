@@ -27,48 +27,8 @@ import (
 // A node without SMT (threads = cores, or threads unknown) and a gain of 1 or
 // less leave both as they were.
 
-// HasSMT reports whether the agent's node runs more threads than cores.
-func (a Agent) HasSMT() bool {
-	return a.CpuCores > 0 && a.CpuThreads > a.CpuCores
-}
-
-// ThreadsPerCore is the node's logical CPUs per physical core, 1 without SMT.
-func (a Agent) ThreadsPerCore() float64 {
-	if !a.HasSMT() {
-		return 1
-	}
-	return float64(a.CpuThreads) / float64(a.CpuCores)
-}
-
-// smtGain clamps the configured gain to what the node can give: at least 1 (no
-// loss), at most its threads per core (each thread a full core).
-func (a Agent) smtGain(gain float64) float64 {
-	if gain < 1 {
-		return 1
-	}
-	if tpc := a.ThreadsPerCore(); gain > tpc {
-		return tpc
-	}
-	return gain
-}
-
-// CoreEquivalents is the node's CPU capacity in real cores: cores x gain on an
-// SMT node, its cores otherwise.
-func (a Agent) CoreEquivalents(gain float64) float64 {
-	if !a.HasSMT() || gain <= 1 {
-		return float64(a.CpuCores)
-	}
-	return float64(a.CpuCores) * a.smtGain(gain)
-}
-
-// CPUQuotaFactor is the logical CPUs of quota one DBU core needs on the node to
-// deliver a real core: threads per core / gain on an SMT node, 1 otherwise.
-func (a Agent) CPUQuotaFactor(gain float64) float64 {
-	if !a.HasSMT() || gain <= 1 {
-		return 1
-	}
-	return a.ThreadsPerCore() / a.smtGain(gain)
-}
+// The node methods (HasSMT, ThreadsPerCore, CoreEquivalents, CPUQuotaFactor) are Agent's, in
+// plugins/orchestrators/agent.go.
 
 // smtGainInForce is the instance's SMT gain, from the ResourceManager; the cluster copy only
 // without a manager (unit tests).

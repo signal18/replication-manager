@@ -1,0 +1,117 @@
+{
+  "check": {
+    "kind": "",
+    "product": "",
+    "flavor": "clickhouse",
+    "version": "26.8.57.3",
+    "role": "standalone",
+    "values": {
+      "flavor": "clickhouse",
+      "max_parts": "3100",
+      "max_parts_partition": "202612",
+      "max_parts_table": "sales.orders",
+      "maxmemory": "1000",
+      "memory_pct": "95.0",
+      "merges": "2",
+      "parts": "40",
+      "queries": "3",
+      "rows": "1000000",
+      "store_bytes": "2048",
+      "tables": "3",
+      "uptime": "100",
+      "used_memory": "950",
+      "version": "26.8.57.3"
+    },
+    "counters": {},
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR016",
+        "severity": "WARN",
+        "text": "memory 950 B of 1000 B (95.0%): the server refuses the queries that pass its limit"
+      },
+      {
+        "key": "APPERR021",
+        "severity": "ERROR",
+        "text": "3100 active parts in partition 202612 of sales.orders, 2 merges running: inserts refused (parts_to_throw_insert)"
+      }
+    ],
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "graphs_full": {
+    "kind": "",
+    "product": "",
+    "flavor": "clickhouse",
+    "version": "26.8",
+    "role": "standalone",
+    "values": {
+      "flavor": "clickhouse",
+      "max_parts": "3",
+      "maxmemory": "1000",
+      "memory_pct": "10.0",
+      "merges": "1",
+      "parts": "3",
+      "queries": "2",
+      "readonly_replicas": "0",
+      "replication_queue": "0",
+      "rows": "4",
+      "store_bytes": "5",
+      "uptime": "10",
+      "used_memory": "100",
+      "version": "26.8"
+    },
+    "counters": {},
+    "links": null,
+    "findings": null,
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "healthy": {
+    "kind": "",
+    "product": "",
+    "flavor": "clickhouse",
+    "version": "26.8.57.3",
+    "role": "standalone",
+    "values": {
+      "flavor": "clickhouse",
+      "readonly_replicas": "0",
+      "uptime": "100",
+      "used_memory": "10",
+      "version": "26.8.57.3"
+    },
+    "counters": {},
+    "links": null,
+    "findings": null,
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "readonly": {
+    "kind": "",
+    "product": "",
+    "flavor": "clickhouse",
+    "version": "26.8.57.3",
+    "role": "standalone",
+    "values": {
+      "flavor": "clickhouse",
+      "readonly_replicas": "2",
+      "replication_queue": "5",
+      "version": "26.8.57.3"
+    },
+    "counters": {},
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR021",
+        "severity": "ERROR",
+        "text": "2 replicated table(s) read only (Keeper unreachable or metadata lost): their inserts are refused"
+      }
+    ],
+    "error": "",
+    "status": "READONLY",
+    "statusLevel": ""
+  }
+}

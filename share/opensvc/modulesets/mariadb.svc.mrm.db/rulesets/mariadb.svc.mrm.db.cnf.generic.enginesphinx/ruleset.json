@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.engine.sphinx",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.enginesphinx",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/01_engine_sphinx.cnf\",\"target\":\"../replication-manager.d/engine_sphinx.cnf\"}",
+      "var_updated": "2024-07-29 18:58:57",
+      "var_name": "db_link_sphinx",
+      "id": 5988
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1030,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

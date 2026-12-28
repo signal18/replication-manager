@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.disk.splitundolog",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.disk_withsplitundolog",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/50_with_disk_splitundolog.cnf\",\"target\":\"../replication-manager.d/with_disk_splitundolog.cnf\"}",
+      "var_updated": "2024-07-29 18:57:24",
+      "var_name": "db_link_spllitundolog",
+      "id": 6283
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1151,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

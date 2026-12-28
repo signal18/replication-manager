@@ -1,0 +1,135 @@
+{
+  "fset_name": "system.pkg",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.package",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/my.cnf",
+          "mode": "%%ENV:CNF_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:db_cnf_server.cnf"
+        }
+      },
+      "var_updated": "2024-09-18 09:58:37",
+      "var_name": "db_cnf_server",
+      "id": 5904
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/with_sec_ssl.cnf",
+          "mode": "%%ENV:CNF_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:db_cnf_ssl.cnf"
+        }
+      },
+      "var_updated": "2026-10-13 09:39:40",
+      "var_name": "db_cnf_ssl",
+      "id": 5905
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/start",
+          "mode": 755,
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:db_cnf_script_start"
+        }
+      },
+      "var_updated": "2021-02-06 09:02:05",
+      "var_name": "db_cnf_script_start",
+      "id": 6268
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/MYSQL_ROOT_PASSWORD",
+          "mode": "%%ENV:CNF_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:db_cnf_script_password"
+        }
+      },
+      "var_updated": "2021-02-06 09:33:26",
+      "var_name": "db_cnf_script_password",
+      "id": 6269
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/dbjobs_package",
+          "mode": 755,
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:db_cnf_script_dbjobs_package"
+        }
+      },
+      "var_updated": "2025-02-17 12:39:54",
+      "var_name": "db_cnf_script_dbjobs_package",
+      "id": 6270
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [
+    "mariadb.svc.mrm.db.cnf.package.ssl",
+    "mariadb.svc.mrm.db.cnf.package.deb",
+    "mariadb.svc.mrm.db.cnf.package.rpm"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1007,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

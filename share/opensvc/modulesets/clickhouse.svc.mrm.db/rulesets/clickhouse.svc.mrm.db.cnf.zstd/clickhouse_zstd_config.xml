@@ -1,0 +1,9 @@
+<!-- tag zstd (clickhouse.storage.zstd): new and merged parts compressed with ZSTD level 3 (default LZ4): smaller on disk, more CPU -->
+<clickhouse>
+    <compression>
+        <case>
+            <method>zstd</method>
+            <level>3</level>
+        </case>
+    </compression>
+</clickhouse>

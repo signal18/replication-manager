@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -20,12 +21,12 @@ func TestSysbenchConnectionArgsByFlavor(t *testing.T) {
 	if got := strings.Join(cl.sysbenchConnectionArgs(prx), " "); got != want {
 		t.Fatalf("MariaDB/MySQL without master:\n got  %s\n want %s", got, want)
 	}
-	m := &ServerMonitor{ClusterGroup: cl, DBVersion: &version.Version{Flavor: "MariaDB", Major: 11}}
+	m := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 11}}, ClusterGroup: cl}
 	cl.master = m
 	if got := strings.Join(cl.sysbenchConnectionArgs(prx), " "); got != want {
 		t.Fatalf("MariaDB master:\n got  %s\n want %s", got, want)
 	}
-	pg := &ServerMonitor{ClusterGroup: cl, DBVersion: &version.Version{Flavor: "PostgreSQL", Major: 17}, PostgressDB: "postgres"}
+	pg := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "PostgreSQL", Major: 17}}, ClusterGroup: cl, PostgressDB: "postgres"}
 	cl.master = pg
 	prx.WritePort = 5432
 	wantPg := "--db-driver=pgsql --pgsql-db=postgres --pgsql-user=app --pgsql-password=secret --pgsql-host=prx1 --pgsql-port=5432"
@@ -39,7 +40,7 @@ func TestSysbenchConnectionArgsByFlavor(t *testing.T) {
 // client TLS decision verifies the server; sysbench 1.0 keeps its plain arguments.
 func TestSysbenchTLS(t *testing.T) {
 	cl := &Cluster{Conf: &config.Config{Secrets: config.NewSecrets(map[string]config.Secret{"db-servers-credential": {Value: "app:secret"}})}, VersionsMap: config.NewVersionsMap()}
-	m := &ServerMonitor{ClusterGroup: cl, DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 8}, Variables: config.NewStringsMap()}
+	m := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 8}, Variables: config.NewStringsMap()}, ClusterGroup: cl}
 	cl.master = m
 	tls := func() string {
 		args, env := cl.sysbenchTLS()
@@ -66,7 +67,7 @@ func TestSysbenchTLS(t *testing.T) {
 	if got := strings.Join(cl.sysbenchConnectionArgs(&Proxy{Host: "prx1", WritePort: 3306}), " "); !strings.HasSuffix(got, " --mysql-port=3306 --mysql-ssl=on") {
 		t.Fatalf("connection args do not end with the TLS option: %s", got)
 	}
-	cl.master = &ServerMonitor{ClusterGroup: cl, DBVersion: &version.Version{Flavor: "PostgreSQL", Major: 17}, ForceTLSSkipVerify: true}
+	cl.master = &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "PostgreSQL", Major: 17}}, ClusterGroup: cl, ForceTLSSkipVerify: true}
 	if got := tls(); got != "|" {
 		t.Fatalf("PostgreSQL: got %q, want no mysql TLS option", got)
 	}
@@ -124,7 +125,7 @@ func TestSysbenchTLSVerify(t *testing.T) {
 		HostsTLSCA: "/w/ca.pem", HostsTlsCliCert: "/w/client-cert.pem", HostsTlsCliKey: "/w/client-key.pem"}, VersionsMap: config.NewVersionsMap()}
 	cl.VersionsMap.Set("sysbench", &version.Version{Flavor: "sysbench", Major: 1, Minor: 1})
 	cl.VersionsMap.Set("client", &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4})
-	cl.master = &ServerMonitor{ClusterGroup: cl, DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 8}, Variables: config.NewStringsMap(), LastTLSConfig: ConstTLSCurrentConfig}
+	cl.master = &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 8}, Variables: config.NewStringsMap()}, ClusterGroup: cl, LastTLSConfig: ConstTLSCurrentConfig}
 	args, env := cl.sysbenchTLS()
 	if got := strings.Join(args, " "); got != "--mysql-ssl=on --mysql-ssl-ca=/w/ca.pem" || env != nil {
 		t.Fatalf("VERIFY_CA: got %q env %v", got, env)

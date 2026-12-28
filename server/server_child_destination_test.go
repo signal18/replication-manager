@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 	"github.com/signal18/replication-manager/utils/version"
 )
 

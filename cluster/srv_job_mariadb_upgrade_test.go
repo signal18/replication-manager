@@ -76,7 +76,7 @@ func TestJobMariadbUpgrade(t *testing.T) {
 // The jobs script knows the task: in its job list, a case that runs the upgrade tool on
 // the system tables only, and the tool's exit code as the outcome in both modes.
 func TestDbjobsScriptMariadbUpgrade(t *testing.T) {
-	b, err := os.ReadFile("../share/scripts/dbjobs_new.sh")
+	b, err := os.ReadFile("../share/configurator/overlay/mariadb/generic/init/dbjobs_new")
 	if err != nil {
 		t.Fatal(err)
 	}

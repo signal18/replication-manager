@@ -1,0 +1,15 @@
+{
+  "fset_name": "elasticsearch.mapping.noindexnumerics",
+  "ruleset_name": "elasticsearch.svc.mrm.db.cnf.ddlnoindexnumerics",
+  "variables": [],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1210,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

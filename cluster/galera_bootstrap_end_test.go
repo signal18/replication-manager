@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"errors"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/sirupsen/logrus"
 )
@@ -28,8 +30,11 @@ type bootstrapOptionOrchestrator struct {
 	*recordingOrchestrator
 }
 
-func (o *bootstrapOptionOrchestrator) RemoveDatabaseBootstrapOption(s *ServerMonitor) error {
-	return o.record("RemoveDatabaseBootstrapOption " + s.URL)
+func (o *bootstrapOptionOrchestrator) Refresh(d ServiceDescription, how Refresh) error {
+	if d.Kind == orchestrators.KindDatabase && how.Scope == refreshBootstrapOption {
+		return o.record("RemoveDatabaseBootstrapOption " + d.URL)
+	}
+	return o.recordingOrchestrator.Refresh(d, how)
 }
 
 // galeraEndTestCluster is a Galera cluster of three servers, all failed (the cluster entirely
@@ -342,24 +347,24 @@ func TestOpenSVCRemoveGaleraBootstrapCommandV3(t *testing.T) {
 	svc := cl.OpenSVCConnect()
 	svc.SetV3()
 
-	if err := cl.openSVCRemoveGaleraBootstrapCommandV3(svc, server); err != nil {
+	if err := cl.openSVC().RemoveGaleraBootstrapOption(svc, cl.openSVCDatabaseOf(server)); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 	conf, _, writes := agent.state()
 	if writes != 1 {
 		t.Fatalf("%d writes, want 1", writes)
 	}
-	if v := openSVCConfigValue(conf, "container#db", "command"); v != "" {
+	if v := osvcbackend.ConfigValue(conf, "container#db", "command"); v != "" {
 		t.Fatalf("container#db.command still %q", v)
 	}
 	for _, kv := range [][3]string{{"container#db", "image", "{env.docker_image}"}, {"container#db", "blocking_pre_start", "sh -c 'getent hosts db1.'"}, {"env", "docker_image", "mariadb:11.8"}, {"DEFAULT", "orchestrate", "ha"}} {
-		if v := openSVCConfigValue(conf, kv[0], kv[1]); v != kv[2] {
+		if v := osvcbackend.ConfigValue(conf, kv[0], kv[1]); v != kv[2] {
 			t.Fatalf("%s.%s = %q after the removal, want %q", kv[0], kv[1], v, kv[2])
 		}
 	}
 
 	// nothing left to remove: no write
-	if err := cl.openSVCRemoveGaleraBootstrapCommandV3(svc, server); err != nil {
+	if err := cl.openSVC().RemoveGaleraBootstrapOption(svc, cl.openSVCDatabaseOf(server)); err != nil {
 		t.Fatalf("second remove: %v", err)
 	}
 	if _, _, writes = agent.state(); writes != 1 {
@@ -368,17 +373,17 @@ func TestOpenSVCRemoveGaleraBootstrapCommandV3(t *testing.T) {
 
 	// an operator's own command is left alone
 	agent.set(strings.Replace(galeraBootstrappedServiceConfig, "command = --wsrep_new_cluster", "command = --skip-slave-start", 1))
-	if err := cl.openSVCRemoveGaleraBootstrapCommandV3(svc, server); err != nil {
+	if err := cl.openSVC().RemoveGaleraBootstrapOption(svc, cl.openSVCDatabaseOf(server)); err != nil {
 		t.Fatalf("remove with an operator's command: %v", err)
 	}
-	if conf, _, writes = agent.state(); writes != 1 || openSVCConfigValue(conf, "container#db", "command") != "--skip-slave-start" {
-		t.Fatalf("an operator's command was changed (%d writes): %q", writes, openSVCConfigValue(conf, "container#db", "command"))
+	if conf, _, writes = agent.state(); writes != 1 || osvcbackend.ConfigValue(conf, "container#db", "command") != "--skip-slave-start" {
+		t.Fatalf("an operator's command was changed (%d writes): %q", writes, osvcbackend.ConfigValue(conf, "container#db", "command"))
 	}
 
 	// off Galera: nothing read
 	cl.Conf.TopologyTarget = config.TopoMasterSlave
 	_, reads, _ := agent.state()
-	if err := cl.openSVCRemoveGaleraBootstrapCommandV3(svc, server); err != nil {
+	if err := cl.openSVC().RemoveGaleraBootstrapOption(svc, cl.openSVCDatabaseOf(server)); err != nil {
 		t.Fatalf("remove off Galera: %v", err)
 	}
 	if _, after, _ := agent.state(); after != reads {
@@ -404,7 +409,7 @@ func TestOpenSVCRemoveDatabaseBootstrapOptionAdapter(t *testing.T) {
 	orch := newOpenSVCOrchestrator(cl, config.ConstOrchestratorOpenSVC)
 
 	cl.Conf.ProvOpensvcUseCollectorAPI = true
-	if err := orch.RemoveDatabaseBootstrapOption(server); !errors.Is(err, ErrOrchestratorNotSupported) {
+	if err := orch.Refresh(cl.describeServiceIdentity(server), Refresh{Scope: refreshBootstrapOption}); !errors.Is(err, ErrOrchestratorNotSupported) {
 		t.Fatalf("collector API: %v, want ErrOrchestratorNotSupported", err)
 	}
 	if _, reads, writes := agent.state(); reads+writes != 0 {
@@ -413,10 +418,10 @@ func TestOpenSVCRemoveDatabaseBootstrapOptionAdapter(t *testing.T) {
 
 	cl.Conf.ProvOpensvcUseCollectorAPI = false
 	cl.SetOrchestratorVersion("v3")
-	if err := orch.RemoveDatabaseBootstrapOption(server); err != nil {
+	if err := orch.Refresh(cl.describeServiceIdentity(server), Refresh{Scope: refreshBootstrapOption}); err != nil {
 		t.Fatalf("v3: %v", err)
 	}
-	if conf, _, writes := agent.state(); writes != 1 || openSVCConfigValue(conf, "container#db", "command") != "" {
-		t.Fatalf("v3: %d writes, container#db.command %q, want the option removed", writes, openSVCConfigValue(conf, "container#db", "command"))
+	if conf, _, writes := agent.state(); writes != 1 || osvcbackend.ConfigValue(conf, "container#db", "command") != "" {
+		t.Fatalf("v3: %d writes, container#db.command %q, want the option removed", writes, osvcbackend.ConfigValue(conf, "container#db", "command"))
 	}
 }

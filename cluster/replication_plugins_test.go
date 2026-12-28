@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -35,7 +36,7 @@ func TestNativePluginChoice(t *testing.T) {
 		cl, sv := reseedLinkFixture()
 		cl.Conf.TopologyTarget = c.topology
 		sv.DBVersion = c.target
-		src := &ServerMonitor{Host: "db2.belair", Port: "3306", URL: "db2.belair:3306", ClusterGroup: cl, DBVersion: c.source}
+		src := &ServerMonitor{Observation: rdbms.Observation{DBVersion: c.source}, Host: "db2.belair", Port: "3306", URL: "db2.belair:3306", ClusterGroup: cl}
 		if c.source != nil {
 			cl.Servers = serverList{sv, src}
 		}

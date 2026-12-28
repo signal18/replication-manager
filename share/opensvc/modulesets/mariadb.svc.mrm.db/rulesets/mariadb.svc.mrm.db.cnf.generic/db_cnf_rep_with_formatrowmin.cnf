@@ -1,0 +1,9 @@
+# mariadb_command: set global binlog_format='ROW';set global binlog_row_image=MINIMAL;
+# mariadb_default: set global binlog_format='MIXED';set global binlog_row_image=MINIMAL;
+
+# mysql_command: set global binlog_format='ROW';set global binlog_row_image=MINIMAL;
+# mysql_default: set global binlog_format='MIXED';set global binlog_row_image=MINIMAL;
+
+[mysqld]
+loose_binlog_format=ROW
+loose_binlog_row_image=MINIMAL

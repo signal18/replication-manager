@@ -1,0 +1,56 @@
+# mariadb_command: SET GLOBAL max_prepared_stmt_count=200000;SET GLOBAL optimizer_search_depth = 0;SET GLOBAL join_cache_level = 6;SET GLOBAL optimizer_switch ='extended_keys=off';SET GLOBAL optimizer_switch ='index_condition_pushdown=on';SET GLOBAL optimizer_switch ='engine_condition_pushdown=on';SET GLOBAL optimizer_switch ='derived_merge=on';SET GLOBAL optimizer_switch ='derived_with_keys=on';SET GLOBAL optimizer_switch ='firstmatch=off';SET GLOBAL optimizer_switch ='loosescan=off';SET GLOBAL optimizer_switch ='materialization=on';SET GLOBAL optimizer_switch ='in_to_exists=on';SET GLOBAL optimizer_switch ='semijoin=on';SET GLOBAL optimizer_switch ='partial_match_rowid_merge=on';SET GLOBAL optimizer_switch ='partial_match_table_scan=on';SET GLOBAL optimizer_switch ='subquery_cache=on';SET GLOBAL optimizer_switch ='mrr=on';SET GLOBAL optimizer_switch ='mrr_cost_based=off';SET GLOBAL optimizer_switch ='mrr_sort_keys=on';SET GLOBAL optimizer_switch ='outer_join_with_cache=on';SET GLOBAL optimizer_switch ='semijoin_with_cache=off';SET GLOBAL optimizer_switch ='join_cache_incremental=on';SET GLOBAL optimizer_switch ='join_cache_hashed=on';SET GLOBAL optimizer_switch ='join_cache_bka=on';SET GLOBAL optimizer_switch ='optimize_join_buffer_size=on';SET GLOBAL optimizer_switch ='table_elimination=on';SET GLOBAL eq_range_index_dive_limit=10;SET GLOBAL optimizer_switch='orderby_uses_equalities=on';SET GLOBAL max_prepared_stmt_count=200000;SET GLOBAL eq_range_index_dive_limit=10;SET GLOBAL in_predicate_conversion_threshold=10000;SET GLOBAL optimizer_use_condition_selectivity = 1;
+
+
+# mysql_command: SET GLOBAL max_prepared_stmt_count=200000;SET GLOBAL optimizer_search_depth = 0;SET GLOBAL join_cache_level = 6;SET GLOBAL optimizer_switch ='extended_keys=off';SET GLOBAL optimizer_switch ='index_condition_pushdown=on';SET GLOBAL optimizer_switch ='engine_condition_pushdown=on';SET GLOBAL optimizer_switch ='derived_merge=on';SET GLOBAL optimizer_switch ='derived_with_keys=on';SET GLOBAL optimizer_switch ='firstmatch=off';SET GLOBAL optimizer_switch ='loosescan=off';SET GLOBAL optimizer_switch ='materialization=on';SET GLOBAL optimizer_switch ='in_to_exists=on';SET GLOBAL optimizer_switch ='semijoin=on';SET GLOBAL optimizer_switch ='partial_match_rowid_merge=on';SET GLOBAL optimizer_switch ='partial_match_table_scan=on';SET GLOBAL optimizer_switch ='subquery_cache=off';SET GLOBAL optimizer_switch ='mrr=on';SET GLOBAL optimizer_switch ='mrr_cost_based=off';SET GLOBAL optimizer_switch ='mrr_sort_keys=on';SET GLOBAL optimizer_switch ='outer_join_with_cache=on';SET GLOBAL optimizer_switch ='semijoin_with_cache=off';SET GLOBAL optimizer_switch ='join_cache_incremental=on';SET GLOBAL optimizer_switch ='join_cache_hashed=on';SET GLOBAL optimizer_switch ='join_cache_bka=on';SET GLOBAL optimizer_switch ='optimize_join_buffer_size=on';SET GLOBAL optimizer_switch ='table_elimination=on';SET GLOBAL eq_range_index_dive_limit=10;SET GLOBAL in_predicate_conversion_threshold=1000;SET GLOBAL optimizer_switch='orderby_uses_equalities=on';SET GLOBAL optimizer_switch='use_index_extensions=off'; SET GLOBAL optimizer_switch='duplicateweedout=on'; SET GLOBAL optimizer_switch='rowid_filter=off';
+
+[mysqld]
+loose_optimizer_switch='use_index_extensions=off'
+loose_optimizer_switch ='index_condition_pushdown=on'
+loose_optimizer_switch ='engine_condition_pushdown=on'
+loose_optimizer_switch ='derived_merge=on'
+loose_optimizer_switch ='mrr=on'
+loose_optimizer_switch ='mrr_cost_based=off'
+loose_optimizer_switch ='firstmatch=off'
+loose_optimizer_switch ='loosescan=off'
+loose_optimizer_switch ='semijoin=on'
+loose_optimizer_switch ='duplicateweedout=on'
+loose_optimizer_switch ='materialization=on'
+
+[mariadb]
+loose_optimizer_search_depth = 0
+loose_join_cache_level = 6
+loose_optimizer_switch ='extended_keys=off'
+loose_optimizer_switch ='derived_with_keys=on'
+loose_optimizer_switch ='in_to_exists=on'
+loose_optimizer_switch ='partial_match_rowid_merge=on'
+loose_optimizer_switch ='partial_match_table_scan=on'
+loose_optimizer_switch ='subquery_cache=on'
+loose_optimizer_switch ='mrr_sort_keys=on'
+loose_optimizer_switch ='outer_join_with_cache=on'
+loose_optimizer_switch ='semijoin_with_cache=off'
+loose_optimizer_switch ='join_cache_incremental=on'
+loose_optimizer_switch ='join_cache_hashed=on'
+loose_optimizer_switch ='join_cache_bka=on'
+loose_optimizer_switch ='optimize_join_buffer_size=on'
+loose_optimizer_switch ='table_elimination=on'
+#10.1.16
+loose_optimizer_switch='orderby_uses_equalities=on'
+# 10.3.18, 10.4.8
+loose_optimizer_switch ='in_predicate_conversion=on'
+loose_eq_range_index_dive_limit=10
+
+
+# 10.6
+loose_optimizer_switch ='not_null_range_scan=off'
+loose_optimizer_switch ='cost_based_order_by_limit=on'
+
+# 10.4
+loose_max_prepared_stmt_count=200000
+
+loose_optimizer_switch='rowid_filter=off'
+loose_optimizer_use_condition_selectivity = 1
+
+#MDEV-32064
+loose_in_predicate_conversion_threshold = 10000
+
+loose_analyze_sample_percentage = 25 

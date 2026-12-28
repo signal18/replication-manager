@@ -34,14 +34,15 @@ type Configurator struct {
 	Logger                *logrus.Logger `json:"-"`
 	// Modules: the configurator part of each app type the cluster has (module.go): db and proxy
 	// from the start, the others created by the first app of their type
-	Modules           map[string]*Module `json:"modules"`
-	WorkingDir        string             `json:"-"` // working dir is the place to generate the all cluster config
-	DocHelp           *DocHelp           `json:"-"` // variable documentation lookup (singleton, lazy-loaded)
-	DBDistributions   *DBDistributions   `json:"-"` // install/upgrade distribution info per tag
-	PluginDataDir     string             `json:"-"` // path to plugins/data/ for reloads
-	ariaFloorLogged   atomic.Int64       // the last Aria page cache floor logged (ariaPagecacheMB), 0 none
-	engineFloorLogged sync.Map           // engine -> the last index engine floor logged (indexEngineFloor), int64
-	complianceMu      sync.Mutex         // protects the modulesets and their CRCs during compliance check/accept
+	Modules           map[string]*Module   `json:"modules"`
+	WorkingDir        string               `json:"-"` // working dir is the place to generate the all cluster config
+	DocHelp           *DocHelp             `json:"-"` // variable documentation lookup (singleton, lazy-loaded)
+	DBDistribution    *config.Distribution `json:"-"` // MariaDB's install/upgrade distribution (repos.json), selected by tag
+	PluginDataDir     string               `json:"-"` // path to plugins/data/ for reloads
+	ariaFloorLogged   atomic.Int64         // the last Aria page cache floor logged (ariaPagecacheMB), 0 none
+	engineFloorLogged sync.Map             // engine -> the last index engine floor logged (indexEngineFloor), int64
+	complianceMu      sync.Mutex           // protects the modulesets and their CRCs during compliance check/accept
+	delivery          atomic.Value         // the orchestrator's delivery kind (SetDelivery, host_rulesets.go)
 }
 
 func (configurator *Configurator) Init(conf config.Config, logger *logrus.Logger) error {
@@ -53,12 +54,10 @@ func (configurator *Configurator) Init(conf config.Config, logger *logrus.Logger
 		}
 	}
 	configurator.DocHelp = NewDocHelp(conf.ShareDir + "/plugins/data")
-	if dist, err := LoadDBDistributions(conf.ShareDir + "/plugins/data"); err != nil {
-		configurator.Logger.Warnf("Failed to load db_distributions.json: %s (upgrade scripts will use auto-detection)", err)
-	} else {
-		configurator.DBDistributions = dist
-	}
 	configurator.PluginDataDir = conf.ShareDir + "/plugins/data"
+	if err := configurator.loadDBDistribution(); err != nil {
+		configurator.Logger.Warnf("Failed to load the MariaDB distribution of the image catalogue: %s (upgrade scripts will use auto-detection)", err)
+	}
 	if conf.ProvAutoUpdateCompliance {
 		// Trust mode (default): always use the current module (embedded or BO-pushed).
 		// Save it to disk so it becomes the baseline for future comparisons.
@@ -189,17 +188,37 @@ func (configurator *Configurator) AcceptComplianceUpdate(pluginDataDir string, t
 	return nil
 }
 
-// ReloadDBDistributions reloads db_distributions.json from PluginDataDir.
+// dbDistributionProduct is the catalogue entry whose distribution the on-premise database scripts
+// receive (GetSshEnv): MariaDB, whatever the flavor, as db_distributions.json did.
+const dbDistributionProduct = "mariadb"
+
+// ReloadDBDistribution reloads the MariaDB distribution from PluginDataDir (repos.json, else a
+// pushed db_distributions.json, else the embedded catalogue: config.LoadDistribution).
 // Called after syncPluginDataFromPull copies new files from the pull repo.
-func (configurator *Configurator) ReloadDBDistributions() {
+func (configurator *Configurator) ReloadDBDistribution() {
 	if configurator.PluginDataDir == "" {
 		return
 	}
-	dist, err := LoadDBDistributions(configurator.PluginDataDir)
-	if err != nil {
-		return
+	configurator.loadDBDistribution()
+}
+
+// loadDBDistribution sets DBDistribution from PluginDataDir and keeps the one it had when no
+// source has it. A pushed file that does not parse is passed over and logged.
+func (configurator *Configurator) loadDBDistribution() error {
+	dist, source, skipped, err := config.LoadDistribution(configurator.PluginDataDir, dbDistributionProduct)
+	if configurator.Logger != nil {
+		for _, e := range skipped {
+			configurator.Logger.Warnf("MariaDB distribution: pushed file passed over, it does not parse: %s", e)
+		}
 	}
-	configurator.DBDistributions = dist
+	if err != nil {
+		return err
+	}
+	if configurator.Logger != nil && source != "repos.json" {
+		configurator.Logger.Debugf("MariaDB distribution read from %s", source)
+	}
+	configurator.DBDistribution = dist
+	return nil
 }
 
 // acceptedFile is the accepted copy of type t's moduleset in the working directory (the names of
@@ -730,7 +749,8 @@ func (configurator *Configurator) ConfigDiscovery(Variables *config.StringsMap, 
 	return nil
 }
 
-func (configurator *Configurator) GenerateProxyConfig(Datadir string, ClusterDir string, TemplateEnv map[string]string, RepMgrVersion string) error {
+// proxyType is the proxy's type (haproxy, proxysql, ...): its host scripts only (OVERLAY.md).
+func (configurator *Configurator) GenerateProxyConfig(Datadir string, ClusterDir string, TemplateEnv map[string]string, RepMgrVersion string, proxyType string) error {
 
 	os.RemoveAll(Datadir + "/init")
 	// Extract files
@@ -811,14 +831,26 @@ func (configurator *Configurator) GenerateProxyConfig(Datadir string, ClusterDir
 		}
 	}
 
+	if err := configurator.applyOverlay(TypeProxy, Datadir+"/init", TemplateEnv, "", proxyType); err != nil {
+		return err
+	}
+
 	configurator.TarGz(Datadir+"/config.tar.gz", Datadir+"/init")
 
 	return nil
 }
 
-// unknown: the options the server's own config check found unknown (normalized names), left out of
-// the one file of the single-file mode (#1495); ignored in fragment mode, where loose_ keeps them.
-func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, ClusterDir string, RemoteBasedir string, TemplateEnv map[string]string, RepMgrVersion string, preserve bool, unknown map[string]bool) error {
+// facts: what the cluster knows of the server (DBConfigFacts, nil for none): the options its own
+// config check found unknown, left out of the one file of the single-file mode (#1495; ignored in
+// fragment mode, where loose_ keeps them), the options it reports, its preserved values. In both
+// modes the options its release series does not know are left out, and the values imposed for its
+// version set (#2696, db_variables.go); what was done is in facts.Result.
+func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, ClusterDir string, RemoteBasedir string, TemplateEnv map[string]string, RepMgrVersion string, preserve bool, facts *DBConfigFacts) error {
+	filter := configurator.newDBOptionFilter(Datadir, TemplateEnv, facts)
+	var unknown map[string]bool
+	if facts != nil {
+		unknown = facts.Unknown
+	}
 
 	type File struct {
 		Path    string `json:"path"`
@@ -849,7 +881,7 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 
 			for _, variable := range rule.Variables {
 				if variable.Class == "file" || variable.Class == "fileprop" {
-					err := configurator.WriteDatabaseConfigFile(Datadir, RemoteBasedir, TemplateEnv, RepMgrVersion, &rule, &variable)
+					err := configurator.WriteDatabaseConfigFile(Datadir, RemoteBasedir, TemplateEnv, RepMgrVersion, &rule, &variable, filter)
 					if err != nil {
 						return err
 					}
@@ -936,6 +968,18 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 	misc.CopyFile(ClusterDir+"/client-cert.pem", Datadir+"/init/etc/mysql/ssl/client-cert.pem")
 	misc.CopyFile(ClusterDir+"/client-key.pem", Datadir+"/init/etc/mysql/ssl/client-key.pem")
 
+	// The overlay (overlay.go): init/dbjobs_new and the host scripts (bootstrap/<arch>/) among
+	// others, the collector's dbjobs_new being truncated at 64 KB (its TEXT column). Applied before
+	// the root checksum, which covers them: a change of an overlay file alone changes the checksum
+	// the host compares before fetching the configuration again (need-config-fetch).
+	arch := ""
+	if facts != nil {
+		arch = facts.Arch
+	}
+	if err := configurator.applyOverlay(TypeDB, Datadir+"/init", TemplateEnv, arch, ""); err != nil {
+		return err
+	}
+
 	rootchk, err := crypto.ChecksumDirectory(Datadir+"/init", false)
 	if err == nil {
 		os.WriteFile(Datadir+"/init/root-checksum.txt", []byte(rootchk), 0644)
@@ -965,23 +1009,10 @@ func (configurator *Configurator) GenerateDatabaseConfig(Datadir string, Cluster
 			// are stripped: a delta written before #2350 (a bootstrap node's gcomm://) must not
 			// reach the node, which is often down when its config is deployed again.
 			if data, err := os.ReadFile(srcpath); err == nil {
-				if err := os.WriteFile(destpath, []byte(config.StripGaleraPerStartVariables(string(data))), 0644); err != nil {
+				if err := os.WriteFile(destpath, []byte(filter.renderPreserved(configurator, fname, config.StripGaleraPerStartVariables(string(data)))), 0644); err != nil {
 					configurator.Logger.Errorf("Failed to deploy %s: %s", fname, err)
 				}
 			}
-		}
-	}
-
-	// Override the dbjobs_new script from the embedded full version.
-	// The compliance moduleset variable is truncated at 65535 bytes (MySQL TEXT
-	// column limit in the OpenSVC collector), so we replace it with the complete
-	// script embedded in the binary via go:embed share/scripts/dbjobs_new.sh.
-	if scriptBytes, err := share.EmbededDbModuleFS.ReadFile("scripts/dbjobs_new.sh"); err == nil {
-		dbjobsPath := filepath.Join(Datadir, "init", "init", "dbjobs_new")
-		os.MkdirAll(filepath.Dir(dbjobsPath), 0775)
-		content := misc.ExtractKey(string(scriptBytes), TemplateEnv)
-		if err := os.WriteFile(dbjobsPath, []byte(content), 0755); err != nil {
-			configurator.Logger.Errorf("Failed to write embedded dbjobs_new: %s", err)
 		}
 	}
 
@@ -1265,14 +1296,10 @@ func ParseVariableNamesFromCnf(cnf string) []string {
 	return names
 }
 
-func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, RemoteBasedir string, TemplateEnv map[string]string, RepMgrVersion string, rule *config.ComplianceRuleset, variable *config.ComplianceVariable) error {
+// filter: the server's option filter (newDBOptionFilter); nil filters nothing.
+func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, RemoteBasedir string, TemplateEnv map[string]string, RepMgrVersion string, rule *config.ComplianceRuleset, variable *config.ComplianceVariable, filter *dbOptionFilter) error {
 
-	type File struct {
-		Path    string `json:"path"`
-		Content string `json:"fmt"`
-	}
-
-	var f File
+	var f ruleFile
 	json.Unmarshal([]byte(variable.Value), &f)
 	fpath := strings.ReplaceAll(f.Path, "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%", Datadir+"/init")
 	dir := filepath.Dir(fpath)
@@ -1288,7 +1315,7 @@ func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, Remote
 		}
 	}
 
-	if len(fpath) > 0 && fpath[len(fpath)-1:] != "/" && (configurator.IsFilterInTags(TypeDB, rule.Filter) || rule.Name == "mariadb.svc.mrm.db.cnf.generic") {
+	if len(fpath) > 0 && fpath[len(fpath)-1:] != "/" && configurator.ruleApplies(TypeDB, rule, configurator.IsFilterInTags(TypeDB, rule.Filter) || rule.Name == "mariadb.svc.mrm.db.cnf.generic") {
 		content := misc.ExtractKey(f.Content, TemplateEnv)
 
 		if configurator.IsFilterInTags(TypeDB, "docker") && configurator.ClusterConfig.ProvOrchestrator != config.ConstOrchestratorLocalhost {
@@ -1327,27 +1354,15 @@ func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, Remote
 		if content, refused = FilterOptimizerSwitch(content, dbVersionOf(TemplateEnv)); len(refused) > 0 {
 			configurator.Logger.Infof("Config %s: optimizer_switch flags %s left out, %s refuses them", fpath, strings.Join(refused, ", "), TemplateEnv[DBVersionEnv])
 		}
+		if strings.HasSuffix(fpath, ".cnf") {
+			content = filter.render(configurator, fpath, content, f.Imposed, TemplateEnv)
+		}
 
-		outFile, err := os.Create(fpath)
-		if err != nil {
-			return fmt.Errorf("Compliance create file failed %q: %s", fpath, err)
-		} else {
-			if !strings.Contains(content, "# Generated by Signal18 replication-manager") {
-				_, err = fmt.Fprintf(outFile, "# %s", TemplateEnv["%%ENV:GENLINE%%"])
-				if err != nil {
-					outFile.Close()
-					return fmt.Errorf("Compliance writing header file failed %q: %s", fpath, err)
-				}
-			}
-
-			_, err = outFile.WriteString(content)
-			if err != nil {
-				outFile.Close()
-				return fmt.Errorf("Compliance writing file failed %q: %s", fpath, err)
-			}
-			if configurator.ClusterConfig.IsEligibleForPrinting(config.ConstLogModConfigLoad, config.LvlDbg) || configurator.ClusterConfig.Verbose {
-				configurator.Logger.Debugf("Variable name %s", variable.Name)
-			}
+		if err := writeRuleFile(fpath, content, TemplateEnv["%%ENV:GENLINE%%"], f.Mode); err != nil {
+			return err
+		}
+		if configurator.ClusterConfig.IsEligibleForPrinting(config.ConstLogModConfigLoad, config.LvlDbg) || configurator.ClusterConfig.Verbose {
+			configurator.Logger.Debugf("Variable name %s", variable.Name)
 		}
 
 	}
@@ -1356,12 +1371,7 @@ func (configurator *Configurator) WriteDatabaseConfigFile(Datadir string, Remote
 
 func (configurator *Configurator) WriteProxyConfigFile(Datadir string, TemplateEnv map[string]string, RepMgrVersion string, rule *config.ComplianceRuleset, variable *config.ComplianceVariable) error {
 
-	type File struct {
-		Path    string `json:"path"`
-		Content string `json:"fmt"`
-	}
-
-	var f File
+	var f ruleFile
 	json.Unmarshal([]byte(variable.Value), &f)
 	fpath := strings.ReplaceAll(f.Path, "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%", Datadir+"/init")
 	dir := filepath.Dir(fpath)
@@ -1381,29 +1391,13 @@ func (configurator *Configurator) WriteProxyConfigFile(Datadir string, TemplateE
 		configurator.Logger.Debugf("rule %s filter %s %t", rule.Name, rule.Filter, configurator.IsFilterInTags(TypeProxy, rule.Filter))
 	}
 
-	if fpath[len(fpath)-1:] != "/" && (configurator.IsFilterInTags(TypeProxy, rule.Filter) || rule.Filter == "") {
+	if fpath[len(fpath)-1:] != "/" && configurator.ruleApplies(TypeProxy, rule, configurator.IsFilterInTags(TypeProxy, rule.Filter) || rule.Filter == "") {
 		content := misc.ExtractKey(f.Content, TemplateEnv)
-		outFile, err := os.Create(fpath)
-		if err != nil {
-			return fmt.Errorf("Compliance create file failed %q: %s", fpath, err)
-		} else {
-			// Check if we have # %%ENV:GENLINE%% in content to place the header on the next line
-			if !strings.Contains(content, "# Generated by Signal18 replication-manager") {
-				_, err = fmt.Fprintf(outFile, "# %s", TemplateEnv["%%ENV:GENLINE%%"])
-				if err != nil {
-					outFile.Close()
-					return fmt.Errorf("Compliance writing header file failed %q: %s", fpath, err)
-				}
-			}
-			_, err = outFile.WriteString(content)
-			if err != nil {
-				outFile.Close()
-				return fmt.Errorf("Compliance writing file failed %q: %s", fpath, err)
-			}
-
-			if configurator.ClusterConfig.IsEligibleForPrinting(config.ConstLogModConfigLoad, config.LvlDbg) || configurator.ClusterConfig.Verbose {
-				configurator.Logger.Debugf("Variable name %s", variable.Name)
-			}
+		if err := writeRuleFile(fpath, content, TemplateEnv["%%ENV:GENLINE%%"], f.Mode); err != nil {
+			return err
+		}
+		if configurator.ClusterConfig.IsEligibleForPrinting(config.ConstLogModConfigLoad, config.LvlDbg) || configurator.ClusterConfig.Verbose {
+			configurator.Logger.Debugf("Variable name %s", variable.Name)
 		}
 	}
 

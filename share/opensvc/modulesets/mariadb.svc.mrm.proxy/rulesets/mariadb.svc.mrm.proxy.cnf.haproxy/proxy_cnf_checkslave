@@ -1,0 +1,22 @@
+#!/bin/sh
+# %%ENV:GENLINE%%
+echo $3 $4
+if command -v wget >/dev/null 2>&1
+then
+ ret=$(wget -O - -q "http://%%ENV:SVC_CONF_ENV_MRM_API_ADDR%%/clusters/%%ENV:SVC_CONF_ENV_MRM_CLUSTER_NAME%%/servers/$3/$4/reader-status")
+elif command -v bash >/dev/null 2>&1
+then
+ ret=$(bash -c 'HOST="$1"; PORT="${HOST##*:}"; HOST="${HOST%:*}"; exec 3<>/dev/tcp/$HOST/$PORT || exit 1; printf "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n" "$2" "$HOST" >&3; cat <&3' _ "%%ENV:SVC_CONF_ENV_MRM_API_ADDR%%" "/clusters/%%ENV:SVC_CONF_ENV_MRM_CLUSTER_NAME%%/servers/$3/$4/reader-status")
+ sep=$(printf '\r\n\r\n')
+ ret="${ret#*$sep}"
+else
+ exit 1
+fi
+n=$(echo "$ret" | grep -c "200")
+echo "$n"
+if [ "$n" -eq 1 ]
+then
+ echo "true"
+ exit 0
+fi
+exit 1

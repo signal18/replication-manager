@@ -1,0 +1,8 @@
+# mariadb_command: SET GLOBAL local_infile =1;
+# mariadb_default: SET GLOBAL local_infile =0;
+
+# mysql_command: SET GLOBAL local_infile =1;
+# mysql_default: SET GLOBAL local_infile =0;
+
+[mysqld]
+local-infile=1

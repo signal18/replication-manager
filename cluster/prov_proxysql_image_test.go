@@ -5,6 +5,7 @@
 package cluster
 
 import (
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
@@ -39,7 +40,7 @@ func TestProxysqlImage(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			cl := &Cluster{Conf: &config.Config{ProvDbImg: c.dbImg, ProvProxProxysqlImg: c.proxyImg}}
 			if c.running != nil {
-				cl.Servers = []*ServerMonitor{{DBVersion: c.running}}
+				cl.Servers = []*ServerMonitor{{Observation: rdbms.Observation{DBVersion: c.running}}}
 			}
 			if got := cl.ProxysqlImage(); got != c.want {
 				t.Fatalf("ProxysqlImage() = %q, want %q", got, c.want)

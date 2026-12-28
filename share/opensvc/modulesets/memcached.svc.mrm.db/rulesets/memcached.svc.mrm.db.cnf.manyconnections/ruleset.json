@@ -1,0 +1,36 @@
+{
+  "fset_name": "memcached.network.manyconnections",
+  "ruleset_name": "memcached.svc.mrm.db.cnf.manyconnections",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-sizing.env",
+          "fmt": "@file:memcached_manyconnections_env.env"
+        }
+      },
+      "var_updated": "2026-12-09 16:29:57",
+      "var_name": "memcached_manyconnections_env",
+      "id": 6411
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1228,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

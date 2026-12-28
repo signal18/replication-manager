@@ -1,0 +1,19 @@
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    proxy-type: shardproxy
+  name: c1-shardproxy1-claim
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+status: {}
+---
+deploymentError: Kubernetes proxy provisioning does not support proxy type "shardproxy"
+  yet (only ["proxysql" "haproxy" "maxscale"] are implemented)
+---
+serviceError: Kubernetes proxy provisioning does not support proxy type "shardproxy"
+  yet (only ["proxysql" "haproxy" "maxscale"] are implemented)

@@ -1,0 +1,18 @@
+# mariadb_alert:10.5.9 MDEV-25121
+
+[mariadb]
+# File Key Management
+plugin-load-add = file_key_management
+loose_file_key_management_filename = %%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/ssl/keys
+loose_file-key-management-encryption-algorithm = aes_ctr
+# InnoDB encryption setup
+loose_innodb-encrypt-tables=ON
+loose_innodb-encrypt-log=ON
+loose_innodb-encryption-rotate-key-age=1024
+loose_innodb-encryption-threads=4
+loose_innodb-tablespaces-encryption
+
+loose_encrypt_tmp_files = ON
+loose_encrypt_binlog = ON
+loose_encrypt_tmp_disk_tables = 1
+

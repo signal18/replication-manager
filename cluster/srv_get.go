@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"hash/crc64"
 	"io"
 	"os"
@@ -24,6 +23,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/signal18/replication-manager/cluster/configurator"
+
 	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
@@ -31,7 +32,6 @@ import (
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/s18log"
 	"github.com/signal18/replication-manager/utils/state"
-	"github.com/signal18/replication-manager/utils/version"
 )
 
 func (server *ServerMonitor) GetProcessList() []dbhelper.Processlist {
@@ -59,12 +59,6 @@ func (server *ServerMonitor) GetSshEnv() string {
 		adminpassword = user.Password
 	}
 
-	// Build shell exports using single-quoted values to prevent injection from
-	// passwords containing double quotes, backslashes, or dollar signs.
-	shellExport := func(name, value string) string {
-		return "export " + name + "=" + shellSingleQuote(value)
-	}
-
 	env := shellExport("REPLICATION_MANAGER_HOST_USER", server.User) +
 		";" + shellExport("REPLICATION_MANAGER_HOST_PASSWORD", server.Pass) +
 		";" + shellExport("MYSQL_ROOT_PASSWORD", server.Pass) +
@@ -85,7 +79,7 @@ func (server *ServerMonitor) GetSshEnv() string {
 		env += ";" + shellExport("REPLICATION_MANAGER_DB_DOCKER_IMG", server.ClusterGroup.Conf.ProvDbImg)
 	}
 
-	// Export resolved OS family info from db_distributions.json (tag-filtered)
+	// Export resolved OS family info from the MariaDB distribution of repos.json (tag-filtered)
 	if osf := server.ClusterGroup.Configurator.GetActiveDBOsFamily(); osf != nil {
 		env += ";" + shellExport("REPLICATION_MANAGER_DB_REPO_TYPE", osf.RepoType)
 		if osf.RepoBaseURL != "" {
@@ -96,7 +90,7 @@ func (server *ServerMonitor) GetSshEnv() string {
 		}
 	}
 
-	// Export resolved deploy method from db_distributions.json (tag-filtered)
+	// Export resolved deploy method from the MariaDB distribution of repos.json (tag-filtered)
 	if dm := server.ClusterGroup.Configurator.GetActiveDBDeployMethod(); dm != nil {
 		env += ";" + shellExport("REPLICATION_MANAGER_DB_DEPLOY_METHOD", dm.Type)
 	}
@@ -152,19 +146,6 @@ func (server *ServerMonitor) GetReplicationServerID() uint64 {
 	return ss.MasterServerID
 }
 
-// GetDatabaseUptime returns the database server's uptime in seconds, read from
-// the already-collected status snapshot (dbhelper.GetStatus normalises the
-// per-vendor uptime to the UPTIME key), so it costs no extra query. A
-// reprovisioned or restarted server reports a freshly reset (low) uptime, which
-// is what lets a test confirm the servers were actually cycled.
-func (server *ServerMonitor) GetDatabaseUptime() int64 {
-	if server.Status == nil {
-		return 0
-	}
-	uptime, _ := strconv.ParseInt(server.Status.Get("UPTIME"), 10, 64)
-	return uptime
-}
-
 func (server *ServerMonitor) GetReplicationDelay() int64 {
 	ss, sserr := server.GetSlaveStatus(server.ReplicationSourceName)
 	if sserr != nil {
@@ -199,7 +180,7 @@ func (server *ServerMonitor) GetReplicationUsingGtid() string {
 }
 
 func (server *ServerMonitor) GetBindAddress() string {
-	if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorSlapOS {
+	if server.ClusterGroup.Orchestrator().Traits().RunsInPartition {
 		return server.Host
 	}
 
@@ -212,61 +193,6 @@ func (server *ServerMonitor) GetBindAddress() string {
 	}
 
 	return "0.0.0.0"
-}
-
-// RuntimeAPIAddr returns the address haproxy-mode=runtimeapi's write-path
-// SetMaster calls (cluster/prx_haproxy.go) should drive this server's
-// HAProxy Runtime API "leader" entry with.
-//
-// resolverBacked must come from ground truth -- HAProxy's own "show servers
-// state" reporting a non-empty srv_fqdn for the specific backend/svname
-// being addressed right now (built fresh every Refresh() pass into
-// resolverBackedPool, cluster/prx_haproxy.go) -- not from reading
-// cluster.Conf.HaproxyAPIBootstrapServers directly. That flag only decides
-// what GetConfigProxyModule (cluster/prx_get.go) renders at this proxy's
-// NEXT (re)provision; it can be toggled live at any time
-// (SwitchHaproxyAPIBootstrapServers, the settings API) with no reprovision
-// required to take effect on the flag itself, so a caller that trusted it
-// directly here could tell this function to return an IP for an entry that
-// (until reprovisioned) still has no "resolvers" clause to dispatch an
-// "addr" update against, or an FQDN for one that no longer has "resolvers"
-// attached at all -- either way, the wrong dispatch form for what's
-// actually deployed. Reading fresh ground truth every call removes that
-// drift window entirely: there is nothing captured to go stale.
-//
-// When resolverBacked is true, server.Host is returned unconditionally:
-// HAProxy's Runtime API "set server ... addr" dispatches to the plain
-// address form for a literal IP, which would bypass the "fqdn" form callers
-// need for a resolver-backed FQDN entry (SetMaster/SetServerAddr in
-// router/haproxy/runtime_api.go already make that IP-vs-FQDN dispatch
-// decision from whatever host string they're given).
-//
-// When resolverBacked is false, server.IP is used when it's been resolved
-// (kept current by refreshResolvedIP on reconnect, or by SetCredential's
-// initial resolution at server setup), falling back to server.Host for the
-// brief window before either has run once: such an entry's config-time line
-// has no "resolvers" clause to fall back on, so HAProxy has no way to
-// re-resolve an FQDN on its own for it.
-func (server *ServerMonitor) RuntimeAPIAddr(resolverBacked bool) string {
-	if resolverBacked {
-		return server.Host
-	}
-	if server.IP != "" {
-		return server.IP
-	}
-	return server.Host
-}
-
-func (server *ServerMonitor) IsReplicationUsingGtidStrict() bool {
-	if server.IsMariaDB() {
-		if server.Variables.Get("GTID_STRICT_MODE") == "ON" {
-			return true
-		} else {
-			return false
-		}
-	} else {
-		return true
-	}
 }
 
 func (server *ServerMonitor) GetReplicationMasterHost() string {
@@ -506,11 +432,6 @@ func (server *ServerMonitor) GetStatus() []dbhelper.Variable {
 	server.Status.Callback(statf)
 	misc.SortByKey(status, func(v dbhelper.Variable) string { return v.Variable_name })
 	return status
-}
-
-func (server *ServerMonitor) GetServerConnections() int {
-	res, _ := strconv.Atoi(server.Status.Get("THREADS_RUNNING"))
-	return res
 }
 
 func (server *ServerMonitor) GetStatusDelta() []dbhelper.Variable {
@@ -1549,10 +1470,10 @@ func (server *ServerMonitor) GetTableDefinition(schema string, table string) (st
 
 func (server *ServerMonitor) GetDatabaseBasedir() string {
 
-	if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorLocalhost {
+	if server.ClusterGroup.Orchestrator().Traits().HostIsLocal {
 		return server.Datadir
 
-	} else if server.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorSlapOS {
+	} else if server.ClusterGroup.Orchestrator().Traits().RunsInPartition {
 		return server.SlapOSDatadir
 	}
 	return server.Datadir
@@ -1584,10 +1505,6 @@ func (server *ServerMonitor) GetTableColumDef(schema string, table string, colum
 		}
 	}
 	return ""
-}
-
-func (server *ServerMonitor) GetVersion() *version.Version {
-	return server.DBVersion
 }
 
 func (server *ServerMonitor) GetCluster() *Cluster {
@@ -1869,15 +1786,6 @@ func (server *ServerMonitor) TopHeader() config.TopHeader {
 	return topheader
 }
 
-func (server *ServerMonitor) GetStatusDeltaValue(name string) int {
-	cur, err := strconv.Atoi(server.Status.Get(name))
-	prev, err2 := strconv.Atoi(server.PrevStatus.Get(name))
-	if err != nil || err2 != nil {
-		return 0
-	}
-	return cur - prev
-}
-
 func (server *ServerMonitor) GetWorkingAgent() string {
 	server.workingAgentMu.RLock()
 	defer server.workingAgentMu.RUnlock()
@@ -1956,8 +1864,8 @@ func (server *ServerMonitor) ApplyPFSJoinLinksToSchema(tablemap map[string]*dbhe
 		"PFS join links: enriched table graph from %d explain records on %s", len(records), server.URL)
 }
 
-// shellSingleQuote quotes s for a POSIX shell: single quotes, each single quote inside closed,
-// escaped and reopened. Nothing in it is expanded (dollar signs, backslashes, double quotes).
-func shellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
-}
+// shellSingleQuote and shellExport are misc.ShellSingleQuote and misc.ShellExport (utils/misc),
+// which the proxies of plugins/proxies use too.
+func shellSingleQuote(s string) string { return misc.ShellSingleQuote(s) }
+
+func shellExport(name, value string) string { return misc.ShellExport(name, value) }

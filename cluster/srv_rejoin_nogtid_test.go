@@ -2,9 +2,11 @@ package cluster
 
 import (
 	"errors"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"strings"
 	"testing"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
@@ -22,8 +24,7 @@ func mysqlGTIDServer(t *testing.T, c *Cluster, host, gtidMode string) (*ServerMo
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	s := &ServerMonitor{URL: host + ":3306", Host: host, Port: "3306", ClusterGroup: c, Conn: sqlx.NewDb(db, "sqlmock"),
-		DBVersion: &version.Version{Flavor: "MySQL", Major: 8, Minor: 0, Release: 41}, Variables: config.NewStringsMap()}
+	s := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MySQL", Major: 8, Minor: 0, Release: 41}, Variables: config.NewStringsMap()}, URL: host + ":3306", Host: host, Port: "3306", ClusterGroup: c, Conn: sqlx.NewDb(db, "sqlmock")}
 	s.Variables.Set("GTID_MODE", gtidMode)
 	s.Variables.Set("ENFORCE_GTID_CONSISTENCY", "ON")
 	if gtidMode == "OFF" {
@@ -75,7 +76,7 @@ func TestRejoinGTIDHelpersRefuseMySQLWithoutGTID(t *testing.T) {
 	if err := replica.mysqlGTIDRejoinError(source); !errors.Is(err, errNoMySQLGTID) || !strings.Contains(err.Error(), "force-slave-no-gtid") {
 		t.Fatalf("force-slave-no-gtid names itself: %v", err)
 	}
-	maria := &ServerMonitor{DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4}, Variables: config.NewStringsMap()}
+	maria := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4}, Variables: config.NewStringsMap()}}
 	if err := maria.mysqlGTIDRejoinError(nil); err != nil {
 		t.Fatalf("MariaDB always has its GTID position: %v", err)
 	}
@@ -175,7 +176,7 @@ func TestAddMySQLGTIDTag(t *testing.T) {
 		case strings.HasPrefix(tc.name, "reprovision"):
 			dbVersion = known
 		}
-		c.Servers = []*ServerMonitor{{URL: "db1:3306", State: state, DBVersion: dbVersion, ClusterGroup: c}}
+		c.Servers = []*ServerMonitor{{URL: "db1:3306", State: state, Observation: rdbms.Observation{DBVersion: dbVersion}, ClusterGroup: c}}
 		c.addMySQLGTIDTag()
 		if got := c.Configurator.HaveTag(configurator.TypeDB, ProvisionMySQLGTIDTag); got != tc.want {
 			t.Errorf("%s: tag %t, want %t (tags %s)", tc.name, got, tc.want, c.Conf.ProvTags)

@@ -1,0 +1,41 @@
+{
+	"app": {
+		"bindAddress": "web.c1.svc.cluster",
+		"confdir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart4/etc/nginx",
+		"datadir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart4"
+	},
+	"database": {
+		"basedir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart2",
+		"binary": "/srv/slapgrid/slappart7/srv/runner/instance/slappart2/usr/sbin/mysqld",
+		"bindAddress": "db2.c1.svc.cluster",
+		"clientBasedir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart2/usr/bin/",
+		"confdir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart2/etc/mysql",
+		"datadir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart2/var/lib/mysql",
+		"socket": "/srv/slapgrid/slappart7/srv/runner/instance/slappart2/var/mysqld.sock"
+	},
+	"databaseLayout": {
+		"Datadir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart2/var/lib/mysql",
+		"Confdir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart2/etc/mysql",
+		"Basedir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart2",
+		"ClientBasedir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart2/usr/bin/",
+		"Binary": "/srv/slapgrid/slappart7/srv/runner/instance/slappart2/usr/sbin/mysqld",
+		"Socket": "/srv/slapgrid/slappart7/srv/runner/instance/slappart2/var/mysqld.sock",
+		"BindAddress": "db2.c1.svc.cluster",
+		"Domain": ""
+	},
+	"proxy": {
+		"bindAddress": "proxysql1.c1.svc.cluster",
+		"confdir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart3/etc/proxysql",
+		"datadir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart3"
+	},
+	"proxyLayout": {
+		"Datadir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart3",
+		"Confdir": "/srv/slapgrid/slappart7/srv/runner/instance/slappart3/etc/proxysql",
+		"Basedir": "",
+		"ClientBasedir": "",
+		"Binary": "",
+		"Socket": "",
+		"BindAddress": "proxysql1.c1.svc.cluster",
+		"Domain": ""
+	}
+}

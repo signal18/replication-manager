@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/proxies"
 	"github.com/signal18/replication-manager/utils/state"
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
@@ -61,7 +62,7 @@ func (f *fakeProxy) GetReadWritePort() int { return f.readWritePort }
 
 // GetCluster falls back to a bare Cluster instead of nil, which would panic
 // on the HAProxy stat-port lookup in k8sProxyContainerPorts.
-func (f *fakeProxy) GetCluster() *Cluster {
+func (f *fakeProxy) GetCluster() proxies.Cluster {
 	if f.cluster != nil {
 		return f.cluster
 	}
@@ -69,55 +70,6 @@ func (f *fakeProxy) GetCluster() *Cluster {
 }
 
 // --- K8SGetNodes / node discovery safety ---
-
-func TestK8SAgentFromNode_NoAddresses(t *testing.T) {
-	n := apiv1.Node{
-		ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
-		Status: apiv1.NodeStatus{
-			Addresses: nil, // node reporting no addresses must not panic
-			Capacity: apiv1.ResourceList{
-				apiv1.ResourceCPU:    resource.MustParse("2"),
-				apiv1.ResourceMemory: resource.MustParse("4Gi"),
-			},
-			Allocatable: apiv1.ResourceList{
-				apiv1.ResourceMemory: resource.MustParse("3Gi"),
-			},
-		},
-	}
-
-	agent, address, hostnameLabel := k8sAgentFromNode(n)
-	if address != "" {
-		t.Fatalf("expected empty address for node with no reported addresses, got %q", address)
-	}
-	if agent.HostName != "node-1" {
-		t.Fatalf("expected HostName to be preserved as the Kubernetes node name, got %q", agent.HostName)
-	}
-	if agent.CpuCores != 2 {
-		t.Fatalf("expected 2 CPU cores, got %d", agent.CpuCores)
-	}
-	if hostnameLabel != "" {
-		t.Fatalf("expected empty hostname label when the node has no labels, got %q", hostnameLabel)
-	}
-}
-
-func TestK8SAgentFromNode_WithAddress(t *testing.T) {
-	n := apiv1.Node{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   "node-2",
-			Labels: map[string]string{"kubernetes.io/hostname": "node-2-label"},
-		},
-		Status: apiv1.NodeStatus{
-			Addresses: []apiv1.NodeAddress{{Type: apiv1.NodeInternalIP, Address: "10.0.0.5"}},
-		},
-	}
-	_, address, hostnameLabel := k8sAgentFromNode(n)
-	if address != "10.0.0.5" {
-		t.Fatalf("expected address 10.0.0.5, got %q", address)
-	}
-	if hostnameLabel != "node-2-label" {
-		t.Fatalf("expected hostname label node-2-label, got %q", hostnameLabel)
-	}
-}
 
 func TestK8SNodesFromClient_ListError(t *testing.T) {
 	client := fake.NewSimpleClientset()
@@ -2169,7 +2121,7 @@ func TestK8SRestartDatabaseService_PatchesDBMemoryWhenRunArgsLimitEnabled(t *tes
 			Template: apiv1.PodTemplateSpec{
 				Spec: apiv1.PodSpec{
 					Containers: []apiv1.Container{
-						{Name: "db1"},       // unbounded (pre-existing Deployment)
+						{Name: "db1"},        // unbounded (pre-existing Deployment)
 						{Name: "db1-dbjobs"}, // unbounded (pre-existing Deployment)
 					},
 				},
@@ -3532,83 +3484,6 @@ func TestGetDomainHeadCluster_KubernetesRoutesThroughParentsHeadlessService(t *t
 	}
 }
 
-// --- NewProxySQLProxy host suffix (prx_proxysql.go): must share
-// k8sClusterDomain's "local" -> "cluster.local" fallback on Kubernetes,
-// like GetDomain() already does for the DB side, or the proxy's own host
-// ends in ".svc.local" -- one ".svc." segment short of the real Service DNS
-// name -- and CoreDNS never resolves it. Found via live kind testing: the
-// Kubernetes Service itself resolved fine under its real name, but the
-// proxy's own computed Host did not.
-
-func TestNewProxySQLProxy_KubernetesFallsBackToClusterLocalWhenUnset(t *testing.T) {
-	cluster := newTestCluster("clustera")
-	cluster.Conf.ProvNetCNI = true
-	cluster.Conf.ProvOrchestrator = config.ConstOrchestratorKubernetes
-	cluster.Conf.ProvOrchestratorCluster = "" // never configured, same as the CLI default "local"
-
-	prx := NewProxySQLProxy(0, cluster, "proxysql1")
-	want := "proxysql1.clustera.svc.cluster.local"
-	if prx.Host != want {
-		t.Fatalf("expected %q, got %q", want, prx.Host)
-	}
-}
-
-func TestNewProxySQLProxy_KubernetesFallsBackWhenLiteralCLIDefault(t *testing.T) {
-	cluster := newTestCluster("clustera")
-	cluster.Conf.ProvNetCNI = true
-	cluster.Conf.ProvOrchestrator = config.ConstOrchestratorKubernetes
-	cluster.Conf.ProvOrchestratorCluster = "local"
-
-	prx := NewProxySQLProxy(0, cluster, "proxysql1")
-	want := "proxysql1.clustera.svc.cluster.local"
-	if prx.Host != want {
-		t.Fatalf("expected the CLI default \"local\" to fall back to cluster.local, got %q (want %q)", prx.Host, want)
-	}
-}
-
-func TestNewProxySQLProxy_KubernetesTracksConfiguredClusterDomain(t *testing.T) {
-	cluster := newTestCluster("clustera")
-	cluster.Conf.ProvNetCNI = true
-	cluster.Conf.ProvOrchestrator = config.ConstOrchestratorKubernetes
-	cluster.Conf.ProvOrchestratorCluster = "k8s.internal"
-
-	prx := NewProxySQLProxy(0, cluster, "proxysql1")
-	want := "proxysql1.clustera.svc.k8s.internal"
-	if prx.Host != want {
-		t.Fatalf("expected the host to track the configured cluster domain, got %q (want %q)", prx.Host, want)
-	}
-}
-
-func TestNewProxySQLProxy_KubernetesHeadCluster(t *testing.T) {
-	cluster := newTestCluster("clustera-child")
-	cluster.Conf.ProvNetCNI = true
-	cluster.Conf.ProvOrchestrator = config.ConstOrchestratorKubernetes
-	cluster.Conf.ProvOrchestratorCluster = "cluster.local"
-	cluster.Conf.ClusterHead = "clustera"
-
-	prx := NewProxySQLProxy(0, cluster, "proxysql1")
-	want := "proxysql1.clustera.svc.cluster.local"
-	if prx.Host != want {
-		t.Fatalf("expected the parent cluster's own name, got %q (want %q)", prx.Host, want)
-	}
-}
-
-// OpenSVC must keep its original, unfallback-ed shape exactly -- this fix
-// is Kubernetes-only, since OpenSVC doesn't share Kubernetes' CoreDNS
-// "cluster.local" default and never had this fallback.
-func TestNewProxySQLProxy_OpenSVCUnaffectedByKubernetesFallback(t *testing.T) {
-	cluster := newTestCluster("clustera")
-	cluster.Conf.ProvNetCNI = true
-	cluster.Conf.ProvOrchestrator = config.ConstOrchestratorOpenSVC
-	cluster.Conf.ProvOrchestratorCluster = "local"
-
-	prx := NewProxySQLProxy(0, cluster, "proxysql1")
-	want := "proxysql1.clustera.svc.local"
-	if prx.Host != want {
-		t.Fatalf("expected OpenSVC's raw, unfallback-ed suffix to be untouched, got %q (want %q)", prx.Host, want)
-	}
-}
-
 // --- Config bootstrap resilience: bounded remote fetch + persisted PVC
 // fallback ---
 //
@@ -4413,58 +4288,6 @@ func TestK8SUnprovisionProxy_HaproxyRetainsPVC(t *testing.T) {
 
 	if _, err := client.CoreV1().PersistentVolumeClaims("k8stest").Get(context.TODO(), k8sProxyPVCName("k8stest", "haproxy1"), metav1.GetOptions{}); err != nil {
 		t.Fatalf("expected the PVC to survive unprovision: %s", err)
-	}
-}
-
-func TestNewHaproxyProxy_KubernetesFallsBackToClusterLocalWhenUnset(t *testing.T) {
-	cluster := newTestCluster("clustera")
-	cluster.Conf.ProvNetCNI = true
-	cluster.Conf.ProvOrchestrator = config.ConstOrchestratorKubernetes
-	cluster.Conf.ProvOrchestratorCluster = "" // never configured, same as the CLI default "local"
-
-	prx := NewHaproxyProxy(0, cluster, "haproxy1")
-	want := "haproxy1.clustera.svc.cluster.local"
-	if prx.Host != want {
-		t.Fatalf("expected %q, got %q", want, prx.Host)
-	}
-}
-
-func TestNewHaproxyProxy_KubernetesFallsBackWhenLiteralCLIDefault(t *testing.T) {
-	cluster := newTestCluster("clustera")
-	cluster.Conf.ProvNetCNI = true
-	cluster.Conf.ProvOrchestrator = config.ConstOrchestratorKubernetes
-	cluster.Conf.ProvOrchestratorCluster = "local"
-
-	prx := NewHaproxyProxy(0, cluster, "haproxy1")
-	want := "haproxy1.clustera.svc.cluster.local"
-	if prx.Host != want {
-		t.Fatalf("expected the CLI default \"local\" to fall back to cluster.local, got %q (want %q)", prx.Host, want)
-	}
-}
-
-func TestNewHaproxyProxy_KubernetesTracksConfiguredClusterDomain(t *testing.T) {
-	cluster := newTestCluster("clustera")
-	cluster.Conf.ProvNetCNI = true
-	cluster.Conf.ProvOrchestrator = config.ConstOrchestratorKubernetes
-	cluster.Conf.ProvOrchestratorCluster = "k8s.internal"
-
-	prx := NewHaproxyProxy(0, cluster, "haproxy1")
-	want := "haproxy1.clustera.svc.k8s.internal"
-	if prx.Host != want {
-		t.Fatalf("expected the host to track the configured cluster domain, got %q (want %q)", prx.Host, want)
-	}
-}
-
-func TestNewHaproxyProxy_OpenSVCUnaffectedByKubernetesFallback(t *testing.T) {
-	cluster := newTestCluster("clustera")
-	cluster.Conf.ProvNetCNI = true
-	cluster.Conf.ProvOrchestrator = config.ConstOrchestratorOpenSVC
-	cluster.Conf.ProvOrchestratorCluster = "local"
-
-	prx := NewHaproxyProxy(0, cluster, "haproxy1")
-	want := "haproxy1.clustera.svc.local"
-	if prx.Host != want {
-		t.Fatalf("expected OpenSVC's raw, unfallback-ed suffix to be untouched, got %q (want %q)", prx.Host, want)
 	}
 }
 

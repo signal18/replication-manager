@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/monitors"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 )
 
 // The orchestrator's view of an app's instances: stopped only when none runs and none is still
@@ -24,24 +26,24 @@ import (
 func TestOpenSVCInstancesStopped(t *testing.T) {
 	cases := []struct {
 		name   string
-		states []opensvc.InstanceStateV3
+		states []ServiceInstance
 		node   string
 		want   bool
 	}{
-		{"running", []opensvc.InstanceStateV3{{Node: "n1", Avail: "up", MonitorState: "idle"}}, "", false},
-		{"stopping, container already down", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "stopping"}}, "", false},
-		{"stop asked, not begun", []opensvc.InstanceStateV3{{Node: "n1", Avail: "up", MonitorState: "idle"}}, "ALL", false},
-		{"partly down", []opensvc.InstanceStateV3{{Node: "n1", Avail: "warn", MonitorState: "idle"}}, "", false},
-		{"stop failed", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "stop failed"}}, "", false},
-		{"stopped", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "stopped"}}, "", true},
-		{"stopped, idle", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "idle"}, {Node: "n2", Avail: "n/a", MonitorState: "idle"}}, "*", true},
-		{"one of two still up", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "idle"}, {Node: "n2", Avail: "up", MonitorState: "idle"}}, "", false},
-		{"node given: its instance stopped, the other up", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "idle"}, {Node: "n2", Avail: "up", MonitorState: "idle"}}, "N1", true},
-		{"node given: its instance stopping", []opensvc.InstanceStateV3{{Node: "n1", Avail: "down", MonitorState: "stopping"}, {Node: "n2", Avail: "up", MonitorState: "idle"}}, "n1", false},
+		{"running", []ServiceInstance{{Node: "n1", Avail: "up", MonitorState: "idle"}}, "", false},
+		{"stopping, container already down", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "stopping"}}, "", false},
+		{"stop asked, not begun", []ServiceInstance{{Node: "n1", Avail: "up", MonitorState: "idle"}}, "ALL", false},
+		{"partly down", []ServiceInstance{{Node: "n1", Avail: "warn", MonitorState: "idle"}}, "", false},
+		{"stop failed", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "stop failed"}}, "", false},
+		{"stopped", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "stopped"}}, "", true},
+		{"stopped, idle", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "idle"}, {Node: "n2", Avail: "n/a", MonitorState: "idle"}}, "*", true},
+		{"one of two still up", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "idle"}, {Node: "n2", Avail: "up", MonitorState: "idle"}}, "", false},
+		{"node given: its instance stopped, the other up", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "idle"}, {Node: "n2", Avail: "up", MonitorState: "idle"}}, "N1", true},
+		{"node given: its instance stopping", []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "stopping"}, {Node: "n2", Avail: "up", MonitorState: "idle"}}, "n1", false},
 		{"no instance", nil, "", true},
 	}
 	for _, c := range cases {
-		got, detail, err := openSVCInstancesStopped(c.states, c.node)
+		got, detail, err := orchestrators.InstancesStopped(c.states, c.node)
 		if err != nil || got != c.want {
 			t.Errorf("%s: stopped=%v (%s) err=%v, want %v", c.name, got, detail, err, c.want)
 		}
@@ -54,7 +56,7 @@ func TestOpenSVCInstancesStopped(t *testing.T) {
 func TestStartWhenStopped(t *testing.T) {
 	stopping := errors.New(`unexpected status code: 408, body: {"detail":"dev3-cdcver/svc/elasticsearch1 is stopping on s18-fr-4: the instance monitor reads the request when the action ends, and may refuse it then","status":408,"title":"set instance monitor"}`)
 	calls := 0
-	if err := startWhenStopped(func() error {
+	if err := osvcbackend.StartWhenStopped(func() error {
 		calls++
 		if calls < 3 {
 			return stopping
@@ -65,11 +67,11 @@ func TestStartWhenStopped(t *testing.T) {
 	}
 	other := errors.New("unexpected status code: 404, body: object not found")
 	calls = 0
-	if err := startWhenStopped(func() error { calls++; return other }, time.Minute, time.Millisecond); err != other || calls != 1 {
+	if err := osvcbackend.StartWhenStopped(func() error { calls++; return other }, time.Minute, time.Millisecond); err != other || calls != 1 {
 		t.Fatalf("another error returns at once: err=%v calls=%d", err, calls)
 	}
 	calls = 0
-	if err := startWhenStopped(func() error { calls++; return stopping }, 20*time.Millisecond, time.Millisecond); err != stopping || calls < 2 {
+	if err := osvcbackend.StartWhenStopped(func() error { calls++; return stopping }, 20*time.Millisecond, time.Millisecond); err != stopping || calls < 2 {
 		t.Fatalf("a stop that never ends gives up at the deadline: err=%v calls=%d", err, calls)
 	}
 }
@@ -88,8 +90,8 @@ type stopRecordingOrchestrator struct {
 	nodeReads     int
 }
 
-func (o *stopRecordingOrchestrator) StartAppService(*App, string) error { return nil }
-func (o *stopRecordingOrchestrator) AppInstanceNodes(*App) ([]string, error) {
+func (o *stopRecordingOrchestrator) Start(ServiceDescription, string) error { return nil }
+func (o *stopRecordingOrchestrator) InstanceNodes(ServiceDescription) ([]string, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.nodeReads++
@@ -108,23 +110,26 @@ func newStopRecordingOrchestrator() *stopRecordingOrchestrator {
 func (o *stopRecordingOrchestrator) Name() string               { return "recorder" }
 func (o *stopRecordingOrchestrator) Type() string               { return config.ConstOrchestratorOpenSVC }
 func (o *stopRecordingOrchestrator) Traits() OrchestratorTraits { return OrchestratorTraits{} }
-func (o *stopRecordingOrchestrator) StopAppService(*App, string) error {
+func (o *stopRecordingOrchestrator) Stop(ServiceDescription, string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.stopCalls++
 	return nil
 }
-func (o *stopRecordingOrchestrator) AppServiceStopped(*App, string) (bool, string, error) {
+
+// Instances: the app's instance on n1, stopping for stoppingReads reads (or never stopped), then
+// stopped (the common code judges them, orchestrators.InstancesStopped).
+func (o *stopRecordingOrchestrator) Instances(ServiceDescription) ([]ServiceInstance, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.notSupported {
-		return false, "", notSupported("AppServiceStopped", o)
+		return nil, notSupported("ServiceInstances", o)
 	}
 	o.reads++
 	if o.never || o.reads <= o.stoppingReads {
-		return false, `n1 avail "down" monitor "stopping"`, nil
+		return []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "stopping"}}, nil
 	}
-	return true, `n1 avail "down" monitor "stopped"`, nil
+	return []ServiceInstance{{Node: "n1", Avail: "down", MonitorState: "stopped"}}, nil
 }
 
 func stopTestApp(t *testing.T, orch Orchestrator) (*Cluster, *App) {
@@ -181,7 +186,7 @@ func TestAppMemberStopWaitsForTheOrchestrator(t *testing.T) {
 // The product checks never go through an HTTP proxy, and a stopped app (its port refuses) is a
 // failure, never a slow check: the Elasticsearch check of a refused address says so.
 func TestAppProductCheckBypassesProxyAndRefusedIsGone(t *testing.T) {
-	tr, ok := appProductHTTP.Transport.(*http.Transport)
+	tr, ok := monitors.HTTP.Transport.(*http.Transport)
 	if !ok || tr.Proxy != nil {
 		t.Fatal("the product check transport must have no proxy, whatever HTTP_PROXY says")
 	}
@@ -189,7 +194,7 @@ func TestAppProductCheckBypassesProxyAndRefusedIsGone(t *testing.T) {
 	if http.DefaultTransport.(*http.Transport).Proxy == nil {
 		t.Fatal("expected Go's default transport to read the proxy from the environment")
 	}
-	if appProductHTTPNoRedirect.Transport != appProductHTTP.Transport {
+	if monitors.HTTPNoRedirect.Transport != monitors.HTTP.Transport {
 		t.Fatal("the PHP check shares the proxy-less transport")
 	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -200,7 +205,8 @@ func TestAppProductCheckBypassesProxyAndRefusedIsGone(t *testing.T) {
 	l.Close() // nothing listens there any more: refused
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err = elasticsearchProductMonitor{}.Check(ctx, AppProductTarget{Host: host, Port: port})
+	es, _ := appProductMonitorByName("elasticsearch")
+	_, err = monitors.Check(ctx, es, AppProductTarget{Host: host, Port: port})
 	if err == nil || !appProductGone(err) {
 		t.Fatalf("a refused Elasticsearch is gone, never slow: %v", err)
 	}

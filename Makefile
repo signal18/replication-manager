@@ -26,7 +26,7 @@ SERVER_LDFLAGS = -X github.com/signal18/replication-manager/server.Version=$(VER
 .PHONY: all bin server non-cgo tar react osc osc-bin osc-basedir \
         tst tst-basedir pro pro-bin pro-basedir cli arb emb \
         plugins plugin-keys plugin-sigs plugins-enterprise plugin-push plugin-repo-init plugins-clean \
-        clean proto repos
+        clean proto repos modulesets modulesets-check
 
 all: cli bin arb
 
@@ -46,6 +46,17 @@ react:
 # build — run it in CI/release or manually. Mirrors the BO generate-docker-repos.sh.
 repos:
 	./scripts/updaterepo.sh
+
+# modulesets decompiles the collector's exports share/opensvc/moduleset_<name>.json (never edited
+# here) into their read-only copy share/opensvc/modulesets/<name>, and writes the links and the
+# manifest of the configurator overlay share/configurator/overlay (tools/moduleset,
+# doc/implementation/cluster/configurator/OVERLAY.md); modulesets-check fails when either is not
+# what modulesets writes.
+modulesets:
+	go run ./tools/moduleset decompile
+
+modulesets-check:
+	go run ./tools/moduleset check
 
 # The one server binary. The dashboard is embedded, so react comes first.
 server: react
@@ -87,29 +98,29 @@ arb:
 	env CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH)  go build -v --tags "arbitrator" --ldflags "-w -s -X github.com/signal18/replication-manager/arbitrator.Version=$(VERSION) -X github.com/signal18/replication-manager/arbitrator.FullVersion=$(FULLVERSION) -X github.com/signal18/replication-manager/arbitrator.Build=$(BUILD)"   $(LDFLAGS) -o $(BINDIR)/$(BIN-ARB)
 
 # ---- External log-tailer plugins --------------------------------------------
-# Each subdirectory under cluster/logplugin/plugins/ that contains a main.go
+# Each subdirectory under plugins/logs/ that contains a main.go
 # is built as a standalone plugin binary under build/plugins/.
 #
 # Usage:  make plugins
 #         make plugins GOOS=linux GOARCH=amd64
 
-PLUGIN_SRC_DIRS := $(shell find cluster/logplugin/plugins -mindepth 2 -maxdepth 2 -name "main.go" -exec dirname {} \; 2>/dev/null)
+PLUGIN_SRC_DIRS := $(shell find plugins/logs -mindepth 2 -maxdepth 2 -name "main.go" -exec dirname {} \; 2>/dev/null)
 # plugin-licence carries one seat's licence URI: built per seat by `make plugin-licence`, never
 # by `make plugins` (a build without a URI raises ERR00122).
 PLUGIN_NAMES    := $(filter-out plugin-licence,$(notdir $(PLUGIN_SRC_DIRS)))
 # Common sources shared by all plugins — any change here triggers a full rebuild.
-PLUGIN_COMMON_SRCS := $(wildcard cluster/logplugin/*.go) $(wildcard cluster/logplugin/plugins/wire/*.go)
+PLUGIN_COMMON_SRCS := $(wildcard plugins/logs/*.go) $(wildcard plugins/logs/wire/*.go)
 PLUGIN_BINDIR   := build/plugins
 
 # Replication plugins (#2015): long-running, supervised by replication-manager; each one a Go
-# module of its own under cluster/replplugin/plugins/<name>/, built as replplugin-<name>.
-REPLPLUGIN_SRC_DIRS := $(shell find cluster/replplugin/plugins -mindepth 2 -maxdepth 2 -name "go.mod" -exec dirname {} \; 2>/dev/null)
+# module of its own under plugins/replication/<name>/, built as replplugin-<name>.
+REPLPLUGIN_SRC_DIRS := $(shell find plugins/replication -mindepth 2 -maxdepth 2 -name "go.mod" ! -path "plugins/replication/cdc/*" -exec dirname {} \; 2>/dev/null)
 REPLPLUGIN_NAMES    := $(addprefix replplugin-,$(notdir $(REPLPLUGIN_SRC_DIRS)))
 
 # Archive plugins (#2091): an archive engine embedded (archiveplugin-plakar: plakar's kloset),
-# run once per operation; each one a Go module of its own under cluster/archiveplugin/plugins/<name>/,
+# run once per operation; each one a Go module of its own under plugins/archives/<name>/,
 # built as archiveplugin-<name>, so its dependencies never enter replication-manager's go.mod.
-ARCHPLUGIN_SRC_DIRS := $(shell find cluster/archiveplugin/plugins -mindepth 2 -maxdepth 2 -name "go.mod" -exec dirname {} \; 2>/dev/null)
+ARCHPLUGIN_SRC_DIRS := $(shell find plugins/archives -mindepth 2 -maxdepth 2 -name "go.mod" -exec dirname {} \; 2>/dev/null)
 ARCHPLUGIN_NAMES    := $(addprefix archiveplugin-,$(notdir $(ARCHPLUGIN_SRC_DIRS)))
 
 # Every public plugin the build signs and publishes, all families: log, replication, archive. One
@@ -120,14 +131,32 @@ PLUGIN_SIGNED_NAMES := $(PLUGIN_NAMES) $(REPLPLUGIN_NAMES) $(ARCHPLUGIN_NAMES)
 
 # Wire protocol version — read directly from source so it never drifts.
 # Bump WireVersion in wire.go only when the stdin/stdout JSON protocol changes.
-WIRE_VERSION := $(shell grep -m1 'WireVersion = ' cluster/logplugin/plugins/wire/wire.go | awk '{print $$NF}')
+WIRE_VERSION := $(shell grep -m1 'WireVersion = ' plugins/logs/wire/wire.go | awk '{print $$NF}')
+# The orchestrator executables' contract version (OrchestratorWireVersion, plugins/signature), read
+# from source the same way: the build signs an orchestrator executable only for this wire.
+ORCHESTRATOR_WIRE_VERSION := $(shell sed -n 's/^const OrchestratorWireVersion = \([0-9][0-9]*\).*/\1/p' plugins/signature/pluginsig.go 2>/dev/null)
+# The plugin set's wire (PluginSetWireVersion, plugins/signature), read from source: it names the
+# published set, wire-v<N>/. One number for the whole set, raised by one whenever ANY family's wire
+# goes up (log, replication, archive, snapshot, orchestrator, assistant), never a second set name
+# beside it: every release of a line and set wire shares one set directory, replaced at each publish,
+# so the releases of the older set wire keep their set and their release symlinks, and a release of
+# the newer set wire publishes beside it with its symlink pointing there; the nightly too (the
+# signer's release-lines.json embeddedWires entry of the line names the first nightly build of each
+# set wire: update it with the bump, the back office delivers each instance the set of its own
+# wire). Empty (a branch without the constant): the log wire alone, as before. A source that
+# declares the constant and gives no number here stops every target that names the set
+# (PLUGIN_SET_WIRE_GUARD).
+PLUGIN_SET_WIRE_VERSION := $(shell sed -n 's/^const PluginSetWireVersion = \([0-9][0-9]*\).*/\1/p' plugins/signature/pluginsig.go 2>/dev/null)
+PLUGIN_SET_WIRE := wire-v$(if $(PLUGIN_SET_WIRE_VERSION),$(PLUGIN_SET_WIRE_VERSION),$(WIRE_VERSION))
+PLUGIN_SET_WIRE_GUARD = if grep -q 'PluginSetWireVersion' plugins/signature/pluginsig.go 2>/dev/null && ! printf '%s\n' "$(PLUGIN_SET_WIRE_VERSION)" | grep -qx '[0-9][0-9]*'; then \
+	echo "ERROR: no plugin set wire read from plugins/signature/pluginsig.go (const PluginSetWireVersion = N): the plugin set has no name" >&2; exit 1; fi
 
 # Standalone plugin signing tool — no repman-server dependency.
 PLUGIN_SIGNER_BIN := build/tools/plugin-signer
 
 # Every plugin build is reproducible (#2519): no absolute build path, no VCS stamp and no Go build ID
 # (-ldflags -buildid=, it hashes build-environment inputs) in the binary. Each plugin carries its
-# own signature (embedded by plugin-sigs, cluster/pluginsig), so an instance runs a plugin of any
+# own signature (embedded by plugin-sigs, plugins/signature), so an instance runs a plugin of any
 # build of the same wire; reproducible builds still let anyone check a binary against its source.
 PLUGIN_BUILD_FLAGS := -trimpath -buildvcs=false
 # ... and the same Go toolchain: the exact version of go.mod's go line, whatever Go the builder
@@ -214,12 +243,17 @@ PLUGIN_LINE_PREFIX   := $(if $(PLUGIN_RELEASE_LINE),$(PLUGIN_RELEASE_LINE)/)
 PLUGIN_SIGNATURE_DIR := embedded/
 PLUGIN_CHANNEL       ?= release
 ifeq ($(PLUGIN_CHANNEL),nightly)
-  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)$(PLUGIN_SIGNATURE_DIR)nightly/wire-v$(WIRE_VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)$(PLUGIN_SIGNATURE_DIR)nightly/$(PLUGIN_SET_WIRE)
   PLUGIN_SYMLINK_VERSION :=
 else
-  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)$(PLUGIN_SIGNATURE_DIR)wire-v$(WIRE_VERSION)
+  PLUGIN_PUBLISH_SUBDIR  := $(PLUGIN_LINE_PREFIX)$(PLUGIN_SIGNATURE_DIR)$(PLUGIN_SET_WIRE)
   PLUGIN_SYMLINK_VERSION := $(VERSION)
 endif
+
+# The set directory this build publishes into, under plugins/<platform>/ (share/scripts/tests/plugin_publish_set).
+.PHONY: plugin-set-dir
+plugin-set-dir:
+	@$(PLUGIN_SET_WIRE_GUARD); echo $(PLUGIN_PUBLISH_SUBDIR)
 
 # plugins is always rebuilt unconditionally (.PHONY).
 # Incremental builds are handled by Go's own build cache, which is more
@@ -238,7 +272,7 @@ plugins: $(PLUGIN_SIGNER_BIN)
 		  go build -v $(PLUGIN_BUILD_FLAGS) \
 		    --ldflags "-extldflags '-static' -w -s -buildid=" \
 		    -o $(PLUGIN_BINDIR)/$$name \
-		    ./cluster/logplugin/plugins/$$name/... || exit 1; \
+		    ./plugins/logs/$$name/... || exit 1; \
 	done
 	@for dir in $(REPLPLUGIN_SRC_DIRS); do \
 		name=replplugin-$$(basename $$dir); \
@@ -280,7 +314,7 @@ plugin-licence: $(PLUGIN_SIGNER_BIN) plugin-keys
 	  go build $(PLUGIN_BUILD_FLAGS) \
 	    --ldflags "-extldflags '-static' -w -s -buildid= -X main.licenceURI=$(LICENCE_URI) -X main.licenceExpiry=$(LICENCE_EXPIRY)" \
 	    -o $(PLUGIN_BINDIR)/plugin-licence \
-	    ./cluster/logplugin/plugins/plugin-licence/...
+	    ./plugins/logs/plugin-licence/...
 	$(PLUGIN_SIGNER_BIN) sign --build-version "$(FULLVERSION)" --private-key "$(PLUGIN_SIGNING_KEY)" $(PLUGIN_BINDIR)/plugin-licence
 
 # Rebuilt at every make, like plugins: Go's build cache makes it cheap. Built only when missing,
@@ -367,13 +401,13 @@ plugin-keys: $(PLUGIN_SIGNER_BIN)
 	fi
 
 # Sign all built plugin binaries using the key resolved by plugin-keys: the signature, the
-# plugin's name and its family's wire version are embedded in each binary (cluster/pluginsig,
+# plugin's name and its family's wire version are embedded in each binary (plugins/signature,
 # doc/implementation/cluster/PLUGIN_EMBEDDED_SIGNATURE.md); no .sig file is written.
 # The public key is copied into share/plugins/ so it is included in every
 # package/Docker image and can be used for runtime signature verification.
 plugin-sigs: plugin-keys
 	@mkdir -p $(PLUGIN_SIG_DIR)
-	@echo "Signing plugins (embedded signature) [log wire-v$(WIRE_VERSION)]"
+	@echo "Signing plugins (embedded signature) [log wire-v$(WIRE_VERSION), orchestrator wire $(ORCHESTRATOR_WIRE_VERSION)]"
 	@for name in $(PLUGIN_SIGNED_NAMES); do \
 		bin=$(PLUGIN_BINDIR)/$$name; \
 		if [ -f $$bin ]; then \
@@ -432,6 +466,10 @@ plugin-signed-names:
 # -mod=mod may download modules: an offline build fails that plugin only.
 # A plugin that fails to build or sign is reported (ERROR), its outputs removed, and skipped:
 # the other enterprise plugins and the public set are unaffected (a publishing build then fails).
+# An orchestrator executable (source/orchestrator-<type>/) whose manifest declares another
+# orchestrator wire ("wire", none = 1) than this build signs (ORCHESTRATOR_WIRE_VERSION) is refused
+# the same way (share/scripts/orchestrator_wire_check.sh): never signed for a contract its source
+# does not speak, so a publishing build fails rather than ship it to the instances of this wire.
 # A source/<name>/ named like a public plugin is refused (ERROR), so it can never overwrite or
 # remove the public one, and so is a module that requires replication-manager without a replace
 # the rewrite turns into this checkout. An enterprise plugin removed from the signer source stays
@@ -496,6 +534,11 @@ plugins-enterprise:
 				failed="$$failed $$name"; \
 				echo "ERROR: enterprise plugin $$name has the name of a public plugin -- skipped, the public one kept"; \
 				continue;; esac; \
+			case "$$name" in orchestrator-*) \
+				if ! sh "$(CURDIR)/share/scripts/orchestrator_wire_check.sh" "$$dir/$$name.manifest.json" "$(ORCHESTRATOR_WIRE_VERSION)"; then \
+					failed="$$failed $$name"; \
+					echo "ERROR: enterprise plugin $$name does not speak this build's orchestrator wire $(ORCHESTRATOR_WIRE_VERSION) -- skipped, never signed for it"; \
+					continue; fi;; esac; \
 			echo "Building enterprise plugin: $$name"; \
 			sed -E -e 's#=>[[:space:]]+(\.\./)+replication-manager(/|[[:space:]]|$$)#=> ../../../..\2#' "$$dir/go.mod" > "$$dir/go.mod.rel" && mv "$$dir/go.mod.rel" "$$dir/go.mod"; \
 			if grep -q 'github.com/signal18/replication-manager' "$$dir/go.mod" && ! grep -q '=> \.\./\.\./\.\./\.\.' "$$dir/go.mod"; then \
@@ -542,8 +585,9 @@ plugins-enterprise:
 	fi
 
 # Push built plugins back to the signer repo under (channel-dependent):
-#   release: plugins/$(PLUGIN_PLATFORM)/<line>/wire-v$(WIRE_VERSION)/  + symlink replication-manager-$(VERSION)
-#   nightly: plugins/$(PLUGIN_PLATFORM)/<line>/nightly/wire-v$(WIRE_VERSION)/  (overwritten, no symlink)
+#   release: plugins/$(PLUGIN_PLATFORM)/<line>/embedded/$(PLUGIN_SET_WIRE)/  + symlink replication-manager-$(VERSION)
+#   nightly: plugins/$(PLUGIN_PLATFORM)/<line>/embedded/nightly/$(PLUGIN_SET_WIRE)/  (overwritten, no symlink)
+#   ($(PLUGIN_SET_WIRE): wire-v<PluginSetWireVersion>, the set wire that goes up with any family wire)
 #   enterprise plugins: the same dir + enterprise/
 # Published: every public plugin of this build (log, replication, archive: PLUGIN_SIGNED_NAMES),
 # and every enterprise plugin of this build in enterprise/; then the published set must equal the
@@ -567,6 +611,7 @@ plugins-enterprise:
 # Skipped silently for dev/source builds.
 plugin-push:
 	@if [ -n "$$PLUGIN_SIGNER_USER" ] && [ -n "$$PLUGIN_SIGNER_TOKEN" ] && [ -d "$(PLUGIN_SIGNER_CLONE)/.git" ]; then \
+		$(PLUGIN_SET_WIRE_GUARD); \
 		echo "Publishing plugins to signer repo [$(PLUGIN_CHANNEL) → $(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)]"; \
 		publish() { \
 			WIREDIR="$(PLUGIN_SIGNER_CLONE)/plugins/$(PLUGIN_PLATFORM)/$(PLUGIN_PUBLISH_SUBDIR)"; \

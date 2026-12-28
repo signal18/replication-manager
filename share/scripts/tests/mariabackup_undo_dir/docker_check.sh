@@ -22,7 +22,7 @@
 set -u
 command -v docker >/dev/null || { echo "FAIL: docker is required"; exit 2; }
 cd "$(dirname "$0")/../../../.." || exit 2
-SCRIPT=share/scripts/dbjobs_new.sh
+SCRIPT=share/configurator/overlay/mariadb/generic/init/dbjobs_new
 P=mud_$$; PW=pw; fail=0; ran=0
 VERSIONS=("$@"); [ ${#VERSIONS[@]} -gt 0 ] || VERSIONS=(10.6 10.11 11.4 11.8)
 WORK=$(mktemp -d); chmod 755 "$WORK"

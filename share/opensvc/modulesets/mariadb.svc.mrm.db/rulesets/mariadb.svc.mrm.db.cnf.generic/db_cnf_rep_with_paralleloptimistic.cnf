@@ -1,0 +1,8 @@
+# mariadb_documentation: 
+# mariadb_version: 10.3.1 
+# mariabd_command: STOP ALL SLAVES; SET GLOBAL slave_parallel_mode = optimistic; START ALL SLAVES;
+# mariadb_default: STOP ALL SLAVES; SET GLOBAL slave_parallel_mode = conservative; START ALL SLAVES; 
+
+
+[mariadb]
+loose_slave_parallel_mode = optimistic

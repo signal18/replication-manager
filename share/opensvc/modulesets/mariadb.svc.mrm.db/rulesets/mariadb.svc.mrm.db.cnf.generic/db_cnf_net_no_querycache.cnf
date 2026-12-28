@@ -1,0 +1,11 @@
+# QUERY CACHE
+# -----------
+
+# mariadb_command: SET GLOBAL query_cache_size = 0;
+# mysql_command: SET GLOBAL query_cache_size = 0;
+
+[mysqld]
+#query_cache_limit = 2M
+
+loose_query_cache_size = 0
+loose_query_cache_type = 0

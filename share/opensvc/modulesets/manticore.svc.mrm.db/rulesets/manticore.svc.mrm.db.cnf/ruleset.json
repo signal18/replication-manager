@@ -1,0 +1,23 @@
+{
+  "fset_name": null,
+  "ruleset_name": "manticore.svc.mrm.db.cnf",
+  "variables": [],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [
+    "manticore.svc.mrm.db.cnf.generic",
+    "manticore.svc.mrm.db.cnf.ddlcolumnar",
+    "manticore.svc.mrm.db.cnf.ddlrowwise",
+    "manticore.svc.mrm.db.cnf.ddlnotextsearch",
+    "manticore.svc.mrm.db.cnf.ddlnofastfetch",
+    "manticore.svc.mrm.db.cnf.ddlcompression",
+    "manticore.svc.mrm.db.cnf.slowlog"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1196,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

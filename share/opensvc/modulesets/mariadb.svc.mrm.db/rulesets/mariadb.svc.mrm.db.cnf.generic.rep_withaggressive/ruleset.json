@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.replication.aggressive",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.rep_withaggressive",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/90_with_rep_aggressive.cnf\",\"target\":\"../replication-manager.d/with_rep_parallelaggressive.cnf\"}",
+      "var_updated": "2024-07-29 19:05:34",
+      "var_name": "symlink_aggressive",
+      "id": 6237
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1136,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

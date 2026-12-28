@@ -1,0 +1,24 @@
+{
+  "fset_name": "system.rpm",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.package.rpm",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/post_bootstrap\",\"mode\":755,\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\"}",
+      "var_updated": "2021-02-09 12:53:48",
+      "var_name": "post_bootstrap",
+      "id": 6271
+    }
+  ],
+  "ruleset_public": true,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1146,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

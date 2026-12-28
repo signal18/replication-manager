@@ -1,0 +1,36 @@
+#!/bin/sh
+# The product part of the installation of Percona Server for MySQL in a guest replication-manager
+# created (a VM backend; never on a host of the client), as MariaDB's: replication-manager runs it
+# inside its own installer (prepareCreatedGuest), after its first lines (set -e; need, the packages
+# to install; fresh_db; jemalloc, the allocator preload of prov-db-docker-jemalloc-preload; wget
+# when missing), before the installation of need with apt-get or dnf, which then calls
+# after_install. Percona Server is in no distribution's archive: its repository is set up here with
+# percona-release (series ps-84-lts). It holds no single quote: it runs inside a single-quoted sh -c.
+# NEW 25/12: not yet tested on a real VM.
+if ! command -v mysqld >/dev/null 2>&1; then
+  fresh_db=1
+  if ! command -v percona-release >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get update -q
+      apt-get install -y -q wget gnupg2 lsb-release curl
+      wget -q -O /tmp/percona-release.deb https://repo.percona.com/apt/percona-release_latest.generic_all.deb
+      apt-get install -y -q /tmp/percona-release.deb
+      rm -f /tmp/percona-release.deb
+    else
+      dnf install -y https://repo.percona.com/yum/percona-release-latest.noarch.rpm
+    fi
+  fi
+  percona-release setup -y ps-84-lts
+  need="$need percona-server-server"
+fi
+if [ -n "$jemalloc" ] && ! ldconfig -p 2>/dev/null | grep -q "$jemalloc"; then
+  if command -v apt-get >/dev/null 2>&1; then need="$need libjemalloc2"; else need="$need jemalloc"; fi
+fi
+after_install() {
+  if [ -n "$fresh_db" ]; then
+    systemctl disable --now mysql 2>/dev/null || systemctl disable --now mysqld 2>/dev/null || true
+    rm -f /etc/mysql/my.cnf
+  fi
+  # started again at each boot of the guest; its bootstrap starts it the first time
+  systemctl enable mysql 2>/dev/null || systemctl enable mysqld 2>/dev/null || true
+}

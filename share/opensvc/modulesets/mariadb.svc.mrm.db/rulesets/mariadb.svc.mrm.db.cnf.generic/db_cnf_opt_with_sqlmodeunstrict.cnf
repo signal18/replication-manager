@@ -1,0 +1,5 @@
+# mariadb_command: SET SQL_MODE='';
+# mariadb_default: SET SQL_MODE='STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION';
+
+[mysqld]
+sql_mode=''

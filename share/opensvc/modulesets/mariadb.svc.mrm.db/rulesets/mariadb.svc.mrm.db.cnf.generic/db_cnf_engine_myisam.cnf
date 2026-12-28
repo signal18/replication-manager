@@ -1,0 +1,9 @@
+# mysql_command: SET GLOBAL key_buffer_size = %%ENV:SVC_CONF_ENV_MYISAM_CACHE_SIZE%%*1024*1024;
+
+# mariadb_command: SET GLOBAL key_buffer_size = %%ENV:SVC_CONF_ENV_MYISAM_CACHE_SIZE%%*1024*1024;SET GLOBAL key_cache_segments = %%ENV:SVC_CONF_ENV_MYISAM_CACHE_SEGMENTS%%;
+
+[mysqld]
+key_buffer_size = %%ENV:SVC_CONF_ENV_MYISAM_CACHE_SIZE%%M
+
+[mariadb]
+key_cache_segments = %%ENV:SVC_CONF_ENV_MYISAM_CACHE_SEGMENTS%%

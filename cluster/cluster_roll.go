@@ -148,7 +148,7 @@ func (cluster *Cluster) RollingUpgrade() error {
 
 	// On-premise upgrades use a dedicated upgrade script (installs new packages +
 	// runs mariadb-upgrade) instead of the OpenSVC/Kubernetes image-pull two-phase approach.
-	if cluster.GetOrchestrator() == config.ConstOrchestratorOnPremise {
+	if cluster.serviceOrchestrator().Traits().UpgradesByScript {
 		return cluster.rollingUpgradeOnPremise()
 	}
 

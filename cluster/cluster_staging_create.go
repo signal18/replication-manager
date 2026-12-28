@@ -69,9 +69,9 @@ func (cluster *Cluster) WaitOrchestratorNodes(timeout time.Duration, stop func()
 		}
 		if time.Now().After(deadline) {
 			if err != nil {
-				return fmt.Errorf("no node from orchestrator %s after %s: %w", cluster.GetOrchestrator(), timeout, err)
+				return fmt.Errorf("no node from orchestrator %s after %s: %w", cluster.serviceOrchestrator().Type(), timeout, err)
 			}
-			return fmt.Errorf("no node from orchestrator %s after %s", cluster.GetOrchestrator(), timeout)
+			return fmt.Errorf("no node from orchestrator %s after %s", cluster.serviceOrchestrator().Type(), timeout)
 		}
 		time.Sleep(time.Second)
 	}

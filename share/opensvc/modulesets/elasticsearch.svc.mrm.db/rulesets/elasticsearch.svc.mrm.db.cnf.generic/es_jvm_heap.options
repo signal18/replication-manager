@@ -1,0 +1,3 @@
+## sized from the app plan by replication-manager: the heap half the app memory, at most 31 GB
+-Xms%%ENV:SVC_CONF_ENV_ES_HEAP%%m
+-Xmx%%ENV:SVC_CONF_ENV_ES_HEAP%%m

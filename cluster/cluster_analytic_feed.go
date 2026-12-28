@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 )
 
 // AnalyticFeed is the state of an analytic child's feed (a DuckDB child, any destination

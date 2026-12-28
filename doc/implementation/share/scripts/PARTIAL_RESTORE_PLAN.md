@@ -8,7 +8,7 @@ The hot-copy restore is rebuilt and proven: a real reseed on the OpenSVC lab res
 82 of 82 tables with content identical to the master and an equal GTID. Nothing is
 committed or pushed.
 
-**What changed in `share/scripts/dbjobs_new.sh`**
+**What changed in `share/configurator/overlay/mariadb/generic/init/dbjobs_new`**
 
 - The mariabackup backup command passes explicit connection flags and its target
   directory (the old command only worked by accident).

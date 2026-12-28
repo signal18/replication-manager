@@ -1,0 +1,8 @@
+# mariadb_command: update performance_schema.setup_instruments set  enabled='YES' where name like 'wait/synch/mutex/innodb%';
+# mariadb_default: update performance_schema.setup_instruments set  enabled='NO' where name like 'wait/synch/mutex/innodb%';
+# mysql_command: update performance_schema.setup_instruments set  enabled='YES' where name like 'wait/synch/mutex/innodb%';
+# mysql_default: update performance_schema.setup_instruments set  enabled='NO' where name like 'wait/synch/mutex/innodb%';
+
+[mysqld]
+performance-schema=1
+performance-schema-instrument='wait/synch/mutex/innodb/%=ON'

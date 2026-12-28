@@ -1,0 +1,7 @@
+# mariadb_version: 5.3.0 
+# mariadb_documentation: https://mariadb.com/kb/en/block-based-join-algorithms/
+# mariadb_command: SET GLOBAL optimizer_switch='outer_join_with_cache=off';
+# mariadb_default: SET GLOBAL optimizer_switch='outer_join_with_cache=on';
+
+[mariadb]
+optimizer_switch ='outer_join_with_cache=off'

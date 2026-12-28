@@ -102,7 +102,7 @@ jobs:
           images: signal18/replication-manager
           tags: |
             type=semver,pattern={{version}}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ !startsWith(github.ref, 'refs/tags/v3.') }}
 
       - name: Build and push OSC
         uses: docker/build-push-action@v5
@@ -112,7 +112,7 @@ jobs:
           push: true
           tags: |
             signal18/replication-manager:${{ steps.tag.outputs.tag }}
-            signal18/replication-manager:latest
+            ${{ startsWith(github.ref, 'refs/tags/v3.') && ' ' || 'signal18/replication-manager:latest' }}
           labels: ${{ steps.meta.outputs.labels }}
           # build secrets, never build-args: build-args are recorded in the published provenance
           secrets: |
@@ -181,7 +181,7 @@ jobs:
           images: signal18/replication-manager
           tags: |
             type=semver,pattern={{version}}-rootless
-            type=raw,value=latest-rootless
+            type=raw,value=latest-rootless,enable=${{ !startsWith(github.ref, 'refs/tags/v3.') }}
 
       - name: Build and push OSC Rootless
         uses: docker/build-push-action@v5
@@ -191,7 +191,7 @@ jobs:
           push: true
           tags: |
             signal18/replication-manager:${{ steps.tag.outputs.tag }}-rootless
-            signal18/replication-manager:latest-rootless
+            ${{ startsWith(github.ref, 'refs/tags/v3.') && ' ' || 'signal18/replication-manager:latest-rootless' }}
           labels: ${{ steps.meta.outputs.labels }}
           # the official signer key and the enterprise .sig, as the root images (#2519): without
           # them the image signs with a throwaway local key and refuses every delivered plugin
@@ -377,7 +377,7 @@ jobs:
   build-nightly:
     name: Build Nightly
     needs: detect-changes
-    if: needs.detect-changes.outputs.relevant == 'true'
+    if: needs.detect-changes.outputs.relevant == 'true' && !startsWith(github.ref, 'refs/tags/v3.')
     runs-on: ubuntu-latest
     # This job publishes nightly plugins to the signer repo (PLUGIN_PUSH=ON,
     # PLUGIN_CHANNEL=nightly). No group shared with the release publisher: it cancelled
@@ -449,7 +449,7 @@ jobs:
   build-nightly-rootless:
     name: Build Nightly Rootless
     needs: detect-changes
-    if: needs.detect-changes.outputs.relevant == 'true'
+    if: needs.detect-changes.outputs.relevant == 'true' && !startsWith(github.ref, 'refs/tags/v3.')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -519,7 +519,7 @@ jobs:
   build-nightly-arb:
     name: Build Nightly Arbitrator
     needs: detect-changes
-    if: needs.detect-changes.outputs.arb_relevant == 'true'
+    if: needs.detect-changes.outputs.arb_relevant == 'true' && !startsWith(github.ref, 'refs/tags/v3.')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -579,7 +579,7 @@ jobs:
   build-dev:
     name: Build DEV
     needs: detect-changes
-    if: needs.detect-changes.outputs.relevant == 'true'
+    if: needs.detect-changes.outputs.relevant == 'true' && !startsWith(github.ref, 'refs/tags/v3.')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -673,7 +673,7 @@ jobs:
   build-dev-rootless:
     name: Build DEV Rootless
     needs: detect-changes
-    if: needs.detect-changes.outputs.relevant == 'true'
+    if: needs.detect-changes.outputs.relevant == 'true' && !startsWith(github.ref, 'refs/tags/v3.')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -801,7 +801,7 @@ jobs:
           push: true
           tags: |
             signal18/replication-manager:${{ steps.tag.outputs.tag }}-arb
-            signal18/replication-manager:arb
+            ${{ startsWith(github.ref, 'refs/tags/v3.') && ' ' || 'signal18/replication-manager:arb' }}
           cache-from: type=gha,scope=arb
           cache-to: type=gha,mode=max,scope=arb
 
@@ -864,7 +864,7 @@ jobs:
           push: true
           tags: |
             signal18/replication-manager:${{ steps.tag.outputs.tag }}-arb-rootless
-            signal18/replication-manager:arb-rootless
+            ${{ startsWith(github.ref, 'refs/tags/v3.') && ' ' || 'signal18/replication-manager:arb-rootless' }}
           cache-from: type=gha,scope=arb-rootless
           cache-to: type=gha,mode=max,scope=arb-rootless
 

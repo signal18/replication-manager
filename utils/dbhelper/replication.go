@@ -1170,7 +1170,7 @@ const SessionNoBinlog = "SET SESSION " + SessionNoBinlogVariable + "=" + Session
 // SessionNoBinlogVariable and SessionNoBinlogValue are SessionNoBinlog as the session variable a
 // driver sets on every connection it opens (a DSN parameter of go-sql-driver/mysql, which runs
 // SET sql_log_bin=0 at each connect): a whole pool out of the binary log, the CDC apply of an
-// index (cluster/replplugin/cdc endpointDB).
+// index (plugins/replication/cdc endpointDB).
 const (
 	SessionNoBinlogVariable = "sql_log_bin"
 	SessionNoBinlogValue    = "0"

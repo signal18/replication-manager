@@ -1,0 +1,11 @@
+# mariadb_command: INSTALL SONAME 'password_reuse_check';SET GLOBAL strict_password_validation=ON;
+# mariadb_default: UNINSTALL SONAME 'password_reuse_check';
+# mysql_command: /*!80001 password_reuse_interval=365*/; /*!80001 SET GLOBAL password_history=5*/;
+
+[mariadb]
+plugin_load_add=password_reuse_check
+loose_strict_password_validation=ON
+
+[mysqld]
+loose_password_history=5
+loose_password_reuse_interval = 365

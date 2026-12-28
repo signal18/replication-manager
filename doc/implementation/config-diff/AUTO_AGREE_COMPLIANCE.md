@@ -126,7 +126,7 @@ preserved (deploying it would **crash the DB on restart**) and routed to
 `PreservedSource == "unknown-variable"`.
 
 **A variable the running server reports is never unknown** (`Runtime != nil`). The
-dbjobs check (`send_mariadb_defaults` in `share/scripts/dbjobs_new.sh`) runs
+dbjobs check (`send_mariadb_defaults` in `share/configurator/overlay/mariadb/generic/init/dbjobs_new`) runs
 `mariadbd --help --verbose` on the configuration; it used to run without the
 server's plugin directory, so on a server with the engines bundle every variable of a
 bundle engine (`rocksdb_*`, `spider_*`, `s3_*`, `duckdb_*`, `columnstore_*`) was reported

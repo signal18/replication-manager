@@ -1,0 +1,1590 @@
+{
+  "MariaDB 10.3.39": {
+    "empty": {
+      "GetDatabaseUptime": "0",
+      "GetServerConnections": "0",
+      "GetStatusDeltaValue(QUERIES)": "0",
+      "GetStatusDeltaValue(UPTIME)": "0",
+      "HasBinlog": "false",
+      "HasBinlogCompress": "false",
+      "HasBinlogDurable": "false",
+      "HasBinlogMixed": "false",
+      "HasBinlogRow": "false",
+      "HasBinlogRowAnnotate": "false",
+      "HasBinlogSlaveUpdates": "false",
+      "HasBinlogSlowSlaveQueries": "false",
+      "HasBinlogStatement": "false",
+      "HasEventScheduler": "false",
+      "HasGtidStrictMode": "false",
+      "HasInnoDBChecksum": "true",
+      "HasInnoDBRedoLogDurable": "false",
+      "HasLogGeneral": "false",
+      "HasLogPFS": "false",
+      "HasLogSlowQuery": "false",
+      "HasLogsInSystemTables": "false",
+      "HasSSL": "false",
+      "HasSemiSync": "false",
+      "HasSlaveIndempotent": "false",
+      "HasSlaveParallelAggressive": "false",
+      "HasSlaveParallelConservative": "false",
+      "HasSlaveParallelMinimal": "false",
+      "HasSlaveParallelOptimistic": "false",
+      "HasSlaveParallelSerialized": "false",
+      "HasSuperReadOnlyCapability": "false",
+      "HasUserStats": "false",
+      "HasWsrep": "false",
+      "HasWsrepDonor": "false",
+      "HasWsrepPrimary": "false",
+      "HasWsrepSync": "false",
+      "IsAcid": "false",
+      "IsMariaDB": "true",
+      "IsMySQL": "false",
+      "IsMysqlDumpUValidOption(gtid)": "true",
+      "IsMysqlDumpUValidOption(other)": "true",
+      "IsReplicationUsingGtidStrict": "false",
+      "IsSemiSyncMaster": "false",
+      "IsSemiSyncReplica": "false",
+      "IsSemiSyncReplicaEnabled": "false"
+    },
+    "changes": {
+      "BINLOG_ANNOTATE_ROW_EVENTS=ON": [
+        "HasBinlogRowAnnotate=true"
+      ],
+      "BINLOG_FORMAT=MIXED": [
+        "HasBinlogMixed=true"
+      ],
+      "BINLOG_FORMAT=ROW": [
+        "HasBinlogRow=true"
+      ],
+      "BINLOG_FORMAT=STATEMENT": [
+        "HasBinlogStatement=true"
+      ],
+      "EVENT_SCHEDULER=ON": [
+        "HasEventScheduler=true"
+      ],
+      "GENERAL_LOG=ON": [
+        "HasLogGeneral=true"
+      ],
+      "GTID_STRICT_MODE=ON": [
+        "HasGtidStrictMode=true",
+        "IsReplicationUsingGtidStrict=true"
+      ],
+      "HAVE_SSL=YES": [
+        "HasSSL=true"
+      ],
+      "INNODB_CHECKSUM=NONE": [
+        "HasInnoDBChecksum=false"
+      ],
+      "INNODB_FLUSH_LOG_AT_TRX_COMMIT=1": [
+        "HasInnoDBRedoLogDurable=true"
+      ],
+      "LOG_BIN=ON": [
+        "HasBinlog=true"
+      ],
+      "LOG_BIN_COMPRESS=ON": [
+        "HasBinlogCompress=true"
+      ],
+      "LOG_OUTPUT=TABLE": [
+        "HasLogsInSystemTables=true"
+      ],
+      "LOG_SLAVE_UPDATES=ON": [
+        "HasBinlogSlaveUpdates=true"
+      ],
+      "LOG_SLOW_SLAVE_STATEMENTS=ON": [
+        "HasBinlogSlowSlaveQueries=true"
+      ],
+      "PERFORMANCE_SCHEMA=ON": [
+        "HasLogPFS=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "SLAVE_EXEC_MODE=IDEMPOTENT": [
+        "HasSlaveIndempotent=true"
+      ],
+      "SLAVE_PARALLEL_MODE=AGGRESSIVE": [
+        "HasSlaveParallelAggressive=true"
+      ],
+      "SLAVE_PARALLEL_MODE=CONSERVATIVE": [
+        "HasSlaveParallelConservative=true"
+      ],
+      "SLAVE_PARALLEL_MODE=MINIMAL": [
+        "HasSlaveParallelMinimal=true"
+      ],
+      "SLAVE_PARALLEL_MODE=NONE": [
+        "HasSlaveParallelSerialized=true"
+      ],
+      "SLAVE_PARALLEL_MODE=OPTIMISTIC": [
+        "HasSlaveParallelOptimistic=true"
+      ],
+      "SLOW_QUERY_LOG=ON": [
+        "HasLogSlowQuery=true"
+      ],
+      "SYNC_BINLOG=1": [
+        "HasBinlogDurable=true"
+      ],
+      "USERSTAT=ON": [
+        "HasUserStats=true"
+      ],
+      "WSREP_ON=ON": [
+        "HasWsrep=true"
+      ],
+      "durable row binlog": [
+        "HasBinlog=true",
+        "HasBinlogDurable=true",
+        "HasBinlogRow=true",
+        "HasBinlogSlaveUpdates=true",
+        "HasInnoDBRedoLogDurable=true",
+        "IsAcid=true"
+      ],
+      "galera synced primary": [
+        "HasWsrep=true",
+        "HasWsrepSync=true"
+      ],
+      "semi-sync master": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "ssl": [
+        "HasSSL=true"
+      ],
+      "status:QUERIES=0": [
+        "GetStatusDeltaValue(QUERIES)=-10"
+      ],
+      "status:QUERIES=1": [
+        "GetStatusDeltaValue(QUERIES)=-9"
+      ],
+      "status:QUERIES=100": [
+        "GetStatusDeltaValue(QUERIES)=90"
+      ],
+      "status:QUERIES=2": [
+        "GetStatusDeltaValue(QUERIES)=-8"
+      ],
+      "status:QUERIES=4": [
+        "GetStatusDeltaValue(QUERIES)=-6"
+      ],
+      "status:RPL_SEMI_SYNC_MASTER_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:RPL_SEMI_SYNC_SLAVE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncReplica=true"
+      ],
+      "status:RPL_SEMI_SYNC_SOURCE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:THREADS_RUNNING=1": [
+        "GetServerConnections=1"
+      ],
+      "status:THREADS_RUNNING=100": [
+        "GetServerConnections=100"
+      ],
+      "status:THREADS_RUNNING=2": [
+        "GetServerConnections=2"
+      ],
+      "status:THREADS_RUNNING=4": [
+        "GetServerConnections=4"
+      ],
+      "status:UPTIME=0": [
+        "GetStatusDeltaValue(UPTIME)=-10"
+      ],
+      "status:UPTIME=1": [
+        "GetDatabaseUptime=1",
+        "GetStatusDeltaValue(UPTIME)=-9"
+      ],
+      "status:UPTIME=100": [
+        "GetDatabaseUptime=100",
+        "GetStatusDeltaValue(UPTIME)=90"
+      ],
+      "status:UPTIME=2": [
+        "GetDatabaseUptime=2",
+        "GetStatusDeltaValue(UPTIME)=-8"
+      ],
+      "status:UPTIME=4": [
+        "GetDatabaseUptime=4",
+        "GetStatusDeltaValue(UPTIME)=-6"
+      ],
+      "status:WSREP_CLUSTER_STATUS=PRIMARY": [
+        "HasWsrepPrimary=true"
+      ],
+      "status:WSREP_LOCAL_STATE=2": [
+        "HasWsrepDonor=true"
+      ],
+      "status:WSREP_LOCAL_STATE=4": [
+        "HasWsrepSync=true"
+      ]
+    }
+  },
+  "MariaDB 11.4.4": {
+    "empty": {
+      "GetDatabaseUptime": "0",
+      "GetServerConnections": "0",
+      "GetStatusDeltaValue(QUERIES)": "0",
+      "GetStatusDeltaValue(UPTIME)": "0",
+      "HasBinlog": "false",
+      "HasBinlogCompress": "false",
+      "HasBinlogDurable": "false",
+      "HasBinlogMixed": "false",
+      "HasBinlogRow": "false",
+      "HasBinlogRowAnnotate": "false",
+      "HasBinlogSlaveUpdates": "false",
+      "HasBinlogSlowSlaveQueries": "false",
+      "HasBinlogStatement": "false",
+      "HasEventScheduler": "false",
+      "HasGtidStrictMode": "false",
+      "HasInnoDBChecksum": "true",
+      "HasInnoDBRedoLogDurable": "false",
+      "HasLogGeneral": "false",
+      "HasLogPFS": "false",
+      "HasLogSlowQuery": "false",
+      "HasLogsInSystemTables": "false",
+      "HasSSL": "false",
+      "HasSemiSync": "false",
+      "HasSlaveIndempotent": "false",
+      "HasSlaveParallelAggressive": "false",
+      "HasSlaveParallelConservative": "false",
+      "HasSlaveParallelMinimal": "false",
+      "HasSlaveParallelOptimistic": "false",
+      "HasSlaveParallelSerialized": "false",
+      "HasSuperReadOnlyCapability": "false",
+      "HasUserStats": "false",
+      "HasWsrep": "false",
+      "HasWsrepDonor": "false",
+      "HasWsrepPrimary": "false",
+      "HasWsrepSync": "false",
+      "IsAcid": "false",
+      "IsMariaDB": "true",
+      "IsMySQL": "false",
+      "IsMysqlDumpUValidOption(gtid)": "true",
+      "IsMysqlDumpUValidOption(other)": "true",
+      "IsReplicationUsingGtidStrict": "false",
+      "IsSemiSyncMaster": "false",
+      "IsSemiSyncReplica": "false",
+      "IsSemiSyncReplicaEnabled": "false"
+    },
+    "changes": {
+      "BINLOG_ANNOTATE_ROW_EVENTS=ON": [
+        "HasBinlogRowAnnotate=true"
+      ],
+      "BINLOG_FORMAT=MIXED": [
+        "HasBinlogMixed=true"
+      ],
+      "BINLOG_FORMAT=ROW": [
+        "HasBinlogRow=true"
+      ],
+      "BINLOG_FORMAT=STATEMENT": [
+        "HasBinlogStatement=true"
+      ],
+      "EVENT_SCHEDULER=ON": [
+        "HasEventScheduler=true"
+      ],
+      "GENERAL_LOG=ON": [
+        "HasLogGeneral=true"
+      ],
+      "GTID_STRICT_MODE=ON": [
+        "HasGtidStrictMode=true",
+        "IsReplicationUsingGtidStrict=true"
+      ],
+      "HAVE_SSL=YES": [
+        "HasSSL=true"
+      ],
+      "INNODB_CHECKSUM=NONE": [
+        "HasInnoDBChecksum=false"
+      ],
+      "INNODB_FLUSH_LOG_AT_TRX_COMMIT=1": [
+        "HasInnoDBRedoLogDurable=true"
+      ],
+      "LOG_BIN=ON": [
+        "HasBinlog=true"
+      ],
+      "LOG_BIN_COMPRESS=ON": [
+        "HasBinlogCompress=true"
+      ],
+      "LOG_OUTPUT=TABLE": [
+        "HasLogsInSystemTables=true"
+      ],
+      "LOG_SLAVE_UPDATES=ON": [
+        "HasBinlogSlaveUpdates=true"
+      ],
+      "LOG_SLOW_SLAVE_STATEMENTS=ON": [
+        "HasBinlogSlowSlaveQueries=true"
+      ],
+      "PERFORMANCE_SCHEMA=ON": [
+        "HasLogPFS=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "SLAVE_EXEC_MODE=IDEMPOTENT": [
+        "HasSlaveIndempotent=true"
+      ],
+      "SLAVE_PARALLEL_MODE=AGGRESSIVE": [
+        "HasSlaveParallelAggressive=true"
+      ],
+      "SLAVE_PARALLEL_MODE=CONSERVATIVE": [
+        "HasSlaveParallelConservative=true"
+      ],
+      "SLAVE_PARALLEL_MODE=MINIMAL": [
+        "HasSlaveParallelMinimal=true"
+      ],
+      "SLAVE_PARALLEL_MODE=NONE": [
+        "HasSlaveParallelSerialized=true"
+      ],
+      "SLAVE_PARALLEL_MODE=OPTIMISTIC": [
+        "HasSlaveParallelOptimistic=true"
+      ],
+      "SLOW_QUERY_LOG=ON": [
+        "HasLogSlowQuery=true"
+      ],
+      "SYNC_BINLOG=1": [
+        "HasBinlogDurable=true"
+      ],
+      "USERSTAT=ON": [
+        "HasUserStats=true"
+      ],
+      "WSREP_ON=ON": [
+        "HasWsrep=true"
+      ],
+      "durable row binlog": [
+        "HasBinlog=true",
+        "HasBinlogDurable=true",
+        "HasBinlogRow=true",
+        "HasBinlogSlaveUpdates=true",
+        "HasInnoDBRedoLogDurable=true",
+        "IsAcid=true"
+      ],
+      "galera synced primary": [
+        "HasWsrep=true",
+        "HasWsrepSync=true"
+      ],
+      "semi-sync master": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "ssl": [
+        "HasSSL=true"
+      ],
+      "status:QUERIES=0": [
+        "GetStatusDeltaValue(QUERIES)=-10"
+      ],
+      "status:QUERIES=1": [
+        "GetStatusDeltaValue(QUERIES)=-9"
+      ],
+      "status:QUERIES=100": [
+        "GetStatusDeltaValue(QUERIES)=90"
+      ],
+      "status:QUERIES=2": [
+        "GetStatusDeltaValue(QUERIES)=-8"
+      ],
+      "status:QUERIES=4": [
+        "GetStatusDeltaValue(QUERIES)=-6"
+      ],
+      "status:RPL_SEMI_SYNC_MASTER_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:RPL_SEMI_SYNC_SLAVE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncReplica=true"
+      ],
+      "status:RPL_SEMI_SYNC_SOURCE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:THREADS_RUNNING=1": [
+        "GetServerConnections=1"
+      ],
+      "status:THREADS_RUNNING=100": [
+        "GetServerConnections=100"
+      ],
+      "status:THREADS_RUNNING=2": [
+        "GetServerConnections=2"
+      ],
+      "status:THREADS_RUNNING=4": [
+        "GetServerConnections=4"
+      ],
+      "status:UPTIME=0": [
+        "GetStatusDeltaValue(UPTIME)=-10"
+      ],
+      "status:UPTIME=1": [
+        "GetDatabaseUptime=1",
+        "GetStatusDeltaValue(UPTIME)=-9"
+      ],
+      "status:UPTIME=100": [
+        "GetDatabaseUptime=100",
+        "GetStatusDeltaValue(UPTIME)=90"
+      ],
+      "status:UPTIME=2": [
+        "GetDatabaseUptime=2",
+        "GetStatusDeltaValue(UPTIME)=-8"
+      ],
+      "status:UPTIME=4": [
+        "GetDatabaseUptime=4",
+        "GetStatusDeltaValue(UPTIME)=-6"
+      ],
+      "status:WSREP_CLUSTER_STATUS=PRIMARY": [
+        "HasWsrepPrimary=true"
+      ],
+      "status:WSREP_LOCAL_STATE=2": [
+        "HasWsrepDonor=true"
+      ],
+      "status:WSREP_LOCAL_STATE=4": [
+        "HasWsrepSync=true"
+      ]
+    }
+  },
+  "MySQL 5.7.44": {
+    "empty": {
+      "GetDatabaseUptime": "0",
+      "GetServerConnections": "0",
+      "GetStatusDeltaValue(QUERIES)": "0",
+      "GetStatusDeltaValue(UPTIME)": "0",
+      "HasBinlog": "false",
+      "HasBinlogCompress": "false",
+      "HasBinlogDurable": "false",
+      "HasBinlogMixed": "false",
+      "HasBinlogRow": "false",
+      "HasBinlogRowAnnotate": "false",
+      "HasBinlogSlaveUpdates": "false",
+      "HasBinlogSlowSlaveQueries": "false",
+      "HasBinlogStatement": "false",
+      "HasEventScheduler": "false",
+      "HasGtidStrictMode": "false",
+      "HasInnoDBChecksum": "true",
+      "HasInnoDBRedoLogDurable": "false",
+      "HasLogGeneral": "false",
+      "HasLogPFS": "false",
+      "HasLogSlowQuery": "false",
+      "HasLogsInSystemTables": "false",
+      "HasSSL": "false",
+      "HasSemiSync": "false",
+      "HasSlaveIndempotent": "false",
+      "HasSlaveParallelAggressive": "false",
+      "HasSlaveParallelConservative": "false",
+      "HasSlaveParallelMinimal": "false",
+      "HasSlaveParallelOptimistic": "false",
+      "HasSlaveParallelSerialized": "false",
+      "HasSuperReadOnlyCapability": "true",
+      "HasUserStats": "false",
+      "HasWsrep": "false",
+      "HasWsrepDonor": "false",
+      "HasWsrepPrimary": "false",
+      "HasWsrepSync": "false",
+      "IsAcid": "false",
+      "IsMariaDB": "false",
+      "IsMySQL": "true",
+      "IsMysqlDumpUValidOption(gtid)": "true",
+      "IsMysqlDumpUValidOption(other)": "true",
+      "IsReplicationUsingGtidStrict": "true",
+      "IsSemiSyncMaster": "false",
+      "IsSemiSyncReplica": "false",
+      "IsSemiSyncReplicaEnabled": "false"
+    },
+    "changes": {
+      "BINLOG_ANNOTATE_ROW_EVENTS=ON": [
+        "HasBinlogRowAnnotate=true"
+      ],
+      "BINLOG_FORMAT=MIXED": [
+        "HasBinlogMixed=true"
+      ],
+      "BINLOG_FORMAT=ROW": [
+        "HasBinlogRow=true"
+      ],
+      "BINLOG_FORMAT=STATEMENT": [
+        "HasBinlogStatement=true"
+      ],
+      "EVENT_SCHEDULER=ON": [
+        "HasEventScheduler=true"
+      ],
+      "GENERAL_LOG=ON": [
+        "HasLogGeneral=true"
+      ],
+      "GTID_STRICT_MODE=ON": [
+        "HasGtidStrictMode=true"
+      ],
+      "HAVE_SSL=YES": [
+        "HasSSL=true"
+      ],
+      "INNODB_CHECKSUM=NONE": [
+        "HasInnoDBChecksum=false"
+      ],
+      "INNODB_FLUSH_LOG_AT_TRX_COMMIT=1": [
+        "HasInnoDBRedoLogDurable=true"
+      ],
+      "LOG_BIN=ON": [
+        "HasBinlog=true"
+      ],
+      "LOG_BIN_COMPRESS=ON": [
+        "HasBinlogCompress=true"
+      ],
+      "LOG_OUTPUT=TABLE": [
+        "HasLogsInSystemTables=true"
+      ],
+      "LOG_SLAVE_UPDATES=ON": [
+        "HasBinlogSlaveUpdates=true"
+      ],
+      "LOG_SLOW_SLAVE_STATEMENTS=ON": [
+        "HasBinlogSlowSlaveQueries=true"
+      ],
+      "PERFORMANCE_SCHEMA=ON": [
+        "HasLogPFS=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "SLAVE_EXEC_MODE=IDEMPOTENT": [
+        "HasSlaveIndempotent=true"
+      ],
+      "SLAVE_PARALLEL_MODE=AGGRESSIVE": [
+        "HasSlaveParallelAggressive=true"
+      ],
+      "SLAVE_PARALLEL_MODE=CONSERVATIVE": [
+        "HasSlaveParallelConservative=true"
+      ],
+      "SLAVE_PARALLEL_MODE=MINIMAL": [
+        "HasSlaveParallelMinimal=true"
+      ],
+      "SLAVE_PARALLEL_MODE=NONE": [
+        "HasSlaveParallelSerialized=true"
+      ],
+      "SLAVE_PARALLEL_MODE=OPTIMISTIC": [
+        "HasSlaveParallelOptimistic=true"
+      ],
+      "SLOW_QUERY_LOG=ON": [
+        "HasLogSlowQuery=true"
+      ],
+      "SYNC_BINLOG=1": [
+        "HasBinlogDurable=true"
+      ],
+      "USERSTAT=ON": [
+        "HasUserStats=true"
+      ],
+      "WSREP_ON=ON": [
+        "HasWsrep=true"
+      ],
+      "durable row binlog": [
+        "HasBinlog=true",
+        "HasBinlogDurable=true",
+        "HasBinlogRow=true",
+        "HasBinlogSlaveUpdates=true",
+        "HasInnoDBRedoLogDurable=true",
+        "IsAcid=true"
+      ],
+      "galera synced primary": [
+        "HasWsrep=true",
+        "HasWsrepSync=true"
+      ],
+      "semi-sync master": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "ssl": [
+        "HasSSL=true"
+      ],
+      "status:QUERIES=0": [
+        "GetStatusDeltaValue(QUERIES)=-10"
+      ],
+      "status:QUERIES=1": [
+        "GetStatusDeltaValue(QUERIES)=-9"
+      ],
+      "status:QUERIES=100": [
+        "GetStatusDeltaValue(QUERIES)=90"
+      ],
+      "status:QUERIES=2": [
+        "GetStatusDeltaValue(QUERIES)=-8"
+      ],
+      "status:QUERIES=4": [
+        "GetStatusDeltaValue(QUERIES)=-6"
+      ],
+      "status:RPL_SEMI_SYNC_MASTER_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:RPL_SEMI_SYNC_SLAVE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncReplica=true"
+      ],
+      "status:RPL_SEMI_SYNC_SOURCE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:THREADS_RUNNING=1": [
+        "GetServerConnections=1"
+      ],
+      "status:THREADS_RUNNING=100": [
+        "GetServerConnections=100"
+      ],
+      "status:THREADS_RUNNING=2": [
+        "GetServerConnections=2"
+      ],
+      "status:THREADS_RUNNING=4": [
+        "GetServerConnections=4"
+      ],
+      "status:UPTIME=0": [
+        "GetStatusDeltaValue(UPTIME)=-10"
+      ],
+      "status:UPTIME=1": [
+        "GetDatabaseUptime=1",
+        "GetStatusDeltaValue(UPTIME)=-9"
+      ],
+      "status:UPTIME=100": [
+        "GetDatabaseUptime=100",
+        "GetStatusDeltaValue(UPTIME)=90"
+      ],
+      "status:UPTIME=2": [
+        "GetDatabaseUptime=2",
+        "GetStatusDeltaValue(UPTIME)=-8"
+      ],
+      "status:UPTIME=4": [
+        "GetDatabaseUptime=4",
+        "GetStatusDeltaValue(UPTIME)=-6"
+      ],
+      "status:WSREP_CLUSTER_STATUS=PRIMARY": [
+        "HasWsrepPrimary=true"
+      ],
+      "status:WSREP_LOCAL_STATE=2": [
+        "HasWsrepDonor=true"
+      ],
+      "status:WSREP_LOCAL_STATE=4": [
+        "HasWsrepSync=true"
+      ]
+    }
+  },
+  "MySQL 8.0.40": {
+    "empty": {
+      "GetDatabaseUptime": "0",
+      "GetServerConnections": "0",
+      "GetStatusDeltaValue(QUERIES)": "0",
+      "GetStatusDeltaValue(UPTIME)": "0",
+      "HasBinlog": "false",
+      "HasBinlogCompress": "false",
+      "HasBinlogDurable": "false",
+      "HasBinlogMixed": "false",
+      "HasBinlogRow": "false",
+      "HasBinlogRowAnnotate": "false",
+      "HasBinlogSlaveUpdates": "false",
+      "HasBinlogSlowSlaveQueries": "false",
+      "HasBinlogStatement": "false",
+      "HasEventScheduler": "false",
+      "HasGtidStrictMode": "false",
+      "HasInnoDBChecksum": "true",
+      "HasInnoDBRedoLogDurable": "false",
+      "HasLogGeneral": "false",
+      "HasLogPFS": "false",
+      "HasLogSlowQuery": "false",
+      "HasLogsInSystemTables": "false",
+      "HasSSL": "false",
+      "HasSemiSync": "false",
+      "HasSlaveIndempotent": "false",
+      "HasSlaveParallelAggressive": "false",
+      "HasSlaveParallelConservative": "false",
+      "HasSlaveParallelMinimal": "false",
+      "HasSlaveParallelOptimistic": "false",
+      "HasSlaveParallelSerialized": "false",
+      "HasSuperReadOnlyCapability": "true",
+      "HasUserStats": "false",
+      "HasWsrep": "false",
+      "HasWsrepDonor": "false",
+      "HasWsrepPrimary": "false",
+      "HasWsrepSync": "false",
+      "IsAcid": "false",
+      "IsMariaDB": "false",
+      "IsMySQL": "true",
+      "IsMysqlDumpUValidOption(gtid)": "true",
+      "IsMysqlDumpUValidOption(other)": "true",
+      "IsReplicationUsingGtidStrict": "true",
+      "IsSemiSyncMaster": "false",
+      "IsSemiSyncReplica": "false",
+      "IsSemiSyncReplicaEnabled": "false"
+    },
+    "changes": {
+      "BINLOG_ANNOTATE_ROW_EVENTS=ON": [
+        "HasBinlogRowAnnotate=true"
+      ],
+      "BINLOG_FORMAT=MIXED": [
+        "HasBinlogMixed=true"
+      ],
+      "BINLOG_FORMAT=ROW": [
+        "HasBinlogRow=true"
+      ],
+      "BINLOG_FORMAT=STATEMENT": [
+        "HasBinlogStatement=true"
+      ],
+      "EVENT_SCHEDULER=ON": [
+        "HasEventScheduler=true"
+      ],
+      "GENERAL_LOG=ON": [
+        "HasLogGeneral=true"
+      ],
+      "GTID_STRICT_MODE=ON": [
+        "HasGtidStrictMode=true"
+      ],
+      "HAVE_SSL=YES": [
+        "HasSSL=true"
+      ],
+      "INNODB_CHECKSUM=NONE": [
+        "HasInnoDBChecksum=false"
+      ],
+      "INNODB_FLUSH_LOG_AT_TRX_COMMIT=1": [
+        "HasInnoDBRedoLogDurable=true"
+      ],
+      "LOG_BIN=ON": [
+        "HasBinlog=true"
+      ],
+      "LOG_BIN_COMPRESS=ON": [
+        "HasBinlogCompress=true"
+      ],
+      "LOG_OUTPUT=TABLE": [
+        "HasLogsInSystemTables=true"
+      ],
+      "LOG_SLAVE_UPDATES=ON": [
+        "HasBinlogSlaveUpdates=true"
+      ],
+      "LOG_SLOW_SLAVE_STATEMENTS=ON": [
+        "HasBinlogSlowSlaveQueries=true"
+      ],
+      "PERFORMANCE_SCHEMA=ON": [
+        "HasLogPFS=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "SLAVE_EXEC_MODE=IDEMPOTENT": [
+        "HasSlaveIndempotent=true"
+      ],
+      "SLAVE_PARALLEL_MODE=AGGRESSIVE": [
+        "HasSlaveParallelAggressive=true"
+      ],
+      "SLAVE_PARALLEL_MODE=CONSERVATIVE": [
+        "HasSlaveParallelConservative=true"
+      ],
+      "SLAVE_PARALLEL_MODE=MINIMAL": [
+        "HasSlaveParallelMinimal=true"
+      ],
+      "SLAVE_PARALLEL_MODE=NONE": [
+        "HasSlaveParallelSerialized=true"
+      ],
+      "SLAVE_PARALLEL_MODE=OPTIMISTIC": [
+        "HasSlaveParallelOptimistic=true"
+      ],
+      "SLOW_QUERY_LOG=ON": [
+        "HasLogSlowQuery=true"
+      ],
+      "SYNC_BINLOG=1": [
+        "HasBinlogDurable=true"
+      ],
+      "USERSTAT=ON": [
+        "HasUserStats=true"
+      ],
+      "WSREP_ON=ON": [
+        "HasWsrep=true"
+      ],
+      "durable row binlog": [
+        "HasBinlog=true",
+        "HasBinlogDurable=true",
+        "HasBinlogRow=true",
+        "HasBinlogSlaveUpdates=true",
+        "HasInnoDBRedoLogDurable=true",
+        "IsAcid=true"
+      ],
+      "galera synced primary": [
+        "HasWsrep=true",
+        "HasWsrepSync=true"
+      ],
+      "semi-sync master": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "ssl": [
+        "HasSSL=true"
+      ],
+      "status:QUERIES=0": [
+        "GetStatusDeltaValue(QUERIES)=-10"
+      ],
+      "status:QUERIES=1": [
+        "GetStatusDeltaValue(QUERIES)=-9"
+      ],
+      "status:QUERIES=100": [
+        "GetStatusDeltaValue(QUERIES)=90"
+      ],
+      "status:QUERIES=2": [
+        "GetStatusDeltaValue(QUERIES)=-8"
+      ],
+      "status:QUERIES=4": [
+        "GetStatusDeltaValue(QUERIES)=-6"
+      ],
+      "status:RPL_SEMI_SYNC_MASTER_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:RPL_SEMI_SYNC_REPLICA_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncReplica=true"
+      ],
+      "status:RPL_SEMI_SYNC_SLAVE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncReplica=true"
+      ],
+      "status:RPL_SEMI_SYNC_SOURCE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:THREADS_RUNNING=1": [
+        "GetServerConnections=1"
+      ],
+      "status:THREADS_RUNNING=100": [
+        "GetServerConnections=100"
+      ],
+      "status:THREADS_RUNNING=2": [
+        "GetServerConnections=2"
+      ],
+      "status:THREADS_RUNNING=4": [
+        "GetServerConnections=4"
+      ],
+      "status:UPTIME=0": [
+        "GetStatusDeltaValue(UPTIME)=-10"
+      ],
+      "status:UPTIME=1": [
+        "GetDatabaseUptime=1",
+        "GetStatusDeltaValue(UPTIME)=-9"
+      ],
+      "status:UPTIME=100": [
+        "GetDatabaseUptime=100",
+        "GetStatusDeltaValue(UPTIME)=90"
+      ],
+      "status:UPTIME=2": [
+        "GetDatabaseUptime=2",
+        "GetStatusDeltaValue(UPTIME)=-8"
+      ],
+      "status:UPTIME=4": [
+        "GetDatabaseUptime=4",
+        "GetStatusDeltaValue(UPTIME)=-6"
+      ],
+      "status:WSREP_CLUSTER_STATUS=PRIMARY": [
+        "HasWsrepPrimary=true"
+      ],
+      "status:WSREP_LOCAL_STATE=2": [
+        "HasWsrepDonor=true"
+      ],
+      "status:WSREP_LOCAL_STATE=4": [
+        "HasWsrepSync=true"
+      ]
+    }
+  },
+  "MySQL 8.4.3": {
+    "empty": {
+      "GetDatabaseUptime": "0",
+      "GetServerConnections": "0",
+      "GetStatusDeltaValue(QUERIES)": "0",
+      "GetStatusDeltaValue(UPTIME)": "0",
+      "HasBinlog": "false",
+      "HasBinlogCompress": "false",
+      "HasBinlogDurable": "false",
+      "HasBinlogMixed": "false",
+      "HasBinlogRow": "false",
+      "HasBinlogRowAnnotate": "false",
+      "HasBinlogSlaveUpdates": "false",
+      "HasBinlogSlowSlaveQueries": "false",
+      "HasBinlogStatement": "false",
+      "HasEventScheduler": "false",
+      "HasGtidStrictMode": "false",
+      "HasInnoDBChecksum": "true",
+      "HasInnoDBRedoLogDurable": "false",
+      "HasLogGeneral": "false",
+      "HasLogPFS": "false",
+      "HasLogSlowQuery": "false",
+      "HasLogsInSystemTables": "false",
+      "HasSSL": "false",
+      "HasSemiSync": "false",
+      "HasSlaveIndempotent": "false",
+      "HasSlaveParallelAggressive": "false",
+      "HasSlaveParallelConservative": "false",
+      "HasSlaveParallelMinimal": "false",
+      "HasSlaveParallelOptimistic": "false",
+      "HasSlaveParallelSerialized": "false",
+      "HasSuperReadOnlyCapability": "true",
+      "HasUserStats": "false",
+      "HasWsrep": "false",
+      "HasWsrepDonor": "false",
+      "HasWsrepPrimary": "false",
+      "HasWsrepSync": "false",
+      "IsAcid": "false",
+      "IsMariaDB": "false",
+      "IsMySQL": "true",
+      "IsMysqlDumpUValidOption(gtid)": "true",
+      "IsMysqlDumpUValidOption(other)": "true",
+      "IsReplicationUsingGtidStrict": "true",
+      "IsSemiSyncMaster": "false",
+      "IsSemiSyncReplica": "false",
+      "IsSemiSyncReplicaEnabled": "false"
+    },
+    "changes": {
+      "BINLOG_ANNOTATE_ROW_EVENTS=ON": [
+        "HasBinlogRowAnnotate=true"
+      ],
+      "BINLOG_FORMAT=MIXED": [
+        "HasBinlogMixed=true"
+      ],
+      "BINLOG_FORMAT=ROW": [
+        "HasBinlogRow=true"
+      ],
+      "BINLOG_FORMAT=STATEMENT": [
+        "HasBinlogStatement=true"
+      ],
+      "EVENT_SCHEDULER=ON": [
+        "HasEventScheduler=true"
+      ],
+      "GENERAL_LOG=ON": [
+        "HasLogGeneral=true"
+      ],
+      "GTID_STRICT_MODE=ON": [
+        "HasGtidStrictMode=true"
+      ],
+      "INNODB_CHECKSUM=NONE": [
+        "HasInnoDBChecksum=false"
+      ],
+      "INNODB_FLUSH_LOG_AT_TRX_COMMIT=1": [
+        "HasInnoDBRedoLogDurable=true"
+      ],
+      "LOG_BIN=ON": [
+        "HasBinlog=true"
+      ],
+      "LOG_BIN_COMPRESS=ON": [
+        "HasBinlogCompress=true"
+      ],
+      "LOG_OUTPUT=TABLE": [
+        "HasLogsInSystemTables=true"
+      ],
+      "LOG_SLAVE_UPDATES=ON": [
+        "HasBinlogSlaveUpdates=true"
+      ],
+      "LOG_SLOW_SLAVE_STATEMENTS=ON": [
+        "HasBinlogSlowSlaveQueries=true"
+      ],
+      "PERFORMANCE_SCHEMA=ON": [
+        "HasLogPFS=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "SLAVE_EXEC_MODE=IDEMPOTENT": [
+        "HasSlaveIndempotent=true"
+      ],
+      "SLAVE_PARALLEL_MODE=AGGRESSIVE": [
+        "HasSlaveParallelAggressive=true"
+      ],
+      "SLAVE_PARALLEL_MODE=CONSERVATIVE": [
+        "HasSlaveParallelConservative=true"
+      ],
+      "SLAVE_PARALLEL_MODE=MINIMAL": [
+        "HasSlaveParallelMinimal=true"
+      ],
+      "SLAVE_PARALLEL_MODE=NONE": [
+        "HasSlaveParallelSerialized=true"
+      ],
+      "SLAVE_PARALLEL_MODE=OPTIMISTIC": [
+        "HasSlaveParallelOptimistic=true"
+      ],
+      "SLOW_QUERY_LOG=ON": [
+        "HasLogSlowQuery=true"
+      ],
+      "SYNC_BINLOG=1": [
+        "HasBinlogDurable=true"
+      ],
+      "USERSTAT=ON": [
+        "HasUserStats=true"
+      ],
+      "WSREP_ON=ON": [
+        "HasWsrep=true"
+      ],
+      "durable row binlog": [
+        "HasBinlog=true",
+        "HasBinlogDurable=true",
+        "HasBinlogRow=true",
+        "HasBinlogSlaveUpdates=true",
+        "HasInnoDBRedoLogDurable=true",
+        "IsAcid=true"
+      ],
+      "galera synced primary": [
+        "HasWsrep=true",
+        "HasWsrepSync=true"
+      ],
+      "semi-sync master": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "ssl": [
+        "HasSSL=true"
+      ],
+      "status:QUERIES=0": [
+        "GetStatusDeltaValue(QUERIES)=-10"
+      ],
+      "status:QUERIES=1": [
+        "GetStatusDeltaValue(QUERIES)=-9"
+      ],
+      "status:QUERIES=100": [
+        "GetStatusDeltaValue(QUERIES)=90"
+      ],
+      "status:QUERIES=2": [
+        "GetStatusDeltaValue(QUERIES)=-8"
+      ],
+      "status:QUERIES=4": [
+        "GetStatusDeltaValue(QUERIES)=-6"
+      ],
+      "status:RPL_SEMI_SYNC_MASTER_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:RPL_SEMI_SYNC_REPLICA_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncReplica=true"
+      ],
+      "status:RPL_SEMI_SYNC_SLAVE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncReplica=true"
+      ],
+      "status:RPL_SEMI_SYNC_SOURCE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:THREADS_RUNNING=1": [
+        "GetServerConnections=1"
+      ],
+      "status:THREADS_RUNNING=100": [
+        "GetServerConnections=100"
+      ],
+      "status:THREADS_RUNNING=2": [
+        "GetServerConnections=2"
+      ],
+      "status:THREADS_RUNNING=4": [
+        "GetServerConnections=4"
+      ],
+      "status:UPTIME=0": [
+        "GetStatusDeltaValue(UPTIME)=-10"
+      ],
+      "status:UPTIME=1": [
+        "GetDatabaseUptime=1",
+        "GetStatusDeltaValue(UPTIME)=-9"
+      ],
+      "status:UPTIME=100": [
+        "GetDatabaseUptime=100",
+        "GetStatusDeltaValue(UPTIME)=90"
+      ],
+      "status:UPTIME=2": [
+        "GetDatabaseUptime=2",
+        "GetStatusDeltaValue(UPTIME)=-8"
+      ],
+      "status:UPTIME=4": [
+        "GetDatabaseUptime=4",
+        "GetStatusDeltaValue(UPTIME)=-6"
+      ],
+      "status:WSREP_CLUSTER_STATUS=PRIMARY": [
+        "HasWsrepPrimary=true"
+      ],
+      "status:WSREP_LOCAL_STATE=2": [
+        "HasWsrepDonor=true"
+      ],
+      "status:WSREP_LOCAL_STATE=4": [
+        "HasWsrepSync=true"
+      ]
+    }
+  },
+  "Percona 8.0.36": {
+    "empty": {
+      "GetDatabaseUptime": "0",
+      "GetServerConnections": "0",
+      "GetStatusDeltaValue(QUERIES)": "0",
+      "GetStatusDeltaValue(UPTIME)": "0",
+      "HasBinlog": "false",
+      "HasBinlogCompress": "false",
+      "HasBinlogDurable": "false",
+      "HasBinlogMixed": "false",
+      "HasBinlogRow": "false",
+      "HasBinlogRowAnnotate": "false",
+      "HasBinlogSlaveUpdates": "false",
+      "HasBinlogSlowSlaveQueries": "false",
+      "HasBinlogStatement": "false",
+      "HasEventScheduler": "false",
+      "HasGtidStrictMode": "false",
+      "HasInnoDBChecksum": "true",
+      "HasInnoDBRedoLogDurable": "false",
+      "HasLogGeneral": "false",
+      "HasLogPFS": "false",
+      "HasLogSlowQuery": "false",
+      "HasLogsInSystemTables": "false",
+      "HasSSL": "false",
+      "HasSemiSync": "false",
+      "HasSlaveIndempotent": "false",
+      "HasSlaveParallelAggressive": "false",
+      "HasSlaveParallelConservative": "false",
+      "HasSlaveParallelMinimal": "false",
+      "HasSlaveParallelOptimistic": "false",
+      "HasSlaveParallelSerialized": "false",
+      "HasSuperReadOnlyCapability": "true",
+      "HasUserStats": "false",
+      "HasWsrep": "false",
+      "HasWsrepDonor": "false",
+      "HasWsrepPrimary": "false",
+      "HasWsrepSync": "false",
+      "IsAcid": "false",
+      "IsMariaDB": "false",
+      "IsMySQL": "false",
+      "IsMysqlDumpUValidOption(gtid)": "true",
+      "IsMysqlDumpUValidOption(other)": "true",
+      "IsReplicationUsingGtidStrict": "true",
+      "IsSemiSyncMaster": "false",
+      "IsSemiSyncReplica": "false",
+      "IsSemiSyncReplicaEnabled": "false"
+    },
+    "changes": {
+      "BINLOG_ANNOTATE_ROW_EVENTS=ON": [
+        "HasBinlogRowAnnotate=true"
+      ],
+      "BINLOG_FORMAT=MIXED": [
+        "HasBinlogMixed=true"
+      ],
+      "BINLOG_FORMAT=ROW": [
+        "HasBinlogRow=true"
+      ],
+      "BINLOG_FORMAT=STATEMENT": [
+        "HasBinlogStatement=true"
+      ],
+      "EVENT_SCHEDULER=ON": [
+        "HasEventScheduler=true"
+      ],
+      "GENERAL_LOG=ON": [
+        "HasLogGeneral=true"
+      ],
+      "GTID_STRICT_MODE=ON": [
+        "HasGtidStrictMode=true"
+      ],
+      "HAVE_SSL=YES": [
+        "HasSSL=true"
+      ],
+      "INNODB_CHECKSUM=NONE": [
+        "HasInnoDBChecksum=false"
+      ],
+      "INNODB_FLUSH_LOG_AT_TRX_COMMIT=1": [
+        "HasInnoDBRedoLogDurable=true"
+      ],
+      "LOG_BIN=ON": [
+        "HasBinlog=true"
+      ],
+      "LOG_BIN_COMPRESS=ON": [
+        "HasBinlogCompress=true"
+      ],
+      "LOG_OUTPUT=TABLE": [
+        "HasLogsInSystemTables=true"
+      ],
+      "LOG_SLAVE_UPDATES=ON": [
+        "HasBinlogSlaveUpdates=true"
+      ],
+      "LOG_SLOW_SLAVE_STATEMENTS=ON": [
+        "HasBinlogSlowSlaveQueries=true"
+      ],
+      "PERFORMANCE_SCHEMA=ON": [
+        "HasLogPFS=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "SLAVE_EXEC_MODE=IDEMPOTENT": [
+        "HasSlaveIndempotent=true"
+      ],
+      "SLAVE_PARALLEL_MODE=AGGRESSIVE": [
+        "HasSlaveParallelAggressive=true"
+      ],
+      "SLAVE_PARALLEL_MODE=CONSERVATIVE": [
+        "HasSlaveParallelConservative=true"
+      ],
+      "SLAVE_PARALLEL_MODE=MINIMAL": [
+        "HasSlaveParallelMinimal=true"
+      ],
+      "SLAVE_PARALLEL_MODE=NONE": [
+        "HasSlaveParallelSerialized=true"
+      ],
+      "SLAVE_PARALLEL_MODE=OPTIMISTIC": [
+        "HasSlaveParallelOptimistic=true"
+      ],
+      "SLOW_QUERY_LOG=ON": [
+        "HasLogSlowQuery=true"
+      ],
+      "SYNC_BINLOG=1": [
+        "HasBinlogDurable=true"
+      ],
+      "USERSTAT=ON": [
+        "HasUserStats=true"
+      ],
+      "WSREP_ON=ON": [
+        "HasWsrep=true"
+      ],
+      "durable row binlog": [
+        "HasBinlog=true",
+        "HasBinlogDurable=true",
+        "HasBinlogRow=true",
+        "HasBinlogSlaveUpdates=true",
+        "HasInnoDBRedoLogDurable=true",
+        "IsAcid=true"
+      ],
+      "galera synced primary": [
+        "HasWsrep=true",
+        "HasWsrepSync=true"
+      ],
+      "semi-sync master": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "ssl": [
+        "HasSSL=true"
+      ],
+      "status:QUERIES=0": [
+        "GetStatusDeltaValue(QUERIES)=-10"
+      ],
+      "status:QUERIES=1": [
+        "GetStatusDeltaValue(QUERIES)=-9"
+      ],
+      "status:QUERIES=100": [
+        "GetStatusDeltaValue(QUERIES)=90"
+      ],
+      "status:QUERIES=2": [
+        "GetStatusDeltaValue(QUERIES)=-8"
+      ],
+      "status:QUERIES=4": [
+        "GetStatusDeltaValue(QUERIES)=-6"
+      ],
+      "status:RPL_SEMI_SYNC_MASTER_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:RPL_SEMI_SYNC_REPLICA_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncReplica=true"
+      ],
+      "status:RPL_SEMI_SYNC_SLAVE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncReplica=true"
+      ],
+      "status:RPL_SEMI_SYNC_SOURCE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:THREADS_RUNNING=1": [
+        "GetServerConnections=1"
+      ],
+      "status:THREADS_RUNNING=100": [
+        "GetServerConnections=100"
+      ],
+      "status:THREADS_RUNNING=2": [
+        "GetServerConnections=2"
+      ],
+      "status:THREADS_RUNNING=4": [
+        "GetServerConnections=4"
+      ],
+      "status:UPTIME=0": [
+        "GetStatusDeltaValue(UPTIME)=-10"
+      ],
+      "status:UPTIME=1": [
+        "GetDatabaseUptime=1",
+        "GetStatusDeltaValue(UPTIME)=-9"
+      ],
+      "status:UPTIME=100": [
+        "GetDatabaseUptime=100",
+        "GetStatusDeltaValue(UPTIME)=90"
+      ],
+      "status:UPTIME=2": [
+        "GetDatabaseUptime=2",
+        "GetStatusDeltaValue(UPTIME)=-8"
+      ],
+      "status:UPTIME=4": [
+        "GetDatabaseUptime=4",
+        "GetStatusDeltaValue(UPTIME)=-6"
+      ],
+      "status:WSREP_CLUSTER_STATUS=PRIMARY": [
+        "HasWsrepPrimary=true"
+      ],
+      "status:WSREP_LOCAL_STATE=2": [
+        "HasWsrepDonor=true"
+      ],
+      "status:WSREP_LOCAL_STATE=4": [
+        "HasWsrepSync=true"
+      ]
+    }
+  },
+  "PostgreSQL 16.4": {
+    "empty": {
+      "GetDatabaseUptime": "0",
+      "GetServerConnections": "0",
+      "GetStatusDeltaValue(QUERIES)": "0",
+      "GetStatusDeltaValue(UPTIME)": "0",
+      "HasBinlog": "false",
+      "HasBinlogCompress": "false",
+      "HasBinlogDurable": "false",
+      "HasBinlogMixed": "false",
+      "HasBinlogRow": "false",
+      "HasBinlogRowAnnotate": "false",
+      "HasBinlogSlaveUpdates": "false",
+      "HasBinlogSlowSlaveQueries": "false",
+      "HasBinlogStatement": "false",
+      "HasEventScheduler": "false",
+      "HasGtidStrictMode": "false",
+      "HasInnoDBChecksum": "true",
+      "HasInnoDBRedoLogDurable": "false",
+      "HasLogGeneral": "false",
+      "HasLogPFS": "false",
+      "HasLogSlowQuery": "false",
+      "HasLogsInSystemTables": "false",
+      "HasSSL": "false",
+      "HasSemiSync": "false",
+      "HasSlaveIndempotent": "false",
+      "HasSlaveParallelAggressive": "false",
+      "HasSlaveParallelConservative": "false",
+      "HasSlaveParallelMinimal": "false",
+      "HasSlaveParallelOptimistic": "false",
+      "HasSlaveParallelSerialized": "false",
+      "HasSuperReadOnlyCapability": "false",
+      "HasUserStats": "false",
+      "HasWsrep": "false",
+      "HasWsrepDonor": "false",
+      "HasWsrepPrimary": "false",
+      "HasWsrepSync": "false",
+      "IsAcid": "false",
+      "IsMariaDB": "false",
+      "IsMySQL": "false",
+      "IsMysqlDumpUValidOption(gtid)": "true",
+      "IsMysqlDumpUValidOption(other)": "true",
+      "IsReplicationUsingGtidStrict": "true",
+      "IsSemiSyncMaster": "false",
+      "IsSemiSyncReplica": "false",
+      "IsSemiSyncReplicaEnabled": "false"
+    },
+    "changes": {
+      "BINLOG_ANNOTATE_ROW_EVENTS=ON": [
+        "HasBinlogRowAnnotate=true"
+      ],
+      "BINLOG_FORMAT=MIXED": [
+        "HasBinlogMixed=true"
+      ],
+      "BINLOG_FORMAT=ROW": [
+        "HasBinlogRow=true"
+      ],
+      "BINLOG_FORMAT=STATEMENT": [
+        "HasBinlogStatement=true"
+      ],
+      "EVENT_SCHEDULER=ON": [
+        "HasEventScheduler=true"
+      ],
+      "GENERAL_LOG=ON": [
+        "HasLogGeneral=true"
+      ],
+      "GTID_STRICT_MODE=ON": [
+        "HasGtidStrictMode=true"
+      ],
+      "HAVE_SSL=YES": [
+        "HasSSL=true"
+      ],
+      "INNODB_CHECKSUM=NONE": [
+        "HasInnoDBChecksum=false"
+      ],
+      "INNODB_FLUSH_LOG_AT_TRX_COMMIT=1": [
+        "HasInnoDBRedoLogDurable=true"
+      ],
+      "LOG_BIN=ON": [
+        "HasBinlog=true"
+      ],
+      "LOG_BIN_COMPRESS=ON": [
+        "HasBinlogCompress=true"
+      ],
+      "LOG_OUTPUT=TABLE": [
+        "HasLogsInSystemTables=true"
+      ],
+      "LOG_SLAVE_UPDATES=ON": [
+        "HasBinlogSlaveUpdates=true"
+      ],
+      "LOG_SLOW_SLAVE_STATEMENTS=ON": [
+        "HasBinlogSlowSlaveQueries=true"
+      ],
+      "PERFORMANCE_SCHEMA=ON": [
+        "HasLogPFS=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_REPLICA_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=1": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "RPL_SEMI_SYNC_SLAVE_ENABLED=ON": [
+        "IsSemiSyncReplicaEnabled=true"
+      ],
+      "SLAVE_EXEC_MODE=IDEMPOTENT": [
+        "HasSlaveIndempotent=true"
+      ],
+      "SLAVE_PARALLEL_MODE=AGGRESSIVE": [
+        "HasSlaveParallelAggressive=true"
+      ],
+      "SLAVE_PARALLEL_MODE=CONSERVATIVE": [
+        "HasSlaveParallelConservative=true"
+      ],
+      "SLAVE_PARALLEL_MODE=MINIMAL": [
+        "HasSlaveParallelMinimal=true"
+      ],
+      "SLAVE_PARALLEL_MODE=NONE": [
+        "HasSlaveParallelSerialized=true"
+      ],
+      "SLAVE_PARALLEL_MODE=OPTIMISTIC": [
+        "HasSlaveParallelOptimistic=true"
+      ],
+      "SLOW_QUERY_LOG=ON": [
+        "HasLogSlowQuery=true"
+      ],
+      "SYNC_BINLOG=1": [
+        "HasBinlogDurable=true"
+      ],
+      "USERSTAT=ON": [
+        "HasUserStats=true"
+      ],
+      "WSREP_ON=ON": [
+        "HasWsrep=true"
+      ],
+      "durable row binlog": [
+        "HasBinlog=true",
+        "HasBinlogDurable=true",
+        "HasBinlogRow=true",
+        "HasBinlogSlaveUpdates=true",
+        "HasInnoDBRedoLogDurable=true"
+      ],
+      "galera synced primary": [
+        "HasWsrep=true",
+        "HasWsrepSync=true"
+      ],
+      "semi-sync master": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "ssl": [
+        "HasSSL=true"
+      ],
+      "status:QUERIES=0": [
+        "GetStatusDeltaValue(QUERIES)=-10"
+      ],
+      "status:QUERIES=1": [
+        "GetStatusDeltaValue(QUERIES)=-9"
+      ],
+      "status:QUERIES=100": [
+        "GetStatusDeltaValue(QUERIES)=90"
+      ],
+      "status:QUERIES=2": [
+        "GetStatusDeltaValue(QUERIES)=-8"
+      ],
+      "status:QUERIES=4": [
+        "GetStatusDeltaValue(QUERIES)=-6"
+      ],
+      "status:RPL_SEMI_SYNC_MASTER_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:RPL_SEMI_SYNC_SOURCE_STATUS=ON": [
+        "HasSemiSync=true",
+        "IsSemiSyncMaster=true"
+      ],
+      "status:THREADS_RUNNING=1": [
+        "GetServerConnections=1"
+      ],
+      "status:THREADS_RUNNING=100": [
+        "GetServerConnections=100"
+      ],
+      "status:THREADS_RUNNING=2": [
+        "GetServerConnections=2"
+      ],
+      "status:THREADS_RUNNING=4": [
+        "GetServerConnections=4"
+      ],
+      "status:UPTIME=0": [
+        "GetStatusDeltaValue(UPTIME)=-10"
+      ],
+      "status:UPTIME=1": [
+        "GetDatabaseUptime=1",
+        "GetStatusDeltaValue(UPTIME)=-9"
+      ],
+      "status:UPTIME=100": [
+        "GetDatabaseUptime=100",
+        "GetStatusDeltaValue(UPTIME)=90"
+      ],
+      "status:UPTIME=2": [
+        "GetDatabaseUptime=2",
+        "GetStatusDeltaValue(UPTIME)=-8"
+      ],
+      "status:UPTIME=4": [
+        "GetDatabaseUptime=4",
+        "GetStatusDeltaValue(UPTIME)=-6"
+      ],
+      "status:WSREP_CLUSTER_STATUS=PRIMARY": [
+        "HasWsrepPrimary=true"
+      ],
+      "status:WSREP_LOCAL_STATE=2": [
+        "HasWsrepDonor=true"
+      ],
+      "status:WSREP_LOCAL_STATE=4": [
+        "HasWsrepSync=true"
+      ]
+    }
+  }
+}

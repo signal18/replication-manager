@@ -1,0 +1,11 @@
+# mariadb_version: 5.0
+# mariadb_documentation: https://mariadb.com/kb/en/replication-and-binary-log-system-variables/#log_bin_trust_function_creators
+# mariadb_command: set global log_bin_trust_function_creators=1;
+# mariadb_default: set global log_bin_trust_function_creators=0;
+
+# mysql_version: 5.0
+# mysql_command: set global log_bin_trust_function_creators=1;
+# mysql_default: set global log_bin_trust_function_creators=0;
+
+[mysqld]
+log-bin-trust-function-creators = 1

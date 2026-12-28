@@ -95,7 +95,7 @@ type Replication interface {
 }
 
 // ReplicationPlugin is a type of replication: the native replication of an engine, or a CDC
-// feed of a replication plugin (cluster/replplugin). It keeps what an object can not do: describe
+// feed of a replication plugin (plugins/replication). It keeps what an object can not do: describe
 // itself, create an edge, set up a topology; every other verb is the Replication's.
 type ReplicationPlugin interface {
 	Manifest() ReplicationManifest

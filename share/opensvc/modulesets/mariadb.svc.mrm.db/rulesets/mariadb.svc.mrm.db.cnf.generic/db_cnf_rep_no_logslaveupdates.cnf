@@ -1,0 +1,8 @@
+# mariadb_command: EXECUTE IMMEDIATE IF(@@log_slave_updates=0,"SELECT 'Unchanged log_slave_updates'","SET GLOBAL log_slave_updates = OFF");
+# mariadb_default: EXECUTE IMMEDIATE IF(@@log_slave_updates=1,"SELECT 'Unchanged log_slave_updates'","SET GLOBAL log_slave_updates = ON");
+
+#mysql_command: SET GLOBAL log_slave_updates = 0"
+#mysql_default: SET GLOBAL log_slave_updates = 1";
+
+[mysqld]
+log_slave_updates=0

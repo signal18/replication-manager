@@ -47,106 +47,80 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"Nodes":     allBackends(implemented),
 	"Storages":  backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"NodeStats": backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	// DatabaseOrchestrator
-	"ProvisionDatabaseService":         allBackends(implemented),
-	"UnprovisionDatabaseService":       allBackends(implemented),
-	"StartDatabaseService":             allBackends(implemented),
-	"StopDatabaseService":              backends(implemented, implemented, implemented, legacyDiffers, implemented),
-	"RestartDatabaseService":           backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"FreezeDatabaseService":            backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"UnfreezeDatabaseService":          backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"UpdateDatabaseServiceConfig":      backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"RefreshDatabaseServiceDefinition": backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"UpgradeDatabaseService":           backends(notSupportedS, notSupportedS, implemented, notSupportedS, notSupportedS),
-	"DatabaseServiceDefinition":        backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"RenderDatabaseServiceDefinition":  backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"DatabaseServiceImage":             backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"DatabaseWorkingNode":              backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"AbortDatabaseService":             backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"ClearDatabaseInstanceState":       backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	// the Galera bootstrap option lives in an OpenSVC service definition only (#2636)
-	"RemoveDatabaseBootstrapOption": openSVCOnly(),
-	// ProxyOrchestrator
-	"ProvisionProxyService":         backends(implemented, implemented, implemented, implemented, notSupportedS),
-	"UnprovisionProxyService":       backends(implemented, implemented, implemented, implemented, notSupportedS),
-	"StartProxyService":             allBackends(implemented),
-	"StopProxyService":              allBackends(implemented),
-	"RefreshProxyServiceDefinition": allBackends(notSupportedS),
-	"ProxyWorkingNode":              backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"AbortProxyService":             backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	"ClearProxyInstanceState":       backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	// AppOrchestrator: OpenSVC only today.
-	"ProvisionAppService":         openSVCOnly(),
-	"UnprovisionAppService":       openSVCOnly(),
-	"StartAppService":             openSVCOnly(),
-	"StopAppService":              openSVCOnly(),
-	"RestartAppService":           openSVCOnly(),
-	"UpdateAppConfig":             openSVCOnly(),
-	"AppConfigCurrent":            openSVCOnly(),
-	"RefreshAppServiceDefinition": openSVCOnly(),
-	"ProvisionAppRoutes":          openSVCOnly(),
-	"WithdrawAppRoutes":           openSVCOnly(),
-	"AbortAppService":             openSVCOnly(),
-	"ClearAppInstanceState":       openSVCOnly(),
-	"AppInstanceNodes":            openSVCOnly(),
-	"AppServiceStopped":           openSVCOnly(),
-	"ReloadAppService":            openSVCOnly(),
-
-	// ServiceObserver: the v3 daemon's observed state (Vigie's state of a cluster)
-	"ServiceInstances": openSVCOnly(),
-	// SecretOrchestrator
-	"SecretStore":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"ServerSecretStore":      backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	// Service: one service whatever its kind (SERVICE_DESCRIPTION.md section 8); a backend
+	// that has the action for one kind declares the method
+	"Provision":          allBackends(implemented),
+	"Unprovision":        allBackends(implemented),
+	"Start":              allBackends(implemented),
+	"Stop":               backends(implemented, implemented, implemented, legacyDiffers, implemented),
+	"Restart":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"Freeze":             openSVCOnly(),
+	"Unfreeze":           openSVCOnly(),
+	"Abort":              openSVCOnly(),
+	"ClearInstanceState": openSVCOnly(),
+	"Refresh":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"Definition":         openSVCOnly(),
+	"Instances":          openSVCOnly(),
+	"Resize":             backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"Reload":             openSVCOnly(),
+	"ConfigKey":          openSVCOnly(),
+	"SetConfigKey":       openSVCOnly(),
+	// the named leftovers of section 8
+	"Upgrade":             backends(notSupportedS, notSupportedS, implemented, notSupportedS, notSupportedS),
+	"PrepareTestDatabase": openSVCOnly(),
+	"WorkingNode":         openSVCOnly(),
+	"InstanceNodes":       openSVCOnly(),
+	"RunningImage":        openSVCOnly(),
+	"ConfigCurrent":       openSVCOnly(),
+	"ArmResourceCap":      openSVCOnly(),
+	"ApplyResourceCap":    openSVCOnly(),
+	"ResourceCap":         openSVCOnly(),
+	"ProvisionRoutes":     openSVCOnly(),
+	"WithdrawRoutes":      openSVCOnly(),
+	"WithdrawDropped":     openSVCOnly(),
+	// the host (VM): the script contract's (proxmox, openstack, script)
+	"HostStatus": allBackends(notSupportedS),
+	// DatabaseBackend and the backend's own reads
+	"DatabaseResizer":          allBackends(implemented),
+	"RunsJobsContainer":        backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"ApplyDatabaseTagDefaults": backends(notSupportedS, notSupportedS, notSupportedS, implemented, notSupportedS),
+	"ScrapeResourceSensors":    openSVCOnly(),
+	"FollowAdminPassword":      backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"WriteClusterConfigKey":    openSVCOnly(),
+	"CheckDatabaseSecret":      openSVCOnly(),
+	// Namespace: the cluster's namespace and its secret
+	"CreateNamespace": allBackends(notSupportedS),
+	"RemoveNamespace": openSVCOnly(),
+	"Secrets":         backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	"FreePort":        backends(notSupportedS, notSupportedS, notSupportedS, implemented, notSupportedS),
+	"Domain":          backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
+	// NamespaceSecrets: the keys of the secret the backend names
 	"InitCredentials":        backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"RotateDatabasePassword": backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
-	"UnprovisionSecret":      backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
 	// TerminalOrchestrator
 	"TerminalCommand":  backends(implemented, notSupportedS, implemented, notSupportedS, notSupportedS),
 	"DefaultContainer": backends(implemented, notSupportedS, notSupportedS, notSupportedS, notSupportedS),
-	// HostOrchestrator (step 3b, design 10.4): only a backend that drives a hypervisor
-	"StopHost":   allBackends(notSupportedS),
-	"StartHost":  allBackends(notSupportedS),
-	"RebootHost": allBackends(notSupportedS),
-	"HostStatus": allBackends(notSupportedS),
-	// the VM creation and destruction at provisioning (prov_proxmox_host.go)
-	"ProvisionHost":   allBackends(notSupportedS),
-	"UnprovisionHost": allBackends(notSupportedS),
-}
-
-// The proxmox column: the on-premise backend's cells (it embeds the on-premise adapter for
-// the services, design 10.4) and the host facet implemented.
-func init() {
-	hostMethods := map[string]bool{"StopHost": true, "StartHost": true, "RebootHost": true, "HostStatus": true,
-		"ProvisionHost": true, "UnprovisionHost": true}
-	for method, row := range orchestratorMatrix {
-		if hostMethods[method] {
-			row[config.ConstOrchestratorProxmox] = implemented
-			continue
-		}
-		row[config.ConstOrchestratorProxmox] = row[config.ConstOrchestratorOnPremise]
-	}
 }
 
 // matrixBackends is the column order of backends(): OpenSVC, Kubernetes, on-premise,
-// localhost, SlapOS; then proxmox, whose column is derived from the on-premise one (init).
+// localhost, SlapOS. The script contract (script, openstack, proxmox: the on-premise Service
+// plus the executable's host actions) is the script backend's tests'.
 var matrixBackends = []string{
 	config.ConstOrchestratorOpenSVC,
 	config.ConstOrchestratorKubernetes,
 	config.ConstOrchestratorOnPremise,
 	config.ConstOrchestratorLocalhost,
 	config.ConstOrchestratorSlapOS,
-	config.ConstOrchestratorProxmox,
 }
 
 // matrixFiles are the adapter files of each backend: a backend that embeds another adapter
 // declares its methods in both.
 var matrixFiles = map[string][]string{
-	config.ConstOrchestratorOpenSVC:    {"orchestrator_opensvc.go"},
-	config.ConstOrchestratorKubernetes: {"orchestrator_k8s.go"},
-	config.ConstOrchestratorOnPremise:  {"orchestrator_onpremise.go"},
-	config.ConstOrchestratorLocalhost:  {"orchestrator_localhost.go"},
-	config.ConstOrchestratorSlapOS:     {"orchestrator_slapos.go"},
-	config.ConstOrchestratorProxmox:    {"orchestrator_proxmox.go", "orchestrator_onpremise.go"},
+	config.ConstOrchestratorOpenSVC:    {"orchestrator_seam_opensvc.go", "../plugins/orchestrators/opensvc/orchestrator.go", "../plugins/orchestrators/opensvc/orchestrator_provision.go", "../plugins/orchestrators/opensvc/orchestrator_refresh.go", "../plugins/orchestrators/opensvc/orchestrator_namespace.go"},
+	config.ConstOrchestratorKubernetes: {"orchestrator_seam_k8s.go", "../plugins/orchestrators/kubernetes/orchestrator.go"},
+	config.ConstOrchestratorOnPremise:  {"orchestrator_seam_onpremise.go", "../plugins/orchestrators/onpremise/orchestrator.go"},
+	config.ConstOrchestratorLocalhost:  {"orchestrator_seam_localhost.go", "orchestrator_seam_onpremise.go", "../plugins/orchestrators/localhost/orchestrator.go"},
+	config.ConstOrchestratorSlapOS:     {"orchestrator_seam_slapos.go", "orchestrator_seam_onpremise.go", "../plugins/orchestrators/slapos/orchestrator.go"},
 }
 
 func backends(opensvc, kube, onpremise, local, slapos matrixStatus) map[string]matrixStatus {
@@ -169,10 +143,11 @@ func openSVCOnly() map[string]matrixStatus {
 // notSupported cell of theirs is the zero value, checked as such.
 var methodsNotReturningError = map[string]bool{
 	"Name": true, "Type": true, "Traits": true, "Layout": true, "ProxyLayout": true,
-	"SecretStore": true, "InitCredentials": true, "DefaultContainer": true,
+	"Secrets": true, "InitCredentials": true, "DefaultContainer": true, "RunsJobsContainer": true,
 }
 
-// declaredMethods are the methods an adapter file declares on its receiver type.
+// declaredMethods are the methods an adapter file declares on its receiver type; a method whose
+// body only hands the call to the backend's not-supported answers (seam.Unsupported) is not one.
 func declaredMethods(t *testing.T, file string) map[string]bool {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -183,7 +158,7 @@ func declaredMethods(t *testing.T, file string) map[string]bool {
 	methods := map[string]bool{}
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv == nil {
+		if !ok || fn.Recv == nil || forwardsToUnsupported(fn) {
 			continue
 		}
 		methods[fn.Name.Name] = true
@@ -195,6 +170,27 @@ func matrixCluster(t *testing.T, orchestrator string) *Cluster {
 	t.Helper()
 	conf := &config.Config{ProvOrchestrator: orchestrator}
 	return &Cluster{Name: "matrix", Conf: conf}
+}
+
+// forwardsToUnsupported: the method's body is "return <x>.Unsupported.<its name>(...)".
+func forwardsToUnsupported(fn *ast.FuncDecl) bool {
+	if fn.Body == nil || len(fn.Body.List) != 1 {
+		return false
+	}
+	ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return false
+	}
+	call, ok := ret.Results[0].(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != fn.Name.Name {
+		return false
+	}
+	inner, ok := sel.X.(*ast.SelectorExpr)
+	return ok && inner.Sel.Name == "Unsupported"
 }
 
 func TestOrchestratorMatrix(t *testing.T) {
@@ -258,10 +254,11 @@ func TestOrchestratorMatrix(t *testing.T) {
 			}
 			out := m.Call(args)
 			if methodsNotReturningError[method] {
-				if method == "SecretStore" {
+				if method == "Secrets" {
+					// the cluster's secret (a zero description): a writer answering the sentinel
 					store := out[0].Interface().(orchestratorStore)
 					if _, _, err := store.ReadCurrent("k"); !errors.Is(err, ErrOrchestratorNotSupported) {
-						t.Errorf("%s.SecretStore().ReadCurrent: got %v, want ErrOrchestratorNotSupported", backend, err)
+						t.Errorf("%s.Secrets().ReadCurrent: got %v, want ErrOrchestratorNotSupported", backend, err)
 					}
 				}
 				continue

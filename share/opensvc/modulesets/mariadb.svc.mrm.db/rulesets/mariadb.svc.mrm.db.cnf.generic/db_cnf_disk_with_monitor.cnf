@@ -1,0 +1,4 @@
+# mariadb_command: INSTALL SONAME 'disks';
+ 
+[mariadb]
+plugin_load_add ="disks.so"

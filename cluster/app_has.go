@@ -11,11 +11,10 @@
 package cluster
 
 import (
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"net"
 	"os"
 
-	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/cluster/configurator"
 )
 
 func (app *App) hasCookie(key string) bool {
@@ -79,7 +78,7 @@ func (app *App) IsDown() bool {
 }
 
 func (app *App) HasDNS() bool {
-	if net.ParseIP(app.Host) == nil || app.ClusterGroup.Configurator.HaveTag(configurator.TypeProxy, "dns") || app.GetOrchestrator() == config.ConstOrchestratorOpenSVC || app.GetOrchestrator() == config.ConstOrchestratorKubernetes {
+	if net.ParseIP(app.Host) == nil || app.ClusterGroup.Configurator.HaveTag(configurator.TypeProxy, "dns") || app.ClusterGroup.Orchestrator().Traits().HasDNS {
 		return true
 	}
 	return false

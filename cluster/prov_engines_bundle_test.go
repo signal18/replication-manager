@@ -6,12 +6,15 @@ package cluster
 
 import (
 	"encoding/base64"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/config"
+	osvcbackend "github.com/signal18/replication-manager/plugins/orchestrators/opensvc"
 
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
@@ -327,8 +330,9 @@ func TestEnginesBundleShardProxy(t *testing.T) {
 	}
 	c.Conf.ProvDbDockerEnginesBundle = true
 
-	prx := new(MariadbShardProxy)
-	prx.Type, prx.Host, prx.Port, prx.Name, prx.ClusterGroup = "shardproxy", "10.0.0.5", "3307", "10.0.0.5", c
+	prx := newTestKindProxy(c, config.ConstProxySpider, func(b *Proxy) {
+		b.Type, b.Host, b.Port, b.Name, b.ClusterGroup = "shardproxy", "10.0.0.5", "3307", "10.0.0.5", c
+	})
 	sections := c.OpenSVCGetProxyTemplateSectionMap("", prx)
 	init := sections["container#04"]
 	if init["image"] != "{env.shardproxy_img}" || init["volume_mounts"] != "/etc/localtime:/etc/localtime:ro {name}/engines:/bundle" || !strings.HasSuffix(init["command"], ` | base64 -d | ENGINES='spider' sh"`) {
@@ -453,7 +457,7 @@ func TestEnginesBundleColumnstoreOpenSVC(t *testing.T) {
 	}
 
 	// unprovisioned with its /dev/shm volume, as the columnstore topology's
-	if got := strings.Join(c.openSVCDBServiceObjects("dwh/svc/db1", "db1"), " "); !strings.HasSuffix(got, "/vol/db1-shm") {
+	if got := strings.Join(osvcbackend.Objects(c.describeOpenSVCUnprovision(&ServerMonitor{ServiceName: "dwh/svc/db1", Name: "db1"})), " "); !strings.HasSuffix(got, "/vol/db1-shm") {
 		t.Errorf("unprovisioned objects: %s", got)
 	}
 

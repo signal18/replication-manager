@@ -1,0 +1,16 @@
+# mariadb_version: 5.0
+# mariadb_documentation: https://mariadb.com/kb/en/innodb-doublewrite-buffer/
+# mariadb_command: set global innodb_doublewrite=0;
+# mariadb_default: set global innodb_doublewrite=1;
+
+# mariadb_command_since: 
+# mysql_version: 5.0
+# mysql_command: set global innodb_doublewrite=0;
+# mysql_default: set global innodb_doublewrite=1;
+# mysql_command_since: 
+# mariadb_command: SET GLOBAL innodb_doublewrite = 0;
+# mysql_command: SET GLOBAL innodb_doublewrite = 0;
+
+[mysqld]
+loose_innodb_doublewrite=0
+#loose_innodb_checksum_algorithm = none

@@ -1,0 +1,5 @@
+# mariadb_command: SET GLOBAL gtid_strict_mode = 0;
+# mariadb_default: SET GLOBAL gtid_strict_mode = 1;
+
+[mariadb]
+loose-gtid-strict-mode = 0

@@ -6,6 +6,7 @@ package regtest
 
 import (
 	"github.com/signal18/replication-manager/cluster/configurator"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"os"
 	"path/filepath"
 	"slices"
@@ -78,7 +79,7 @@ func TestMySQLClusterDeclaresGTIDTag(t *testing.T) {
 	newCluster := func(flavor string, grouprep bool, tags ...string) *cluster.Cluster {
 		cl := &cluster.Cluster{Conf: new(config.Config)}
 		cl.Conf.MultiMasterGrouprep = grouprep
-		cl.Servers = []*cluster.ServerMonitor{{DBVersion: &version.Version{Flavor: flavor, Major: 8, Minor: 4}}}
+		cl.Servers = []*cluster.ServerMonitor{{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: flavor, Major: 8, Minor: 4}}}}
 		cl.Configurator.SetTags(configurator.TypeDB, tags)
 		return cl
 	}

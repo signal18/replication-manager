@@ -100,7 +100,7 @@ an error and padded with zeros (`crypto.ReadKey` reads once), so it still encryp
 easy to guess. It is left so: refusing it would leave the values it encrypted unreadable, and the
 decrypt command uses the same reader. A key made by repman (`keygen`, the start) is 16 bytes.
 
-Tests: `config/secret_save_test.go`, `config/credstore/nokey_test.go`,
+Tests: `config/secret_save_test.go`, `plugins/kvstore/nokey_test.go`,
 `cluster/cluster_secret_withheld_test.go`, `server/secret_withheld_test.go`.
 
 ## Legacy key names of a secret

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/signal18/replication-manager/cluster/replplugin/wire"
+	"github.com/signal18/replication-manager/plugins/replication/wire"
 )
 
 // The settings of the external replication plugins (REPLICATION_INTERFACE.md "Settings: per

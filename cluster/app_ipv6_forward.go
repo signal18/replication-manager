@@ -90,24 +90,3 @@ func appIPv6ForwardScript(ports []string) string {
 		`if [ -z "$A" ]; then echo "no global IPv6 address: nothing to forward"; exec sleep 2147483647; fi; ` +
 		`for a in $A; do for p in $P; do echo "forward [$a]:$p to 127.0.0.1:$p"; socat TCP6-LISTEN:$p,bind=[$a],fork,reuseaddr,max-children=` + strconv.Itoa(appIPv6ForwardMaxConns) + ` TCP4:127.0.0.1:$p & done; done; wait; exit 1`
 }
-
-// openSVCAppIPv6ForwardSection is the OpenSVC rendering of the forward: a socat
-// container in the app's network namespace (container#01), nil when the app has no port to
-// forward or the service is not made of containers.
-func (cluster *Cluster) openSVCAppIPv6ForwardSection(app *App) map[string]string {
-	ports := cluster.appIPv6ForwardPorts(app)
-	if len(ports) == 0 || (cluster.Conf.ProvType != "docker" && cluster.Conf.ProvType != "podman") {
-		return nil
-	}
-	return map[string]string{
-		"type":          "docker",
-		"image":         appIPv6ForwardImage,
-		"netns":         "container#01",
-		"detach":        "true",
-		"rm":            "true",
-		"start_timeout": app.GetStartTimeout(),
-		"pull_timeout":  app.GetStartTimeout(),
-		"entrypoint":    "/bin/sh",
-		"command":       "-c '" + appIPv6ForwardScript(ports) + "'",
-	}
-}

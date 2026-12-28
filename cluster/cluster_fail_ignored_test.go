@@ -11,6 +11,7 @@ import (
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -29,9 +30,9 @@ func electionReplica(t *testing.T, c *Cluster, host string, seq string, source s
 	}
 	vars := config.NewStringsMap()
 	vars.Set("LOG_BIN", "ON")
-	sv := &ServerMonitor{Host: host, Port: "3306", URL: host + ":3306", ClusterGroup: c, State: stateSlave,
-		DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4, Release: 5},
-		Conn:      sqlx.NewDb(db, "sqlmock"), Variables: vars, SourceClusterName: source, DelayStat: new(ServerDelayStat)}
+	sv := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 11, Minor: 4, Release: 5}, Variables: vars}, Host: host, Port: "3306", URL: host + ":3306", ClusterGroup: c, State: stateSlave,
+
+		Conn: sqlx.NewDb(db, "sqlmock"), SourceClusterName: source, DelayStat: new(ServerDelayStat)}
 	row := channel("", "db1.parent", "Yes", "Yes")
 	row.MasterLogFile = sql.NullString{String: "mariadb-bin.000003", Valid: true}
 	row.ReadMasterLogPos = sql.NullString{String: "1000", Valid: true}

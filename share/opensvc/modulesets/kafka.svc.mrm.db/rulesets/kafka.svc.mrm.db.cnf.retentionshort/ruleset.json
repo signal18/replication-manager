@@ -1,0 +1,36 @@
+{
+  "fset_name": "kafka.retention.retentionshort",
+  "ruleset_name": "kafka.svc.mrm.db.cnf.retentionshort",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/opt/kafka/config/cloud18-sizing.env",
+          "fmt": "@file:kafka_retentionshort_env.env"
+        }
+      },
+      "var_updated": "2026-12-09 16:29:34",
+      "var_name": "kafka_retentionshort_env",
+      "id": 6408
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1225,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

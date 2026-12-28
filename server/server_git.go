@@ -23,12 +23,12 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	git_https "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/cluster/logplugin"
-	"github.com/signal18/replication-manager/cluster/pluginsig"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
 	"github.com/signal18/replication-manager/peer"
+	"github.com/signal18/replication-manager/plugins/kvstore/vault"
+	"github.com/signal18/replication-manager/plugins/logs"
+	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/utils/githelper"
 	"github.com/signal18/replication-manager/utils/meethelper"
 	"github.com/signal18/replication-manager/utils/misc"
@@ -457,7 +457,7 @@ func (repman *ReplicationManager) InitGitConfig(conf *config.Config) error {
 
 		if conf.IsVaultUsed() && conf.IsPath(conf.GitAccesToken) {
 			// the server's own Vault, through the one Vault code (#2227)
-			vkv := credstore.NewVaultKV(credstore.VaultSettingsFromConfig(conf), nil)
+			vkv := vault.NewVaultKV(vault.VaultSettingsFromConfig(conf), nil)
 			ctx := context.Background()
 			conn, err := vkv.Connect(ctx)
 			if err != nil {
@@ -634,7 +634,7 @@ func (repman *ReplicationManager) InitGitConfig(conf *config.Config) error {
 			conf.SetImmuableFlag("git-url", conf.GitUrl)
 			conf.SetImmuableFlag("git-url-pull", conf.GitUrlPull)
 			conf.SetImmuableFlag("git-username", conf.GitUsername)
-			keepGitAccessToken(conf, personal_access_token)
+			repman.keepGitAccessToken(conf, personal_access_token)
 			if minted {
 				repman.Save()
 			}
@@ -1237,8 +1237,8 @@ func (repman *ReplicationManager) syncPluginDataFromPull(pullDir string) {
 			if cluster.Configurator.DocHelp != nil {
 				cluster.Configurator.DocHelp.Reload()
 			}
-			// Reload db_distributions.json (safe to auto-refresh)
-			cluster.Configurator.ReloadDBDistributions()
+			// Reload the MariaDB distribution (repos.json, else db_distributions.json; safe to auto-refresh)
+			cluster.Configurator.ReloadDBDistribution()
 			// Reload repos.json (docker image tags) into the per-cluster list.
 			cluster.ReloadDockerRepos()
 		}
@@ -2166,11 +2166,18 @@ func (repman *ReplicationManager) PushUnitsLogToGit(ctx context.Context, path, m
 //
 // A personal or OAuth token only: an instance registered with project tokens refuses it
 // (config.PersonalGitTokenRefused), its tokens are written by keepCloud18GitTokens alone.
-func keepGitAccessToken(conf *config.Config, token string) {
+func (repman *ReplicationManager) keepGitAccessToken(conf *config.Config, token string) {
 	if conf.PersonalGitTokenRefused() != nil {
 		return
 	}
+	inForce := conf == repman.Conf && repman.gitTokensInForce(token, "")
 	conf.GitAccesToken = token
 	conf.DeleteImmuableFlag("git-acces-token")
 	conf.SetDynamicFlag("git-acces-token", conf.EncryptSecretValue(token))
+	// a new personal token (renewed, or minted by the password path) is a new version: written
+	// beside the store only, the older version the chain reads first came back at the next
+	// rebuild of the secrets (a restart), a token GitLab had already revoked
+	if conf == repman.Conf && !inForce {
+		repman.writeGitTokensToChain(token, "")
+	}
 }

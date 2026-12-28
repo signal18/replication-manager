@@ -1,0 +1,36 @@
+{
+  "fset_name": "clickhouse.optimizer.analytic",
+  "ruleset_name": "clickhouse.svc.mrm.db.cnf.analytic",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/clickhouse-server/users.d/zz-cloud18-analytic.xml",
+          "fmt": "@file:clickhouse_analytic_profile.xml"
+        }
+      },
+      "var_updated": "2026-12-09 16:29:12",
+      "var_name": "clickhouse_analytic_profile",
+      "id": 6405
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1222,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

@@ -265,7 +265,7 @@ func (cluster *Cluster) checkCanReprovision(server *ServerMonitor) error {
 	if err := cluster.Orchestrator().Check(); err != nil {
 		return fmt.Errorf("the orchestrator does not answer: %w", err)
 	}
-	if err := cluster.Orchestrator().RenderDatabaseServiceDefinition(server); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
+	if _, _, err := cluster.Orchestrator().Definition(cluster.describeServiceIdentity(server)); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
 		return fmt.Errorf("the service definition does not render: %w", err)
 	}
 	return nil
@@ -414,7 +414,7 @@ func (m *proxyActionMember) Stop(a DeployAction) error {
 // Act: the current definition pushed while the proxy is stopped; an orchestrator without the
 // concept skips it (the start re-fetches the configuration where it can).
 func (m *proxyActionMember) Act(a DeployAction) error {
-	err := m.c.Orchestrator().RefreshProxyServiceDefinition(m.p)
+	err := m.c.Orchestrator().Refresh(m.c.describeProxyIdentity(m.p), Refresh{})
 	if errors.Is(err, ErrOrchestratorNotSupported) {
 		m.c.LogModulePrintf(m.c.Conf.Verbose, config.ConstLogModMaintenance, config.LvlInfo, "Action %s on %s: no definition refresh on this orchestrator", a, m.p.GetName())
 		return nil
@@ -460,7 +460,7 @@ func (cluster *Cluster) AppActionMembers(app *App, node string) []ActionMember {
 	if !AppRestartAllNodes(node) {
 		return []ActionMember{&appActionMember{c: cluster, app: app, node: node}}
 	}
-	if nodes, err := cluster.Orchestrator().AppInstanceNodes(app); err == nil && len(nodes) > 1 {
+	if nodes, err := cluster.Orchestrator().InstanceNodes(cluster.describeAppIdentity(app)); err == nil && len(nodes) > 1 {
 		out := make([]ActionMember, 0, len(nodes))
 		for _, n := range nodes {
 			out = append(out, &appActionMember{c: cluster, app: app, node: n})
@@ -500,7 +500,7 @@ func (m *appActionMember) markDue() {
 // instanceUp reads the orchestrator's instance state of one node (OpenSVC v3): an instance
 // stop or start is not seen by the app's check while other instances answer.
 func (m *appActionMember) instanceUp() bool {
-	nodes, err := m.c.Orchestrator().AppInstanceNodes(m.app)
+	nodes, err := m.c.Orchestrator().InstanceNodes(m.c.describeAppIdentity(m.app))
 	if err != nil {
 		return false
 	}
@@ -516,12 +516,12 @@ func (m *appActionMember) instanceLevel() bool {
 	if m.node == "" {
 		return false
 	}
-	_, err := m.c.Orchestrator().AppInstanceNodes(m.app)
+	_, err := m.c.Orchestrator().InstanceNodes(m.c.describeAppIdentity(m.app))
 	return !errors.Is(err, ErrOrchestratorNotSupported)
 }
 
 func (m *appActionMember) Stop(a DeployAction) error {
-	if err := m.c.Orchestrator().StopAppService(m.app, m.node); err != nil {
+	if err := m.c.Orchestrator().Stop(m.c.describeAppIdentity(m.app), m.node); err != nil {
 		return err
 	}
 	return m.waitStopped()
@@ -539,12 +539,12 @@ func (m *appActionMember) Stop(a DeployAction) error {
 // action's failure state (ERR00143) names the member and the stop step.
 func (m *appActionMember) waitStopped() error {
 	orch := m.c.Orchestrator()
-	if _, _, err := orch.AppServiceStopped(m.app, m.node); errors.Is(err, ErrOrchestratorNotSupported) {
+	if _, _, err := m.c.appServiceStopped(orch, m.app, m.node); errors.Is(err, ErrOrchestratorNotSupported) {
 		return m.c.waitMemberState(m.ActionName(), "down", m.c.memberWait(m.app), m.IsDown, m.markDue)
 	}
 	detail := ""
 	stopped := func() bool {
-		ok, d, err := orch.AppServiceStopped(m.app, m.node)
+		ok, d, err := m.c.appServiceStopped(orch, m.app, m.node)
 		if err != nil {
 			detail = "orchestrator state not read: " + err.Error()
 			return false
@@ -563,15 +563,15 @@ func (m *appActionMember) waitStopped() error {
 func (m *appActionMember) Act(a DeployAction) error {
 	orch := m.c.Orchestrator()
 	if a.Kind == ActionApplyConfig {
-		if err := orch.RefreshAppServiceDefinition(m.app); err != nil {
+		if err := orch.Refresh(m.c.describeAppIdentity(m.app), Refresh{}); err != nil {
 			return fmt.Errorf("refresh of the service definition: %w", err)
 		}
-		if err := orch.UpdateAppConfig(m.app); err != nil {
+		if err := orch.Refresh(m.c.describeAppIdentity(m.app), Refresh{Scope: refreshConfig}); err != nil {
 			return fmt.Errorf("refresh of the config and secret maps: %w", err)
 		}
 		return nil
 	}
-	if err := orch.RefreshAppServiceDefinition(m.app); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
+	if err := orch.Refresh(m.c.describeAppIdentity(m.app), Refresh{}); err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
 		m.c.LogModulePrintf(m.c.Conf.Verbose, config.ConstLogModMaintenance, config.LvlWarn, "Action %s: app %s starts on its current definition, the refresh failed: %s", a, m.app.Name, err)
 	}
 	// the variable maps the orchestrator holds against what repman renders now (a plan change, the
@@ -579,12 +579,12 @@ func (m *appActionMember) Act(a DeployAction) error {
 	// definition now caps. Read from the orchestrator, so a change made before a repman restart is
 	// seen too. A restart refreshed the definition only: an Elasticsearch app at 64 GB kept its 8 GB
 	// heap (test host, 09/12).
-	current, err := orch.AppConfigCurrent(m.app)
+	current, err := orch.ConfigCurrent(m.c.describeAppIdentity(m.app))
 	if err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
 		m.c.LogModulePrintf(m.c.Conf.Verbose, config.ConstLogModMaintenance, config.LvlWarn, "Action %s: app %s: its variable maps not read (%s): pushed again", a, m.app.Name, err)
 	}
 	if !current && !errors.Is(err, ErrOrchestratorNotSupported) {
-		if perr := orch.UpdateAppConfig(m.app); perr != nil {
+		if perr := orch.Refresh(m.c.describeAppIdentity(m.app), Refresh{Scope: refreshConfig}); perr != nil {
 			m.c.LogModulePrintf(m.c.Conf.Verbose, config.ConstLogModMaintenance, config.LvlWarn, "Action %s: app %s starts on its former configuration, the push of its variable maps failed: %s", a, m.app.Name, perr)
 		} else {
 			m.c.LogModulePrintf(m.c.Conf.Verbose, config.ConstLogModMaintenance, config.LvlInfo, "Action %s: app %s: its variable maps differed from what repman renders, pushed before its start", a, m.app.Name)
@@ -594,7 +594,7 @@ func (m *appActionMember) Act(a DeployAction) error {
 }
 
 func (m *appActionMember) Start(a DeployAction) error {
-	if err := m.c.Orchestrator().StartAppService(m.app, m.node); err != nil {
+	if err := m.c.Orchestrator().Start(m.c.describeAppIdentity(m.app), m.node); err != nil {
 		return err
 	}
 	if m.instanceLevel() {
@@ -609,7 +609,7 @@ func (m *appActionMember) Start(a DeployAction) error {
 // had not started it yet (dev3, 08/12). An orchestrator that does not list its instances
 // (ErrOrchestratorNotSupported) leaves the monitor state alone to decide.
 func (m *appActionMember) serviceUp() bool {
-	nodes, err := m.c.Orchestrator().AppInstanceNodes(m.app)
+	nodes, err := m.c.Orchestrator().InstanceNodes(m.c.describeAppIdentity(m.app))
 	if err != nil && !errors.Is(err, ErrOrchestratorNotSupported) {
 		return false
 	}
@@ -624,7 +624,7 @@ func (m *appActionMember) Restore(a DeployAction, failedStep string) string {
 	case ActionStepStop:
 		return "as it was (its stop failed)"
 	case ActionStepAct:
-		if err := m.c.Orchestrator().StartAppService(m.app, m.node); err != nil {
+		if err := m.c.Orchestrator().Start(m.c.describeAppIdentity(m.app), m.node); err != nil {
 			return "stopped: the action failed and its start too: " + err.Error()
 		}
 		return "started again on its previous definition"

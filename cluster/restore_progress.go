@@ -4,6 +4,7 @@
 package cluster
 
 import (
+	"github.com/signal18/replication-manager/utils/misc"
 	"fmt"
 	"io"
 	"os"
@@ -302,15 +303,4 @@ func (server *ServerMonitor) GetReseedProgress() *ReseedProgressView {
 }
 
 // humanBytes formats a byte count like "223M" / "100G".
-func humanBytes(b int64) string {
-	const unit = 1024
-	if b < unit {
-		return fmt.Sprintf("%dB", b)
-	}
-	div, exp := int64(unit), 0
-	for n := b / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.0f%c", float64(b)/float64(div), "KMGTPE"[exp])
-}
+func humanBytes(b int64) string { return misc.HumanBytes(b) }

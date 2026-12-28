@@ -1,0 +1,9 @@
+# mysql_command: SET GLOBAL autocommit=0;
+# mysql_default: SET GLOBAL autocommit=1;
+
+# mariadb_command: SET GLOBAL autocommit=0;
+# mariadb_default: SET GLOBAL autocommit=1;
+
+
+[mysqld]
+autocommit=0

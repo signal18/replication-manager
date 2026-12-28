@@ -1,0 +1,136 @@
+{
+  "fset_name": null,
+  "ruleset_name": "mariadb.svc.mrm.proxy.cnf",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/\",\"mode\":\"%%ENV:BINDED_DIR_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\"}",
+      "var_updated": "2023-02-17 16:42:17",
+      "var_name": "proxy_cnf_dir_conf",
+      "id": 5995
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/data/\",\"mode\":\"%%ENV:BINDED_DIR_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\"}",
+      "var_updated": "2023-02-17 16:42:24",
+      "var_name": "proxy_cnf_dir_data",
+      "id": 5996
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/log/\",\"mode\":\"%%ENV:BINDED_DIR_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\"}",
+      "var_updated": "2023-02-17 16:42:58",
+      "var_name": "proxy_cnf_dir_log",
+      "id": 5997
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/keepalived/keepalived.conf",
+          "mode": "%%ENV:BINDED_DIR_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:proxy_cnf_keepalived.conf"
+        }
+      },
+      "var_updated": "2023-02-18 18:35:30",
+      "var_name": "proxy_cnf_keepalived",
+      "id": 5998
+    },
+    {
+      "var_author": "replication-manager replication-manager@signal18.io",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/launcher",
+          "mode": 755,
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:proxy_cnf_launcher"
+        }
+      },
+      "var_updated": "2018-04-09 15:30:19",
+      "var_name": "proxy_cnf_launcher",
+      "id": 6001
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/\",\"mode\":\"%%ENV:BINDED_DIR_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\"}",
+      "var_updated": "2023-02-17 16:42:40",
+      "var_name": "proxy_cnf_dir_init",
+      "id": 6002
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/proxysql/ssl/\",\"mode\":\"%%ENV:BINDED_DIR_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\"}",
+      "var_updated": "2023-02-17 16:43:16",
+      "var_name": "proxy_cnf_dir_proxysql_ssl",
+      "id": 6286
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/haproxy/ssl/\",\"mode\":\"%%ENV:BINDED_DIR_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_UID%%\"}",
+      "var_updated": "2023-02-17 16:42:31",
+      "var_name": "proxy_cnf_dir_haproxy_ssl",
+      "id": 6287
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": "{\"path\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/maxscale/ssl/\",\"mode\":\"%%ENV:BINDED_DIR_PERMS%%\",\"uid\":\"%%ENV:MYSQL_UID%%\",\"gid\":\"%%ENV:MYSQL_GID%%\"}",
+      "var_updated": "2023-02-17 16:43:07",
+      "var_name": "proxy_cnf_dir_maxscale_ssl",
+      "id": 6288
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [
+    "mariadb.svc.basedir",
+    "mariadb.svc.env",
+    "mariadb.svc.mrm.proxy.cnf.haproxy",
+    "mariadb.svc.mrm.proxy.cnf.masterslave",
+    "mariadb.svc.mrm.proxy.cnf.wsrep",
+    "mariadb.svc.mrm.proxy.cnf.multimaster",
+    "mariadb.svc.mrm.proxy.cnf.sphinx",
+    "mariadb.svc.mrm.proxy.cnf.proxysql.default",
+    "mariadb.svc.mrm.proxy.cnf.proxysql.readwritesplit",
+    "mariadb.svc.mrm.proxy.cnf.nonetworkcompress",
+    "mariadb.svc.mrm.proxy.cnf.readonmaster",
+    "mariadb.svc.mrm.proxy.cnf.usessl",
+    "mariadb.svc.mrm.proxy.cnf.masterslave.pinloki",
+    "mariadb.svc.mrm.proxy.cnf.wsrep.pinloki",
+    "mariadb.svc.mrm.proxy.cnf.multimaster.pinloki",
+    "mariadb.svc.mrm.proxy.cnf.proxysql.pgsql",
+    "mariadb.svc.mrm.proxy.cnf.proxysql.pgsql.rwsplit"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1037,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

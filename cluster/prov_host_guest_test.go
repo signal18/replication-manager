@@ -12,6 +12,7 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/config/manager"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -31,11 +32,6 @@ func TestHostVMTagDistinct(t *testing.T) {
 	}
 	if !hasTag("repman;repman-c1", "repman-c1") || hasTag("repman;repman-c10", "repman-c1") {
 		t.Error("hasTag")
-	}
-	for _, bad := range []string{"pve1", "pve1/", "/9000", "pve1/90a0", "pve1/9/0"} {
-		if _, err := parseHostTemplate(bad); err == nil {
-			t.Errorf("%q accepted", bad)
-		}
 	}
 }
 
@@ -58,17 +54,23 @@ func hostContractCluster(t *testing.T, typ string) (*Cluster, *ServerMonitor) {
 // asked; a recorded VM is kept at the unprovisioning.
 func TestProxmoxVMCreationNeedsDeliveredExecutable(t *testing.T) {
 	cl, server := hostContractCluster(t, config.ConstOrchestratorProxmox)
-	o := cl.Orchestrator().(*proxmoxOrchestrator)
-	err := o.ProvisionHost(DatabaseHost(server))
+	o := cl.rawOrchestrator().(*scriptOrchestrator)
+	err := o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server)))
 	if err == nil || !strings.Contains(err.Error(), "orchestrator-proxmox") {
 		t.Fatalf("no executable: %v", err)
 	}
 	cl.Conf.ProvDbHostTemplate = ""
-	if err := o.ProvisionHost(DatabaseHost(server)); err != nil {
-		t.Fatalf("no template, nothing to create: %v", err)
+	// no template: the delivered executable is not asked (an installed one would answer 3),
+	// nothing to create, whatever the host's name resolves to
+	asked := false
+	deliveredOrchestratorExecutableHook = func(*Cluster, string) (string, error) { asked = true; return "", errors.New("asked") }
+	err = o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server)))
+	deliveredOrchestratorExecutableHook = nil
+	if err != nil || asked {
+		t.Fatalf("no template, nothing to create: %v (executable asked: %v)", err, asked)
 	}
 	cl.Conf.ProvDbHostVmids = server.URL + "=pve1/101"
-	if err := o.UnprovisionHost(DatabaseHost(server)); err != nil || cl.Conf.ProvDbHostVmids == "" {
+	if err := o.Unprovision(o.cluster.describeHostIdentity(DatabaseHost(server))); err != nil || cl.Conf.ProvDbHostVmids == "" {
 		t.Fatalf("kept without its executable: %v %q", err, cl.Conf.ProvDbHostVmids)
 	}
 }
@@ -83,7 +85,7 @@ provision-host) echo '{"vmid":"205","node":"region1"}'; echo "quota exceeded" >&
 unprovision-host) echo '{"state":"kept"}' ;;
 esac
 exit 0`)
-	o := cl.Orchestrator().(*scriptOrchestrator)
+	o := cl.rawOrchestrator().(*scriptOrchestrator)
 	// the spec needs the on-premise SSH key: give the guest spec a key file
 	cl.Conf.OnPremiseSSHPrivateKey = writeTestSSHKey(t)
 	err := cl.provisionHostThroughContract(o, DatabaseHost(server))
@@ -139,16 +141,16 @@ func TestScriptHostEnvDataVolume(t *testing.T) {
 	}
 }
 
-// prov-db-host-template is node/vmid on the Proxmox backend only; for an executable (the
-// OpenStack image) it is what the executable reads.
+// prov-db-host-template is what the executable reads (node/vmid for orchestrator-proxmox, the
+// OpenStack image): stored as given, checked by the executable.
 func TestHostTemplateSetterByBackend(t *testing.T) {
-	cl, _ := hostContractCluster(t, config.ConstOrchestratorProxmox)
-	if err := cl.SetProxmoxSetting("prov-db-host-template", "debian-12-generic"); err == nil {
-		t.Fatal("proxmox accepts a template that is not node/vmid")
-	}
-	cl, _ = hostContractCluster(t, config.ConstOrchestratorScript)
-	if err := cl.SetProxmoxSetting("prov-db-host-template", "debian-12-generic"); err != nil || cl.Conf.ProvDbHostTemplate != "debian-12-generic" {
-		t.Fatalf("script: %v %q", err, cl.Conf.ProvDbHostTemplate)
+	// the template is what the executable reads, checked by it at each creation (node/vmid for
+	// orchestrator-proxmox): every backend stores it as given
+	for _, typ := range []string{config.ConstOrchestratorProxmox, config.ConstOrchestratorScript} {
+		cl, _ := hostContractCluster(t, typ)
+		if err := cl.SetProxmoxSetting("prov-db-host-template", "debian-12-generic"); err != nil || cl.Conf.ProvDbHostTemplate != "debian-12-generic" {
+			t.Fatalf("%s: %v %q", typ, err, cl.Conf.ProvDbHostTemplate)
+		}
 	}
 }
 
@@ -159,16 +161,16 @@ func TestDeliveredVMCreationNeedsExecutable(t *testing.T) {
 	cl, server := hostContractCluster(t, config.ConstOrchestratorOpenStack)
 	cl.Conf.WorkingDir = t.TempDir() // no plugins there
 	cl.Conf.OnPremiseSSHPrivateKey = writeTestSSHKey(t)
-	o, ok := cl.Orchestrator().(*scriptOrchestrator)
+	o, ok := cl.rawOrchestrator().(*scriptOrchestrator)
 	if !ok {
 		t.Fatalf("openstack built %T", cl.Orchestrator())
 	}
 	cl.Conf.ProvDbHostTemplate = "debian-12-generic"
-	if err := o.ProvisionHost(DatabaseHost(server)); err == nil || !strings.Contains(err.Error(), "orchestrator-openstack") {
+	if err := o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server))); err == nil || !strings.Contains(err.Error(), "orchestrator-openstack") {
 		t.Fatalf("no executable: %v", err)
 	}
 	cl.Conf.ProvDbHostTemplate = ""
-	if err := o.ProvisionHost(DatabaseHost(server)); err != nil {
+	if err := o.Provision(o.cluster.describeHostIdentity(DatabaseHost(server))); err != nil {
 		t.Fatalf("no template: %v", err)
 	}
 }
@@ -194,7 +196,7 @@ func TestHostGuestSpecAddressNamedServer(t *testing.T) {
 // The executable's output is masked for every secret of its environment, by the block's
 // secret tags as much as by the name's suffix; the other values are left as they are.
 func TestScriptRedactorSecrets(t *testing.T) {
-	redact := scriptRedactor([]string{
+	redact := orchestrators.ScriptRedactor([]string{
 		"REPLICATION_MANAGER_DB_PASSWORD=dbpass-1",
 		"REPLICATION_MANAGER_PROXMOX_API_TOKEN=root@pam!x=tok-2",
 		"REPLICATION_MANAGER_OPENSTACK_APPLICATION_CREDENTIAL=id:appsecret-3",
@@ -223,7 +225,7 @@ func TestScriptRedactorEveryBlockSecret(t *testing.T) {
 			}
 			seen[k] = true
 			env := "REPLICATION_MANAGER_" + strings.ToUpper(strings.ReplaceAll(k, "-", "_")) + "=value-of-" + k
-			if line := scriptRedactor([]string{env})("value-of-" + k); line != "*****" {
+			if line := orchestrators.ScriptRedactor([]string{env})("value-of-" + k); line != "*****" {
 				t.Errorf("%s not masked: %q", k, line)
 			}
 		}

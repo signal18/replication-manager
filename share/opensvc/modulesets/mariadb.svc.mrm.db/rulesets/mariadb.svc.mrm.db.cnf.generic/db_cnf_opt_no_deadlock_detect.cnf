@@ -1,0 +1,10 @@
+# mariadb_command: SET GLOBAL innodb_deadlock_detect=0;
+# mariadb_default: SET GLOBAL innodb_deadlock_detect=1;
+# mariadb_documentation: https://fromdual.com/innodb-deadlock-detect-rather-hands-off
+
+# mysql_command: SET GLOBAL innodb_deadlock_detect=0;
+# mysql_default: SET GLOBAL innodb_deadlock_detect=1;
+
+
+[mysqld]
+innodb_deadlock_detect=0

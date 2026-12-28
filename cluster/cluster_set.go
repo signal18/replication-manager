@@ -12,7 +12,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/signal18/replication-manager/cluster/configurator"
 	"io"
 	"net/http"
 	"os"
@@ -21,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/signal18/replication-manager/cluster/configurator"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/opensvc"
@@ -55,7 +56,7 @@ func (cluster *Cluster) SetStatus() {
 			srv.CheckResourceConsumed()
 		}
 	}
-	cluster.checkAppSensors() // APPERR026: an app's resource sensor that does not report
+	cluster.checkAppSensors()                     // APPERR026: an app's resource sensor that does not report
 	cluster.checkFreshNodeStates()                // CINF0013 on a StandAlone server proven fresh (#1979)
 	cluster.checkStagingCreationStates()          // CINF0014 while create-staging/child runs, WARN0239 when it stopped (#1988)
 	cluster.checkActionStates()                   // CINF0043 while a cluster action runs, ERR00143 a step that stopped it (cluster_action.go)
@@ -1315,8 +1316,8 @@ func (cluster *Cluster) SetDbServersMonitoringCredential(credential string) {
 			}
 		}
 		for _, pri := range cluster.Proxies {
-			if prx, ok := pri.(*ProxySQLProxy); ok {
-				prx.RotateMonitoringPasswords(cluster.GetDbPass())
+			if m, ok := pri.(MonitorAccountHolder); ok {
+				m.RotateMonitoringPasswords(cluster.GetDbPass())
 			}
 		}
 		err := cluster.ProvisionRotatePasswords(cluster.GetDbPass())
@@ -1337,19 +1338,8 @@ func (cluster *Cluster) SetProxyServersCredential(credential string, proxytype s
 		cluster.MarkSecretVersionStoreDirty()
 
 		for _, pri := range cluster.Proxies {
-			_, pass := misc.SplitPair(credential)
-			if prx, ok := pri.(*MariadbShardProxy); ok {
-
-				prx.RotateProxyPasswords(pass)
-				prx.SetCredential(credential)
-				prx.ShardProxy.SetCredential(prx.ShardProxy.URL, prx.User, pass)
-				for _, u := range prx.ShardProxy.Users.ToNewMap() {
-					if u.User == prx.User {
-						dbhelper.SetUserPassword(prx.ShardProxy.Conn, prx.ShardProxy.DBVersion, u.Host, u.User, pass)
-					}
-
-				}
-
+			if d, ok := pri.(DatabaseUsersHolder); ok {
+				d.RotateDatabaseCredential(credential)
 			}
 		}
 	case config.ConstProxySqlproxy:
@@ -1366,13 +1356,8 @@ func (cluster *Cluster) SetProxyServersCredential(credential string, proxytype s
 		}
 		cluster.MarkSecretVersionStoreDirty()
 		for _, pri := range cluster.Proxies {
-			if prx, ok := pri.(*ProxySQLProxy); ok {
-
-				prx.SetAdminCredentials(user, pass)
-				prx.SetCredential(credential)
-				pri.SetCredential(credential)
-				prx.SetRestartCookie()
-
+			if a, ok := pri.(AdminAccountHolder); ok {
+				a.SetAdminCredential(credential)
 			}
 		}
 	case config.ConstProxyMaxscale:
@@ -1862,15 +1847,15 @@ func (cluster *Cluster) SetServicePlan(theplan string) error {
 					hosts := append([]string{}, declared...)
 					for i := 1; i <= srvcount; i++ {
 						if i > srvcountnow {
-							if cluster.GetOrchestrator() == config.ConstOrchestratorLocalhost {
-								port, err := cluster.LocalhostGetFreePort()
+							if cluster.serviceOrchestrator().Traits().HostIsLocal {
+								port, err := cluster.serviceOrchestrator().FreePort(cluster.clusterNamespace())
 								if err != nil {
 									cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlErr, "Adding DB monitor on 127.0.0.1 %s", err)
 								} else {
 									cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Adding DB monitor 127.0.0.1:%s", port)
 								}
 								hosts = append(hosts, "127.0.0.1:"+port)
-							} else if cluster.GetOrchestrator() != config.ConstOrchestratorOnPremise {
+							} else if !cluster.serviceOrchestrator().Traits().AlwaysProvisioned {
 								hosts = append(hosts, servicePlanNewHost(hosts, i))
 							}
 						}
@@ -1896,14 +1881,14 @@ func (cluster *Cluster) SetServicePlan(theplan string) error {
 					cluster.Conf.MdbsProxyHosts = ""
 					// cluster head is used to copy exiting proxy from an other cluster
 					if cluster.Conf.ClusterHead == "" {
-						if cluster.GetOrchestrator() == config.ConstOrchestratorLocalhost {
-							portproxysql, err := cluster.LocalhostGetFreePort()
+						if cluster.serviceOrchestrator().Traits().HostIsLocal {
+							portproxysql, err := cluster.serviceOrchestrator().FreePort(cluster.clusterNamespace())
 							if err != nil {
 								cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlErr, "Adding proxysql monitor on 127.0.0.1 %s", err)
 							} else {
 								cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlInfo, "Adding proxysql monitor 127.0.0.1:%s", portproxysql)
 							}
-							portshardproxy, err := cluster.LocalhostGetFreePort()
+							portshardproxy, err := cluster.serviceOrchestrator().FreePort(cluster.clusterNamespace())
 							if err != nil {
 								cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlErr, "Adding shard proxy monitor on 127.0.0.1 %s", err)
 							} else {
@@ -1939,8 +1924,8 @@ func (cluster *Cluster) SetServicePlan(theplan string) error {
 									cluster.AddSeededProxy(oriProxy.GetType(), oriProxy.GetHost(), oriProxy.GetPort(), oriProxy.GetUser(), oriProxy.GetPass())
 								}
 							}
-							if cluster.GetOrchestrator() == config.ConstOrchestratorLocalhost {
-								portproxysql, err := cluster.LocalhostGetFreePort()
+							if cluster.serviceOrchestrator().Traits().HostIsLocal {
+								portproxysql, err := cluster.serviceOrchestrator().FreePort(cluster.clusterNamespace())
 								if err != nil {
 									cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModTopology, config.LvlErr, "Adding proxysql monitor on 127.0.0.1 %s", err)
 								} else {
@@ -2342,9 +2327,8 @@ func (cluster *Cluster) SetProvDbDockerXtrabackupImg(value string) error {
 	// An empty value turns the injection off: always allowed, whatever the orchestrator, so that a setting can be
 	// cleared (the dashboard's Off) on a cluster where it can no longer be set.
 	if value != "" {
-		if orchestrator := cluster.GetOrchestrator(); orchestrator != config.ConstOrchestratorOpenSVC && orchestrator != config.ConstOrchestratorKubernetes {
-			return fmt.Errorf("prov-db-docker-xtrabackup-img is only supported with the %s and %s orchestrators, this cluster uses %q",
-				config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes, orchestrator)
+		if err := cluster.containerSettingRefusal("prov-db-docker-xtrabackup-img"); err != nil {
+			return err
 		}
 		if err := ValidateXtrabackupImage(value); err != nil {
 			return err
@@ -2381,9 +2365,8 @@ func (cluster *Cluster) setProvDBIdentity(setting string, field *string, value s
 	// run-as identity or an owned data volume. Elsewhere (local, on-premise, SlapOS)
 	// the value would have no effect and would only raise a reprovision cookie for
 	// nothing.
-	if orchestrator := cluster.GetOrchestrator(); orchestrator != config.ConstOrchestratorOpenSVC && orchestrator != config.ConstOrchestratorKubernetes {
-		return fmt.Errorf("%s is only supported with the %s and %s orchestrators, this cluster uses %q",
-			setting, config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes, orchestrator)
+	if err := cluster.containerSettingRefusal(setting); err != nil {
+		return err
 	}
 	if _, _, _, err := ParseDBIdentity(setting, value); err != nil {
 		return err
@@ -3166,7 +3149,8 @@ func (cluster *Cluster) SetProxmoxAPIToken(token string) error {
 
 // SetProxmoxSetting sets one of the plain settings of the proxmox orchestrator:
 // proxmox-api-url, prov-db-host-vmids (validated: host=node/vmid pairs),
-// prov-db-host-template (validated: node/vmid, empty turns the VM creation off),
+// prov-db-host-template (checked by the executable at each creation, empty turns the VM
+// creation off),
 // prov-proxy-host-template (the same for the proxies' VMs), prov-db-host-image-url (an http(s)
 // URL) and prov-db-host-image-checksum (a SHA-512: the image a missing template is built from),
 // prov-db-host-upgrade-script.
@@ -3181,21 +3165,11 @@ func (cluster *Cluster) SetProxmoxSetting(name string, value string) error {
 		}
 		cluster.Conf.ProvDbHostVmids = value
 	case "prov-db-host-template":
-		// node/vmid on the Proxmox backend; for a delivered or client executable (openstack: the
-		// Glance image) what the executable reads, checked by it at each creation
-		if _, proxmox := cluster.Orchestrator().(*proxmoxOrchestrator); value != "" && proxmox {
-			if _, err := parseHostTemplate(value); err != nil {
-				return err
-			}
-		}
+		// what the executable reads (node/vmid for orchestrator-proxmox, the Glance image for
+		// orchestrator-openstack), checked by it at each creation
 		cluster.Conf.ProvDbHostTemplate = value
 	case "prov-proxy-host-template":
-		// the same format and checks as prov-db-host-template: the template of the proxies' VMs
-		if _, proxmox := cluster.Orchestrator().(*proxmoxOrchestrator); value != "" && proxmox {
-			if _, err := parseHostTemplate(value); err != nil {
-				return fmt.Errorf("prov-proxy-host-template: %w", err)
-			}
-		}
+		// the template of the proxies' VMs, read and checked as prov-db-host-template
 		cluster.Conf.ProvProxyHostTemplate = value
 	case "prov-db-host-image-url":
 		if value != "" && !strings.HasPrefix(value, "https://") && !strings.HasPrefix(value, "http://") {

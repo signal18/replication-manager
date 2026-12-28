@@ -1,0 +1,7 @@
+# mariadb_version: 10.4.3 
+# mariadb_documnetation: https://mariadb.com/kb/en/rowid-filtering-optimization/
+# mariadb_command: SET GLOBAL optimizer_switch='rowid_filter=off';
+# mariadb_default: SET GLOBAL optimizer_switch='rowid_filter=on';
+
+[mariadb]
+optimizer_switch='rowid_filter=off'

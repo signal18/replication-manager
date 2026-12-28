@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.replication.multidomains",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.rep_withmultidomains",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/99_with_rep_multidomains.cnf\",\"target\":\"../replication-manager.d/with_rep_multidomains.cnf\"}",
+      "var_updated": "2024-07-29 19:06:13",
+      "var_name": "db_link_multidomains",
+      "id": 5976
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1021,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

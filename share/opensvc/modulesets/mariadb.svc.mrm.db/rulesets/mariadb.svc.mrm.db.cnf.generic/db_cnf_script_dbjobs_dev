@@ -1,0 +1,1566 @@
+#!/bin/bash
+# %%ENV:GENLINE%%
+# Helper functions
+add_ipv6_brackets() {
+    local addr="$1"
+    if [[ "$addr" == *:* ]] && [[ "$addr" != \[*\]* ]]; then
+        echo "[$addr]"
+    else
+        echo "$addr"
+    fi
+}
+
+# Global configuration
+readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly REPMAN_CLIENT="$SCRIPT_DIR/replication-manager-cli"
+
+readonly USER="%%ENV:SVC_CONF_ENV_MYSQL_ROOT_USER%%"
+readonly PASSWORD="$MYSQL_ROOT_PASSWORD"
+readonly MYSQL_PORT="%%ENV:SERVER_PORT%%"
+readonly MYSQL_SERVER="%%ENV:SERVER_HOST%%"
+readonly CLUSTER_NAME="%%ENV:SVC_NAMESPACE%%"
+readonly DB_CONN_PARAMETERS="-u$USER -h$MYSQL_SERVER -p$PASSWORD -P$MYSQL_PORT"
+
+readonly REPLICATION_MANAGER_ADDR="%%ENV:SVC_CONF_ENV_REPLICATION_MANAGER_ADDR%%"
+readonly REPLICATION_MANAGER_URL="%%ENV:SVC_CONF_ENV_REPLICATION_MANAGER_URL%%"
+readonly REPLICATION_MANAGER_HOST="$(add_ipv6_brackets "%%ENV:SVC_CONF_ENV_REPLICATION_MANAGER_URL_HOST%%")"
+readonly REPLICATION_MANAGER_PORT="%%ENV:SVC_CONF_ENV_REPLICATION_MANAGER_URL_PORT%%"
+
+readonly MYSQL_CONF="%%ENV:SVC_CONF_ENV_MYSQL_CONFDIR%%"
+readonly DATADIR="%%ENV:SVC_CONF_ENV_MYSQL_DATADIR%%"
+readonly CLIENT_BASEDIR="%%ENV:SVC_CONF_ENV_CLIENT_BASEDIR%%"
+
+readonly MARIADB_CLIENT="${CLIENT_BASEDIR}/mariadb"
+readonly MARIADB_CHECK="${CLIENT_BASEDIR}/mariadb-check"
+readonly MARIADB_DUMP="${CLIENT_BASEDIR}/mariadb-dump"
+readonly MARIADB_BACKUP="${CLIENT_BASEDIR}/mariabackup"
+
+readonly MYSQL_CLIENT="${CLIENT_BASEDIR}/mysql"
+readonly MYSQL_CHECK="${CLIENT_BASEDIR}/mysqlcheck"
+readonly MYSQL_DUMP="${CLIENT_BASEDIR}/mysqldump"
+readonly XTRABACKUP="${CLIENT_BASEDIR}/xtrabackup"
+readonly INNODBACKUPEX="${CLIENT_BASEDIR}/innobackupex"
+
+SOCAT_BIND="$(add_ipv6_brackets "%%ENV:SERVER_IP%%")"
+if [[ "$SOCAT_BIND" == \[*\]* ]]; then
+    SOCAT_BIND="$SOCAT_BIND,ipv6only=0"
+fi
+readonly SOCAT_BIND
+
+readonly SST_RECEIVER_PORT="%%ENV:SVC_CONF_ENV_SST_RECEIVER_PORT%%"
+
+readonly AUDITLOG="%%ENV:SVC_CONF_ENV_AUDIT_LOG%%"
+readonly SQLERRORLOG="%%ENV:SVC_CONF_ENV_SQL_ERROR_LOG%%"
+readonly ERRORLOG="%%ENV:SVC_CONF_ENV_ERROR_LOG%%"
+readonly SLOWLOG="%%ENV:SVC_CONF_ENV_SLOW_LOG%%"
+
+readonly BACKUPDIR="${DATADIR}/.system/backup"
+readonly TMP_DIR="%%ENV:SVC_CONF_ENV_JOBS_DATADIR%%"
+readonly LOG_DIR="${TMP_DIR}"
+readonly CHECKPOINT_DIR="${TMP_DIR}/checkpoints"
+readonly LOCK_DIR="${TMP_DIR}/locks"
+
+readonly BATCH_SIZE=5
+readonly MAX_RETRIES=3
+readonly API_LOG_FILE="${LOG_DIR}/api_calls.log"
+readonly LOG_MAX_SIZE=1048576  # 1MB
+
+readonly -a JOBS=(
+    "xtrabackup" "mariabackup" "errorlog" "slowquery" 
+    "auditlog" "sqlerrorlog" "zfssnapback" "optimize" 
+    "reseedxtrabackup" "reseedmariabackup" 
+    "flashbackxtrabackup" "flashbackmariadbackup" 
+    "stop" "restart" "start"
+)
+
+readonly LVL_ERROR="ERROR"
+readonly LVL_WARN="WARN"
+readonly LVL_INFO="INFO"
+readonly LVL_DEBUG="DEBUG"
+
+BINARY_CLIENT=""
+BINARY_CHECK=""
+BINARY_DUMP=""
+
+TOKEN=""
+PR_STATUS=0
+PR_LOG=""
+export PATH="$PATH:/usr/local/bin"
+
+select_database_binaries() {
+    if [[ -x "$MARIADB_CLIENT" ]]; then
+        # Use command-line params to preserve existing my.cnf SSL/TLS settings
+        BINARY_CLIENT="$MARIADB_CLIENT $DB_CONN_PARAMETERS"
+        BINARY_CHECK="$MARIADB_CHECK"
+        BINARY_DUMP="$MARIADB_DUMP"
+        send_lines_to_api "Using MariaDB binaries." "main" "$LVL_DEBUG"
+    elif [[ -x "$MYSQL_CLIENT" ]]; then
+        # Use command-line params to preserve existing my.cnf SSL/TLS settings
+        BINARY_CLIENT="$MYSQL_CLIENT $DB_CONN_PARAMETERS"
+        BINARY_CHECK="$MYSQL_CHECK"
+        BINARY_DUMP="$MYSQL_DUMP"
+        send_lines_to_api "Using MySQL binaries." "main" "$LVL_DEBUG"
+    else
+        send_lines_to_api "Neither MariaDB nor MySQL binaries available. Exiting." "main" "$LVL_ERROR"
+        return 1
+    fi
+}
+# Utility helpers
+ensure_directories() {
+    local -a dirs=("$LOG_DIR" "$CHECKPOINT_DIR" "$LOCK_DIR")
+    for dir in "${dirs[@]}"; do
+        mkdir -p "$dir" || {
+            echo "ERROR: Failed to create directory: $dir" >&2
+            return 1
+        }
+    done
+}
+
+validate_environment() {
+    local -a required_vars=(
+        "MYSQL_ROOT_PASSWORD"
+        "MYSQL_SERVER"
+        "MYSQL_PORT"
+        "CLUSTER_NAME"
+    )
+    
+    local missing=()
+    for var in "${required_vars[@]}"; do
+        if [[ -z "${!var:-}" ]]; then
+            missing+=("$var")
+        fi
+    done
+    
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        echo "ERROR: Missing required environment variables: ${missing[*]}" >&2
+        return 1
+    fi
+}
+# Crypto helpers
+pad_pkcs7() {
+    local data="$1"
+    local blocksize=32
+    local len=$(printf "%s" "$data" | wc -c)
+    local pad_len=$((blocksize - (len % blocksize)))
+    local padding=$(printf "%${pad_len}s" | tr ' ' '\x01')
+    printf "%s%s" "$data" "$padding"
+}
+
+derive_key() {
+    local password="${1:-$MYSQL_ROOT_PASSWORD}"
+    local key=$(echo -n "$password" | sha256sum | awk '{print $1}')
+    echo "$key"
+}
+
+derive_iv() {
+    local password="${1:-$MYSQL_ROOT_PASSWORD}"
+    local iv=$(echo -n "$password" | md5sum | awk '{print $1}')
+    echo "$iv"
+}
+
+encrypt_data() {
+    local data="$1"
+    local password="${2:-$MYSQL_ROOT_PASSWORD}"
+    local key=$(derive_key "$password")
+    local iv=$(derive_iv "$password")
+    local padded=$(pad_pkcs7 "$data")
+    local encrypted=$(echo -n "$padded" | openssl aes-256-cbc -a -nosalt -K "$key" -iv "$iv" | tr -d '\n')
+    echo "$encrypted"
+}
+# HTTP helpers
+is_ssl_port() {
+    local port="$1"
+    [[ "$port" == "443" || "$port" == "10005" ]]
+}
+
+extract_http_code() {
+    local response="$1"
+    echo "$response" | grep -i "^HTTP" | head -n1 | awk '{print $2}'
+}
+
+extract_http_body() {
+    local response="$1"
+    echo "$response" | awk 'BEGIN{body=0} /^(\r)?$/ {body=1; next} body {print}' | tr -d '\r'
+}
+
+send_http_request() {
+    local m="$1"
+    local h="$2"
+    local p="$3"
+    local ep="$4"
+    local d="${5:-}"
+    local a="${6:-application/json}"
+    local tok="${7:-}"
+    local to="${8:-60}"
+    
+    # Default to port 10005 if not specified
+    if [[ -z "$p" || "$p" == "$h" ]]; then
+        p=10005
+    fi
+    
+    # Use HTTP/1.0 for binary downloads to avoid chunked transfer encoding corruption
+    # Use HTTP/1.1 for JSON/text responses to benefit from persistent connections
+    local hv="HTTP/1.1"
+    if [[ "$a" == "application/octet-stream" ]]; then
+        hv="HTTP/1.0"
+    fi
+    
+    # Build request (use original host with brackets for HTTP Host header)
+    local req="$m $ep $hv\r\nHost: $h\r\n"
+    req+="Accept: $a\r\n"
+    
+    # Add Authorization header if token provided
+    if [[ -n "$tok" ]]; then
+        req+="Authorization: Bearer $tok\r\n"
+    fi
+    
+    if [[ -n "$d" ]]; then
+        req+="Content-Type: application/json\r\n"
+        req+="Content-Length: ${#d}\r\n"
+        req+="\r\n$d"
+    else
+        req+="\r\n"
+    fi
+    
+    # Choose protocol based on port (IPv6 brackets are REQUIRED for socat)
+    local st
+    local so="connect-timeout=$to"
+    
+    if is_ssl_port "$p"; then
+        st="OPENSSL:$h:$p,verify=0,$so"
+    else
+        st="TCP:$h:$p,$so"
+    fi
+    
+    echo -en "$req" | socat - "$st" 2> >(grep -v "refusing to set empty SNI host name" >&2)
+}
+# API helpers
+send_http_get() {
+    local h="$1"
+    local p="$2"
+    local ep="$3"
+    send_http_request "GET" "$h" "$p" "$ep"
+}
+
+send_http_get_authenticated() {
+    local h="$1"
+    local p="$2"
+    local ep="$3"
+    local tok="$4"
+    send_http_request "GET" "$h" "$p" "$ep" "" "application/json" "$tok"
+}
+
+send_encrypted_api_request() {
+    local h="$1"
+    local p="$2"
+    local ep="$3"
+    local d="$4"
+    local pw="${5:-$MYSQL_ROOT_PASSWORD}"
+    if [[ -z "$p" || "$p" == "$h" ]]; then
+        p=10005
+    fi
+    local ed=""
+    if [[ -n "$d" ]]; then
+        ed=$(encrypt_data "$d" "$pw")
+    fi
+    local jd="{\"data\":\"$ed\"}"
+    send_http_request "POST" "$h" "$p" "$ep" "$jd"
+}
+
+rotate_log_file() {
+    local lf="$1"
+    local ms="${2:-1048576}"
+    if [[ ! -f "$lf" ]]; then
+        return 0
+    fi
+    local sz
+    sz=$(stat -c%s "$lf" 2>/dev/null || echo 0)
+    if ((sz > ms)); then
+        cp -f "$lf" "${lf}.bak"
+        : > "$lf"
+    fi
+}
+
+send_to_api_with_retry() {
+    local h="$1"
+    local p="$2"
+    local ep="$3"
+    local d="$4"
+    local mr="${5:-3}"
+    local pw="${6:-$MYSQL_ROOT_PASSWORD}"
+    local lf="${7:-$LOG_DIR/api_calls.log}"
+    local i=0
+    while ((i < mr)); do
+        local rsp
+        rsp=$(send_encrypted_api_request "$h" "$p" "$ep" "$d" "$pw")
+        local code
+        code=$(extract_http_code "$rsp")
+        if [[ "$code" == "200" ]]; then
+            return 0
+        fi
+        ((i++))
+        [[ $i -lt $mr ]] && sleep 2
+    done
+    mkdir -p "$(dirname "$lf")"
+    rotate_log_file "$lf"
+    {
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] API call failed after $mr attempts"
+        echo "Destination: $h:$p Endpoint: $ep"
+        echo "Response: $rsp"
+        echo "---"
+    } >> "$lf"
+    return 1
+}
+
+check_log_level() {
+    local c="$1"
+    local t="$2"
+    local l="$3"
+    local h="$REPLICATION_MANAGER_HOST"
+    local p="$REPLICATION_MANAGER_PORT"
+    local ep="/api/clusters/${c}/jobs-log-level/${t}/${l}"
+    local rsp
+    rsp=$(send_encrypted_api_request "$h" "$p" "$ep" "")
+    local code
+    code=$(extract_http_code "$rsp")
+    local b
+    b=$(extract_http_body "$rsp" | tr -d '\n')
+    if [[ "$code" == "200" && "$b" == "true" ]]; then
+        return 0
+    elif [[ "$code" == "500" && "$b" == "false" ]]; then
+        return 1
+    else
+        return 2
+    fi
+}
+
+send_lines_to_api() {
+    local ln="$1"
+    local j="${2:-main}"
+    local l="${3:-$LVL_DEBUG}"
+    local h="$REPLICATION_MANAGER_HOST"
+    local p="$REPLICATION_MANAGER_PORT"
+    check_log_level "$CLUSTER_NAME" "$j" "$l" || return 0
+    local d="{\"server\":\"$MYSQL_SERVER:$MYSQL_PORT\",\"secret\":\"$MYSQL_ROOT_PASSWORD\",\"log\":\"$ln\",\"level\":\"$l\"}"
+    local ep="/api/clusters/$CLUSTER_NAME/servers/$MYSQL_SERVER/$MYSQL_PORT/write-log/$j"
+    send_to_api_with_retry "$h" "$p" "$ep" "$d" "$MAX_RETRIES"
+}
+
+check_task_needs() {
+    local c="$1"
+    local s="$2"
+    local p="$3"
+    local t="$4"
+    local h="$REPLICATION_MANAGER_HOST"
+    local ap="$REPLICATION_MANAGER_PORT"
+    local ep="/api/clusters/${c}/servers/${s}/${p}/needs/${t}"
+    local rsp
+    rsp=$(send_encrypted_api_request "$h" "$ap" "$ep" "{\"server\":\"$s:$p\",\"secret\":\"$MYSQL_ROOT_PASSWORD\"}")
+    local code
+    code=$(extract_http_code "$rsp")
+    local b
+    b=$(extract_http_body "$rsp" | tr -d '\n')
+    if [[ "$code" == "200" && "$b" == "true" ]]; then
+        return 0
+    elif [[ "$code" == "500" && "$b" == "false" ]]; then
+        return 1
+    else
+        return 2
+    fi
+}
+# Print defaults
+secret_login() {
+    local c="$1"
+    local s="$2"
+    local p="$3"
+    local es
+    es=$(encrypt_data "{\"server\":\"$s:$p\", \"secret\":\"$MYSQL_ROOT_PASSWORD\"}")
+    local h="$REPLICATION_MANAGER_HOST"
+    local ap="$REPLICATION_MANAGER_PORT"
+    local ep="/api/clusters/${c}/servers/${s}/${p}/secret-login"
+    local jd="{\"data\":\"$es\"}"
+    local rsp
+    rsp=$(send_http_request "POST" "$h" "$ap" "$ep" "$jd")
+    local code
+    code=$(extract_http_code "$rsp")
+    local b
+    b=$(extract_http_body "$rsp")
+    if [[ "$code" == "200" ]]; then
+        local tok
+        tok=$(echo "$b" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+        if [[ -n "$tok" ]]; then
+            echo "$tok"
+            return 0
+        else
+            return 2
+        fi
+    elif [[ "$code" == "403" || "$code" == "401" ]]; then
+        return 1
+    else
+        return 2
+    fi
+}
+
+fetch_config_receiver() {
+    local ep="/api/clusters/$CLUSTER_NAME/servers/$MYSQL_SERVER/$MYSQL_PORT/config-receiver"
+    local rsp
+    if [[ -n "$TOKEN" ]]; then
+        rsp=$(send_http_get_authenticated "$REPLICATION_MANAGER_HOST" "$REPLICATION_MANAGER_PORT" "$ep" "$TOKEN")
+    else
+        rsp=$(send_http_get "$REPLICATION_MANAGER_HOST" "$REPLICATION_MANAGER_PORT" "$ep")
+    fi
+    local code
+    code=$(extract_http_code "$rsp")
+    if [[ "$code" != "200" ]]; then
+        send_lines_to_api "ERROR: Failed to fetch config receiver, HTTP $code" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    extract_http_body "$rsp"
+}
+
+need_refresh_config() {
+    local ep="/api/clusters/$CLUSTER_NAME/servers/$MYSQL_SERVER/$MYSQL_PORT/need-config-refresh"
+    local rsp
+    rsp=$(send_http_get "$REPLICATION_MANAGER_HOST" "$REPLICATION_MANAGER_PORT" "$ep")
+    local code
+    code=$(extract_http_code "$rsp")
+    [[ "$code" == "200" ]]
+}
+
+fetch_and_extract_config() {
+    local dir="$1"
+    local tok="${2:-}"
+    local ep="/api/clusters/$CLUSTER_NAME/servers/$MYSQL_SERVER/$MYSQL_PORT/config-dummy-sender"
+    send_lines_to_api "Requesting config send via cookie-based push mechanism..." "print-defaults" "$LVL_DEBUG"
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    local to=10
+    send_lines_to_api "Connecting to: $REPLICATION_MANAGER_HOST:$REPLICATION_MANAGER_PORT" "print-defaults" "$LVL_DEBUG"
+    local rsp
+    if [[ -n "$tok" ]]; then
+        send_lines_to_api "Using authenticated POST request with token" "print-defaults" "$LVL_DEBUG"
+        rsp=$(send_http_request "POST" "$REPLICATION_MANAGER_HOST" "$REPLICATION_MANAGER_PORT" "$ep" "" "application/json" "$tok" "$to" 2>"$LOG_DIR/config_request.err")
+    else
+        send_lines_to_api "Using non-authenticated POST request" "print-defaults" "$LVL_DEBUG"
+        rsp=$(send_http_request "POST" "$REPLICATION_MANAGER_HOST" "$REPLICATION_MANAGER_PORT" "$ep" "" "application/json" "" "$to" 2>"$LOG_DIR/config_request.err")
+    fi
+    if [[ -z "$rsp" ]]; then
+        send_lines_to_api "ERROR: No response received from API" "print-defaults" "$LVL_ERROR"
+        send_lines_to_api "Connection: $REPLICATION_MANAGER_HOST:$REPLICATION_MANAGER_PORT" "print-defaults" "$LVL_ERROR"
+        if [ -f "$LOG_DIR/config_request.err" ]; then
+            local ec
+            ec=$(cat "$LOG_DIR/config_request.err" 2>/dev/null)
+            if [[ -n "$ec" ]]; then
+                send_lines_to_api "Error details: $ec" "print-defaults" "$LVL_ERROR"
+            fi
+        fi
+        return 1
+    fi
+    local code
+    code=$(extract_http_code "$rsp")
+    local jb
+    jb=$(extract_http_body "$rsp")
+    send_lines_to_api "HTTP Status: $code" "print-defaults" "$LVL_DEBUG"
+    if [[ "$code" != "200" ]]; then
+        send_lines_to_api "ERROR: API returned status $code" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    local sp
+    sp=$(echo "$jb" | grep -o '"sst_port":"[^"]*"' | cut -d'"' -f4)
+    local sh
+    sh=$(echo "$jb" | grep -o '"sst_host":"[^"]*"' | cut -d'"' -f4)
+    local st
+    st=$(echo "$jb" | grep -o '"status":"[^"]*"' | cut -d'"' -f4)
+    if [[ -z "$sp" || -z "$sh" ]]; then
+        send_lines_to_api "ERROR: Failed to parse SST port/host from API response" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    send_lines_to_api "Config send queued (status: $st)" "print-defaults" "$LVL_INFO"
+    send_lines_to_api "Config will be sent to $sh:$sp" "print-defaults" "$LVL_DEBUG"
+    local cf="$dir/config.tar.gz"
+    local lt=300
+    send_lines_to_api "Opening TCP listener on port $sp..." "print-defaults" "$LVL_DEBUG"
+    if ! command -v socat >/dev/null 2>&1; then
+        send_lines_to_api "ERROR: 'socat' command not found - required for receiving config" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    timeout "$lt" socat -u "TCP-LISTEN:$sp,reuseaddr" "OPEN:$cf,creat,trunc" > "$LOG_DIR/socat_listener.log" 2>&1 &
+    local pid=$!
+    send_lines_to_api "Listener started (PID: $pid), waiting for config delivery (timeout: ${lt}s)..." "print-defaults" "$LVL_DEBUG"
+    wait $pid
+    local rc=$?
+    if [[ $rc -eq 124 ]]; then
+        send_lines_to_api "ERROR: Timeout waiting for config delivery after ${lt}s" "print-defaults" "$LVL_ERROR"
+        return 1
+    elif [[ $rc -ne 0 ]]; then
+        send_lines_to_api "ERROR: Listener failed with exit code $rc" "print-defaults" "$LVL_ERROR"
+        if [ -f "$LOG_DIR/socat_listener.log" ]; then
+            send_lines_to_api "Listener log: $(cat "$LOG_DIR/socat_listener.log")" "print-defaults" "$LVL_ERROR"
+        fi
+        return 1
+    fi
+    if [[ ! -s "$cf" ]]; then
+        local sz
+        sz=$(stat -c%s "$cf" 2>/dev/null || echo 0)
+        send_lines_to_api "ERROR: Received config file is empty (size: $sz bytes)" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    local sz
+    sz=$(stat -c%s "$cf" 2>/dev/null || echo 0)
+    send_lines_to_api "Received config file: $sz bytes" "print-defaults" "$LVL_DEBUG"
+    local ft
+    ft=$(file -b "$cf" 2>/dev/null || echo "unknown")
+    send_lines_to_api "File type: $ft" "print-defaults" "$LVL_DEBUG"
+    local fb
+    fb=$(head -c 20 "$cf" | od -An -tx1 | tr -d ' \n')
+    send_lines_to_api "First bytes (hex): ${fb:0:40}" "print-defaults" "$LVL_DEBUG"
+    if head -c 100 "$cf" | grep -q "^HTTP\|^<html\|^{"; then
+        send_lines_to_api "ERROR: Received file appears to be an HTTP error response, not a tarball" "print-defaults" "$LVL_ERROR"
+        send_lines_to_api "First 200 bytes: $(head -c 200 "$cf")" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    local tout
+    send_lines_to_api "Attempting gzip extraction (tar xzf)..." "print-defaults" "$LVL_DEBUG"
+    if tout=$(tar xzf "$cf" -C "$dir" 2>&1); then
+        send_lines_to_api "Successfully extracted as gzip compressed tar" "print-defaults" "$LVL_DEBUG"
+    else
+        send_lines_to_api "Gzip extraction failed: $tout" "print-defaults" "$LVL_WARN"
+        send_lines_to_api "Trying uncompressed extraction (tar xf)..." "print-defaults" "$LVL_DEBUG"
+        if tout=$(tar xf "$cf" -C "$dir" 2>&1); then
+            send_lines_to_api "Successfully extracted as uncompressed tar" "print-defaults" "$LVL_DEBUG"
+        else
+            send_lines_to_api "ERROR: All extraction methods failed" "print-defaults" "$LVL_ERROR"
+            send_lines_to_api "Final tar error: $tout" "print-defaults" "$LVL_ERROR"
+            send_lines_to_api "First 200 chars of file: $(head -c 200 "$cf" | cat -v)" "print-defaults" "$LVL_ERROR"
+            if command -v file >/dev/null 2>&1; then
+                local dt
+                dt=$(file "$cf" 2>/dev/null)
+                send_lines_to_api "Detailed file type: $dt" "print-defaults" "$LVL_ERROR"
+            fi
+            return 1
+        fi
+    fi
+    if [[ "$(id -u)" == "0" && -d "$dir/etc/mysql" ]]; then
+        chown -R 999:999 "$dir/etc/mysql" 2>/dev/null || true
+    fi
+    return 0
+}
+
+create_dummy_config_file() {
+    local base_dir="$1"
+    local dummy_config_file="$base_dir/dummy.cnf"
+    
+    cat > "$dummy_config_file" <<EOF
+[mysqld]
+!includedir $base_dir/etc/mysql/conf.d
+!includedir $base_dir/etc/mysql/custom.d
+EOF
+    
+    if [[ $? -ne 0 ]]; then
+        send_lines_to_api "ERROR: Failed to create dummy.cnf" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    
+    # Set ownership if running as root
+    if [[ "$(id -u)" == "0" ]]; then
+        chown 999:999 "$dummy_config_file" 2>/dev/null || true
+    fi
+    
+    return 0
+}
+
+send_mariadb_defaults() {
+    local defaults_file="$1"
+    local receiver_addr="$2"
+    local log_file="$3"
+    
+    # Check if mariadbd exists, otherwise use mysqld
+    local command="mariadbd"
+    if ! command -v "$command" >/dev/null 2>&1; then
+        send_lines_to_api "'mariadbd' not found, falling back to 'mysqld'" "print-defaults" "$LVL_INFO"
+        command="mysqld"
+    fi
+    
+    if ! command -v "$command" >/dev/null 2>&1; then
+        send_lines_to_api "ERROR: Neither 'mariadbd' nor 'mysqld' found in PATH" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    
+    # Run command and capture output
+    local output=$($command --defaults-file="$defaults_file" --print-defaults 2>&1)
+    
+    if [[ $? -ne 0 ]]; then
+        send_lines_to_api "ERROR: Failed to execute $command: $output" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    
+    # Process output: replace ' --' with newline
+    local processed_output=$(echo "$output" | sed 's/ --/\n--/g')
+    
+    # Send over TCP using socat
+    local recv_host="${receiver_addr%%:*}"
+    local recv_port="${receiver_addr##*:}"
+    
+    if ! echo "$processed_output" | socat -u STDIN "TCP:$recv_host:$recv_port"; then
+        send_lines_to_api "ERROR: Failed to send data to $receiver_addr" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    
+    # Log output
+    echo "$processed_output" > "$log_file"
+    
+    send_lines_to_api "Output sent to $receiver_addr and logged to $log_file" "print-defaults" "$LVL_DEBUG"
+    return 0
+}
+
+read_cmdline_args() {
+    local pid="$1"
+    local cmdline_path="/proc/$pid/cmdline"
+    
+    if [[ ! -f "$cmdline_path" ]]; then
+        send_lines_to_api "ERROR: Cannot read cmdline for PID $pid" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    
+    tr '\0' '\n' < "$cmdline_path"
+}
+
+print_defaults_from_pidfile() {
+    local monitor_addr="$1"
+    local current_port="$2"
+    local current_pid_file="$3"
+    local default_config_path="$4"
+    local log_file="$5"
+    
+    # If pid_file doesn't exist, use default config
+    if [[ -z "$current_pid_file" || ! -f "$current_pid_file" ]]; then
+        send_lines_to_api "PID file not found, using default config path" "print-defaults" "$LVL_INFO"
+        send_mariadb_defaults "$default_config_path" "$monitor_addr:$current_port" "$log_file"
+        return $?
+    fi
+    
+    # Read PID from file
+    local pid=$(cat "$current_pid_file" | tr -d '[:space:]')
+    
+    if [[ -z "$pid" ]]; then
+        send_lines_to_api "PID file is empty" "print-defaults" "$LVL_WARN"
+        return 1
+    fi
+    
+    # Check if process exists
+    if [[ ! -d "/proc/$pid" ]]; then
+        send_lines_to_api "Process with PID $pid not found" "print-defaults" "$LVL_WARN"
+        return 1
+    fi
+    
+    # Read command line arguments
+    local defaults_file=""
+    while IFS= read -r arg; do
+        if [[ "$arg" == --defaults-file=* ]]; then
+            defaults_file="${arg#--defaults-file=}"
+            break
+        fi
+    done < <(read_cmdline_args "$pid")
+    
+    # Use default if not found
+    if [[ -z "$defaults_file" ]]; then
+        defaults_file="$default_config_path"
+    fi
+    
+    # Send defaults
+    send_mariadb_defaults "$defaults_file" "$monitor_addr:$current_port" "$log_file"
+}
+
+print_defaults_for_fetch() {
+    local monitor_addr="$1"
+    local dummy_port="$2"
+    local default_config_path="$3"
+    local log_file="$4"
+    
+    local extract_dir="/bootstrap/dummy"
+    
+    # Fetch and extract configuration (use global TOKEN if available)
+    if ! fetch_and_extract_config "$extract_dir" "$TOKEN"; then
+        send_lines_to_api "ERROR: Failed to fetch and extract configuration" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    
+    # Create dummy config file
+    if ! create_dummy_config_file "$extract_dir"; then
+        send_lines_to_api "ERROR: Failed to create dummy.cnf file" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+    
+    # Run mariadbd with dummy configuration
+    if send_mariadb_defaults "$extract_dir/dummy.cnf" "$monitor_addr:$dummy_port" "$log_file"; then
+        send_lines_to_api "Dry run (dummy) completed successfully" "print-defaults" "$LVL_DEBUG"
+        return 0
+    else
+        send_lines_to_api "ERROR: Dry run (dummy) failed" "print-defaults" "$LVL_ERROR"
+        return 1
+    fi
+}
+
+parse_json_field() {
+    local json="$1"
+    local field="$2"
+    echo "$json" | grep -o "\"$field\":\"[^\"]*\"" | cut -d'"' -f4
+}
+
+run_config_print_jobs() {
+    send_lines_to_api "Fetching config receiver information..." "print-defaults" "$LVL_DEBUG"
+    
+    # Fetch receiver info
+    local receiver_json=$(fetch_config_receiver) || return 1
+    
+    # Parse JSON response
+    local monitor_address=$(parse_json_field "$receiver_json" "monitor_address")
+    local dummy_config_port=$(parse_json_field "$receiver_json" "dummy_config_port")
+    local current_config_port=$(parse_json_field "$receiver_json" "current_config_port")
+    local current_pid_file=$(parse_json_field "$receiver_json" "current_pid_file")
+    local default_config_path=$(parse_json_field "$receiver_json" "default_config_dir")
+    
+    send_lines_to_api "Monitor Address: $monitor_address, Dummy Port: $dummy_config_port, Current Port: $current_config_port" "print-defaults" "$LVL_DEBUG"
+    
+    # Prepare log files
+    local dummy_log="$LOG_DIR/dummy.log"
+    local current_log="$LOG_DIR/current.log"
+    
+    # Run both jobs in parallel
+    print_defaults_for_fetch "$monitor_address" "$dummy_config_port" "$default_config_path" "$dummy_log" &
+    local pid_dummy=$!
+    
+    print_defaults_from_pidfile "$monitor_address" "$current_config_port" "$current_pid_file" "$default_config_path" "$current_log" &
+    local pid_current=$!
+    
+    # Wait for both to complete
+    wait $pid_dummy
+    local status_dummy=$?
+    
+    wait $pid_current
+    local status_current=$?
+    
+    # Log results
+    send_lines_to_api "Both configuration checks completed." "print-defaults" "$LVL_INFO"
+    send_lines_to_api "Dummy result: $([ $status_dummy -eq 0 ] && echo 'Success' || echo 'Failed') - Output in $dummy_log" "print-defaults" "$LVL_INFO"
+    send_lines_to_api "Current result: $([ $status_current -eq 0 ] && echo 'Success' || echo 'Failed') - Output in $current_log" "print-defaults" "$LVL_INFO"
+    
+    return 0
+}
+# Job checks
+check_jobs_receiver() {
+    local cluster="$1"
+    local server="$2"
+    local port="$3"
+    local api_host="$REPLICATION_MANAGER_HOST"
+    local api_port="$REPLICATION_MANAGER_PORT"
+    
+    local endpoint="/api/clusters/${cluster}/servers/${server}/${port}/actions/receive-jobs-check"
+    local response=$(send_encrypted_api_request "$api_host" "$api_port" "$endpoint" "{\"server\":\"$server:$port\",\"secret\":\"$MYSQL_ROOT_PASSWORD\"}")
+
+    local http_code=$(extract_http_code "$response")
+    local body=$(extract_http_body "$response")
+    
+    # Process successful response
+    if [[ "$http_code" == "200" && "$body" == RECEIVER_PORT=* ]]; then
+        local recv_port="${body#RECEIVER_PORT=}"
+        
+        # Validate the port is numeric and within range
+        if [[ "$recv_port" =~ ^[0-9]+$ && "$recv_port" -ge 1 && "$recv_port" -le 65535 ]]; then
+            echo "$recv_port"
+            return 0
+        else
+            echo "error"
+            return 2  # invalid port
+        fi
+    else
+        echo "error"
+        return 1  # API or server error
+    fi
+}
+
+request_jobs_upgrade() {
+    local cluster="$1"
+    local server="$2"
+    local port="$3"
+    local api_host="$REPLICATION_MANAGER_HOST"
+    local api_port="$REPLICATION_MANAGER_PORT"
+    local endpoint="/api/clusters/${cluster}/servers/${server}/${port}/actions/send-jobs-upgrade"
+    local response=$(send_encrypted_api_request "$api_host" "$api_port" "$endpoint" "{\"server\":\"$server:$port\",\"secret\":\"$MYSQL_ROOT_PASSWORD\"}")
+    
+    local http_code=$(extract_http_code "$response")
+    [[ "$http_code" == "200" ]]
+}
+# Log processing
+create_log_lock_file() {
+    local lock_file="$1"
+    local job="$2"
+    if [ -e "$lock_file" ]; then
+        send_lines_to_api "Lock file $lock_file for $job exists. Exiting." "$job" "$LVL_DEBUG"
+        return 1
+    fi
+    touch "$lock_file"
+    return 0
+}
+
+remove_log_lock_file() {
+    local lock_file="$1"
+    if [ -e "$lock_file" ]; then
+        rm -f "$lock_file"
+    fi
+}
+
+remove_run_lockdir() {
+    local j="$1"
+    local sl=$2
+    local rd="$LOG_DIR/$j.run"
+    local lf="$LOCK_DIR/${j}_lockfile"
+    local w=0
+    local mw=10
+    if [ -e "$lf" ]; then
+        while [ -e "$lf" ] && [ $w -lt $mw ]; do
+            sleep 1
+            ((w++))
+        done
+    fi
+    if [ -d "$rd" ]; then
+        rmdir "$rd"
+    fi
+    if [ -n "$sl" ]; then
+        sleep "$sl"
+    fi
+}
+
+wait_for_run_lockdir() {
+    local rd="$1"
+    local j="$2"
+    local to=30
+    local st
+    st=$(date +%s)
+    send_lines_to_api "Waiting for $rd directory...\n" "$j" "$LVL_DEBUG"
+    while [[ ! -d "$rd" ]]; do
+        sleep 0.5
+        local ct
+        ct=$(date +%s)
+        local el=$((ct - st))
+        if ((el >= to)); then
+            send_lines_to_api "Timeout reached while waiting for $j.run lockdir.\n" "$j" "$LVL_ERROR"
+            return 1
+        fi
+    done
+    send_lines_to_api "$rd directory found...\n" "$j" "$LVL_DEBUG"
+    return 0
+}
+
+wait_for_log_file() {
+    local lf="$1"
+    local j="$2"
+    local to=60
+    local st
+    st=$(date +%s)
+    send_lines_to_api "Waiting for $lf file...\n" "$j" "$LVL_DEBUG"
+    while [[ ! -f "$lf" ]]; do
+        sleep 0.5
+        local ct
+        ct=$(date +%s)
+        local el=$((ct - st))
+        if ((el >= to)); then
+            send_lines_to_api "Timeout reached while waiting for $lf file. Please check log manually if needed. \n" "$j" "$LVL_ERROR"
+            return 1
+        fi
+    done
+    send_lines_to_api "$lf file found...\n" "$j" "$LVL_DEBUG"
+    return 0
+}
+
+read_log_file() {
+    local log_file="$1"
+    local checkpoint_file="$2"
+    local job="$3"
+    local run_lockdir="$4"
+    local batch_var="$5"
+    
+    local last_read=0
+    local current_line=$((last_read + 1))
+    local num_lines=$(wc -l < "$log_file")
+    local batch=""
+
+    if [[ -s "$checkpoint_file" ]]; then
+        last_read=$(cat "$checkpoint_file")
+        current_line=$((last_read + 1))
+    fi
+
+    if [ "$current_line" -gt "$num_lines" ]; then
+        return
+    fi
+
+    if [ -f "$log_file" ]; then
+        while IFS= read -r line; do
+            escaped=$(printf '%s' "$line" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\n/\\n/g')
+
+            if [[ ! -d "$run_lockdir" ]]; then
+                send_lines_to_api "Run file has been deleted. Processing remaining lines.\n" "$job" "$LVL_DEBUG"
+                break
+            fi
+
+            batch+="$escaped\n"
+            if ((current_line % BATCH_SIZE == 0)); then
+                send_lines_to_api "$batch" "$job" "$LVL_DEBUG"
+                batch=""
+            fi
+
+            echo "$current_line" >"$checkpoint_file"
+            ((current_line++))
+
+        done < <(sed -n "${current_line},\$p" "$log_file")
+
+        # Send any remaining lines in the batch after the first loop
+        if [[ -n "$batch" ]]; then
+            send_lines_to_api "$batch" "$job" "$LVL_DEBUG"
+        fi
+    fi
+}
+
+process_log_file() {
+    local job="$1"
+    local log_file
+    case "$job" in
+    "mariabackup"|"xtrabackup")
+        log_file="$LOG_DIR/backup.out"
+        ;;
+    "reseedmariabackup"|"reseedxtrabackup")
+        log_file="$LOG_DIR/reseed.out"
+        ;;
+    "flashbackmariabackup"|"flashbackxtrabackup")
+        log_file="$LOG_DIR/flash.out"
+        ;;
+    *)
+        log_file="$LOG_DIR/$job.process.out"
+        ;;
+    esac
+
+    local checkpoint_file="$CHECKPOINT_DIR/$job.checkpoint"
+    local run_lockdir="$LOG_DIR/$job.run"
+    local lock_file="$LOCK_DIR/${job}_lockfile"
+
+    if ! create_log_lock_file "$lock_file" "$job"; then
+        return
+    fi
+
+    # Ensure lock file is removed on script exit. Using trap to handle unexpected exit. This will not interfere with other traps since it's a separate subshell.
+    trap 'remove_log_lock_file "$lock_file"' EXIT
+
+    if ! wait_for_run_lockdir "$run_lockdir" "$job"; then
+        remove_log_lock_file "$lock_file"
+        return
+    fi
+
+    if ! wait_for_log_file "$log_file" "$job"; then
+        remove_log_lock_file "$lock_file"
+        return
+    fi
+
+    local last_line=0
+    if [[ -f "$checkpoint_file" ]]; then
+        last_line=$(cat "$checkpoint_file")
+    fi
+
+    send_lines_to_api "Last checkpoint on "$checkpoint_file" is: $last_line.\n" "$job" "$LVL_DEBUG"
+
+    local exec_once=1
+
+    # processing until the end of the file and loop until run file deleted
+    while [[ -d "$run_lockdir" ]] || [[ "$exec_once" -eq 1 ]]; do
+        exec_once=0
+        read_log_file "$log_file" "$checkpoint_file" "$job" "$run_lockdir"
+    done
+
+    # Final pass: process any remaining lines after run lockdir is deleted
+    local last_read=0
+    local current_line=1
+    local num_lines=$(wc -l < "$log_file")
+    local batch=""
+
+    if [[ -s "$checkpoint_file" ]]; then
+        last_read=$(cat "$checkpoint_file")
+        current_line=$((last_read + 1))
+    fi
+
+    if [ "$current_line" -le "$num_lines" ] && [ -f "$log_file" ]; then
+        while IFS= read -r line; do
+            escaped=$(printf '%s' "$line" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\n/\\n/g')
+            
+            batch+="$escaped\n"
+            if ((current_line % BATCH_SIZE == 0)); then
+                send_lines_to_api "$batch" "$job" "$LVL_DEBUG"
+                batch=""
+            fi
+
+            echo "$current_line" >"$checkpoint_file"
+            ((current_line++))
+        done < <(sed -n "${current_line},\$p" "$log_file")
+        
+        if [[ -n "$batch" ]]; then
+            send_lines_to_api "$batch" "$job" "$LVL_DEBUG"
+        fi
+    fi
+
+    send_lines_to_api "Removing checkpoint file.\n" "$job" "$LVL_DEBUG"
+    rm -f "$checkpoint_file"
+
+    remove_log_lock_file "$lock_file"
+}
+# Job helpers
+dblogfile() {
+    local DBLOG="$1"
+    local JOB="$2"
+    local STATEFILE="$TMP_DIR/${JOB}.state"
+
+    # Ensure log file exists
+    [ ! -f "$DBLOG" ] && touch "$DBLOG"
+
+    local LAST_LINE=""
+    [ -f "$STATEFILE" ] && LAST_LINE=$(cat "$STATEFILE")
+
+    local NEXT_LINE=1
+
+    if [ -n "$LAST_LINE" ]; then
+        # Find the last occurrence of LAST_LINE
+        if grep -Fxn -- "$LAST_LINE" "$DBLOG" >$TMP_DIR/match_pos; then
+            local LAST_MATCH_LINE
+            LAST_MATCH_LINE=$(cut -d: -f1 $TMP_DIR/match_pos | tail -n 1)
+            NEXT_LINE=$((LAST_MATCH_LINE + 1))
+        fi
+    fi
+
+    # Extract new lines into temporary file
+    local TMPLOG="$TMPDIR/${JOB}.newlines"
+    tail -n +"$NEXT_LINE" "$DBLOG" > "$TMPLOG"
+
+    # If DB log has content
+    if [ -s "$TMPLOG" ]; then
+        # Send content via socat
+        socat -u stdio TCP:$ADDRESS < "$TMPLOG" &>"$LOG_DIR/$JOB.process.out"
+    else
+        # Send empty payload
+        echo -n | socat -u stdio TCP:$ADDRESS &>"$LOG_DIR/$JOB.process.out"
+    fi
+}
+
+socatCleaner() {
+    local pid=$(lsof -t -i:$SST_RECEIVER_PORT -sTCP:LISTEN 2>/dev/null)
+    if [[ -n "$pid" ]]; then
+        kill -9 $pid
+    fi
+}
+
+doneJob() {
+    jobstate=3
+    done=1
+    case "$job" in
+    mariabackup | xtrabackup )
+        matches=$(sed -n '/[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\} [0-9]\{2\}:[0-9]\{2\}:[0-9]\{2\} completed OK!/p' $LOG_DIR/backup.out)
+        if [ ! -n "$matches" ]; then
+            jobstate=5
+            done=0
+            echo "No successful record (complete OK!) found in $LOG_DIR/backup.out." >>$LOG_DIR/$job.out
+        fi
+        ;;
+    esac
+
+    if [[ "$job" == reseed* || "$job" == flashback* ]]; then
+        if [ "$PR_STATUS" -ne 0 ]; then
+            jobstate=5
+            done=0
+        fi
+    fi
+    
+    if [ $jobstate -eq 3 ]; then
+        send_lines_to_api "Job $job ended with state: Finished" "$job" "$LVL_INFO"
+    else
+        send_lines_to_api "Job $job ended with state: Error" "$job" "$LVL_ERROR"
+    fi
+    $BINARY_CLIENT -e "set sql_log_bin=0;UPDATE replication_manager_schema.jobs set end=NOW(), state=$jobstate, result=LOAD_FILE('$LOG_DIR/$job.out'), done=$done  WHERE id='$ID';" &
+}
+
+pauseJob() {
+    $BINARY_CLIENT -e "set sql_log_bin=0;UPDATE replication_manager_schema.jobs set state=2, result='waiting' WHERE id='$ID';" &
+}
+
+pr_log() {
+    local l="$1"
+    local t
+    t=$(date '+%Y-%m-%d %H:%M:%S')
+    [[ -z "$PR_LOG" ]] && PR_LOG="$LOG_DIR/$job.out"
+    echo "[$t] $l" >>"$PR_LOG"
+}
+
+pr_cmd() {
+    local d="$1"
+    shift
+    pr_log "CMD: $d"
+    "$@" >>"$PR_LOG" 2>&1
+    local r=$?
+    if [[ $r -ne 0 ]]; then
+        pr_log "ERROR: $d (exit $r)"
+        PR_STATUS=1
+    fi
+}
+
+pr_pipe() {
+    local d="$1"
+    local p="$2"
+    pr_log "CMD: $d"
+    bash -o pipefail -c "$p" >>"$PR_LOG" 2>&1
+    local r=$?
+    if [[ $r -ne 0 ]]; then
+        pr_log "ERROR: $d (exit $r)"
+        PR_STATUS=1
+    fi
+}
+
+partialRestore() {
+    send_lines_to_api "Starting partial restore..." "$job" "$LVL_INFO"
+    PR_STATUS=0
+    case "$job" in
+    reseed*)
+        PR_LOG="$LOG_DIR/reseed.out"
+        ;;
+    flashback*)
+        PR_LOG="$LOG_DIR/flash.out"
+        ;;
+    *)
+        PR_LOG="$LOG_DIR/$job.out"
+        ;;
+    esac
+
+    pr_log "Partial restore started for job $job."
+
+    local isr=0
+    [[ "$(id -u)" == "0" ]] && isr=1
+
+    if [[ $isr -eq 1 ]]; then
+        pr_cmd "Chown backup directory" chown -R mysql:mysql "$BACKUPDIR"
+    else
+        pr_log "Skipping chown of backup directory; not running as root."
+    fi
+
+    local bhc=""
+    bhc=$($BINARY_CLIENT -N -e "SELECT COUNT(*) FROM information_schema.plugins WHERE plugin_name='BLACKHOLE' AND plugin_status='ACTIVE';" 2>>"$PR_LOG")
+    local bhr=$?
+    if [[ $bhr -ne 0 ]]; then
+        pr_log "ERROR: Failed to check BLACKHOLE plugin status (exit $bhr)."
+        PR_STATUS=1
+        pr_cmd "Install BLACKHOLE plugin" $BINARY_CLIENT -e "set sql_log_bin=0;install plugin BLACKHOLE soname 'ha_blackhole.so'"
+    elif [[ "$bhc" == "0" ]]; then
+        pr_cmd "Install BLACKHOLE plugin" $BINARY_CLIENT -e "set sql_log_bin=0;install plugin BLACKHOLE soname 'ha_blackhole.so'"
+    else
+        pr_log "BLACKHOLE plugin already installed."
+    fi
+
+    local oe=(exp cfg TRG)
+    local de=(MYD CSV)
+
+    for dir in $(ls -d $BACKUPDIR/*/ | xargs -n 1 basename | grep -vE 'mysql|performance_schema|replication_manager_schema'); do
+        pr_log "Restoring database $dir."
+        send_lines_to_api "Restoring $dir..." "$job" "$LVL_DEBUG"
+        pr_cmd "Create database $dir" $BINARY_CLIENT -e "set sql_log_bin=0;drop database IF EXISTS $dir; CREATE DATABASE $dir;"
+
+        for file in $(find $BACKUPDIR/$dir/ -name "*.ibd" | xargs -n 1 basename | cut -d'.' --complement -f2-); do
+            pr_pipe "Create FRM stub for $dir.$file" "cat \"$BACKUPDIR/$dir/$file.frm\" | sed -e 's/\\x06\\x00\\x49\\x6E\\x6E\\x6F\\x44\\x42\\x00\\x00\\x00/\\x09\\x00\\x42\\x4C\\x41\\x43\\x4B\\x48\\x4F\\x4C\\x45/g' >\"$DATADIR/$dir/mrm_pivo.frm\""
+            if [[ $isr -eq 1 ]]; then
+                pr_cmd "Chown FRM stub for $dir.$file" chown mysql:mysql "$DATADIR/$dir/mrm_pivo.frm"
+            else
+                pr_log "Skipping chown for $dir.$file; not running as root."
+            fi
+            pr_cmd "Prepare table $dir.$file for import" $BINARY_CLIENT -e "set sql_log_bin=0;ALTER TABLE $dir.mrm_pivo  engine=innodb;RENAME TABLE $dir.mrm_pivo TO $dir.$file; ALTER TABLE $dir.$file DISCARD TABLESPACE;"
+            pr_cmd "Move .ibd for $dir.$file" mv "$BACKUPDIR/$dir/$file.ibd" "$DATADIR/$dir/$file.ibd"
+            for ext in "${oe[@]}"; do
+                local s="$BACKUPDIR/$dir/$file.$ext"
+                local d="$DATADIR/$dir/$file.$ext"
+                if [[ -f "$s" ]]; then
+                    pr_cmd "Move .$ext for $dir.$file" mv "$s" "$d"
+                else
+                    pr_log "Skipping .$ext for $dir.$file (not found)."
+                fi
+            done
+            pr_cmd "Import tablespace for $dir.$file" $BINARY_CLIENT -e "set sql_log_bin=0;ALTER TABLE $dir.$file IMPORT TABLESPACE"
+        done
+        for ext in "${de[@]}"; do
+            for file in $(find $BACKUPDIR/$dir/ -name "*.$ext" | xargs -n 1 basename | cut -d'.' --complement -f2-); do
+                pr_cmd "Move $ext files for $dir.$file" mv "$BACKUPDIR/$dir/$file."* "$DATADIR/$dir/"
+                pr_cmd "Flush table $dir.$file" $BINARY_CLIENT -e "set sql_log_bin=0;FLUSH TABLE $dir.$file"
+            done
+        done
+    done
+    for file in $(find $BACKUPDIR/mysql/ -name "*.MYD" | xargs -n 1 basename | cut -d'.' --complement -f2-); do
+        pr_cmd "Move MyISAM files for mysql.$file" mv "$BACKUPDIR/mysql/$file."* "$DATADIR/mysql/"
+        pr_cmd "Flush table mysql.$file" $BINARY_CLIENT -e "set sql_log_bin=0;FLUSH TABLE mysql.$file"
+    done
+    send_lines_to_api "Setting GTID of the last change..." "$job" "$LVL_DEBUG"
+    local g=""
+    local f
+    # Look for GTID in binlog info first (primary format for mariabackup/xtrabackup),
+    # then fall back to backup info files that embed binlog_pos in alternative layouts.
+    for f in "$BACKUPDIR/mariadb_backup_binlog_info" "$BACKUPDIR/xtrabackup_binlog_info"; do
+        if [[ -f "$f" ]]; then
+            g=$(awk '{print $3}' "$f" 2>>"$PR_LOG")
+            [[ -n "$g" ]] && break
+        fi
+    done
+    if [[ -z "$g" ]]; then
+        for f in "$BACKUPDIR/mariadb_backup_info" "$BACKUPDIR/xtrabackup_info"; do
+            if [[ -f "$f" ]]; then
+                local l
+                l=$(grep -m1 '^binlog_pos' "$f" 2>>"$PR_LOG")
+                if [[ -n "$l" ]]; then
+                    g=$(echo "$l" | awk -F, '{print $3}')
+                    if [[ -n "$g" ]]; then
+                        g=$(echo "$g" | sed -e 's/.*GTID of the last change[: ]*//')
+                    else
+                        g=$(echo "$l" | awk -F'= ' '{print $2}' | awk '{print $3}')
+                    fi
+                fi
+                [[ -n "$g" ]] && break
+            fi
+        done
+    fi
+    if [[ -n "$g" ]]; then
+        g=$(echo "$g" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+    fi
+    if [[ -n "$g" ]]; then
+        pr_cmd "Set GTID of the last change" $BINARY_CLIENT -e "set sql_log_bin=0;set global gtid_slave_pos='$g'"
+    else
+        pr_log "No GTID info found; skip GTID set."
+    fi
+    send_lines_to_api "Flushing privileges..." "$job" "$LVL_DEBUG"
+    pr_cmd "Flush privileges" $BINARY_CLIENT -e "set sql_log_bin=0;flush privileges;"
+    local mh=""
+    mh=$($BINARY_CLIENT -N -e "SHOW SLAVE STATUS" 2>>"$PR_LOG" | awk -F '\t' 'NR==1{print $2}')
+    if [[ -n "$mh" && "$mh" != "NULL" ]]; then
+        pr_cmd "Start slave" $BINARY_CLIENT -e "set sql_log_bin=0;start slave;"
+    else
+        pr_log "No Master_Host configured; skip start slave."
+    fi
+
+    if [[ "$PR_STATUS" -eq 0 ]]; then
+        echo "Partial restore completed successfully. See $PR_LOG." >>"$LOG_DIR/$job.out"
+        send_lines_to_api "Partial restore done." "$job" "$LVL_INFO"
+    else
+        echo "Partial restore completed with errors. See $PR_LOG." >>"$LOG_DIR/$job.out"
+        send_lines_to_api "Partial restore completed with errors." "$job" "$LVL_ERROR"
+    fi
+    return $PR_STATUS
+}
+
+jobsCheck() {
+    if [ -f "$LOG_DIR/jobs-check.process.out" ]; then
+        rm -f "$LOG_DIR/jobs-check.process.out"
+    fi
+
+    if [ -f "$LOG_DIR/jobs-check.out" ]; then
+        rm -f "$LOG_DIR/jobs-check.out"
+    fi
+
+    if [ -d "$CHECKPOINT_DIR/jobs-check.checkpoint" ]; then
+        rm -f "$CHECKPOINT_DIR/jobs-check.checkpoint"
+    fi
+
+    mkdir -p "$LOG_DIR/jobs-check.run"
+
+    # Ensure run lockdir for current job is removed on script exit. Intended to replace the previous job trap which already removed at the end of loop entry.
+    trap 'remove_run_lockdir "jobs-check"' EXIT
+
+    check_task_needs "$CLUSTER_NAME" "$MYSQL_SERVER" "$MYSQL_PORT" "jobs-check"
+    checkresult=$?
+    if [ "$checkresult" != "0" ]; then
+        if [ "$checkresult" = "2" ]; then
+            echo "Failed to check task needs from API." >"$LOG_DIR/jobs-check.process.out"
+        else
+            echo "No need to run jobs-check." >"$LOG_DIR/jobs-check.process.out"
+        fi
+
+        remove_run_lockdir "jobs-check" 1
+        trap - EXIT
+        return $checkresult
+    fi
+
+    socatCleaner
+
+    export LOG_DIR CHECKPOINT_DIR LOCK_DIR  # ensure subshells inherit them
+    process_log_file "jobs-check" &
+
+    echo "Waiting for receiver port." >"$LOG_DIR/jobs-check.process.out"
+
+    #Send this script to the monitoring server using socat (using different variables to avoid confusion)
+    RCV_PORT=$(check_jobs_receiver "$CLUSTER_NAME" "$MYSQL_SERVER" "$MYSQL_PORT")
+    checkresult=$?
+
+    if [ "$checkresult" != "0" ] || [ "$RCV_PORT" == "error" ]; then
+        echo "Failed to get a valid receiver port from the monitoring server." >>"$LOG_DIR/jobs-check.process.out"
+        remove_run_lockdir "jobs-check" 1
+        trap - EXIT
+        return 2 # error
+    fi
+
+    echo "Sending new script." >>"$LOG_DIR/jobs-check.process.out"
+    socat -u FILE:"${BASH_SOURCE[0]}",rdonly TCP:$REPLICATION_MANAGER_HOST:$RCV_PORT,reuseaddr,bind=$SOCAT_BIND 2>>"$LOG_DIR/jobs-check.process.out"
+
+    if [ $? -ne 0 ]; then
+        echo "Failed to send the script via socat." >>"$LOG_DIR/jobs-check.process.out"
+    else
+        echo "Script sent successfully via socat." >>"$LOG_DIR/jobs-check.process.out"
+    fi
+
+    remove_run_lockdir "jobs-check" 5
+
+    trap - EXIT
+    return 0
+}
+
+jobsUpgrade() {
+    if [ -f "$LOG_DIR/jobs-upgrade.process.out" ]; then
+        rm -f "$LOG_DIR/jobs-upgrade.process.out"
+    fi
+
+    if [ -f "$LOG_DIR/jobs-upgrade.out" ]; then
+        rm -f "$LOG_DIR/jobs-upgrade.out"
+    fi
+
+    if [ -d "$CHECKPOINT_DIR/jobs-upgrade.checkpoint" ]; then
+        rm -f "$CHECKPOINT_DIR/jobs-upgrade.checkpoint"
+    fi
+
+    mkdir -p "$LOG_DIR/jobs-upgrade.run"
+    # Ensure run lockdir for current job is removed on script exit. Intended to replace the previous job trap which already removed at the end of loop entry.
+    trap 'remove_run_lockdir "jobs-upgrade"' EXIT
+
+    check_task_needs "$CLUSTER_NAME" "$MYSQL_SERVER" "$MYSQL_PORT" "jobs-upgrade"
+
+    checkresult=$?
+    if [ "$checkresult" != "0" ]; then
+        if [ "$checkresult" = "2" ]; then
+            echo "Failed to check task needs from API." >"$LOG_DIR/jobs-upgrade.process.out"
+        else
+            echo "No need to run jobs-upgrade." >"$LOG_DIR/jobs-upgrade.process.out"
+        fi
+
+        remove_run_lockdir "jobs-upgrade" 1
+        trap - EXIT
+        return
+    fi
+
+    socatCleaner
+
+    export LOG_DIR CHECKPOINT_DIR LOCK_DIR  # ensure subshells inherit them
+    process_log_file "jobs-upgrade" &
+    
+    echo "Waiting new script." >"$LOG_DIR/jobs-upgrade.process.out"
+
+    # Open receiver port to get the new script to a temporary file
+    TEMP_FILE="${BASH_SOURCE[0]}.tmp"
+    socat -u TCP-LISTEN:$SST_RECEIVER_PORT,reuseaddr,bind=$SOCAT_BIND - > "$TEMP_FILE" 2>>"$LOG_DIR/jobs-upgrade.process.out" &
+    SOCAT_PID=$!
+
+    # Request the upgrade
+    request_jobs_upgrade "$CLUSTER_NAME" "$MYSQL_SERVER" "$MYSQL_PORT"
+
+    # Wait for socat to finish
+    wait $SOCAT_PID
+    SOCAT_EXIT_CODE=$?
+
+    # Only replace if the socat command succeeded
+    if [ $SOCAT_EXIT_CODE -eq 0 ] && [ -s "$TEMP_FILE" ]; then
+        # Check if the new script has # EOF marker
+        if ! grep -q '^# EOF$' "$TEMP_FILE"; then
+            send_lines_to_api "Received script is invalid (missing EOF marker)." "jobs-upgrade" "$LVL_ERROR"
+            rm -f "$TEMP_FILE"
+        else 
+            # Replace the current script
+            chmod +x "$TEMP_FILE"
+            cp "$TEMP_FILE" "${BASH_SOURCE[0]}"
+
+            send_lines_to_api "Script updated. Re-executing with the new version." "jobs-upgrade" "$LVL_INFO"
+
+            remove_run_lockdir "jobs-upgrade" 5
+            trap - EXIT
+
+            # Re-execute with the new version
+            exec bash "${BASH_SOURCE[0]}" "$@"
+        fi
+    else
+        send_lines_to_api "Failed to receive the new script via socat." "jobs-upgrade" "$LVL_ERROR"
+        rm -f "$TEMP_FILE"
+    fi
+
+    remove_run_lockdir "jobs-upgrade" 1
+    trap - EXIT
+}
+
+# Job start
+validate_environment || exit 1
+
+ensure_directories || exit 1
+
+select_database_binaries || exit 1
+
+TOKEN="$(secret_login "$CLUSTER_NAME" "$MYSQL_SERVER" "$MYSQL_PORT")"
+if [ "$TOKEN" == "error" ]; then
+    echo "Failed to authenticate with the replication manager API."
+    exit 1
+fi
+
+echo "" > "$LOG_DIR/curl_response.txt"
+echo "" > "$LOG_DIR/request.txt"
+echo "" > "$LOG_DIR/encrypt.txt"
+
+jobsCheck
+checkresult=$?
+if [ "$checkresult" != "2" ]; then
+    # If jobsCheck did not error, proceed to jobsUpgrade
+jobsUpgrade "$@"
+fi
+
+# Config refresh
+if need_refresh_config; then
+    send_lines_to_api "Config refresh needed, running print jobs..." "print-defaults" "$LVL_INFO"
+    run_config_print_jobs
+else
+    send_lines_to_api "No need to refresh configuration." "print-defaults" "$LVL_DEBUG"
+fi
+
+# Other jobs
+for job in "${JOBS[@]}"; do
+
+    TASK=($(echo "SELECT concat(id,'@',server,':',port) FROM replication_manager_schema.jobs WHERE task='$job' and done=0 AND state=0 order by id desc limit 1" | $BINARY_CLIENT -N))
+
+    ADDRESS=($(echo $TASK | awk -F@ '{ print $2 }'))
+    ID=($(echo $TASK | awk -F@ '{ print $1 }'))
+
+    if [ "$ID" != "" ]; then
+        send_lines_to_api "Job $job initiated. Clearing previous logs..." "$job" "$LVL_INFO"
+        case "$job" in
+            mariabackup|xtrabackup)
+                rm -f "$LOG_DIR/backup.out"
+                ;;
+            reseedmariabackup|reseedxtrabackup)
+                rm -f "$LOG_DIR/reseed.out"
+                ;;
+            flashbackmariabackup|flashbackxtrabackup)
+                rm -f "$LOG_DIR/flash.out"
+                ;;
+        esac
+
+        rm -f "$LOG_DIR/$job.out"
+        rm -f "$CHECKPOINT_DIR/$job.checkpoint"
+    fi
+
+
+    if [ "$ADDRESS" == "" ]; then
+        # echo "No $job needed"
+        case "$job" in
+        start)
+            if [ "curl -so /dev/null -w '%{response_code}'   http://$REPLICATION_MANAGER_ADDR/api/clusters/$CLUSTER_NAME/servers/$MYSQL_SERVER/$MYSQL_PORT/need-start" == "200" ]; then
+                curl http://$REPLICATION_MANAGER_ADDR/api/clusters/$CLUSTER_NAME/servers/$MYSQL_SERVER/$MYSQL_PORT/config | tar xzvf etc/* - -C $CONFDIR/../..
+                systemctl start mysql
+            fi
+            ;;
+        esac
+    else
+
+        mkdir -p "$LOG_DIR/$job.run"
+        process_log_file "$job" &
+        # Ensure run lockdir for current job is removed on script exit. Intended to replace the previous job trap which already removed at the end of loop entry.
+        trap 'remove_run_lockdir "$job"' EXIT
+        echo "Processing $job"
+        
+        #purge de past
+        $BINARY_CLIENT -e "set sql_log_bin=0;UPDATE replication_manager_schema.jobs set done=1 WHERE done=0 AND task='$job' AND ID<>$ID;"
+        $BINARY_CLIENT -e "set sql_log_bin=0;UPDATE replication_manager_schema.jobs set state=1, result='processing' WHERE task='$job' AND ID=$ID;"
+        case "$job" in
+        reseedxtrabackup)
+            rm -rf $BACKUPDIR
+            mkdir -p $BACKUPDIR
+            socatCleaner
+            echo "Waiting backup." >"$LOG_DIR/$job.out"
+            pauseJob "$job"
+            socat -u TCP-LISTEN:$SST_RECEIVER_PORT,reuseaddr,bind=$SOCAT_BIND STDOUT | xbstream -x -C $BACKUPDIR
+            $XTRABACKUP --prepare --export --target-dir=$BACKUPDIR 2>"$LOG_DIR/reseed.out"
+            partialRestore
+            ;;
+        reseedmariabackup)
+            rm -rf $BACKUPDIR
+            mkdir -p $BACKUPDIR
+            socatCleaner
+            echo "Waiting backup." >"$LOG_DIR/$job.out"
+            pauseJob "$job"
+            socat -u TCP-LISTEN:$SST_RECEIVER_PORT,reuseaddr,bind=$SOCAT_BIND STDOUT | mbstream -x -C $BACKUPDIR
+            # mbstream -p, --parallel
+            $MARIADB_BACKUP --prepare --export --target-dir=$BACKUPDIR 2>"$LOG_DIR/reseed.out"
+            partialRestore
+            ;;
+        flashbackxtrabackup)
+            rm -rf $BACKUPDIR
+            mkdir -p $BACKUPDIR
+            socatCleaner
+            echo "Waiting backup." >"$LOG_DIR/$job.out"
+            pauseJob "$job"
+            socat -u TCP-LISTEN:$SST_RECEIVER_PORT,reuseaddr,bind=$SOCAT_BIND STDOUT | xbstream -x -C $BACKUPDIR
+            $XTRABACKUP --prepare --export --target-dir=$BACKUPDIR 2>"$LOG_DIR/flash.out"
+            partialRestore
+            ;;
+        flashbackmariadbackup)
+            rm -rf $BACKUPDIR
+            mkdir -p $BACKUPDIR
+            socatCleaner
+            echo "Waiting backup." >"$LOG_DIR/$job.out"
+            pauseJob "$job"
+            socat -u TCP-LISTEN:$SST_RECEIVER_PORT,reuseaddr,bind=$SOCAT_BIND STDOUT | xbstream -x -C $BACKUPDIR
+            $MARIADB_BACKUP --prepare --export --target-dir=$BACKUPDIR 2>"$LOG_DIR/flash.out"
+            partialRestore
+            ;;
+        xtrabackup)
+            cd /docker-entrypoint-initdb.d
+            $XTRABACKUP --defaults-file=$MYSQL_CONF/my.cnf --backup -u$USER -H$MYSQL_SERVER -p$PASSWORD -P$MYSQL_PORT --stream=xbstream --target-dir=$LOG_DIR/ 2>"$LOG_DIR/backup.out" | socat -u stdio TCP:$ADDRESS &>"$LOG_DIR/$job.out"
+            ;;
+        mariabackup)
+            cd /docker-entrypoint-initdb.d
+            $MARIADB_BACKUP --innobackupex --defaults-file=$MYSQL_CONF/my.cnf --databases-exclude=.system --protocol=TCP $DB_CONN_PARAMETERS --stream=xbstream 2>"$LOG_DIR/backup.out" | socat -u stdio TCP:$ADDRESS &>"$LOG_DIR/$job.out"
+            ;;
+        errorlog)
+            dblogfile "$ERRORLOG" "$job"
+            ;;
+        slowquery)
+            dblogfile "$SLOWLOG" "$job"
+            ;;
+        auditlog)
+            dblogfile "$AUDITLOG" "$job"
+            ;;
+        sqlerrorlog)
+            dblogfile "$SQLERRORLOG" "$job"
+            ;;
+        zfssnapback)
+            LASTSNAP=$(zfs list -r -t all | grep zp%%ENV:SERVICES_SVCNAME%%_pod01 | grep daily | sort -r | head -n 1 | cut -d" " -f1)
+            %%ENV:SERVICES_SVCNAME%% stop
+            zfs rollback $LASTSNAP
+            %%ENV:SERVICES_SVCNAME%% start
+            ;;
+        optimize)
+            $BINARY_CHECK -o $DB_CONN_PARAMETERS --all-databases --skip-write-binlog &>"$LOG_DIR/$job.process.out"
+            ;;
+        restart)
+            systemctl restart mysql
+            journalctl -u mysql >"$LOG_DIR/$job.process.out"
+            ;;
+        stop)
+            systemctl stop mysql
+            journalctl -u mysql >"$LOG_DIR/$job.process.out"
+            ;;
+        esac
+        doneJob "$job"
+        remove_run_lockdir "$job" 
+        trap - EXIT
+    fi
+done
+
+# EOF

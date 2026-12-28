@@ -1,0 +1,7 @@
+# mariadb_command: SET GLOBAL innodb_flush_log_at_trx_commit = 0;
+# mysql_command: SET GLOBAL innodb_flush_log_at_trx_commit = 0;
+# mariadb_default: SET GLOBAL innodb_flush_log_at_trx_commit = 1;
+# mysql_default: SET GLOBAL innodb_flush_log_at_trx_commit = 1;
+
+[mysqld]
+loose_innodb_flush_log_at_trx_commit = 0

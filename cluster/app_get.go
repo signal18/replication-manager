@@ -278,7 +278,7 @@ func (app *App) buildAppSubstitutionView() *appSubstitutionView {
 
 // proxySubstitutionView mirrors the groups:"apps" subset of Proxy
 // (cluster/prx.go). Every concrete proxy type (HaproxyProxy, ProxySQLProxy,
-// MaxscaleProxy, etc.) embeds Proxy by value with no fields of its own, so
+// the MaxScale of plugins/proxies, etc.) embeds Proxy by value with no fields of its own, so
 // this one view type covers all of them. Built for the same reason as
 // appSubstitutionView: sheriff's reflect.Value.Interface() bulk-copies the
 // whole struct to box it for recursion, before its own group-tag filtering
@@ -307,7 +307,7 @@ type proxySubstitutionView struct {
 // proxy construction/config-load and never mutated by the refresh loop, so
 // they're read lock-free here. Version IS reassigned on every Refresh() by
 // several proxy types (ExternalProxy, MariadbShardProxy, ProxySQLProxy,
-// HaproxyProxy, ProxyJanitor, SphinxProxy); GetVersion() takes p.Lock
+// HaproxyProxy, ProxyJanitor, Sphinx); GetVersion() takes p.Lock
 // internally (see prx_get.go), matching SetVersion() on the write side, so
 // no manual lock pairing is needed (or exposed) here.
 func buildProxySubstitutionView(pr DatabaseProxy) *proxySubstitutionView {
@@ -568,7 +568,7 @@ func (app *App) GetJanitorWeight() string {
 // Remove unused method
 
 func (app *App) GetBindAddress() string {
-	if app.ClusterGroup.Conf.ProvOrchestrator == config.ConstOrchestratorSlapOS {
+	if app.ClusterGroup.Orchestrator().Traits().RunsInPartition {
 		return app.Host
 	}
 	return "0.0.0.0"
@@ -581,18 +581,14 @@ func (app *App) GetBindAddressExtraIPV6() string {
 }
 
 func (app *App) GetConfigDatadir() string {
-	if app.GetOrchestrator() == config.ConstOrchestratorSlapOS {
+	if app.GetCluster().Orchestrator().Traits().RunsInPartition {
 		return app.SlapOSDatadir
 	}
-	if app.GetOrchestrator() == config.ConstOrchestratorOpenSVC {
-		return "/var/lib/" + app.Type
-	}
-
 	return "/var/lib/" + app.Type
 }
 
 func (app *App) GetConfigConfigdir() string {
-	if app.GetOrchestrator() == config.ConstOrchestratorSlapOS {
+	if app.GetCluster().Orchestrator().Traits().RunsInPartition {
 		return app.SlapOSDatadir + "/etc/" + app.GetType()
 	}
 	return "/etc"
@@ -717,10 +713,6 @@ func (p *App) GetPrevState() string {
 	p.Lock()
 	defer p.Unlock()
 	return p.PrevState
-}
-
-func (p *App) GetOrchestrator() string {
-	return p.GetCluster().Conf.ProvOrchestrator
 }
 
 func (p *App) GetServiceName() string {

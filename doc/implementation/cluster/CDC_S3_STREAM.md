@@ -528,7 +528,7 @@ the in-flight tuner settling at 11-13. Decided:
     `BenchmarkInitPublisher` (the index's init read from a real source, cut into parts, each part
     dropped at once or saved into a local queue) and `BenchmarkInitReceiver` (the saved parts
     replayed into an empty version of a real target as fast as it takes them), in
-    `cluster/replplugin/cdc/bench_test.go`: the server and the index from the environment
+    `plugins/replication/cdc/bench_test.go`: the server and the index from the environment
     (`CDC_BENCH_*`, the command in the file's comment), skipped when it is not set, a CPU profile
     with `-cpuprofile`. On dev3 (24M rows, 16 columns, 1 GB parts): the publisher 441k rows/s with 8
     readers, its profile led by the allocations of every value scanned and the encoding on one
@@ -855,7 +855,7 @@ UNION ALL view into a temporary table before a GROUP BY, unusable on a 214M-row 
 
 ### Versions: what is built (04/12)
 
-- **Reader** (`cluster/replplugin/cdc/version.go`): `startVersion` (a version of an in-stream build),
+- **Reader** (`plugins/replication/cdc/version.go`): `startVersion` (a version of an in-stream build),
   `applyVersionElement` (a version built beside the live stream), `partLoadTables` (a table per
   partition, in the index's `shadow-reload-engine`), `assembleVersion` (each partition's table moved
   to the target engine, its rows checked inside its range, `EXCHANGE ... WITHOUT VALIDATION`; a part
@@ -1205,7 +1205,7 @@ Spider, and a monitor that can crash the server it monitors breaks F2.
 
 ## Crash recovery
 
-Three cases, read from the code (`cluster/replplugin/cdc` and the destination plugins). Each says
+Three cases, read from the code (`plugins/replication/cdc` and the destination plugins). Each says
 what happens at the moment of the crash, what is found at restart, how it recovers, and what is
 open.
 

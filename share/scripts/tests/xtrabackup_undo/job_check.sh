@@ -4,7 +4,7 @@
 # when the server cannot be asked the array stays empty and a warning without secret is posted to the job log.
 set -u
 cd "$(dirname "$0")/../../../.." || exit 2
-SCRIPT=share/scripts/dbjobs_new.sh
+SCRIPT=share/configurator/overlay/mariadb/generic/init/dbjobs_new
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail=0; ok() { echo "  ok:   $*"; }; bad() { echo "  FAIL: $*"; fail=1; }
 LVL_WARN=WARN

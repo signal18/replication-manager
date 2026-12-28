@@ -5,7 +5,7 @@ loads, from a package file in the datadir, what that pull would bring.
 
 ## The package
 
-A `tar.gz` with a `manifest.json` (`cluster/logplugin.PackageManifest`) listing each file, its
+A `tar.gz` with a `manifest.json` (`plugins/logs.PackageManifest`) listing each file, its
 destination and its kind:
 
 | Kind | Placed under | Read by |

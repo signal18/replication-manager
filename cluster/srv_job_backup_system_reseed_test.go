@@ -23,6 +23,7 @@ import (
 	"github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -301,9 +302,8 @@ func newSystemReseedTestServer(t *testing.T) (*ServerMonitor, sqlmock.Sqlmock, *
 	if err != nil {
 		t.Fatalf("failed to acquire sqlmock conn: %v", err)
 	}
-	server := &ServerMonitor{
+	server := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB"}},
 		ClusterGroup: &Cluster{Name: "test", Conf: &config.Config{}},
-		DBVersion:    &version.Version{Flavor: "MariaDB"},
 	}
 	return server, mock, conn, func() {
 		conn.Close()

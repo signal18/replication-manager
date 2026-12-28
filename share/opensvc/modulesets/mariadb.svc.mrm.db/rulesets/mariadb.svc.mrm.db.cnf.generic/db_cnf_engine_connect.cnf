@@ -1,0 +1,4 @@
+# mariadb_command: INSTALL SONAME 'ha_connect';
+
+[mariadb]
+plugin_load_add=CONNECT

@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.optimizer.nomrr",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.opt_nomrr",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/55_no_opt_mrr.cnf\",\"target\":\"../replication-manager.d/no_opt_mrr.cnf\"}",
+      "var_updated": "2024-07-29 19:02:14",
+      "var_name": "db_link_noderivedmerge",
+      "id": 6160
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1099,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

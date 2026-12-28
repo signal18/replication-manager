@@ -8,9 +8,11 @@ package cluster
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 )
 
 // orchestratorConfig is one orchestrator's configuration: config.OrchestratorConfig, the
@@ -57,9 +59,9 @@ func (cluster *Cluster) newOrchestrator(oc orchestratorConfig) (Orchestrator, bo
 		return newLocalhostOrchestrator(cluster, oc.Name), true
 	case config.ConstOrchestratorSlapOS:
 		return newSlapOSOrchestrator(cluster, oc.Name), true
-	case config.ConstOrchestratorProxmox:
-		return newProxmoxOrchestrator(cluster, oc.Name), true
-	case config.ConstOrchestratorScript, config.ConstOrchestratorOpenStack:
+	case config.ConstOrchestratorScript, config.ConstOrchestratorOpenStack, config.ConstOrchestratorProxmox:
+		// the script contract: the client's executable, or a delivered commercial one
+		// (orchestrator-openstack, orchestrator-proxmox) that drives the machines (design 9)
 		return newScriptOrchestrator(cluster, oc.Name, oc.Type), true
 	}
 	return nil, false
@@ -67,14 +69,13 @@ func (cluster *Cluster) newOrchestrator(oc orchestratorConfig) (Orchestrator, bo
 
 // serviceOrchestratorType is the backend whose service operations an orchestrator type
 // uses, for the dispatch that still switches on the type (cluster.GetOrchestrator(), until
-// migration step 2 routes every caller through the interface). The proxmox backend is the
-// on-premise backend's service operations plus the host facet (design 10.4), so every
-// switch on the type treats a proxmox cluster exactly as an on-premise one; the registry
-// (Orchestrator()) still resolves the configured type, so the host facet is the proxmox one.
+// migration step 2 routes every caller through the interface).
 //
-// The script and openstack backends run an executable (the client's, or a delivered one) that
-// answers exit 3 for an action it leaves to replication-manager: that generic path is the
-// on-premise one over SSH (ORCHESTRATOR_INTERFACE.md section 4), so they map the same way.
+// The script, openstack and proxmox backends run an executable (the client's, or a delivered
+// one) that answers exit 3 for an action it leaves to replication-manager: that generic path is
+// the on-premise one over SSH (ORCHESTRATOR_INTERFACE.md section 4), so every switch on the type
+// treats them as on-premise; the registry (Orchestrator()) still resolves the configured type,
+// so the host actions are the executable's.
 func serviceOrchestratorType(provOrchestrator string) string {
 	switch provOrchestrator {
 	case config.ConstOrchestratorProxmox, config.ConstOrchestratorScript, config.ConstOrchestratorOpenStack:
@@ -83,10 +84,17 @@ func serviceOrchestratorType(provOrchestrator string) string {
 	return provOrchestrator
 }
 
-// Orchestrator is the cluster's orchestrator: the registered one named by prov-orchestrator,
-// built on the spot when the setting changed since newOrchestratorList ran, a
-// nullOrchestrator (every method ErrOrchestratorNotSupported) for an unknown type: never nil.
+// Orchestrator is the cluster's orchestrator, the client's pre and post scripts around each of
+// its actions on a service (scriptedOrchestrator): never nil.
 func (cluster *Cluster) Orchestrator() Orchestrator {
+	return cluster.withActionScripts(cluster.rawOrchestrator())
+}
+
+// rawOrchestrator is the backend itself: the registered one named by prov-orchestrator, built on
+// the spot when the setting changed since newOrchestratorList ran, a nullOrchestrator (every
+// method ErrOrchestratorNotSupported) for an unknown type: never nil. For a check on the
+// backend's type; the actions go through Orchestrator().
+func (cluster *Cluster) rawOrchestrator() Orchestrator {
 	name := ""
 	if cluster.Conf != nil {
 		name = cluster.Conf.ConfiguredOrchestrator()
@@ -141,6 +149,63 @@ func (cluster *Cluster) orchestrator(server *ServerMonitor) Orchestrator {
 	return cluster.Orchestrator()
 }
 
+// serviceBackend is a backend that reuses another backend's own service operations (script,
+// openstack and proxmox reuse the on-premise ones): serviceBase is that backend.
+type serviceBackend interface {
+	serviceBase() Orchestrator
+}
+
+// serviceOrchestrator is the backend whose own operations the cluster's type reuses: the
+// cluster's orchestrator, or for a type built over another backend (serviceBackend) that
+// backend, as serviceOrchestratorType resolves the type. The common code that dispatched on
+// GetOrchestrator() calls it, so each of those paths keeps the backend it ran: a script
+// cluster takes the on-premise path there, not the script's own actions (which of those paths
+// should reach the script contract is the maintainer's choice, ORCHESTRATOR_INTERFACE.md 15).
+// Never nil.
+func (cluster *Cluster) serviceOrchestrator() Orchestrator {
+	orch := cluster.rawOrchestrator()
+	if b, ok := orch.(serviceBackend); ok {
+		return cluster.withActionScripts(b.serviceBase())
+	}
+	return cluster.withActionScripts(orch)
+}
+
+// GetOrchestrator is the orchestrator type the services of the cluster are dispatched on: the
+// configured prov-orchestrator, except a backend that reuses another's service operations
+// (script, openstack, proxmox: the on-premise ones, serviceOrchestratorType). The configured value is
+// Conf.ProvOrchestrator; the backend itself is cluster.Orchestrator(). The common code of the
+// cluster package never calls it (it calls the interface); it stays for the API and the GUI.
+func (cluster *Cluster) GetOrchestrator() string {
+	return serviceOrchestratorType(cluster.Conf.ProvOrchestrator)
+}
+
+// proxyRunsOnMonitor: an HAProxy in haproxy-mode=standby always runs on the monitor's own
+// host, started and reloaded through its own local PID (HaproxyProxy.Init(),
+// cluster/prx_haproxy.go), whatever orchestrator runs the cluster's databases: there is no
+// remote equivalent.
+func (cluster *Cluster) proxyRunsOnMonitor(prx DatabaseProxy) bool {
+	return prx.GetType() == config.ConstProxyHaproxy && cluster.Conf.HaproxyMode == "standby"
+}
+
+// proxyOrchestrator is the orchestrator a proxy's service is driven by (design 9.4): the
+// localhost backend for a proxy that runs on the monitor (proxyRunsOnMonitor), the
+// cluster's otherwise.
+func (cluster *Cluster) proxyOrchestrator(prx DatabaseProxy) Orchestrator {
+	if cluster.proxyRunsOnMonitor(prx) {
+		return cluster.withActionScripts(newLocalhostOrchestrator(cluster, config.ConstOrchestratorLocalhost))
+	}
+	return cluster.Orchestrator()
+}
+
+// proxyServiceOrchestrator is the backend whose own operations a proxy's service uses: the
+// localhost backend for a proxy that runs on the monitor, serviceOrchestrator otherwise.
+func (cluster *Cluster) proxyServiceOrchestrator(prx DatabaseProxy) Orchestrator {
+	if cluster.proxyRunsOnMonitor(prx) {
+		return cluster.withActionScripts(newLocalhostOrchestrator(cluster, config.ConstOrchestratorLocalhost))
+	}
+	return cluster.serviceOrchestrator()
+}
+
 // databaseLayout is the layout today's per-server getters compute; the adapters delegate to
 // them until migration step 5 turns the getters around.
 func (cluster *Cluster) databaseLayout(server *ServerMonitor) ServiceLayout {
@@ -193,168 +258,160 @@ func (u *unsupportedOrchestrator) Check() error                            { ret
 func (u *unsupportedOrchestrator) Layout(*ServerMonitor) ServiceLayout     { return ServiceLayout{} }
 func (u *unsupportedOrchestrator) ProxyLayout(DatabaseProxy) ServiceLayout { return ServiceLayout{} }
 
-func (u *unsupportedOrchestrator) ProvisionDatabaseService(*ServerMonitor) error {
-	return notSupported("ProvisionDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Provision(d ServiceDescription) error {
+	return notSupported(legacyOp("Provision", d), u.orch)
 }
-func (u *unsupportedOrchestrator) UnprovisionDatabaseService(*ServerMonitor) error {
-	return notSupported("UnprovisionDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Unprovision(d ServiceDescription) error {
+	return notSupported(legacyOp("Unprovision", d), u.orch)
 }
-func (u *unsupportedOrchestrator) StartDatabaseService(*ServerMonitor) error {
-	return notSupported("StartDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Start(d ServiceDescription, _ string) error {
+	return notSupported(legacyOp("Start", d), u.orch)
 }
-func (u *unsupportedOrchestrator) StopDatabaseService(*ServerMonitor) error {
-	return notSupported("StopDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Stop(d ServiceDescription, _ string) error {
+	return notSupported(legacyOp("Stop", d), u.orch)
 }
-func (u *unsupportedOrchestrator) RestartDatabaseService(*ServerMonitor, string, string) error {
-	return notSupported("RestartDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Restart(d ServiceDescription, _ string, _ string) error {
+	return notSupported(legacyOp("Restart", d), u.orch)
 }
-func (u *unsupportedOrchestrator) FreezeDatabaseService(*ServerMonitor) error {
-	return notSupported("FreezeDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Freeze(d ServiceDescription) error {
+	return notSupported(legacyOp("Freeze", d), u.orch)
 }
-func (u *unsupportedOrchestrator) UnfreezeDatabaseService(*ServerMonitor) error {
-	return notSupported("UnfreezeDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Unfreeze(d ServiceDescription) error {
+	return notSupported(legacyOp("Unfreeze", d), u.orch)
 }
-func (u *unsupportedOrchestrator) UpdateDatabaseServiceConfig(*ServerMonitor, bool) error {
-	return notSupported("UpdateDatabaseServiceConfig", u.orch)
+func (u *unsupportedOrchestrator) Abort(d ServiceDescription) error {
+	return notSupported(legacyOp("Abort", d), u.orch)
 }
-func (u *unsupportedOrchestrator) RefreshDatabaseServiceDefinition(*ServerMonitor, bool) error {
-	return notSupported("RefreshDatabaseServiceDefinition", u.orch)
+func (u *unsupportedOrchestrator) ClearInstanceState(d ServiceDescription, _ string) error {
+	return notSupported(legacyOp("ClearInstanceState", d), u.orch)
 }
-func (u *unsupportedOrchestrator) UpgradeDatabaseService(*ServerMonitor) error {
-	return notSupported("UpgradeDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) Refresh(d ServiceDescription, how Refresh) error {
+	return notSupported(legacyRefreshOp(d, how), u.orch)
 }
-func (u *unsupportedOrchestrator) DatabaseServiceDefinition(*ServerMonitor) ([]byte, error) {
-	return nil, notSupported("DatabaseServiceDefinition", u.orch)
+func (u *unsupportedOrchestrator) Definition(d ServiceDescription) ([]byte, []byte, error) {
+	return nil, nil, notSupported(legacyOp("Definition", d), u.orch)
 }
-func (u *unsupportedOrchestrator) RenderDatabaseServiceDefinition(*ServerMonitor) error {
-	return notSupported("RenderDatabaseServiceDefinition", u.orch)
+func (u *unsupportedOrchestrator) Instances(d ServiceDescription) ([]ServiceInstance, error) {
+	return nil, notSupported(legacyOp("Instances", d), u.orch)
 }
-func (u *unsupportedOrchestrator) DatabaseServiceImage(*ServerMonitor) (string, error) {
-	return "", notSupported("DatabaseServiceImage", u.orch)
+func (u *unsupportedOrchestrator) Resize(d ServiceDescription) error {
+	return notSupported(legacyOp("Resize", d), u.orch)
 }
-func (u *unsupportedOrchestrator) DatabaseWorkingNode(*ServerMonitor) (string, error) {
-	return "", notSupported("DatabaseWorkingNode", u.orch)
+func (u *unsupportedOrchestrator) Reload(d ServiceDescription) error {
+	return notSupported(legacyOp("Reload", d), u.orch)
 }
-func (u *unsupportedOrchestrator) AbortDatabaseService(*ServerMonitor) error {
-	return notSupported("AbortDatabaseService", u.orch)
+func (u *unsupportedOrchestrator) ConfigKey(d ServiceDescription, _ string) ([]byte, error) {
+	return nil, notSupported(legacyOp("ConfigKey", d), u.orch)
 }
-func (u *unsupportedOrchestrator) ClearDatabaseInstanceState(*ServerMonitor, string) error {
-	return notSupported("ClearDatabaseInstanceState", u.orch)
+func (u *unsupportedOrchestrator) SetConfigKey(d ServiceDescription, _ string, _ string) error {
+	return notSupported(legacyOp("SetConfigKey", d), u.orch)
 }
-func (u *unsupportedOrchestrator) RemoveDatabaseBootstrapOption(*ServerMonitor) error {
-	return notSupported("RemoveDatabaseBootstrapOption", u.orch)
+func (u *unsupportedOrchestrator) Upgrade(d ServiceDescription) error {
+	return notSupported(legacyOp("Upgrade", d), u.orch)
 }
-
-func (u *unsupportedOrchestrator) ProvisionProxyService(DatabaseProxy) error {
-	return notSupported("ProvisionProxyService", u.orch)
+func (u *unsupportedOrchestrator) PrepareTestDatabase(d ServiceDescription) error {
+	return notSupported(legacyOp("PrepareTestDatabase", d), u.orch)
 }
-func (u *unsupportedOrchestrator) UnprovisionProxyService(DatabaseProxy) error {
-	return notSupported("UnprovisionProxyService", u.orch)
+func (u *unsupportedOrchestrator) WorkingNode(d ServiceDescription) (string, error) {
+	return "", notSupported(legacyOp("WorkingNode", d), u.orch)
 }
-func (u *unsupportedOrchestrator) StartProxyService(DatabaseProxy) error {
-	return notSupported("StartProxyService", u.orch)
+func (u *unsupportedOrchestrator) InstanceNodes(d ServiceDescription) ([]string, error) {
+	return nil, notSupported(legacyOp("InstanceNodes", d), u.orch)
 }
-func (u *unsupportedOrchestrator) StopProxyService(DatabaseProxy) error {
-	return notSupported("StopProxyService", u.orch)
+func (u *unsupportedOrchestrator) RunningImage(d ServiceDescription) (string, error) {
+	return "", notSupported(legacyOp("RunningImage", d), u.orch)
 }
-func (u *unsupportedOrchestrator) RefreshProxyServiceDefinition(DatabaseProxy) error {
-	return notSupported("RefreshProxyServiceDefinition", u.orch)
+func (u *unsupportedOrchestrator) ConfigCurrent(d ServiceDescription) (bool, error) {
+	return false, notSupported(legacyOp("ConfigCurrent", d), u.orch)
 }
-func (u *unsupportedOrchestrator) ProxyWorkingNode(DatabaseProxy) (string, error) {
-	return "", notSupported("ProxyWorkingNode", u.orch)
+func (u *unsupportedOrchestrator) ArmResourceCap(d ServiceDescription) error {
+	return notSupported(legacyOp("ArmResourceCap", d), u.orch)
 }
-func (u *unsupportedOrchestrator) AbortProxyService(DatabaseProxy) error {
-	return notSupported("AbortProxyService", u.orch)
+func (u *unsupportedOrchestrator) ApplyResourceCap(d ServiceDescription) error {
+	return notSupported(legacyOp("ApplyResourceCap", d), u.orch)
 }
-func (u *unsupportedOrchestrator) ClearProxyInstanceState(DatabaseProxy, string) error {
-	return notSupported("ClearProxyInstanceState", u.orch)
+func (u *unsupportedOrchestrator) ResourceCap(d ServiceDescription) (int, int, error) {
+	return 0, 0, notSupported(legacyOp("ResourceCap", d), u.orch)
 }
-
-func (u *unsupportedOrchestrator) ProvisionAppService(*App) error {
-	return notSupported("ProvisionAppService", u.orch)
+func (u *unsupportedOrchestrator) ProvisionRoutes(d ServiceDescription) error {
+	return notSupported(legacyOp("ProvisionRoutes", d), u.orch)
 }
-func (u *unsupportedOrchestrator) UnprovisionAppService(*App) error {
-	return notSupported("UnprovisionAppService", u.orch)
+func (u *unsupportedOrchestrator) WithdrawRoutes(d ServiceDescription) error {
+	return notSupported(legacyOp("WithdrawRoutes", d), u.orch)
 }
-func (u *unsupportedOrchestrator) StartAppService(*App, string) error {
-	return notSupported("StartAppService", u.orch)
+func (u *unsupportedOrchestrator) WithdrawDropped(d ServiceDescription, _ *config.AppConfig) error {
+	return notSupported(legacyOp("WithdrawDropped", d), u.orch)
 }
-func (u *unsupportedOrchestrator) StopAppService(*App, string) error {
-	return notSupported("StopAppService", u.orch)
+func (u *unsupportedOrchestrator) HostStatus(d ServiceDescription) (HostStatus, error) {
+	return HostStatus{}, notSupported(legacyOp("HostStatus", d), u.orch)
 }
-func (u *unsupportedOrchestrator) RestartAppService(*App, string, string) error {
-	return notSupported("RestartAppService", u.orch)
+func (u *unsupportedOrchestrator) CreateNamespace(NamespaceDescription) error {
+	return notSupported("CreateNamespace", u.orch)
 }
-func (u *unsupportedOrchestrator) UpdateAppConfig(*App) error {
-	return notSupported("UpdateAppConfig", u.orch)
-}
-func (u *unsupportedOrchestrator) AppConfigCurrent(*App) (bool, error) {
-	return false, notSupported("AppConfigCurrent", u.orch)
-}
-func (u *unsupportedOrchestrator) RefreshAppServiceDefinition(*App) error {
-	return notSupported("RefreshAppServiceDefinition", u.orch)
-}
-func (u *unsupportedOrchestrator) ProvisionAppRoutes(*App) error {
-	return notSupported("ProvisionAppRoutes", u.orch)
-}
-func (u *unsupportedOrchestrator) WithdrawAppRoutes(*App) error {
-	return notSupported("WithdrawAppRoutes", u.orch)
-}
-func (u *unsupportedOrchestrator) AbortAppService(*App) error {
-	return notSupported("AbortAppService", u.orch)
-}
-func (u *unsupportedOrchestrator) ClearAppInstanceState(*App, string) error {
-	return notSupported("ClearAppInstanceState", u.orch)
-}
-func (u *unsupportedOrchestrator) ReloadAppService(*App) error {
-	return notSupported("ReloadAppService", u.orch)
-}
-func (u *unsupportedOrchestrator) AppInstanceNodes(*App) ([]string, error) {
-	return nil, notSupported("AppInstanceNodes", u.orch)
-}
-func (u *unsupportedOrchestrator) AppServiceStopped(*App, string) (bool, string, error) {
-	return false, "", notSupported("AppServiceStopped", u.orch)
-}
-func (u *unsupportedOrchestrator) ServiceInstances(string) ([]ServiceInstance, error) {
-	return nil, notSupported("ServiceInstances", u.orch)
+func (u *unsupportedOrchestrator) RemoveNamespace(NamespaceDescription) error {
+	return notSupported("UnprovisionSecret", u.orch)
 }
 
-func (u *unsupportedOrchestrator) SecretStore() orchestratorStore {
-	return &notSupportedStore{orch: u.orch}
-}
-func (u *unsupportedOrchestrator) ServerSecretStore(string) (credstore.StoreWriter, error) {
+// Secrets: the cluster's shared secret is a writer answering ErrOrchestratorNotSupported, never
+// nil; a server-level store is not supported.
+func (u *unsupportedOrchestrator) Secrets(n NamespaceDescription) (kvstore.StoreWriter, error) {
+	if n.Plugin == "" {
+		return &notSupportedStore{orch: u.orch}, nil
+	}
 	return nil, notSupported("ServerSecretStore", u.orch)
+}
+func (u *unsupportedOrchestrator) FreePort(NamespaceDescription) (string, error) {
+	return "", notSupported("FreeServicePort", u.orch)
+}
+func (u *unsupportedOrchestrator) Domain(NamespaceDescription) (string, error) {
+	return "", notSupported("ServiceDomain", u.orch)
 }
 func (u *unsupportedOrchestrator) InitCredentials() []initCredential { return nil }
 func (u *unsupportedOrchestrator) RotateDatabasePassword(string) error {
 	return notSupported("RotateDatabasePassword", u.orch)
 }
-func (u *unsupportedOrchestrator) UnprovisionSecret() error {
-	return notSupported("UnprovisionSecret", u.orch)
-}
-
 func (u *unsupportedOrchestrator) TerminalCommand(TerminalRequest) (TerminalCommand, error) {
 	return TerminalCommand{}, notSupported("TerminalCommand", u.orch)
 }
 func (u *unsupportedOrchestrator) DefaultContainer(TerminalTarget) (string, bool) { return "", false }
+func (u *unsupportedOrchestrator) DatabaseResizer() (ResourceResizer, error) {
+	return nil, notSupported("DatabaseResizer", u.orch)
+}
+func (u *unsupportedOrchestrator) RunsJobsContainer() bool { return false }
+func (u *unsupportedOrchestrator) ApplyDatabaseTagDefaults() error {
+	return notSupported("ApplyDatabaseTagDefaults", u.orch)
+}
+func (u *unsupportedOrchestrator) FollowAdminPassword(string) error {
+	return notSupported("FollowAdminPassword", u.orch)
+}
+func (u *unsupportedOrchestrator) WriteClusterConfigKey(string, string) error {
+	return notSupported("WriteClusterConfigKey", u.orch)
+}
+func (u *unsupportedOrchestrator) CheckDatabaseSecret() error {
+	return notSupported("CheckDatabaseSecret", u.orch)
+}
+func (u *unsupportedOrchestrator) ScrapeResourceSensors() error {
+	return notSupported("ScrapeResourceSensors", u.orch)
+}
 
-func (u *unsupportedOrchestrator) StopHost(*ServerMonitor) error {
-	return notSupported("StopHost", u.orch)
+// backendOrchestrator is what a backend package's orchestrator answers itself
+// (plugins/orchestrators/<name>): every method of the Orchestrator interface that takes no type of
+// the cluster, its not-supported ones through the cluster's answers (orchestrators.Fallback).
+// Embedded as an interface in the cluster's composition, its methods sit one level above the
+// cluster's not-supported answers (hostUnsupported), whatever the backend embeds itself.
+type backendOrchestrator interface {
+	Name() string
+	Type() string
+	Traits() OrchestratorTraits
+	Check() error
+	Nodes() ([]Agent, error)
+	orchestrators.Fallback
 }
-func (u *unsupportedOrchestrator) StartHost(*ServerMonitor) error {
-	return notSupported("StartHost", u.orch)
-}
-func (u *unsupportedOrchestrator) RebootHost(*ServerMonitor) error {
-	return notSupported("RebootHost", u.orch)
-}
-func (u *unsupportedOrchestrator) HostStatus(*ServerMonitor) (HostStatus, error) {
-	return HostStatus{}, notSupported("HostStatus", u.orch)
-}
-func (u *unsupportedOrchestrator) ProvisionHost(HostTarget) error {
-	return notSupported("ProvisionHost", u.orch)
-}
-func (u *unsupportedOrchestrator) UnprovisionHost(HostTarget) error {
-	return notSupported("UnprovisionHost", u.orch)
+
+// hostUnsupported answers, one level below a backend embedded as a backendOrchestrator, the
+// operations neither the backend nor the cluster-side part has.
+type hostUnsupported struct {
+	*unsupportedOrchestrator
 }
 
 // notSupportedStore is the secret store of a backend without a shared secret: every write
@@ -363,7 +420,7 @@ type notSupportedStore struct {
 	orch OrchestratorInfo
 }
 
-func (s *notSupportedStore) WriteAll(_ context.Context, items []credstore.StoreItem, _ credstore.Timeout) ([]credstore.StoreItem, error) {
+func (s *notSupportedStore) WriteAll(_ context.Context, items []kvstore.StoreItem, _ kvstore.Timeout) ([]kvstore.StoreItem, error) {
 	return items, notSupported("SecretStore.WriteAll", s.orch)
 }
 
@@ -439,4 +496,19 @@ func (cluster *Cluster) MigrateToOrchestrator(name string) error {
 		"Orchestrator migration: the cluster runs on orchestrator %s (%s)", name, cluster.Conf.ProvOrchestrator)
 	cluster.Save()
 	return nil
+}
+
+func (p *App) GetOrchestrator() string {
+	return p.GetCluster().Conf.ProvOrchestrator
+}
+
+// containerSettingRefusal refuses a setting only the container backends render (the
+// xtrabackup image, the run-as identity): elsewhere it would have no effect and would only
+// raise a reprovision cookie for nothing.
+func (cluster *Cluster) containerSettingRefusal(setting string) error {
+	if cluster.serviceOrchestrator().Traits().IsContainer {
+		return nil
+	}
+	return fmt.Errorf("%s is only supported with the %s and %s orchestrators, this cluster uses %q",
+		setting, config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes, cluster.GetOrchestrator())
 }

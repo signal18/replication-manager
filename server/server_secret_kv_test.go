@@ -13,8 +13,8 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
-	"github.com/signal18/replication-manager/config/credstore/vaultfake"
+	"github.com/signal18/replication-manager/plugins/kvstore"
+	"github.com/signal18/replication-manager/plugins/kvstore/vault/vaultfake"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -639,7 +639,7 @@ func TestServerKvOrchestratorMandatory(t *testing.T) {
 	repman.serverSecretKv.carrierGone.Store(name, time.Now().Add(-serverKvCarrierGrace-time.Second))
 	repman.ensureServerOrchestratorStores()
 	// the user list: the instance's key and the documented one
-	items := repman.serverKvItems(name, apiCredentialsKey, credstore.Version{Value: "admin:x"}, false)
+	items := repman.serverKvItems(name, apiCredentialsKey, kvstore.Version{Value: "admin:x"}, false)
 	var place, alias bool
 	for _, it := range items {
 		place = place || (!it.Alias && it.Path != "")
@@ -648,13 +648,13 @@ func TestServerKvOrchestratorMandatory(t *testing.T) {
 	if !place || !alias {
 		t.Fatalf("items %+v", items)
 	}
-	if other := repman.serverKvItems(name, "mail-smtp-password", credstore.Version{Value: "x"}, false); len(other) != 1 {
+	if other := repman.serverKvItems(name, "mail-smtp-password", kvstore.Version{Value: "x"}, false); len(other) != 1 {
 		t.Fatalf("another secret written under the documented key too: %+v", other)
 	}
 	// no public address (the default 127.0.0.1): no key shared by every such instance
 	for _, u := range []string{"https://127.0.0.1:10005", "https://localhost:10005", "https://[::1]:10005", "https://0.0.0.0", ""} {
 		c.APIPublicURL = u
-		for _, it := range repman.serverKvItems(name, apiCredentialsKey, credstore.Version{Value: "admin:x"}, false) {
+		for _, it := range repman.serverKvItems(name, apiCredentialsKey, kvstore.Version{Value: "admin:x"}, false) {
 			if it.Alias {
 				t.Fatalf("api-public-url %q: the user list under %s", u, it.Path)
 			}

@@ -8,6 +8,7 @@ import { VStack } from '@chakra-ui/react'
 import OrchestratorImages from './components/OrchestratorImages'
 import OrchestratorDisks from './components/OrchestratorDisks'
 import OrchestratorDbVM from './components/OrchestratorDbVM'
+import ProvActionScripts from './components/ProvActionScripts'
 import Certificates from './components/Certificates'
 import { AppTypeConfigs } from './components/ConfigFragments'
 import QueryRules from '../QueryRules'
@@ -57,6 +58,7 @@ function Configs({ selectedCluster, user }) {
                   <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Orchestrator Images'} body={<OrchestratorImages selectedCluster={selectedCluster} user={user} scope='db' />} />
                   <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Orchestrator Disks'} body={<OrchestratorDisks selectedCluster={selectedCluster} user={user} scope='db' />} />
                   <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Orchestrator VM'} body={<OrchestratorDbVM selectedCluster={selectedCluster} user={user} scope='db' />} />
+                  <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Action Scripts'} body={<ProvActionScripts selectedCluster={selectedCluster} user={user} scope='db' />} />
                 </VStack>
             ]}
           />,
@@ -74,11 +76,15 @@ function Configs({ selectedCluster, user }) {
                   <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Orchestrator Images'} body={<OrchestratorImages selectedCluster={selectedCluster} user={user} scope='proxy' />} />
                   <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Orchestrator Disks'} body={<OrchestratorDisks selectedCluster={selectedCluster} user={user} scope='proxy' />} />
                   <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Orchestrator VM'} body={<OrchestratorDbVM selectedCluster={selectedCluster} user={user} scope='proxy' />} />
+                  <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Action Scripts'} body={<ProvActionScripts selectedCluster={selectedCluster} user={user} scope='proxy' />} />
                 </VStack>,
                 ...(showQueryRules ? [<QueryRules key='queryrules' selectedCluster={selectedCluster} />] : [])
             ]}
           />,
-          <AppTypeConfigs key='apps' selectedCluster={selectedCluster} user={user} />,
+          <VStack key='apps' className={styles.configContainer}>
+            <AppTypeConfigs selectedCluster={selectedCluster} user={user} />
+            <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Action Scripts'} body={<ProvActionScripts selectedCluster={selectedCluster} user={user} scope='app' />} />
+          </VStack>,
           <VStack key='certificates' className={styles.configContainer}>
             <AccordionComponent className={styles.accordion} headerClassName={styles.accordionHeader} heading={'Certificates'} body={<Certificates selectedCluster={selectedCluster} user={user} />} />
           </VStack>

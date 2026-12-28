@@ -1,0 +1,64 @@
+{
+  "fset_name": null,
+  "ruleset_name": "mariadb.svc.mrm.proxy.cnf.sphinx",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/sphinx/sphinx.conf",
+          "mode": 755,
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:proxy_cnf_sphinx.conf"
+        }
+      },
+      "var_updated": "2023-02-17 16:47:28",
+      "var_name": "proxy_cnf_sphinx",
+      "id": 6010
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/init/reindex.sh",
+          "mode": "%%ENV:BINDED_DIR_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:proxy_cnf_sphinx_reindex.sh"
+        }
+      },
+      "var_updated": "2023-02-17 16:47:36",
+      "var_name": "proxy_cnf_sphinx_reindex",
+      "id": 6011
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [
+    "mariadb.svc.mrm.proxy.cnf.sphinx.cron"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1042,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

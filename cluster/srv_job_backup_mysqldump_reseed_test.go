@@ -32,6 +32,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/splitdump"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -103,12 +104,11 @@ func newMysqldumpReseedTestServer(t *testing.T, workingDir string) (*ServerMonit
 	if err != nil {
 		t.Fatalf("failed to acquire sqlmock conn: %v", err)
 	}
-	server := &ServerMonitor{
+	server := &ServerMonitor{Observation: rdbms.Observation{DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11}},
 		ClusterGroup: &Cluster{Name: "testcluster", Conf: &config.Config{WorkingDir: workingDir}},
 		Host:         "10.0.0.1",
 		Port:         "3306",
 		URL:          "10.0.0.1:3306",
-		DBVersion:    &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11},
 	}
 	return server, mock, conn, func() {
 		conn.Close()

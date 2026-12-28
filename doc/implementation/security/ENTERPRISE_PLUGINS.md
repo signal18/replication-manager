@@ -221,11 +221,11 @@ Returns a structured diff between the previous and current compliance showing pe
 
 | File | Responsibility |
 |---|---|
-| `cluster/logplugin/plugin_enterprise_security.go` | Built-in security plugin + shared helpers |
-| `cluster/logplugin/plugin_enterprise_replication.go` | Built-in replication plugin |
-| `cluster/logplugin/plugin_enterprise_workload.go` | Built-in workload plugin |
-| `cluster/logplugin/logplugin.go` | `ClusterContext.ToolVersions` definition |
-| `cluster/logplugin/plugins/wire/wire.go` | `ClusterContext.ToolVersions` in wire protocol |
+| `plugins/logs/plugin_enterprise_security.go` | Built-in security plugin + shared helpers |
+| `plugins/logs/plugin_enterprise_replication.go` | Built-in replication plugin |
+| `plugins/logs/plugin_enterprise_workload.go` | Built-in workload plugin |
+| `plugins/logs/logplugin.go` | `ClusterContext.ToolVersions` definition |
+| `plugins/logs/wire/wire.go` | `ClusterContext.ToolVersions` in wire protocol |
 | `cluster/srv_log_plugins.go` | `buildClusterContext()`, `resolvePluginConfig()` |
 | `server/server_git.go` | `syncPluginDataFromPull()`, DocHelp auto-reload |
 
@@ -233,7 +233,7 @@ Returns a structured diff between the previous and current compliance showing pe
 
 | File | Responsibility |
 |---|---|
-| `cluster/logplugin/plugin_enterprise_compliance.go` | Compliance change detection (ENTCOMP001, ENTCOMPERR001) |
+| `plugins/logs/plugin_enterprise_compliance.go` | Compliance change detection (ENTCOMP001, ENTCOMPERR001) |
 | `cluster/configurator/configurator.go` | `CheckComplianceUpdate()`, `AcceptComplianceUpdate()`, `ComplianceDiff()`, CRC persistence |
 | `cluster/cluster_version.go` | Cluster-level check/accept, WARN0168 management |
 | `cluster/cluster_acl_rules.go` | ACL rule for accept-compliance |

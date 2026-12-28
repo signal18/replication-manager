@@ -1,0 +1,4 @@
+# mariadb_command: INSTALL SONAME 'ha_blackhole';
+
+[mysqld]
+plugin_load_add=BLACKHOLE

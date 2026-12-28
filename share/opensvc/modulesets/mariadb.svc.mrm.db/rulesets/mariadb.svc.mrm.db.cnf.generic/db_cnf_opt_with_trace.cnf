@@ -1,0 +1,11 @@
+# mariadb_documentation: https://mariadb.com/kb/en/optimizer-trace-overview/
+# mariadb_version: 10.4.4
+# mariadb_command: SET GLOBAL optimizer_trace='enabled=on';
+
+# mysql_documentation: https://dev.mysql.com/doc/dev/mysql-server/latest/PAGE_OPT_TRACE.html
+# mysql_version: 7.0
+# mysql_command: SET GLOBAL optimizer_trace='enabled=on';
+
+
+[mysqld]
+loose_optimizer_trace='enabled=on'

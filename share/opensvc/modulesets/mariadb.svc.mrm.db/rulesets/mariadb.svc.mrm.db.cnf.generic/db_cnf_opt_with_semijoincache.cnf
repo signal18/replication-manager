@@ -1,0 +1,5 @@
+# mariadb_command: SET GLOBAL optimizer_switch='semijoin_with_cache=on';
+# mariadb_default: SET GLOBAL optimizer_switch='semijoin_with_cache=off';
+
+[mariadb]
+optimizer_switch ='semijoin_with_cache=on'

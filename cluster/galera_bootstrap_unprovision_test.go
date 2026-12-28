@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"errors"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
@@ -127,7 +128,10 @@ type unprovisionOrchestrator struct {
 	err error
 }
 
-func (o *unprovisionOrchestrator) UnprovisionDatabaseService(*ServerMonitor) error {
+func (o *unprovisionOrchestrator) Unprovision(d ServiceDescription) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.recordingOrchestrator.Unprovision(d)
+	}
 	o.record("UnprovisionDatabaseService")
 	return o.err
 }

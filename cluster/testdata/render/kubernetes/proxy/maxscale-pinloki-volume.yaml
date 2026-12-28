@@ -1,0 +1,23 @@
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    proxy-type: maxscale
+  name: c1-maxscale1-claim
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+status: {}
+---
+deploymentError: 'MaxScale is configured for pinloki-mode config (maxscale-mode="pinloki",
+  image "mariadb/maxscale:24.02") but maxscale-rest-api is disabled: pinloki configs
+  provide no MaxAdmin listener, so enable maxscale-rest-api or switch maxscale-mode
+  to legacy'
+---
+serviceError: 'MaxScale is configured for pinloki-mode config (maxscale-mode="pinloki",
+  image "mariadb/maxscale:24.02") but maxscale-rest-api is disabled: pinloki configs
+  provide no MaxAdmin listener, so enable maxscale-rest-api or switch maxscale-mode
+  to legacy'

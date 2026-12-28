@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// opensslEncrypt mirrors encrypt_data() in share/scripts/dbjobs_new.sh: AES-256-CBC,
+// opensslEncrypt mirrors encrypt_data() in share/configurator/overlay/mariadb/generic/init/dbjobs_new: AES-256-CBC,
 // no salt, key/iv derived from the password, base64 stripped to a single line.
 func opensslEncrypt(t *testing.T, plain, password string, wrap bool) string {
 	t.Helper()

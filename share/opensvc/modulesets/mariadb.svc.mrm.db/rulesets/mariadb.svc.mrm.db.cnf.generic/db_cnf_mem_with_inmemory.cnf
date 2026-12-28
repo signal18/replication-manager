@@ -1,0 +1,10 @@
+# IN MEMORY: hot data fits in the buffer pool
+# Works around the InnoDB LRU regression of MariaDB 10.5 to 11.8.9, 12.x before 12.3.4, 13.x before 13.1.2 (MDEV-33966).
+# Pages are no longer promoted in the LRU: do not use when the data does not fit in the buffer pool.
+# Applied live only on those versions (elsewhere the default 1000 is kept); the line below applies at a restart on any
+# version: remove the tag once the server runs a fixed version.
+# mariadb_command: EXECUTE IMMEDIATE IF(INET_ATON(SUBSTRING_INDEX(@@version,'-',1)) >= INET_ATON('10.5.0') AND (INET_ATON(SUBSTRING_INDEX(@@version,'-',1)) < INET_ATON('11.8.10') OR (INET_ATON(SUBSTRING_INDEX(@@version,'-',1)) >= INET_ATON('12.0.0') AND INET_ATON(SUBSTRING_INDEX(@@version,'-',1)) < INET_ATON('12.3.4')) OR (INET_ATON(SUBSTRING_INDEX(@@version,'-',1)) >= INET_ATON('13.0.0') AND INET_ATON(SUBSTRING_INDEX(@@version,'-',1)) < INET_ATON('13.1.2'))), 'SET GLOBAL innodb_old_blocks_time=2147483647', 'SET GLOBAL innodb_old_blocks_time=1000');
+# mariadb_default: SET GLOBAL innodb_old_blocks_time=1000;
+
+[mysqld]
+loose_innodb_old_blocks_time = 2147483647

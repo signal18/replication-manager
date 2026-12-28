@@ -1,0 +1,24 @@
+{
+  "fset_name": "proxy.route.readonmaster",
+  "ruleset_name": "mariadb.svc.mrm.proxy.cnf.readonmaster",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "raw",
+      "var_value": "",
+      "var_updated": "2020-05-29 12:28:02",
+      "var_name": "readonmaster",
+      "id": 6178
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1070,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

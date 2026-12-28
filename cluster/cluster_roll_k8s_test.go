@@ -72,19 +72,19 @@ func TestRollingRestartRunsTheSameSequenceOnEveryOrchestrator(t *testing.T) {
 // The definition refresh of Kubernetes patches the pod template and must find the Deployment at zero replicas:
 // the sequence above stops the database (scale to zero) and waits for the monitor to see it Failed first.
 func TestK8SDefinitionRefreshNeedsZeroReplicasSoItFollowsTheStop(t *testing.T) {
-	src, err := os.ReadFile("prov_k8s_db.go")
+	src, err := os.ReadFile("../plugins/orchestrators/kubernetes/actions.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(src)
-	i := strings.Index(text, "func (cluster *Cluster) k8sUpdateDatabaseServiceConfigWithClientImage(")
+	i := strings.Index(text, "func (b *Backend) UpdateDatabaseImage(")
 	if i < 0 {
-		t.Fatal("k8sUpdateDatabaseServiceConfigWithClientImage not found")
+		t.Fatal("UpdateDatabaseImage not found")
 	}
 	if !strings.Contains(text[i:i+3000], "is not scaled to 0 replicas") {
 		t.Error("the Kubernetes definition refresh no longer refuses a Deployment that is not at zero replicas")
 	}
-	stop := text[strings.Index(text, "func (cluster *Cluster) k8sStopDatabaseServiceWithClient("):]
+	stop := text[strings.Index(text, "func (b *Backend) StopDatabase("):]
 	if !strings.Contains(stop[:400], `{"spec":{"replicas":0}}`) {
 		t.Error("the Kubernetes Stop no longer scales the Deployment to zero")
 	}

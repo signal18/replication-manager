@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -187,7 +188,7 @@ func TestGaleraSplitReported(t *testing.T) {
 			st.Set("WSREP_CLUSTER_STATE_UUID", uuid)
 		}
 		st.Set("WSREP_CLUSTER_STATUS", status)
-		return &ServerMonitor{URL: name + ":3306", Host: name, Port: "3306", State: stateWsrep, Status: st}
+		return &ServerMonitor{Observation: rdbms.Observation{Status: st}, URL: name + ":3306", Host: name, Port: "3306", State: stateWsrep}
 	}
 	cases := []struct {
 		name  string

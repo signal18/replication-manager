@@ -1,0 +1,4 @@
+# mariadb_command: EXECUTE IMMEDIATE IF(@@bind_address='0.0.0.0',"SELECT 'Unchanged bind_address'", "set global bind_address = '0.0.0.0'");
+# Can't be used with docker overlay
+[mysqld]
+bind-address = 0.0.0.0

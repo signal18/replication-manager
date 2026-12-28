@@ -733,10 +733,10 @@ func (r *taggedRejoinRun) lifecycleMiss() string {
 	case config.ConstOrchestratorOpenSVC, config.ConstOrchestratorKubernetes, config.ConstOrchestratorLocalhost:
 		return ""
 	case config.ConstOrchestratorOnPremise:
-		if cl.Conf.OnPremiseSSH || cl.Conf.ProvDbStartScript != "" {
+		if cl.Conf.OnPremiseSSH || cl.Conf.ProvDbStartPostScript != "" {
 			return ""
 		}
-		return "orchestrator onpremise with neither onpremise-ssh nor prov-db-start-script: the stopped primary could not be restarted"
+		return "orchestrator onpremise with neither onpremise-ssh nor prov-db-start-post-script: the stopped primary could not be restarted"
 	}
 	return "orchestrator " + cl.GetOrchestrator() + " has no database start this test can use"
 }

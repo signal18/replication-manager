@@ -14,17 +14,17 @@ import (
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/misc"
-	"github.com/signal18/replication-manager/utils/proxmox"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
 // The host step of the rolling upgrade (doc/implementation/cluster/ORCHESTRATOR_INTERFACE.md,
-// section 10.4): on a backend that drives the hosts (Traits().HasHost, the proxmox backend)
+// section 10.4): on a backend that drives the hosts (Traits().HasHost: the script contract's
+// host actions, the delivered orchestrator-proxmox or orchestrator-openstack among them)
 // and with prov-db-rolling-upgrade-host on, each server's rolling upgrade runs, between the
 // stop of its database and the upgrade of its packages:
 //
 //	prov-db-host-upgrade-script in the guest (the client's hook: kernel and packages, F6)
-//	orch.RebootHost(server)          the VM, through the hypervisor
+//	orch.Restart(cluster.DescribeDatabaseHost(server), "", "")          the VM, through the hypervisor
 //	wait for the VM running and its SSH port answering, bounded by prov-db-host-reboot-timeout
 //
 // then the database upgrade goes on as without the step. The step is off by default (T14).
@@ -67,6 +67,8 @@ func (cluster *Cluster) rollingUpgradeHostStep(server *ServerMonitor) error {
 		cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlInfo,
 			"Rolling upgrade: running host upgrade script %s on %s", script, server.URL)
 		out, errOut, err := cluster.runGuestScript(server, script)
+		// the script gets the server's environment, credentials included: masked in what it printed (F10)
+		out, errOut = cluster.redactGuestOutput(server, out), cluster.redactGuestOutput(server, errOut)
 		if err != nil {
 			return fmt.Errorf("host upgrade script %s on %s: %w %s", script, server.URL, err, errOut)
 		}
@@ -74,34 +76,20 @@ func (cluster *Cluster) rollingUpgradeHostStep(server *ServerMonitor) error {
 			"Rolling upgrade: host upgrade script %s on %s, out: %s, err: %s", script, server.URL, out, errOut)
 	}
 	// one deadline for the reboot and the return of the host: prov-db-host-reboot-timeout
-	// bounds the whole step after the script, not each of its phases
+	// bounds the step after the script (the reboot action itself is bounded by the contract's
+	// prov-orchestrator-script-timeout, the whole of it)
 	deadline := time.Now().Add(cluster.hostRebootTimeout())
-	cluster.hostStepDeadlines.Store(server.URL, deadline)
-	defer cluster.hostStepDeadlines.Delete(server.URL)
 	// the boot identity before the reboot: the VM is back only once it booted again
 	boot := hostBootBefore(orch, server)
-	if err := orch.RebootHost(server); err != nil {
-		return fmt.Errorf("reboot of the VM %s/%s of %s failed, the VM may be stopped or mid-reboot (check it in Proxmox, then run the rolling upgrade again): %w",
+	if err := orch.Restart(cluster.DescribeDatabaseHost(server), "", ""); err != nil {
+		return fmt.Errorf("reboot of the VM %s/%s of %s failed, the VM may be stopped or mid-reboot (check it in the hypervisor, then run the rolling upgrade again): %w",
 			vm.Node, vm.VMID, server.URL, err)
 	}
 	if err := cluster.waitHostBack(server, orch, boot, deadline); err != nil {
-		return fmt.Errorf("the VM %s/%s of %s may be stopped or mid-reboot (check it in Proxmox, then run the rolling upgrade again): %w",
+		return fmt.Errorf("the VM %s/%s of %s may be stopped or mid-reboot (check it in the hypervisor, then run the rolling upgrade again): %w",
 			vm.Node, vm.VMID, server.URL, err)
 	}
 	return nil
-}
-
-// hostActionDeadline is the deadline of a host action on server: the rolling host step's
-// shared deadline when one runs on it, else prov-db-host-reboot-timeout from now.
-func (cluster *Cluster) hostActionDeadline(server *ServerMonitor) time.Time {
-	if server != nil {
-		if d, ok := cluster.hostStepDeadlines.Load(server.URL); ok {
-			if deadline, ok := d.(time.Time); ok {
-				return deadline
-			}
-		}
-	}
-	return time.Now().Add(cluster.hostRebootTimeout())
 }
 
 // hostBoot is the boot identity of a VM before its reboot: the uptime the hypervisor
@@ -116,7 +104,7 @@ type hostBoot struct {
 // hostBootBefore reads the VM's uptime right before the reboot is asked.
 func hostBootBefore(orch Orchestrator, server *ServerMonitor) hostBoot {
 	b := hostBoot{asked: time.Now()}
-	if st, err := orch.HostStatus(server); err == nil && st.State == "running" {
+	if st, err := orch.HostStatus(server.ClusterGroup.DescribeDatabaseHost(server)); err == nil && st.State == "running" {
 		b.uptime, b.known = st.Uptime, true
 	}
 	return b
@@ -149,15 +137,14 @@ func (cluster *Cluster) waitHostBack(server *ServerMonitor, orch Orchestrator, b
 	address := net.JoinHostPort(misc.Unbracket(server.Host), strconv.Itoa(cluster.Conf.OnPremiseSSHPort))
 	last := "no answer yet"
 	for {
-		st, err := orch.HostStatus(server)
-		var apiErr *proxmox.APIError
+		st, err := orch.HostStatus(cluster.DescribeDatabaseHost(server))
 		switch {
-		case errors.As(err, &apiErr) && apiErr.StatusCode >= 400 && apiErr.StatusCode < 500 &&
-			apiErr.StatusCode != 408 && apiErr.StatusCode != 429:
-			// refused (token, privilege, no such VM): waiting cannot change the answer; a
-			// timeout (408) or a rate limit (429), from a proxy under load, is retried
+		case errors.Is(err, ErrOrchestratorRefused):
+			// refused for good (token, privilege, no such VM: the contract's exit 4): waiting
+			// cannot change the answer; any other failure (a timeout, a rate limit) is retried
 			return fmt.Errorf("the hypervisor refuses the status of the VM: %w", err)
 		case err != nil:
+			// the executable's failure (its last line): retried until the deadline
 			last = err.Error()
 		case st.State != "running":
 			last = "the VM is " + st.State

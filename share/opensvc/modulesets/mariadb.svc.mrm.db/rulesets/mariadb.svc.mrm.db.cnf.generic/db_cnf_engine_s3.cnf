@@ -1,0 +1,21 @@
+# mariadb_version: 10.5.3
+# mariadb_documentation: https://mariadb.com/kb/en/s3-storage-engine/
+# The S3 variables are read at start only (no mariadb_command). The backend is the S3 provider named
+# by the cluster setting prov-db-s3-provider; with none (or a replication-manager that does not know
+# the placeholders), every connection line below stays commented.
+
+[mariadb]
+plugin_load_add=ha_s3.so
+loose_s3=on
+# Primary and replica share same S3 tables.
+loose_s3_slave_ignore_updates=1
+#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_host_name=%%ENV:SVC_CONF_ENV_S3_HOST_NAME%%
+#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_port=%%ENV:SVC_CONF_ENV_S3_PORT%%
+#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_use_http=%%ENV:SVC_CONF_ENV_S3_USE_HTTP%%
+#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_bucket=%%ENV:SVC_CONF_ENV_S3_BUCKET%%
+#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_region=%%ENV:SVC_CONF_ENV_S3_REGION%%
+#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_access_key=%%ENV:SVC_CONF_ENV_S3_ACCESS_KEY%%
+#%%ENV:SVC_CONF_ENV_S3_BACKEND%%loose_s3_secret_key=%%ENV:SVC_CONF_ENV_S3_SECRET_KEY%%
+# Path-style URLs (<host>/<bucket>) for any S3 that is not Amazon's, on the MariaDB releases that know it.
+#%%ENV:SVC_CONF_ENV_S3_PATH_STYLE%%loose_s3_protocol_version=Path
+loose_s3_pagecache_buffer_size=%%ENV:SVC_CONF_ENV_S3_CACHE_SIZE%%M

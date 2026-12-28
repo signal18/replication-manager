@@ -63,5 +63,43 @@ rm -f "$B/plugin-ent-src"
 rm -f "$B/$victim"
 sh "$SCRIPT" publish "$B" "$T/w2" "$T/enterprise.list" "$T/src" $names > /dev/null 2>&1 && ko "publish passed with $victim not built" || ok "publish fails when a signed plugin is not in the build dir"
 
+# The set directory: the set wire (PluginSetWireVersion), one number that goes up with any family's
+# wire, never a second set name beside it: an instance refuses a plugin of another family wire, and
+# each publish replaces its set.
+setw=$(sed -n 's/^const PluginSetWireVersion = \([0-9][0-9]*\).*/\1/p' "$ROOT/plugins/signature/pluginsig.go")
+want="wire-v$setw"
+d=$(make -s -C "$ROOT" plugin-set-dir)
+case "$d" in */embedded/"$want") ok "release set $d (set wire $setw)" ;; *) ko "release set $d, want .../embedded/$want" ;; esac
+d=$(make -s -C "$ROOT" plugin-set-dir PLUGIN_CHANNEL=nightly)
+case "$d" in */embedded/nightly/"$want") ok "nightly set $d" ;; *) ko "nightly set $d, want .../embedded/nightly/$want" ;; esac
+case "$d" in *-orchestrator*) ko "a set named after a family wire: $d" ;; *) ok "no family wire in the set name" ;; esac
+# a source that declares the set wire and no number read: no set name
+for bad in "" "x"; do
+	d=$(make -s -C "$ROOT" plugin-set-dir PLUGIN_SET_WIRE_VERSION="$bad" 2>"$T/sd") && ko "a set named without the set wire ('$bad'): $d" || { grep -q "no plugin set wire read" "$T/sd" && ok "no set name without the set wire ('$bad')" || ko "no reason without the set wire ('$bad')"; }
+done
+
+# An orchestrator executable is signed only for the wire its manifest declares (none = 1).
+WC="$ROOT/share/scripts/orchestrator_wire_check.sh"
+echo '{"name": "orchestrator-x", "kind": "orchestrator"}' > "$T/orchestrator-x.manifest.json"
+echo '{"name": "orchestrator-y", "kind": "orchestrator", "wire": 2}' > "$T/orchestrator-y.manifest.json"
+sh "$WC" "$T/orchestrator-x.manifest.json" 1 2>/dev/null && ok "a manifest without a wire is wire 1" || ko "a manifest without a wire refused for wire 1"
+sh "$WC" "$T/orchestrator-x.manifest.json" 2 2>"$T/wc" && ko "a wire-1 executable signed for wire 2" || { grep -q "declares wire 1.*wire 2" "$T/wc" && ok "a wire-1 executable is never signed for wire 2, and says why" || ko "wire check without its reason"; }
+sh "$WC" "$T/orchestrator-y.manifest.json" 2 2>/dev/null && ok "a wire-2 manifest for a wire-2 build" || ko "a wire-2 manifest refused by a wire-2 build"
+sh "$WC" "$T/orchestrator-y.manifest.json" 1 2>/dev/null && ko "a wire-2 executable signed for wire 1" || ok "a wire-2 executable is never signed for wire 1"
+sh "$WC" "$T/orchestrator-y.manifest.json" "" 2>/dev/null && ko "signed by a build without the orchestrator wire" || ok "a build without the orchestrator wire signs no orchestrator"
+printf '{"name":"orchestrator-q","wire":"2","kind":"orchestrator"}' > "$T/orchestrator-q.manifest.json"
+sh "$WC" "$T/orchestrator-q.manifest.json" 2 2>/dev/null && ok "a quoted wire is read as its number" || ko "a quoted wire 2 refused by a wire-2 build"
+printf '{"name":"orchestrator-z","wire":1,"requires":{"wire":2}}' > "$T/orchestrator-z.manifest.json"
+sh "$WC" "$T/orchestrator-z.manifest.json" 2 2>"$T/wc" && ko "a manifest with two wire keys signed" || { grep -q '2 "wire" keys' "$T/wc" && ok "a manifest with two wire keys is refused, and says why" || ko "two wire keys refused without the reason"; }
+sh "$WC" "$T/orchestrator-z.manifest.json" 1 2>/dev/null && ko "a manifest with two wire keys signed for wire 1" || ok "two wire keys are refused whatever the build's wire"
+printf '{"name":"orchestrator-n","wire":"two"}' > "$T/orchestrator-n.manifest.json"
+sh "$WC" "$T/orchestrator-n.manifest.json" 1 2>"$T/wc" && ko "a wire that is not a number read as 1" || { grep -q "not a number" "$T/wc" && ok "a wire that is not a number is refused, and says why" || ko "a wire that is not a number refused without the reason"; }
+for v in '"2abc"' '2.5' '"2" x'; do
+	printf '{"name":"orchestrator-v","wire":%s}' "$v" > "$T/orchestrator-v.manifest.json"
+	sh "$WC" "$T/orchestrator-v.manifest.json" 2 2>/dev/null && ko "the wire $v read as 2" || ok "the wire $v is not a number: refused"
+done
+printf '{\n  "name": "orchestrator-w",\n  "wire": 2\n}\n' > "$T/orchestrator-w.manifest.json"
+sh "$WC" "$T/orchestrator-w.manifest.json" 2 2>/dev/null && ok "a pretty-printed wire 2, last key of its object" || ko "a pretty-printed wire 2 refused"
+
 [ $fail = 0 ] && echo "PASS" || echo "FAILED"
 exit $fail

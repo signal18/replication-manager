@@ -25,8 +25,8 @@ import (
 	"unicode"
 
 	"github.com/signal18/replication-manager/cluster"
-	"github.com/signal18/replication-manager/cluster/assistantplugin"
-	assistantwire "github.com/signal18/replication-manager/cluster/assistantplugin/wire"
+	"github.com/signal18/replication-manager/plugins/assistant"
+	assistantwire "github.com/signal18/replication-manager/plugins/assistant/wire"
 	"github.com/signal18/replication-manager/utils/textdist"
 )
 

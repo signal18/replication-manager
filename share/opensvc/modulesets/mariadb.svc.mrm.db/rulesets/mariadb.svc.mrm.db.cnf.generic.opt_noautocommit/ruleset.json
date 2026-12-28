@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.optimizer.noautocommit",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.opt_noautocommit",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/99_no_opt_autocommit.cnf\",\"target\":\"../replication-manager.d/no_opt_autocommit.cnf\"}",
+      "var_updated": "2024-07-29 19:00:45",
+      "var_name": "db_link_noautocommit",
+      "id": 5981
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1026,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

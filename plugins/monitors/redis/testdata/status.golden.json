@@ -1,0 +1,336 @@
+{
+  "aof_failing": {
+    "kind": "",
+    "product": "",
+    "flavor": "redis",
+    "version": "7",
+    "role": "standalone",
+    "values": {
+      "aof_enabled": "1",
+      "aof_last_bgrewrite_status": "ok",
+      "aof_last_write_status": "err",
+      "flavor": "redis",
+      "keys": "0",
+      "maxmemory": "10",
+      "memory_pct": "10.0",
+      "rdb_last_bgsave_status": "ok",
+      "used_memory": "1",
+      "version": "7"
+    },
+    "counters": {
+      "evicted_keys": 0,
+      "rejected_connections": 0
+    },
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR014",
+        "severity": "ERROR",
+        "text": "the append-only file is failing (write err, rewrite ok)"
+      }
+    ],
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "check": {
+    "kind": "",
+    "product": "",
+    "flavor": "valkey",
+    "version": "8.0.1",
+    "role": "primary",
+    "values": {
+      "aof_enabled": "1",
+      "aof_last_bgrewrite_status": "ok",
+      "aof_last_write_status": "ok",
+      "blocked_clients": "0",
+      "connected_clients": "3",
+      "connected_slaves": "1",
+      "evicted_keys": "0",
+      "flavor": "valkey",
+      "hit_ratio": "90.0",
+      "keys": "7",
+      "keyspace_hits": "90",
+      "keyspace_misses": "10",
+      "master_repl_offset": "1000",
+      "maxmemory": "0",
+      "maxmemory_policy": "noeviction",
+      "ops_per_sec": "42",
+      "rdb_changes_since_last_save": "4",
+      "rdb_last_bgsave_status": "ok",
+      "rdb_last_save": "2025-12-01T14:40:00Z",
+      "rejected_connections": "0",
+      "replication_offset_lag": "100",
+      "uptime_in_seconds": "120",
+      "used_memory": "1048576",
+      "version": "8.0.1"
+    },
+    "counters": {
+      "evicted_keys": 0,
+      "rejected_connections": 0
+    },
+    "links": [
+      {
+        "role": "replica",
+        "host": "10.0.0.2",
+        "port": "6379",
+        "status": "online",
+        "offsetLag": 100,
+        "lagSeconds": 1
+      }
+    ],
+    "findings": [
+      {
+        "key": "APPERR017",
+        "severity": "WARN",
+        "text": "no maxmemory set (1.0 MiB used): the dataset can grow to the node's memory; set maxmemory below the app's memory"
+      }
+    ],
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "graphs_full": {
+    "kind": "",
+    "product": "",
+    "flavor": "redis",
+    "version": "8.0",
+    "role": "primary",
+    "values": {
+      "blocked_clients": "0",
+      "connected_clients": "1",
+      "connected_slaves": "1",
+      "evicted_keys": "0",
+      "expired_keys": "0",
+      "flavor": "redis",
+      "hit_ratio": "83.3",
+      "keys": "4",
+      "keyspace_hits": "5",
+      "keyspace_misses": "1",
+      "master_repl_offset": "100",
+      "maxmemory": "100",
+      "memory_pct": "10.0",
+      "ops_per_sec": "3",
+      "replication_offset_lag": "10",
+      "used_memory": "10",
+      "version": "8.0"
+    },
+    "counters": {
+      "evicted_keys": 0,
+      "rejected_connections": 0
+    },
+    "links": [
+      {
+        "role": "replica",
+        "host": "10.0.0.2",
+        "port": "6379",
+        "status": "online",
+        "offsetLag": 10,
+        "lagSeconds": 0
+      }
+    ],
+    "findings": null,
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "master": {
+    "kind": "",
+    "product": "",
+    "flavor": "valkey",
+    "version": "8.0.1",
+    "role": "primary",
+    "values": {
+      "aof_enabled": "1",
+      "aof_last_bgrewrite_status": "ok",
+      "aof_last_write_status": "ok",
+      "blocked_clients": "0",
+      "connected_clients": "3",
+      "connected_slaves": "1",
+      "evicted_keys": "0",
+      "flavor": "valkey",
+      "hit_ratio": "90.0",
+      "keys": "7",
+      "keyspace_hits": "90",
+      "keyspace_misses": "10",
+      "master_repl_offset": "1000",
+      "maxmemory": "0",
+      "maxmemory_policy": "noeviction",
+      "ops_per_sec": "42",
+      "rdb_changes_since_last_save": "4",
+      "rdb_last_bgsave_status": "ok",
+      "rdb_last_save": "2025-12-01T14:40:00Z",
+      "rejected_connections": "0",
+      "replication_offset_lag": "100",
+      "uptime_in_seconds": "120",
+      "used_memory": "1048576",
+      "version": "8.0.1"
+    },
+    "counters": {
+      "evicted_keys": 0,
+      "rejected_connections": 0
+    },
+    "links": [
+      {
+        "role": "replica",
+        "host": "10.0.0.2",
+        "port": "6379",
+        "status": "online",
+        "offsetLag": 100,
+        "lagSeconds": 1
+      }
+    ],
+    "findings": [
+      {
+        "key": "APPERR017",
+        "severity": "WARN",
+        "text": "no maxmemory set (1.0 MiB used): the dataset can grow to the node's memory; set maxmemory below the app's memory"
+      }
+    ],
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "replica_down_first": {
+    "kind": "",
+    "product": "",
+    "flavor": "redis",
+    "version": "7.2.4",
+    "role": "replica",
+    "values": {
+      "evicted_keys": "10",
+      "flavor": "redis",
+      "keys": "0",
+      "master_link_status": "down",
+      "maxmemory": "1000",
+      "maxmemory_policy": "allkeys-lru",
+      "memory_pct": "95.0",
+      "rdb_changes_since_last_save": "12",
+      "rdb_last_bgsave_status": "err",
+      "rejected_connections": "3",
+      "used_memory": "950",
+      "version": "7.2.4"
+    },
+    "counters": {
+      "evicted_keys": 10,
+      "rejected_connections": 3
+    },
+    "links": [
+      {
+        "role": "master",
+        "host": "10.0.0.1",
+        "port": "6379",
+        "status": "down",
+        "offsetLag": -1,
+        "lagSeconds": -1
+      }
+    ],
+    "findings": [
+      {
+        "key": "APPERR015",
+        "severity": "WARN",
+        "text": "link to master 10.0.0.1:6379 is down"
+      },
+      {
+        "key": "APPERR014",
+        "severity": "ERROR",
+        "text": "the last background save (RDB) failed, 12 changes not saved"
+      }
+    ],
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "replica_down_prev": {
+    "kind": "",
+    "product": "",
+    "flavor": "redis",
+    "version": "7.2.4",
+    "role": "replica",
+    "values": {
+      "evicted_keys": "10",
+      "flavor": "redis",
+      "keys": "0",
+      "master_link_status": "down",
+      "maxmemory": "1000",
+      "maxmemory_policy": "allkeys-lru",
+      "memory_pct": "95.0",
+      "rdb_changes_since_last_save": "12",
+      "rdb_last_bgsave_status": "err",
+      "rejected_connections": "3",
+      "used_memory": "950",
+      "version": "7.2.4"
+    },
+    "counters": {
+      "evicted_keys": 10,
+      "rejected_connections": 3
+    },
+    "links": [
+      {
+        "role": "master",
+        "host": "10.0.0.1",
+        "port": "6379",
+        "status": "down",
+        "offsetLag": -1,
+        "lagSeconds": -1
+      }
+    ],
+    "findings": [
+      {
+        "key": "APPERR015",
+        "severity": "WARN",
+        "text": "link to master 10.0.0.1:6379 is down"
+      },
+      {
+        "key": "APPERR014",
+        "severity": "ERROR",
+        "text": "the last background save (RDB) failed, 12 changes not saved"
+      },
+      {
+        "key": "APPERR016",
+        "severity": "WARN",
+        "text": "memory 950 B of 1000 B (95.0%), 6 keys evicted since the last check"
+      },
+      {
+        "key": "APPERR018",
+        "severity": "WARN",
+        "text": "2 connections rejected since the last check (maxclients reached)"
+      }
+    ],
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "valkey_loading": {
+    "kind": "",
+    "product": "",
+    "flavor": "valkey",
+    "version": "8.1.12",
+    "role": "standalone",
+    "values": {
+      "flavor": "valkey",
+      "keys": "0",
+      "loading": "1",
+      "loading_loaded_perc": "42.0",
+      "maxmemory": "1000",
+      "memory_pct": "0.0",
+      "used_memory": "0",
+      "version": "8.1.12"
+    },
+    "counters": {
+      "evicted_keys": 0,
+      "rejected_connections": 0
+    },
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR021",
+        "severity": "WARN",
+        "text": "loading its dataset (42.0% loaded, about  s left): reads and writes wait until it is loaded"
+      }
+    ],
+    "error": "",
+    "status": "LOADING",
+    "statusLevel": "warn"
+  }
+}

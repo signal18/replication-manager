@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/releases"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -151,7 +152,7 @@ func TestResolveDatabaseImageRunningCluster(t *testing.T) {
 	running := func(maj, min, rel int) *Cluster {
 		v, _ := version.NewVersion("MariaDB", maj, min, rel)
 		cl := &Cluster{Name: "t", Conf: &config.Config{ProvDbImg: "mariadb:latest", ProvOrchestrator: config.ConstOrchestratorOpenSVC}}
-		cl.master = &ServerMonitor{DBVersion: v}
+		cl.master = &ServerMonitor{Observation: rdbms.Observation{DBVersion: v}}
 		return cl
 	}
 

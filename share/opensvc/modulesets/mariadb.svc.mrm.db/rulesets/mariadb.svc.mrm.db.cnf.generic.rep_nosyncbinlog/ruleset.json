@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.replication.nosyncbinlog",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.rep_nosyncbinlog",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/55_no_rep_syncbinlog.cnf\",\"target\":\"../replication-manager.d/no_rep_syncbinlog.cnf\"}",
+      "var_updated": "2024-07-29 19:05:26",
+      "var_name": "db_link_nologwarnings",
+      "id": 6260
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1144,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore/vaultfake"
+	"github.com/signal18/replication-manager/plugins/kvstore/vault/vaultfake"
 )
 
 const movedKvFolder = "system/repman/acme/repman2/paris"

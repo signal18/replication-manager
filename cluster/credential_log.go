@@ -4,15 +4,14 @@
 
 package cluster
 
-import "strings"
+import (
+	"strings"
 
-// credentialUserLabel is how a log line or a state names the user of a credential: by the
-// credential's key, never by the user string (F10). The settings API refuses a value without
-// its colon; one already stored that way (a config file, a vault, a version written before
-// that check) is all user, so its "user" is the secret itself. The label protects those.
-func credentialUserLabel(key string) string {
-	return "<" + key + " user>"
-}
+	"github.com/signal18/replication-manager/utils/misc"
+)
+
+// credentialUserLabel is misc.CredentialUserLabel (utils/misc), which the proxies use too.
+func credentialUserLabel(key string) string { return misc.CredentialUserLabel(key) }
 
 // redactCredentialUsers replaces, in a message a database returned, the users of the
 // monitoring and replication credentials by their labels. The database names the user in an

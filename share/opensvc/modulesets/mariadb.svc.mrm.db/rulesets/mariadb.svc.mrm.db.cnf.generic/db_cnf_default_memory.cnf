@@ -1,0 +1,23 @@
+# mariadb_command: SET GLOBAL join_buffer_space_limit = %%ENV:SVC_CONF_ENV_JOIN_BUFFER_SPACE_LIMIT%%*1024*1024;SET GLOBAL join_cache_level = 6;SET GLOBAL mrr_buffer_size = %%ENV:SVC_CONF_ENV_MRR_BUFFER_SIZE%%*1024*1024;SET GLOBAL tmp_table_size = %%ENV:SVC_CONF_ENV_TMP_TABLE_SIZE%%*1024*1024;SET GLOBAL max_heap_table_size = %%ENV:SVC_CONF_ENV_TMP_TABLE_SIZE%%*1024*1024;SET GLOBAL table_open_cache = 1024;SET GLOBAL table_definition_cache = 1024;SET GLOBAL max_allowed_packet = 512*1024*1024;SET GLOBAL sort_buffer_size = 1*1024*1024;SET GLOBAL read_buffer_size = 256*1024;SET GLOBAL join_buffer_size = %%ENV:SVC_CONF_ENV_JOIN_BUFFER_SIZE%%*1024*1024;SET GLOBAL max_session_mem_used = %%ENV:SVC_CONF_ENV_MAX_SESSION_MEM_USED%%*1024*1024
+
+# mysql_command: SET GLOBAL tmp_table_size = %%ENV:SVC_CONF_ENV_TMP_TABLE_SIZE%%*1024*1024;SET GLOBAL max_heap_table_size = %%ENV:SVC_CONF_ENV_TMP_TABLE_SIZE%%*1024*1024;SET GLOBAL table_open_cache = 1024;SET GLOBAL table_definition_cache = 1024;SET GLOBAL max_allowed_packet = 512*1024*1024;SET GLOBAL sort_buffer_size = 1*1024*1024;SET GLOBAL read_buffer_size = 256*1024;SET GLOBAL join_buffer_size = %%ENV:SVC_CONF_ENV_JOIN_BUFFER_SIZE%%*1024*1024
+
+[mariadb]
+join_buffer_space_limit = %%ENV:SVC_CONF_ENV_JOIN_BUFFER_SPACE_LIMIT%%M
+join_cache_level = 6
+mrr_buffer_size = %%ENV:SVC_CONF_ENV_MRR_BUFFER_SIZE%%M
+max_session_mem_used = %%ENV:SVC_CONF_ENV_MAX_SESSION_MEM_USED%%M
+
+[mysqld]
+# SQL
+# ---
+
+open_files_limit = 65000
+tmp_table_size = %%ENV:SVC_CONF_ENV_TMP_TABLE_SIZE%%M
+max_heap_table_size = %%ENV:SVC_CONF_ENV_TMP_TABLE_SIZE%%M
+table_open_cache = 1024
+table_definition_cache = 1024
+max_allowed_packet = 512M
+sort_buffer_size = 1M
+read_buffer_size = 256K
+join_buffer_size = %%ENV:SVC_CONF_ENV_JOIN_BUFFER_SIZE%%M

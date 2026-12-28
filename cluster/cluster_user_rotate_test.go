@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 func rotateTestCluster(t *testing.T, list string) *Cluster {
@@ -85,7 +85,7 @@ func TestSetAPIUserPasswordRefusesASeparator(t *testing.T) {
 			t.Fatalf("%q accepted", p)
 		}
 	}
-	if err := cl.SetAPIUserPassword("admin", APIUserScopeInstance, "Valid-1"); !errors.Is(err, credstore.ErrServerSecret) {
+	if err := cl.SetAPIUserPassword("admin", APIUserScopeInstance, "Valid-1"); !errors.Is(err, kvstore.ErrServerSecret) {
 		t.Fatalf("the instance's list changed by a cluster: %v", err)
 	}
 }

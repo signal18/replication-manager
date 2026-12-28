@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 func TestReconcileSecretVersionStoreBootstrapReconcileAndDedupe(t *testing.T) {
@@ -817,7 +817,7 @@ func TestWriteSecretVersionFileRefusesUnencryptedVersion(t *testing.T) {
 	}
 	// versioning off, a vault entry: its read is kept in memory as it is, there is no key
 	vs := cl.versionStore()
-	vs.Insert("replication-credential", credstore.Version{Value: "repl:cleartext", At: time.Now()})
+	vs.Insert("replication-credential", kvstore.Version{Value: "repl:cleartext", At: time.Now()})
 	if vs.Count("replication-credential") != 1 {
 		t.Fatal("the vault read was not kept in memory")
 	}

@@ -17,8 +17,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/signal18/replication-manager/cluster/configurator"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/utils/misc"
+	"github.com/signal18/replication-manager/utils/moduleset"
+	"github.com/signal18/replication-manager/utils/version"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -42,14 +46,16 @@ func DatabaseHost(server *ServerMonitor) HostTarget { return HostTarget{Server: 
 // ProxyHost is the host of a proxy.
 func ProxyHost(prx DatabaseProxy) HostTarget { return HostTarget{Proxy: prx} }
 
-// proxyGetsHost tells whether a proxy's provisioning creates its VM: ProxySQL, the proxy the
-// on-premise path installs over SSH. HAProxy has no on-premise bootstrap script yet
-// (repository/debian/haproxy): its VM would be created for an installation that fails, so it
-// waits for that script. The others (MaxScale, the sharding proxy, Spider, the embedded proxy)
-// have no on-premise installation: a VM would stay empty.
+// proxyGetsHost tells whether a proxy's provisioning creates its VM, on a backend that creates
+// hosts: the proxies the on-premise path installs over SSH, ProxySQL and HAProxy (their bootstraps
+// under static/configurator/onpremise write the generated configuration; the service's package is
+// the VM's, guestPackagesScript). Not an HAProxy in haproxy-mode = standby: it runs on the
+// monitor's own host (proxyRunsOnMonitor), never on a VM of its own. The others (MaxScale, the
+// sharding proxy, Spider, the embedded proxy) have no on-premise installation: a VM would stay
+// empty. A bootstrap must exist for every type this answers true (TestProxyHostBootstraps).
 func proxyGetsHost(prx DatabaseProxy) bool {
-	_, ok := prx.(*ProxySQLProxy)
-	return ok
+	h, ok := prx.(OwnHostProxy)
+	return ok && h.OwnHost()
 }
 
 // The kinds of the script contract a host belongs to.
@@ -269,7 +275,7 @@ func (cluster *Cluster) hostNetworkDomainFor(template string) string {
 // proxyHostSuffix is the DNS suffix of a proxy's host with prov-net-cni, appended to its short
 // name by the proxy constructors (one formula for all of them, T2). head is the parent cluster
 // of a child cluster, "" otherwise; getsHost tells whether this proxy type gets a VM
-// (proxyGetsHost: ProxySQL).
+// (proxyGetsHost: ProxySQL, HAProxy).
 //   - On a backend that creates hosts (proxmox, openstack, script: Traits().HasHost), the domain
 //     the VMs are published under, .<cluster>.<prov-orchestrator-cluster>, when the proxy gets a
 //     VM (its type does, and prov-proxy-host-template is set); nothing otherwise: a proxy on a
@@ -470,8 +476,8 @@ func (cluster *Cluster) waitGuestCloudInit(ctx context.Context, t HostTarget, ad
 }
 
 // provisionHostFirst creates the VM of a database server or a proxy before its on-premise
-// provisioning, on a backend that drives the hosts (ProvisionHost: nil when there is nothing to
-// create).
+// provisioning, on a backend that drives the hosts (the Provision of its host, KindHost: nil when
+// there is nothing to create).
 func (cluster *Cluster) provisionHostFirst(t HostTarget) error {
 	if !t.valid() {
 		return errors.New("no service to create a host for")
@@ -480,7 +486,7 @@ func (cluster *Cluster) provisionHostFirst(t HostTarget) error {
 	if !orch.Traits().HasHost {
 		return nil
 	}
-	if err := orch.ProvisionHost(t); err != nil {
+	if err := orch.Provision(cluster.describeHostIdentity(t)); err != nil {
 		cluster.logHostVM(config.LvlErr, "%s", err)
 		return err
 	}
@@ -488,7 +494,8 @@ func (cluster *Cluster) provisionHostFirst(t HostTarget) error {
 }
 
 // unprovisionHostAfter destroys the VM the backend created for a database server or a proxy,
-// after its on-premise unprovisioning, on a backend that drives the hosts (UnprovisionHost).
+// after its on-premise unprovisioning, on a backend that drives the hosts (the Unprovision of its
+// host, KindHost).
 func (cluster *Cluster) unprovisionHostAfter(t HostTarget) error {
 	if !t.valid() {
 		return errors.New("no service to destroy a host of")
@@ -497,7 +504,7 @@ func (cluster *Cluster) unprovisionHostAfter(t HostTarget) error {
 	if !orch.Traits().HasHost {
 		return nil
 	}
-	if err := orch.UnprovisionHost(t); err != nil {
+	if err := orch.Unprovision(cluster.describeHostIdentity(t)); err != nil {
 		cluster.logHostVM(config.LvlErr, "%s", err)
 		return err
 	}
@@ -693,7 +700,8 @@ func (cluster *Cluster) unprovisionHostThroughContract(o *scriptOrchestrator, t 
 			"REPLICATION_MANAGER_HOST_DOMAIN="+cluster.hostNetworkDomainOf(t))
 	}()
 	if errors.Is(err, ErrOrchestratorNotSupported) {
-		cluster.logHostVM(config.LvlInfo, "the VM %s/%s of %s is kept: orchestrator %s does not destroy it", vm.Node, vm.VMID, url, o.name)
+		// an exit 3, or no executable it may run (missing, or refused: ERR00149 then says why)
+		cluster.logHostVM(config.LvlInfo, "the VM %s/%s of %s is kept: orchestrator %s does not destroy it (%s)", vm.Node, vm.VMID, url, o.name, err)
 		return nil
 	}
 	if err != nil {
@@ -724,28 +732,22 @@ const (
 )
 
 // guestPackagesScript is the shell script that installs, in a guest repman created, what the
-// on-premise bootstrap of the service needs and a template made from a plain cloud image lacks:
-// wget (the bootstrap is downloaded with it), and the service's package (the bootstrap
-// configures the service, it does not install it): mariadb-server for a database server, with
-// its service disabled and the distribution's my.cnf removed (the bootstrap writes its own and
-// never replaces one it did not write); proxysql or haproxy for a proxy. Only what is missing is
-// installed: a template that has them (made by hand, as documented) costs nothing. It writes its
-// exit code in marker (the caller polls it: an SSH session is bounded by
-// db-servers-connect-timeout, an installation is not).
-func guestPackagesScript(kind string, proxyType string, marker string) string {
-	var need string
-	switch {
-	case kind == hostKindDatabase:
-		need = `command -v mysql_install_db >/dev/null 2>&1 || command -v mariadb-install-db >/dev/null 2>&1 || { need="$need mariadb-server"; fresh_db=1; }`
-	case proxyType == config.ConstProxySqlproxy:
-		need = `command -v proxysql >/dev/null 2>&1 || { need="$need proxysql"; proxysql_repo=1; }`
-	case proxyType == config.ConstProxyHaproxy:
-		need = `command -v haproxy >/dev/null 2>&1 || need="$need haproxy"`
-	}
+// on-premise bootstrap of the service needs and a template made from a plain cloud image lacks.
+// Its first lines and the package manager part are replication-manager's (wget, with which the
+// bootstrap is downloaded; apt-get or dnf; the ProxySQL repository, ProxySQL being in no
+// distribution's archive); the product part is the product's install script of the moduleset
+// tree (init/host/<product>/install, guestInstallFragment): what the product needs (mariadb-server
+// for a database server, with the distribution's my.cnf removed and the allocator library of
+// jemalloc; proxysql; haproxy), and after_install, which enables the product's unit so that it
+// starts again at each boot of the guest. Only what is missing is installed: a template that has
+// them (made by hand, as documented) costs nothing. It writes its exit code in marker (the caller
+// polls it: an SSH session is bounded by db-servers-connect-timeout, an installation is not).
+func guestPackagesScript(fragment string, jemalloc string, marker string) string {
 	return fmt.Sprintf(`rm -f %[1]s; nohup sh -c '(
 set -e
 export DEBIAN_FRONTEND=noninteractive
 need=""; fresh_db=""; proxysql_repo=""
+jemalloc="%[5]s"
 command -v wget >/dev/null 2>&1 || need="$need wget"
 %[2]s
 if [ -n "$need" ]; then
@@ -765,11 +767,58 @@ if [ -n "$need" ]; then
     echo "cannot install$need: no apt-get (or dnf, without proxysql) in the guest; put them in the template" >&2; exit 1
   fi
 fi
-if [ -n "$fresh_db" ]; then
-  systemctl disable --now mariadb 2>/dev/null || systemctl disable --now mysql 2>/dev/null || true
-  rm -f /etc/mysql/my.cnf
-fi
-); echo $? > %[1]s' > /var/log/repman-guest-packages.log 2>&1 &`, marker, need, proxysqlAptKey, proxysqlAptRepository)
+after_install
+); echo $? > %[1]s' > /var/log/repman-guest-packages.log 2>&1 &`, marker, strings.TrimRight(fragment, "\n"), proxysqlAptKey, proxysqlAptRepository, jemalloc)
+}
+
+// shellWord: a value put between double quotes of a script holds only these characters.
+var shellWord = regexp.MustCompile(`^[A-Za-z0-9._/+-]*$`)
+
+// guestInstallFragment is the product part of the guest installation of t (the install script of
+// the overlay, configurator.HostScript: <product>/<deb|rpm>/bootstrap/<arch>/install for a
+// database server, the OS family of the database tags, OS packages whatever the package tag;
+// proxy/<haproxy|proxysql/default>/bootstrap/<arch>/install for a proxy), for the guest's
+// architecture arch (uname -m), its #! line and its comments left out, and the allocator preload it
+// installs the library of (a database server's, when it is a plain library name or path).
+func (cluster *Cluster) guestInstallFragment(t HostTarget, arch string) (string, string, error) {
+	jemalloc := ""
+	var top, dir string
+	var product configurator.Product
+	if t.Proxy != nil {
+		product = configurator.Product(t.Proxy.GetType())
+		top, dir = "proxy", moduleset.ProxyBootstrapDir(string(product))
+	} else {
+		var v *version.Version
+		if t.Server != nil {
+			v = t.Server.configVersion()
+		}
+		product = cluster.Configurator.DBProduct(v)
+		top, dir = string(product), "deb"
+		if cluster.Configurator.HostDelivery(product, orchestrators.DeliveryPackages).OsFamily == configurator.OsFamilyRedhat {
+			dir = "rpm"
+		}
+		if preload, _ := cluster.GetDBAllocatorEnv(); shellWord.MatchString(preload) {
+			jemalloc = preload
+		}
+	}
+	if dir == "" {
+		return "", "", fmt.Errorf("%w: no install script of %s", configurator.ErrNotDelivered, product)
+	}
+	data, err := configurator.HostScript(top, dir, arch, "install")
+	if err != nil {
+		return "", "", fmt.Errorf("no install script of %s: %w", product, err)
+	}
+	var lines []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(l), "#") {
+			lines = append(lines, l)
+		}
+	}
+	fragment := strings.Join(lines, "\n")
+	if strings.Contains(fragment, "'") {
+		return "", "", fmt.Errorf("the install script of %s holds a single quote", product)
+	}
+	return fragment, jemalloc, nil
 }
 
 // prepareCreatedGuest installs in the guest of a VM repman just created what the on-premise
@@ -777,12 +826,17 @@ fi
 // prov-db-host-reboot-timeout of the creation). The command is logged (F11); it carries no
 // secret.
 func (cluster *Cluster) prepareCreatedGuest(ctx context.Context, t HostTarget, address string) error {
-	proxyType := ""
-	if t.Proxy != nil {
-		proxyType = t.Proxy.GetType()
+	out, err := hostGuestRun(cluster, address, "uname -m")
+	arch := strings.TrimSpace(out)
+	if err != nil || arch == "" || strings.ContainsAny(arch, "/. \n") {
+		return fmt.Errorf("the packages of %s not installed: the architecture of the guest not read (uname -m: %q, %v)", t.URL(), arch, err)
+	}
+	fragment, jemalloc, err := cluster.guestInstallFragment(t, arch)
+	if err != nil {
+		return fmt.Errorf("the packages of %s not installed: %w", t.URL(), err)
 	}
 	marker := "/run/repman-guest-packages.rc"
-	script := guestPackagesScript(t.Kind(), proxyType, marker)
+	script := guestPackagesScript(fragment, jemalloc, marker)
 	cluster.logHostVM(config.LvlInfo, "installing in the guest of %s what its on-premise bootstrap needs, when missing: %s", t.URL(), script)
 	if _, err := hostGuestRun(cluster, address, script); err != nil {
 		return fmt.Errorf("the packages of %s not installed (SSH: %w)", t.URL(), err)

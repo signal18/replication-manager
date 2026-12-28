@@ -1,0 +1,64 @@
+{
+  "fset_name": "system.docker",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.docker",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/my.cnf",
+          "mode": "%%ENV:CNF_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:db_cnf.cnf"
+        }
+      },
+      "var_updated": "2021-12-04 09:56:22",
+      "var_name": "db_cnf",
+      "id": 5902
+    },
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/replication-manager.d/with_sec_ssl.cnf",
+          "mode": "%%ENV:CNF_PERMS%%",
+          "uid": "%%ENV:MYSQL_UID%%",
+          "gid": "%%ENV:MYSQL_GID%%",
+          "fmt": "@file:db_cnf_ssl.cnf"
+        }
+      },
+      "var_updated": "2026-10-13 09:39:08",
+      "var_name": "db_cnf_ssl",
+      "id": 5903
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [
+    "mariadb.svc.mrm.db.cnf.docker.secssl"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1006,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

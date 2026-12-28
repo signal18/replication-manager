@@ -1,0 +1,56 @@
+#!/bin/bash
+# On-premise MySQL Community Server upgrade script (Debian/Ubuntu and RHEL families, from MySQL's
+# own repository). Called by replication-manager during a rolling upgrade via SSH:
+# maintenance on -> stop -> upgrade -> start -> rejoin -> maintenance off. The server upgrades its
+# data dictionary and system tables itself at its first start (MySQL 8.0.16 and later).
+# NEW 25/12, modelled on the MariaDB upgrade: not yet tested on a real VM.
+#
+# Required environment (set by repman via GetSshEnv):
+#   REPLICATION_MANAGER_USER, REPLICATION_MANAGER_PASSWORD
+#   REPLICATION_MANAGER_URL, REPLICATION_MANAGER_CLUSTER_NAME
+#   REPLICATION_MANAGER_HOST_NAME, REPLICATION_MANAGER_HOST_PORT
+# Optional:
+#   REPLICATION_MANAGER_DB_VERSION_TARGET  the target series: 8.0 (mysql-8.0) or 8.4 (mysql-8.4-lts, the default)
+
+set -euo pipefail
+
+for v in REPLICATION_MANAGER_USER REPLICATION_MANAGER_PASSWORD REPLICATION_MANAGER_URL REPLICATION_MANAGER_CLUSTER_NAME REPLICATION_MANAGER_HOST_NAME REPLICATION_MANAGER_HOST_PORT; do
+    if [ -z "${!v:-}" ]; then echo "Required Environment: $v" >&2; exit 1; fi
+done
+
+LOG_TAG="[repman-upgrade]"
+log_info()  { echo "$LOG_TAG INFO: $*"; }
+log_error() { echo "$LOG_TAG ERROR: $*" >&2; }
+
+UNIT=mysql
+systemctl cat mysqld >/dev/null 2>&1 && UNIT=mysqld
+
+case "${REPLICATION_MANAGER_DB_VERSION_TARGET:-8.4}" in
+    8.0*) SERIES=mysql-8.0; RPM_REPO=mysql80-community ;;
+    8.4*) SERIES=mysql-8.4-lts; RPM_REPO=mysql-8.4-lts-community ;;
+    *) log_error "unsupported target ${REPLICATION_MANAGER_DB_VERSION_TARGET}: 8.0 or 8.4"; exit 1 ;;
+esac
+
+if systemctl is-active --quiet $UNIT; then
+    log_info "stopping $UNIT"
+    systemctl stop $UNIT
+fi
+
+if command -v apt-get >/dev/null 2>&1; then
+    if [ ! -f /etc/apt/sources.list.d/mysql.list ]; then
+        log_error "/etc/apt/sources.list.d/mysql.list missing: the MySQL repository is not set up on this host"
+        exit 1
+    fi
+    log_info "MySQL repository series $SERIES"
+    sed -i -E "s#(repo.mysql.com/apt/[^ ]+ [^ ]+ ).*#\1$SERIES#" /etc/apt/sources.list.d/mysql.list
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq -o Dpkg::Options::=--force-confold mysql-server
+else
+    log_info "MySQL repository $RPM_REPO"
+    dnf --disablerepo="mysql*" --enablerepo="$RPM_REPO" upgrade -y mysql-community-server
+fi
+
+systemctl enable $UNIT
+systemctl start $UNIT || { log_error "$UNIT did not start after the upgrade"; exit 1; }
+for i in $(seq 1 120); do mysqladmin ping >/dev/null 2>&1 && break; sleep 1; done
+log_info "upgraded to $(mysqld --version)"

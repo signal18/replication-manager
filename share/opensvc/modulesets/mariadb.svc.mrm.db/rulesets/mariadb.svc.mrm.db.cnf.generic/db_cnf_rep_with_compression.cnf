@@ -1,0 +1,9 @@
+# mariadb_documantation: https://mariadb.com/kb/en/replication-and-binary-log-system-variables/#slave_compressed_protocol
+# mariadb_version: 5.5 
+# mariadb_command: SET GLOBAL slave_compressed_protocol=1; 
+# mariadb_default: SET GLOBAL slave_compressed_protocol=0; 
+
+# mysql_version: 5.5
+
+[mysqld]
+loose_slave_compressed_protocol=1

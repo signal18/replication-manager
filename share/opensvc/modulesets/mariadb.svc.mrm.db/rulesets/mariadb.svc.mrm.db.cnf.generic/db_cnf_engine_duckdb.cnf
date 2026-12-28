@@ -1,0 +1,13 @@
+# mariadb_version: 11.4.13
+# mariadb_documentation: https://mariadb.com/kb/en/duckdb-storage-engine/
+# mariadb_command: INSTALL SONAME 'ha_duckdb';
+# The engine comes from MariaDB's DuckDB image, or from the engines bundle on the official image
+# (prov-db-docker-engines-bundle): the server's plugin directory is then the bundle's.
+# Memory: the duckdb share of prov-db-memory-shared-pct; threads: prov-db-cpu-cores.
+
+[mariadb]
+plugin_load_add=ha_duckdb.so
+#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_memory_limit=%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY_LIMIT%%M
+#%%ENV:SVC_CONF_ENV_DUCKDB_MEMORY%%loose_duckdb_max_threads=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_THREADS%%
+# Disk: DuckDB's temp directory (spills beyond the memory limit) bounded to 10% of prov-db-disk-size.
+#%%ENV:SVC_CONF_ENV_DUCKDB_DISK%%loose_duckdb_max_temp_directory_size=%%ENV:SVC_CONF_ENV_DUCKDB_MAX_TEMP_DIRECTORY_SIZE%%M

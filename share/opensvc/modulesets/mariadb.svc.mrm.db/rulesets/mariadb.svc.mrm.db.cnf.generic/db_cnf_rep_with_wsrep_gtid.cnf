@@ -1,0 +1,5 @@
+
+[galera∏
+loose_wsrep_gtid_mode=on
+loose_wsrep_gtid_domain_id=%%ENV:SVC_CONF_ENV_DOMAIN_ID%%
+gtid_domain_id=%%ENV:SVC_CONF_ENV_SERVER_ID%%

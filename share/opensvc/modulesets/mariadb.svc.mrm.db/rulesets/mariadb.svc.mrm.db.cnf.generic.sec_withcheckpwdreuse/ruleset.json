@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.security.pwdcheckreuse",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.sec_withcheckpwdreuse",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/01_with_sec_pwdcheckreuse.cnf\",\"target\":\"../replication-manager.d/with_sec_pwdcheckreuse.cnf\"}",
+      "var_updated": "2026-04-11 13:50:40",
+      "var_name": "db_link_with_checkpwdreuse",
+      "id": 6360
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1175,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

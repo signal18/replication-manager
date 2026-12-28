@@ -73,7 +73,7 @@ func TestProxyServiceOrchestratorRoutesHaproxyStandbyToLocalhost(t *testing.T) {
 
 			prx := &fakeProxy{proxyType: tt.proxyType, cluster: cluster}
 
-			if got := cluster.proxyServiceOrchestrator(prx); got != tt.want {
+			if got := cluster.proxyServiceOrchestrator(prx).Type(); got != tt.want {
 				t.Fatalf("proxyServiceOrchestrator() = %q, want %q", got, tt.want)
 			}
 		})
@@ -99,14 +99,14 @@ func TestStartReappliesProxyConfig(t *testing.T) {
 		// Even with fetch-on-start effectively enabled (cookie absent),
 		// OnPremise's start is just "systemctl start ..." -- no fetch step
 		// exists to gate at all.
-		if startReappliesProxyConfig(proxy, config.ConstOrchestratorOnPremise) {
+		if startReappliesProxyConfig(proxy, matrixCluster(t, config.ConstOrchestratorOnPremise).Orchestrator().Traits()) {
 			t.Errorf("startReappliesProxyConfig(OnPremise) = true, want false")
 		}
 	})
 
 	t.Run("SlapOS never reapplies", func(t *testing.T) {
 		proxy := newProxy()
-		if startReappliesProxyConfig(proxy, config.ConstOrchestratorSlapOS) {
+		if startReappliesProxyConfig(proxy, matrixCluster(t, config.ConstOrchestratorSlapOS).Orchestrator().Traits()) {
 			t.Errorf("startReappliesProxyConfig(SlapOS) = true, want false")
 		}
 	})
@@ -116,7 +116,7 @@ func TestStartReappliesProxyConfig(t *testing.T) {
 		// Fetch-on-start effectively disabled (cookie present) -- Localhost
 		// doesn't consult that cookie at all, it always re-renders.
 		proxy.SetNoConfigFetchCookie()
-		if !startReappliesProxyConfig(proxy, config.ConstOrchestratorLocalhost) {
+		if !startReappliesProxyConfig(proxy, matrixCluster(t, config.ConstOrchestratorLocalhost).Orchestrator().Traits()) {
 			t.Errorf("startReappliesProxyConfig(Localhost) = false, want true")
 		}
 	})
@@ -124,12 +124,12 @@ func TestStartReappliesProxyConfig(t *testing.T) {
 	t.Run("OpenSVC reapplies only when fetch-on-start is enabled", func(t *testing.T) {
 		proxy := newProxy()
 		proxy.SetNoConfigFetchCookie() // fetch-on-start effectively off
-		if startReappliesProxyConfig(proxy, config.ConstOrchestratorOpenSVC) {
+		if startReappliesProxyConfig(proxy, matrixCluster(t, config.ConstOrchestratorOpenSVC).Orchestrator().Traits()) {
 			t.Errorf("startReappliesProxyConfig(OpenSVC, fetch off) = true, want false")
 		}
 
 		proxy.DelNoConfigFetchCookie() // fetch-on-start effectively on
-		if !startReappliesProxyConfig(proxy, config.ConstOrchestratorOpenSVC) {
+		if !startReappliesProxyConfig(proxy, matrixCluster(t, config.ConstOrchestratorOpenSVC).Orchestrator().Traits()) {
 			t.Errorf("startReappliesProxyConfig(OpenSVC, fetch on) = false, want true")
 		}
 	})
@@ -137,11 +137,11 @@ func TestStartReappliesProxyConfig(t *testing.T) {
 	t.Run("Kubernetes mirrors OpenSVC's fetch-on-start gating", func(t *testing.T) {
 		proxy := newProxy()
 		proxy.SetNoConfigFetchCookie()
-		if startReappliesProxyConfig(proxy, config.ConstOrchestratorKubernetes) {
+		if startReappliesProxyConfig(proxy, matrixCluster(t, config.ConstOrchestratorKubernetes).Orchestrator().Traits()) {
 			t.Errorf("startReappliesProxyConfig(Kubernetes, fetch off) = true, want false")
 		}
 		proxy.DelNoConfigFetchCookie()
-		if !startReappliesProxyConfig(proxy, config.ConstOrchestratorKubernetes) {
+		if !startReappliesProxyConfig(proxy, matrixCluster(t, config.ConstOrchestratorKubernetes).Orchestrator().Traits()) {
 			t.Errorf("startReappliesProxyConfig(Kubernetes, fetch on) = false, want true")
 		}
 	})

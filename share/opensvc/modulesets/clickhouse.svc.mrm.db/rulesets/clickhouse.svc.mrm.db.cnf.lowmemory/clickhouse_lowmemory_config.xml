@@ -1,0 +1,7 @@
+<!-- tag lowmemory (clickhouse.memory.lowmemory): small merges, read after the sizing file (zzz) -->
+<clickhouse>
+    <merge_tree>
+        <merge_max_block_size>1024</merge_max_block_size>
+        <max_bytes_to_merge_at_max_space_in_pool>1073741824</max_bytes_to_merge_at_max_space_in_pool>
+    </merge_tree>
+</clickhouse>

@@ -2,7 +2,7 @@
 
 ## Problem
 
-The `mariabackup` job of `share/scripts/dbjobs_new.sh` runs `mariabackup` in `--innobackupex` mode and streams the backup
+The `mariabackup` job of `share/configurator/overlay/mariadb/generic/init/dbjobs_new` runs `mariabackup` in `--innobackupex` mode and streams the backup
 to the server (`--stream=xbstream ... | socat`). In that mode `mariabackup` expects the target directory as a positional
 argument, even when it streams. The command had none, so with the connection options written as long options
 (`--user --host --password --port`) it stopped at once:
@@ -22,7 +22,7 @@ documentation.
 
 ## Change
 
-`share/scripts/dbjobs_new.sh`, job `mariabackup`: the command runs the native form of `mariabackup`, as the `xtrabackup` job does:
+`share/configurator/overlay/mariadb/generic/init/dbjobs_new`, job `mariabackup`: the command runs the native form of `mariabackup`, as the `xtrabackup` job does:
 `--defaults-file` first (the native mode requires it to be the first argument), then `--backup`, and the target directory named
 with `--target-dir="$LOG_DIR/"`. In this script `LOG_DIR` is `TMP_DIR`, the jobs data directory. `--innobackupex`, which is
 deprecated (`mariadb-backup` 11.8 says so), is gone from the command. The command does not depend on how the connection options

@@ -1,0 +1,4 @@
+[xtrabackup]
+parallel=4
+user=root
+password=%%ENV:SVC_CONF_ENV_MYSQL_ROOT_PASSWORD%%

@@ -27,9 +27,6 @@ import (
 // its declared disk.
 const ErrAppDiskResize = "APPERR023"
 
-// errAppDiskStaysAbove: a volume stays above the declared size (the orchestrator does not shrink).
-var errAppDiskStaysAbove = errors.New("the orchestrator does not shrink the volume: it stays above the declared disk")
-
 // appDiskVolumes are the names of the app's volumes that follow its disk (prov-app-disk-size):
 // its deployment volumes with no size of their own, whose volume#N renders size = {env.size}
 // (openSVCAppVolumeSection); the OpenSVC volume object is <namespace>/vol/<name>.

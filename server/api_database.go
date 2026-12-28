@@ -5638,7 +5638,7 @@ func (repman *ReplicationManager) handlerMuxServerReceiveTask(w http.ResponseWri
 // physicalRestoreJobStateBody is the job-state callback's JSON body, read
 // once and reused for both auth (SecretLoginCheck) and, on a "done" report
 // for a physical reseed/flashback task, the restore metadata partialRestore()
-// (share/scripts/dbjobs_new.sh) extracted from the prepared backup. API mode
+// (share/configurator/overlay/mariadb/generic/init/dbjobs_new) extracted from the prepared backup. API mode
 // has no jobs-table row to carry this in (see the payload-column path used
 // in SQL mode, cluster/srv_job_backup.go fetchPhysicalRestoreMeta), so it
 // rides in this same HTTP callback instead.

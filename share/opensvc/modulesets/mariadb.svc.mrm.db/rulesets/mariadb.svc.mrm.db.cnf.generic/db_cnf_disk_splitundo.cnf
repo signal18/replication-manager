@@ -1,0 +1,10 @@
+# mariadb_alert: from:10.5.0;to:;label:MDEV-25801;trigger: SELECT IF(variable_value="ON", 1,0) FROM INFORMATION_SCHEMA.GLOBAL_VARIABLES WHERE VARIABLE_NAME= "innodb_undo_log_truncate";
+# mariadb_alert: from:10.6.0 to: label:MDEV-25801
+
+# mariadb_documentation: https://mariadb.com/kb/en/innodb-system-variables/#innodb_undo_log_truncate
+# mariadb_documentation: https://mariadb.com/kb/en/innodb-system-variables/#innodb_rollback_segments
+# mariadb_documentation: https://mysqlonarm.github.io/2x-mysql-performance/
+
+[mysqld]
+loose_innodb_undo_tablespaces=64
+loose_innodb_undo_log_truncate=1

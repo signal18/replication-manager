@@ -1,0 +1,10 @@
+[mysqld]
+
+log_bin=  %%ENV:SVC_CONF_ENV_BINARY_LOG_NAME%%
+log_error=mariadb.err
+slow_query_log_file=slow-query.log
+
+[mariadb]
+loose_ignore_db_dir=.system
+loose_ignore_db_dirs=.system
+loose_ignore_db_dirs=lost+found

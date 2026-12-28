@@ -3,7 +3,7 @@
 # Server and xtrabackup run in two containers sharing the datadir volume and
 # network namespace (xtrabackup is not shipped in the server images).
 HERE="$(cd "$(dirname "$0")" && pwd)"
-SRV="$1"; PXB="$2"; SCEN="${3:-keep-schema}"; SCRIPT="${4:-$HERE/../../dbjobs_new.sh}"
+SRV="$1"; PXB="$2"; SCEN="${3:-keep-schema}"; SCRIPT="${4:-$HERE/../../../configurator/overlay/mariadb/generic/init/dbjobs_new}"
 mkdir -p "$HERE/.work"
 WORK="$(mktemp -d "$HERE/.work/mysql.XXXX")"; mkdir -p "$WORK/out"; chmod 777 "$WORK/out"
 awk '/^db_owner\(\) \{/{d=1} d{print} d&&/^}/{d=0} /^pr_log\(\) \{/{p=1} /^jobsCheck\(\) \{/{p=0} p' "$SCRIPT" >"$WORK/functions.sh"

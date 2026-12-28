@@ -1,0 +1,64 @@
+{
+  "no_status": {
+    "kind": "",
+    "product": "",
+    "flavor": "php-fpm",
+    "version": "",
+    "role": "standalone",
+    "values": {
+      "flavor": "php-fpm"
+    },
+    "counters": {},
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR024",
+        "severity": "WARN",
+        "text": "the php-fpm pool status is not served on port 9180 (connection refused): the php configurator writes it, a restart of the app renders it"
+      }
+    ],
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  },
+  "pool": {
+    "kind": "",
+    "product": "",
+    "flavor": "php-fpm",
+    "version": "",
+    "role": "standalone",
+    "values": {
+      "accepted_conn": "600",
+      "active_processes": "8",
+      "connected_clients": "8",
+      "flavor": "php-fpm",
+      "idle_processes": "0",
+      "listen_queue": "1",
+      "max_active_processes": "8",
+      "max_children_reached": "3",
+      "max_listen_queue": "3",
+      "ops_per_sec": "50",
+      "pool": "www",
+      "process_manager": "dynamic",
+      "slow_requests": "2",
+      "total_processes": "8",
+      "uptime": "100"
+    },
+    "counters": {
+      "accepted": 600,
+      "max_children_reached": 3,
+      "uptime": 100
+    },
+    "links": null,
+    "findings": [
+      {
+        "key": "APPERR018",
+        "severity": "WARN",
+        "text": "the pool hit pm.max_children 2 times since the last check (8 of 8 processes active)"
+      }
+    ],
+    "error": "",
+    "status": "",
+    "statusLevel": ""
+  }
+}

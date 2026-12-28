@@ -1,0 +1,14 @@
+[mysqld]
+loose-gtid-mode=ON
+loose-enforce-gtid-consistency=ON
+loose-relay-log-recovery=ON
+
+# Legacy: 5.6 / 5.7 / 8.0 < 8.0.26
+loose-slave-parallel-workers=4
+loose-sync-master-info=1
+loose-master-info-repository=TABLE
+loose-relay-log-info-repository=TABLE
+
+# Modern: 8.0.26+ / 8.4
+loose-replica-parallel-workers=4
+loose-sync-source-info=1

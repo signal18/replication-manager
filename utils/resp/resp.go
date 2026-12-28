@@ -5,7 +5,7 @@
 // Package resp is the minimal client side of RESP, the protocol of Valkey and Redis: a command
 // encoded as an array of bulk strings, a reply read with its size bounded. No dependency. Used by
 // the product monitor of the Valkey/Redis apps (cluster/monitor_app_redis.go) and by the Valkey
-// destination of the CDC core (cluster/replplugin/cdc/valkey.go).
+// destination of the CDC core (plugins/replication/cdc/valkey.go).
 package resp
 
 import (

@@ -1,0 +1,6 @@
+# mariadb_command: update performance_schema.setup_instruments set  enabled='YES' where name like '%latch%';
+# mariadb_default: update performance_schema.setup_instruments set  enabled='NO' where name like '%latch%';
+
+[mysqld]
+performance-schema=1
+performance-schema-instrument='wait/synch/rwlock/innodb/%latch%=ON'

@@ -1,0 +1,6 @@
+# mariadb_command: INSTALL SONAME 'cracklib_password_check'; SET GLOBAL strict_password_validation=ON;
+# mariadb_default: UNINSTALL SONAME 'cracklib_password_check';
+
+[mariadb]
+plugin_load_add=cracklib_password_check
+strict_password_validation=ON

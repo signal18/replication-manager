@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
-	"github.com/signal18/replication-manager/config/credstore/vaultfake"
+	"github.com/signal18/replication-manager/plugins/kvstore"
+	"github.com/signal18/replication-manager/plugins/kvstore/vault/vaultfake"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -149,7 +149,7 @@ func TestServerKvAliasKeyFollowsTheHost(t *testing.T) {
 	repman.ensureServerOrchestratorStores()
 	name := config.ConstSecretKvMarketplacePrefix + "opensvc"
 
-	v := credstore.Version{Value: "admin:x", At: time.Now().UTC()}
+	v := kvstore.Version{Value: "admin:x", At: time.Now().UTC()}
 	items := repman.serverKvItems(name, apiCredentialsKey, v, false)
 	var paths []string
 	for _, it := range items {

@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	replwire "github.com/signal18/replication-manager/cluster/replplugin/wire"
 	"hash"
 	"hash/crc64"
 	"io"
@@ -30,17 +29,21 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/signal18/replication-manager/plugins/orchestrators"
+	replwire "github.com/signal18/replication-manager/plugins/replication/wire"
+
 	"github.com/bluele/logrus_slack"
 
 	"github.com/pelletier/go-toml"
 	"github.com/signal18/replication-manager/cluster/configurator"
-	"github.com/signal18/replication-manager/cluster/logplugin"
 	"github.com/signal18/replication-manager/cluster/nbc"
-	"github.com/signal18/replication-manager/cluster/pluginsig"
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
 	"github.com/signal18/replication-manager/config/manager"
 	"github.com/signal18/replication-manager/opensvc"
+	"github.com/signal18/replication-manager/plugins/alerts"
+	"github.com/signal18/replication-manager/plugins/kvstore"
+	"github.com/signal18/replication-manager/plugins/logs"
+	"github.com/signal18/replication-manager/plugins/signature"
 	"github.com/signal18/replication-manager/router/maxscale"
 	"github.com/signal18/replication-manager/utils/alert/mailer"
 	"github.com/signal18/replication-manager/utils/alert/pushover"
@@ -105,9 +108,17 @@ type Cluster struct {
 	// read through Orchestrator() and orchestrator(server), never directly.
 	Orchestrators      map[string]Orchestrator `json:"-"`
 	orchestratorsMutex sync.RWMutex            `json:"-"`
+	serviceRefs        serviceRefs             `json:"-"` // the services the descriptions handed to the orchestrator resolve to (orchestrator_service.go)
 	// orchestratorFailures are the orchestrator actions that failed, by target@action, until the
-	// same action succeeds (ERR00149, orchestrator_script.go)
+	// same action succeeds, and the host actions a refused executable was not asked, by
+	// refused:<orchestrator>:target@action, until it is accepted (ERR00149, orchestrator_script.go)
 	orchestratorFailures sync.Map `json:"-"`
+	// provScriptFailures are the client's pre and post scripts that failed, by target@key, until
+	// the same script succeeds on the target or its key is emptied (prov_action_scripts.go): one
+	// entry per service and key at most
+	provScriptFailures sync.Map `json:"-"`
+	// provScriptLegacyWarned: the script keys whose former name was warned about, once each
+	provScriptLegacyWarned sync.Map `json:"-"`
 	// secretsWithheld are the secrets the last saves of the config files left out, by file: they
 	// could not be encrypted (no key) and are never written in clear (ERR00151, F9)
 	secretsWithheld config.WithheldSecrets
@@ -115,11 +126,8 @@ type Cluster struct {
 	// (newReplicationPluginList); read through ReplicationPlugin(name), never directly.
 	ReplicationPlugins      map[string]ReplicationPlugin `json:"-"`
 	replicationPluginsMutex sync.RWMutex                 `json:"-"`
-	// hostStepDeadlines: server URL -> the one deadline of a rolling host step (the reboot
-	// and the wait for the host share it, cluster_roll_host.go)
-	hostStepDeadlines sync.Map `json:"-"`
 	// hostVMCreateMutex serialises the clone, configuration and start of the VMs of the servers,
-	// and their deletion (prov_proxmox_host.go): the next free id of the hypervisor is the same
+	// and their deletion (prov_host_guest.go): the next free id of the hypervisor is the same
 	// for two clones asked at once, and two starts or deletions at once on an SDN VNet contend
 	// for its IPAM, DHCP and DNS.
 	hostVMCreateMutex sync.Mutex `json:"-"`
@@ -522,7 +530,7 @@ type Cluster struct {
 	openSVCCert            openSVCCertState         `json:"-"`
 	Mailer                 *mailer.Mailer           `json:"-"`
 	alertChannelsOnce      sync.Once                // alertChannels(): the registry, built at first use
-	alertChannelReg        *alertChannelRegistry    // the alert channels and their queues (alert_channel_registry.go)
+	alertChannelReg        *alerts.Registry         // the alert channels and their queues (alert_channel_registry.go)
 	ResticManager          *backupmgr.ResticManager `json:"-"`
 	resolvedS3Mode         string                   // probe-resolved S3 mode during auto startup; "" if not yet probed
 	MessageChan            chan sharedlog.Message   `json:"-"`
@@ -542,17 +550,15 @@ type Cluster struct {
 	SlavesConnected        int
 	clog                   *clog.Logger `json:"-"`
 	*ClusterGraphite
-	VersionsMap            *config.VersionsMap
-	SessionManager         *tty.SessionManager `json:"-"`
-	SysBenchTpcMResults    []SysBenchTpcResultPerMinute
-	SysbenchHistory        SysbenchLog        `json:"sysbenchHistory"  groups:"web"`
-	OpenSVCStats           atomic.Value       `json:"-"`
-	OrchestratorVersion    string             `json:"-"`
-	orchestratorVersionMu  sync.RWMutex       `json:"-"`
-	lastOrchestratorProbe  time.Time          `json:"-"`
-	opensvcPoolInfoCache   []opensvc.PoolInfo `json:"-"`
-	opensvcPoolInfoCacheAt time.Time          `json:"-"`
-	opensvcPoolInfoCacheMu sync.RWMutex       `json:"-"`
+	VersionsMap           *config.VersionsMap
+	SessionManager        *tty.SessionManager `json:"-"`
+	SysBenchTpcMResults   []SysBenchTpcResultPerMinute
+	SysbenchHistory       SysbenchLog      `json:"sysbenchHistory"  groups:"web"`
+	OpenSVCStats          atomic.Value     `json:"-"`
+	OrchestratorVersion   string           `json:"-"`
+	orchestratorVersionMu sync.RWMutex     `json:"-"`
+	lastOrchestratorProbe time.Time        `json:"-"`
+	opensvcPoolInfoCache  openSVCPoolCache `json:"-"`
 	// k8sNodeHostnameLabels caches node.Name -> the node's "kubernetes.io/hostname"
 	// label value, captured during K8SGetNodes' nodes/list so Kubernetes
 	// Deployment NodeSelector placement doesn't need a per-node nodes/get call.
@@ -629,10 +635,10 @@ type Cluster struct {
 	// single-flight per app).
 	AppRefreshSkippedCount int `json:"appRefreshSkippedCount" groups:"web"`
 	// credChain is the cluster's credential store chain (#2075): CredentialChain
-	credChain               *credstore.Chain `json:"-"`
-	credChainMu             sync.Mutex       `json:"-"`
-	secretVersionStoreMu    sync.Mutex       `json:"-"`
-	secretVersionStoreDirty bool             `json:"-"`
+	credChain               *kvstore.Chain `json:"-"`
+	credChainMu             sync.Mutex     `json:"-"`
+	secretVersionStoreMu    sync.Mutex     `json:"-"`
+	secretVersionStoreDirty bool           `json:"-"`
 	// secretKv: the versions written to the credential store entries (#2227)
 	secretKv secretKvStores `json:"-"`
 	// certificates: the background completion of the generated TLS set (WARN0318, #2360)
@@ -809,19 +815,7 @@ type SlavesOldestMasterFile struct {
 
 // The Agent describes the server where the cluster runs on.
 // swagger:response agent
-type Agent struct {
-	Id           string `json:"id"`
-	HostName     string `json:"hostName"`
-	CpuCores     int64  `json:"cpuCores"`
-	CpuThreads   int64  `json:"cpuThreads"` // logical CPUs; above CpuCores the node runs SMT (smt.go)
-	CpuFreq      int64  `json:"cpuFreq"`
-	MemBytes     int64  `json:"memBytes"`
-	MemFreeBytes int64  `json:"memFreeBytes"`
-	OsKernel     string `json:"osKernel"`
-	OsName       string `json:"osName"`
-	Status       string `json:"status"`
-	Version      string `json:"version"`
-}
+type Agent = orchestrators.Agent // plugins/orchestrators: the node an orchestrator runs services on
 
 type Alerts struct {
 	Errors   []state.StateHttp `json:"errors"`
@@ -1175,12 +1169,8 @@ func (cluster *Cluster) InitFromConf() {
 		log.Fatal("missing important file, giving up")
 	}
 
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorLocalhost:
-		cluster.DropDBTagConfig("docker")
-		cluster.DropDBTagConfig("threadpool")
-		cluster.AddDBTagConfig("pkg")
-	}
+	// the database tags the backend cannot run go (localhost: packages, no docker, no threadpool)
+	cluster.serviceOrchestrator().ApplyDatabaseTagDefaults()
 
 	cluster.detachDeadBackupMountAtStart() // the servers read their backups: never through a mount left by a previous run (#2091)
 	err = cluster.newServerList()
@@ -1250,18 +1240,9 @@ func (cluster *Cluster) initOrchetratorNodes() {
 
 	//defer cluster.insideInitNodes = false
 	//cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral,LvlInfo, "Loading nodes from orchestrator %s", cluster.Conf.ProvOrchestrator)
-	switch cluster.GetOrchestrator() {
-	case config.ConstOrchestratorOpenSVC:
-		cluster.Agents, cluster.errorInitNodes = cluster.OpenSVCGetNodes()
-	case config.ConstOrchestratorKubernetes:
-		cluster.Agents, cluster.errorInitNodes = cluster.K8SGetNodes()
-	case config.ConstOrchestratorSlapOS:
-		cluster.Agents, cluster.errorInitNodes = cluster.SlapOSGetNodes()
-	case config.ConstOrchestratorLocalhost:
-		cluster.Agents, cluster.errorInitNodes = cluster.LocalhostGetNodes()
-	case config.ConstOrchestratorOnPremise:
-		cluster.Agents, cluster.errorInitNodes = cluster.OnPremiseGetNodes()
-	default:
+	if agents, err := cluster.serviceOrchestrator().Nodes(); !errors.Is(err, ErrOrchestratorNotSupported) {
+		cluster.Agents, cluster.errorInitNodes = agents, err
+	} else {
 		// an unknown orchestrator (a block removed, a typo) loads without provisioning: never
 		// a stop of the monitor (F2, ORCHESTRATOR_INTERFACE.md 3.4)
 		cluster.errorInitNodes = fmt.Errorf("prov-orchestrator %s not supported", cluster.Conf.ConfiguredOrchestrator())
@@ -1695,6 +1676,7 @@ func (cluster *Cluster) tickBody() {
 				cluster.CheckOrchestratorResolved() // ERR00148 while prov-orchestrator names nothing known
 				cluster.CheckSecretsWithheld()      // ERR00151 while a saved file left a secret out (no key)
 				cluster.CheckOrchestratorFailures() // ERR00149 while an orchestrator action failed and has not succeeded since
+				cluster.CheckProvScriptFailures()   // ERR00153 / WARN0393 while a pre or post script failed and has not succeeded since
 				cluster.checkProvisionStopped()     // WARN0391 while the last full provisioning stopped before its end
 				cluster.checkTagRefusals()          // WARN0382 while a tag refusal stands
 				cluster.checkVolumeResizeRefusals() // WARN0384 while a volume grow refusal stands
@@ -2384,15 +2366,15 @@ type ClusterSLAState struct {
 // CredentialChain is the cluster's credential store chain (#2075): every credential is read
 // and written through it. It is built for the current Conf, and built again when a reload
 // replaces Conf.
-func (cluster *Cluster) CredentialChain() *credstore.Chain {
+func (cluster *Cluster) CredentialChain() *kvstore.Chain {
 	cluster.credChainMu.Lock()
 	defer cluster.credChainMu.Unlock()
 	if cluster.credChain == nil || cluster.credChain.Conf() != cluster.Conf {
 		// the version store first: the config keeps the starting value (#2227 rule 1)
-		cluster.credChain = credstore.NewVersionedChain(cluster.Conf, cluster.Save, cluster.versionStore())
+		cluster.credChain = kvstore.NewVersionedChain(cluster.Conf, cluster.Save, cluster.versionStore())
 		if cluster.ServerGlobals != nil && cluster.ServerGlobals.ServerSecrets != nil {
 			// the server secrets first: the server's, never a cluster's own copy
-			cluster.credChain = credstore.NewClusterChain(cluster.Conf, cluster.Save, cluster.ServerGlobals.ServerSecrets, cluster.versionStore())
+			cluster.credChain = kvstore.NewClusterChain(cluster.Conf, cluster.Save, cluster.ServerGlobals.ServerSecrets, cluster.versionStore())
 		}
 		// each change is a version in every active store, queued after the chain's lock (#2227)
 		cluster.credChain.OnSet(cluster.onCredentialChange)
@@ -3805,15 +3787,8 @@ func (cluster *Cluster) MonitorMasterTableSchema() error {
 
 			if haschanged {
 				for _, pri := range cluster.Proxies {
-					if prx, ok := pri.(*MariadbShardProxy); ok {
-						if t.TableSchema != "replication_manager_schema" &&
-							!strings.Contains(t.TableName, "_copy") &&
-							!strings.Contains(t.TableName, "_back") &&
-							!strings.Contains(t.TableName, "_old") &&
-							!strings.Contains(t.TableName, "_reshard") {
-							cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlDbg, "Shard proxy vtable %s.%s found on %d servers", t.TableSchema, t.TableName, len(duplicates))
-							cluster.ShardProxyCreateVTable(prx, t.TableSchema, t.TableName, duplicates, false)
-						}
+					if sh, ok := pri.(TableSharder); ok {
+						sh.AddShardTable(t.TableSchema, t.TableName, serverHandles(duplicates))
 					}
 				}
 			}
@@ -4056,8 +4031,8 @@ func (cluster *Cluster) MonitorQueryRules() {
 		return
 	}
 	for _, pri := range cluster.Proxies {
-		if prx, ok := pri.(*ProxySQLProxy); ok {
-			qr := prx.QueryRules
+		if prx, ok := pri.(QueryRuleRouter); ok {
+			qr := prx.TrackedQueryRules()
 			for _, rule := range qr {
 				var myRule config.QueryRule
 				if clrule, ok := cluster.QueryRules[rule.Id]; ok {
@@ -4072,14 +4047,14 @@ func (cluster *Cluster) MonitorQueryRules() {
 					// Check if current proxy already tracked
 					found := false
 					for _, prxid := range proxyIds {
-						if prx.Id == prxid {
+						if pri.GetId() == prxid {
 							found = true
 							break
 						}
 					}
 
 					if !found {
-						proxyIds = append(proxyIds, prx.Id)
+						proxyIds = append(proxyIds, pri.GetId())
 					}
 
 					myRule.Proxies = strings.Join(proxyIds, ",")
@@ -4092,7 +4067,7 @@ func (cluster *Cluster) MonitorQueryRules() {
 					myRule.MirrorHostgroup = rule.MirrorHostgroup
 					myRule.DestinationHostgroup = rule.DestinationHostgroup
 					myRule.Multiplex = rule.Multiplex
-					myRule.Proxies = prx.Id
+					myRule.Proxies = pri.GetId()
 				}
 				cluster.QueryRules[rule.Id] = myRule
 			}

@@ -1,0 +1,20 @@
+[
+	{
+		"verb": "delete",
+		"resource": "deployments",
+		"namespace": "c1",
+		"name": "db2"
+	},
+	{
+		"verb": "delete",
+		"resource": "services",
+		"namespace": "c1",
+		"name": "db2"
+	},
+	{
+		"verb": "get",
+		"resource": "deployments",
+		"namespace": "c1",
+		"name": "db2"
+	}
+]

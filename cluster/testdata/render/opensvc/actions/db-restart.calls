@@ -1,0 +1,2 @@
+POST /api/node/name/node2/instance/path/c1/svc/db2/clear
+POST /api/object/path/c1/svc/db2/action/restart

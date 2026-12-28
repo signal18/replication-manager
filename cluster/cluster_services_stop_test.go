@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"errors"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"strings"
 	"sync"
 	"testing"
@@ -24,7 +25,11 @@ type servicesOrch struct {
 	panicStop string
 }
 
-func (o *servicesOrch) StopDatabaseService(s *ServerMonitor) error {
+func (o *servicesOrch) Stop(d ServiceDescription, node string) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.nullOrchestrator.Stop(d, node)
+	}
+	s := o.cluster.serviceOf(d).server
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.calls = append(o.calls, "stop "+s.URL)
@@ -37,7 +42,11 @@ func (o *servicesOrch) StopDatabaseService(s *ServerMonitor) error {
 	return nil
 }
 
-func (o *servicesOrch) StartDatabaseService(s *ServerMonitor) error {
+func (o *servicesOrch) Start(d ServiceDescription, node string) error {
+	if d.Kind != orchestrators.KindDatabase {
+		return o.nullOrchestrator.Start(d, node)
+	}
+	s := o.cluster.serviceOf(d).server
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.calls = append(o.calls, "start "+s.URL)

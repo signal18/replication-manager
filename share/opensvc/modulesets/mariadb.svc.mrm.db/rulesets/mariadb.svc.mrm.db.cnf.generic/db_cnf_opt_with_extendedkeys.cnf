@@ -1,0 +1,10 @@
+# mariadb_version: 5.5.21 
+# mariadb_documentation: https://mariadb.com/kb/en/extended-keys/
+# mariadb_command: SET GLOBAL optimizer_switch='extended_keys=on';
+# mariadb_default: SET GLOBAL optimizer_switch='extended_keys=off';
+
+# mysql_command: SET GLOBAL optimizer_switch='use_index_extensions=on';
+# mysql_default: SET GLOBAL optimizer_switch='use_index_extensions=off';
+
+[mariadb]
+optimizer_switch ='extended_keys=on'

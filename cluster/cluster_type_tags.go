@@ -160,7 +160,7 @@ func (cluster *Cluster) pushTypeConfiguration(t string) {
 		if app == nil || app.AppConfig == nil || app.ConfiguratorType() != t || app.AppConfig.IsMonitorOnly() {
 			continue
 		}
-		if err := cluster.Orchestrator().UpdateAppConfig(app); err != nil {
+		if err := cluster.Orchestrator().Refresh(cluster.describeAppIdentity(app), Refresh{Scope: refreshConfig}); err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModApp, config.LvlWarn, "App %s: the configuration of its %s tags not pushed: %s", app.Name, t, err)
 			continue
 		}

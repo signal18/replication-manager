@@ -9,7 +9,6 @@ package cluster
 import (
 	"fmt"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -224,24 +223,8 @@ func (cluster *Cluster) emitNetMetrics(r *NetReading) {
 	})
 }
 
-// ingestNetFromBackends feeds the status fallback from the proxy's backend rows: the
-// cumulative bytes in/out of every backend server the proxy reports (HAProxy stat bin/bout,
-// ProxySQL BYTES_RECEIVED/BYTES_SENT). Counters are strings on the Backend view; anything
-// unparsable counts as 0.
-func (proxy *Proxy) ingestNetFromBackends() {
-	cluster := proxy.ClusterGroup
-	if cluster == nil || proxy == nil {
-		return
-	}
-	var rx, tx uint64
-	for _, b := range proxy.backends() {
-		in, _ := strconv.ParseUint(strings.TrimSpace(b.PrxByteIn), 10, 64)
-		out, _ := strconv.ParseUint(strings.TrimSpace(b.PrxByteOut), 10, 64)
-		rx += in
-		tx += out
-	}
-	if rx == 0 && tx == 0 {
-		return
-	}
-	cluster.IngestNetStatusCounters(NetUnitProxy, proxy.GetName(), time.Now(), rx, tx)
+// IngestProxyNetCounters feeds the status fallback of a proxy's network unit from the bytes its
+// backends received and sent (Proxy.IngestNetFromBackends, plugins/proxies).
+func (cluster *Cluster) IngestProxyNetCounters(name string, at time.Time, rx uint64, tx uint64) {
+	cluster.IngestNetStatusCounters(NetUnitProxy, name, at, rx, tx)
 }

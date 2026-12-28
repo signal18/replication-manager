@@ -35743,7 +35743,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "external": {
-                    "description": "External: the plugin is a program (archiveplugin-\u003cbinary\u003e, cluster/archiveplugin/wire)\nthat keeps its archives with its own engine; restic plugins are run by replication-manager",
+                    "description": "External: the plugin is a program (archiveplugin-\u003cbinary\u003e, plugins/archives/wire)\nthat keeps its archives with its own engine; restic plugins are run by replication-manager",
                     "type": "boolean"
                 },
                 "name": {

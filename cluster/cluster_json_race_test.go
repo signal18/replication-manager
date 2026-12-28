@@ -13,6 +13,7 @@ import (
 
 	"github.com/shirou/gopsutil/disk"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/misc"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
@@ -30,8 +31,7 @@ func jsonRaceCluster(t *testing.T) *Cluster {
 	}
 	cl.StateMachine.Init()
 	cl.FalsePositiveChecks.Store(map[string]bool{})
-	master := &ServerMonitor{URL: "db1:3306", State: stateMaster, ClusterGroup: cl, SourceClusterName: cl.Name, Status: config.NewStringsMap(),
-		DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11}}
+	master := &ServerMonitor{Observation: rdbms.Observation{Status: config.NewStringsMap(), DBVersion: &version.Version{Flavor: "MariaDB", Major: 10, Minor: 11}}, URL: "db1:3306", State: stateMaster, ClusterGroup: cl, SourceClusterName: cl.Name}
 	cl.Servers = []*ServerMonitor{master}
 	cl.master = master
 	return cl

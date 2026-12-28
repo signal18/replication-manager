@@ -673,6 +673,12 @@ Design items, not coded.
   `ping`, `http`, `https`, `https-cert`) takes two more values, `redis` and `memcached` (T2, T19:
   one key for one concept, no new "product" key). The templates set it:
   `app-monitor-mode = "redis"` in `valkey`, `"memcached"` in `memcached`.
+- **Moved (23/12, #2702)**: the product monitors live in `plugins/monitors/<product>`, behind the
+  interface derived from the database monitor's (`plugins/monitors`: `Refresh` reads, `Checks`
+  returns the findings, the cluster opens the states; `doc/implementation/plugins/monitors/RDBMS_SEAM.md`
+  section 7). `Check` below is the contract before the move; `AppProductMonitor` is now the cluster's
+  name for `monitors.Monitor`, the registry `monitors.Register`, linked through
+  `plugins/monitors/builtin`.
 - **The registry**: `cluster/monitor_app.go` holds `AppProductMonitor` (in-process, as monitor_cdc
   and monitor_sphinx; out-of-process with the other non-RDBMS plugins once the monitor wire exists)
   and a map product name -> plugin:

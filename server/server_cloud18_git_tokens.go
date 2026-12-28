@@ -6,7 +6,7 @@ package server
 
 import (
 	"github.com/signal18/replication-manager/config"
-	"github.com/signal18/replication-manager/config/credstore"
+	"github.com/signal18/replication-manager/plugins/kvstore"
 )
 
 // The git tokens of an instance registered through Cloud18 (#2159) have one owner
@@ -28,23 +28,32 @@ func (repman *ReplicationManager) keepCloud18GitTokens(conf *config.Config, main
 	inForce := conf == repman.Conf && repman.gitTokensInForce(main, pull)
 	conf.SetCloud18GitTokens(main, pull, expires)
 	if conf == repman.Conf && !inForce {
-		changes := []credstore.Change{{Key: "git-acces-token", Value: main}}
-		if pull != "" {
-			changes = append(changes, credstore.Change{Key: "git-pull-access-token", Value: pull})
-		}
-		repman.serverSecrets.setMu.Lock()
-		err := repman.CredentialChain().SetAll(changes...)
-		if err == nil {
-			repman.applyServerSecrets()
-			err = repman.writeServerSecretFile()
-		}
-		repman.serverSecrets.setMu.Unlock()
-		if err != nil {
-			// in force in memory and in the dynamic config (saved), not in the versions
-			repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlErr, "Cloud18 git tokens not written to the credential stores: %s", err)
-		}
+		repman.writeGitTokensToChain(main, pull)
 	}
 	repman.shareCloud18Registration(conf)
+}
+
+// writeGitTokensToChain writes the git tokens through the server's credential chain: the version
+// store, which the chain reads first, holds them as its newest versions, so no later rebuild of the
+// secrets (a start, a change of another server secret) gives an older token back. Every writer of
+// a git token uses it, the project tokens (keepCloud18GitTokens) and the personal token
+// (keepGitAccessToken) alike.
+func (repman *ReplicationManager) writeGitTokensToChain(main, pull string) {
+	changes := []kvstore.Change{{Key: "git-acces-token", Value: main}}
+	if pull != "" {
+		changes = append(changes, kvstore.Change{Key: "git-pull-access-token", Value: pull})
+	}
+	repman.serverSecrets.setMu.Lock()
+	err := repman.CredentialChain().SetAll(changes...)
+	if err == nil {
+		repman.applyServerSecrets()
+		err = repman.writeServerSecretFile()
+	}
+	repman.serverSecrets.setMu.Unlock()
+	if err != nil {
+		// in force in memory and in the dynamic config (saved), not in the versions
+		repman.LogModulePrintf(repman.Conf.Verbose, config.ConstLogModGit, config.LvlErr, "Cloud18 git tokens not written to the credential stores: %s", err)
+	}
 }
 
 // gitTokensInForce: main and pull are already the current values of the running config and of

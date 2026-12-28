@@ -1,0 +1,8 @@
+# mariadb_command: INSTALL SONAME 'ha_archive';
+# mysql_command: INSTALL SONAME 'ha_archive';
+# mariadb_documentation: https://mariadb.com/kb/en/archive/
+
+[mysqld]
+plugin_load_add=BLACKHOLE
+
+[mysqld]

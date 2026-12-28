@@ -1,6 +1,6 @@
 # Job login: the one-time job body
 
-The database jobs script (`share/scripts/dbjobs_new.sh`, served by replication-manager to each
+The database jobs script (`share/configurator/overlay/mariadb/generic/init/dbjobs_new`, served by replication-manager to each
 database server) talks to the API through `replication-manager-cli job` and `stream --job`, which
 implement the protocol below with `utils/jobapi` (the script has no crypto of its own since #2405,
 see `doc/implementation/share/scripts/DBJOBS_CLI.md`). Two kinds of calls:

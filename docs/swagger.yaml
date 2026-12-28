@@ -3805,7 +3805,7 @@ definitions:
         type: string
       external:
         description: |-
-          External: the plugin is a program (archiveplugin-<binary>, cluster/archiveplugin/wire)
+          External: the plugin is a program (archiveplugin-<binary>, plugins/archives/wire)
           that keeps its archives with its own engine; restic plugins are run by replication-manager
         type: boolean
       name:

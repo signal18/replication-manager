@@ -1,0 +1,20 @@
+# NETWORK
+# ------- 
+
+# mariadb_command: SET GLOBAL max_connections = %%ENV:SVC_CONF_ENV_MAX_CONNECTIONS%%;SET GLOBAL max_user_connections = 450;SET GLOBAL thread_cache_size = 128;EXECUTE IMMEDIATE IF(@@back_log=128,"SELECT 'Unchanged back_log'", "SET GLOBAL back_log = 128");EXECUTE IMMEDIATE IF(@@skip_name_resolve=1,"SELECT 'Unchanged skip_name_resolve'", "SET GLOBAL skip_name_resolve = 1");SET GLOBAL max_allowed_packet = 512*1024*1024;SET GLOBAL query_cache_size = %%ENV:SVC_CONF_ENV_QUERY_CACHE_SIZE%%*1024*1024;
+
+# mysql_command: SET GLOBAL max_connections = %%ENV:SVC_CONF_ENV_MAX_CONNECTIONS%%;SET GLOBAL max_user_connections = 450;SET GLOBAL thread_cache_size = 128;SET GLOBAL back_log = 128;SET GLOBAL skip_name_resolve = 1;SET GLOBAL max_allowed_packet = 512*1024*1024;SET GLOBAL query_cache_size=%%ENV:SVC_CONF_ENV_QUERY_CACHE_SIZE%%*1024*1024;
+
+[mysqld]
+
+port=%%ENV:SERVER_PORT%%
+max_connections = %%ENV:SVC_CONF_ENV_MAX_CONNECTIONS%% 
+max_user_connections = 450
+thread_cache_size = 128
+back_log = 128 
+skip_name_resolve = 1
+max_allowed_packet = 512M
+loose_query_cache_size=%%ENV:SVC_CONF_ENV_QUERY_CACHE_SIZE%%M 
+
+[mariadb]
+loose_session_track_system_variables=last_gtid

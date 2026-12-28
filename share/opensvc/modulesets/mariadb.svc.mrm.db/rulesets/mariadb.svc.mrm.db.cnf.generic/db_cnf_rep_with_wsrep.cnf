@@ -1,0 +1,101 @@
+[mysqld]
+bind-address=%%ENV:SERVER_IP%%
+binlog_format = ROW
+log_bin = %%ENV:SVC_CONF_ENV_BINARY_LOG_NAME%%
+
+[galera]
+##
+## WSREP options
+##
+wsrep_on=ON
+
+# Full path to wsrep provider library or 'none'
+wsrep_provider=/usr/lib/libgalera_smm.so
+
+wsrep_node_address=%%ENV:SVC_CONF_ENV_WSREP_NODE_ADDRESS%%
+
+# Provider specific configuration options
+wsrep_provider_options="gcache.size=128M; gmcast.segment=0"
+
+# Logical cluster name. Should be the same for all nodes.
+wsrep_cluster_name="mariadb_poc_cluster"
+
+# Group communication system handle
+wsrep_cluster_address=gcomm://%%ENV:SVC_CONF_ENV_GCOMM%%
+
+
+# Human_readable node name (non-unique). Hostname by default.
+#wsrep_node_name=
+
+# Address for incoming client connections. Autodetect by default.
+wsrep_node_incoming_address=%%ENV:SERVER_IP%%:%%ENV:SERVER_PORT%%
+
+# How many threads will process writesets from other nodes
+wsrep_slave_threads=%%ENV:SVC_CONF_ENV_MAX_CORES%%
+
+# DBUG options for wsrep provider
+#wsrep_dbug_option
+
+# Generate fake primary keys for non-PK tables (required for multi-master
+# and parallel applying   svar  operation)
+wsrep_certify_nonPK=1
+
+
+
+# Maximum number of rows in write set
+wsrep_max_ws_rows=131072
+
+# Maximum size of write set
+wsrep_max_ws_size=1073741824
+
+# to enable debug level logging, set this to 1
+wsrep_debug=0
+
+# convert locking sessions into transactions
+wsrep_convert_LOCK_to_trx=0
+
+# how many times to retry deadlocked autocommits
+wsrep_retry_autocommit=10
+
+# change auto_increment_increment and auto_increment_offset automatically
+wsrep_auto_increment_control=0
+
+# replicate myisam
+loose_wsrep_replicate_myisam=1
+# retry autoinc insert, which failed for duplicate key error
+loose_wsrep_drupal_282555_workaround=1
+
+# enable "strictly synchronous" semantics for read operations
+#wsrep_causal_reads=0
+loose_wsrep_causal_reads=1
+
+# Command to call when node status or cluster membership changes.
+# Will be passed all or some of the following options:
+# --status  - new status of this node
+# --uuid    - UUID of the cluster
+# --primary - whether the component is primary or not ("yes"/"no")
+# --members - comma-separated list of members
+# --index   - index of this node in the list
+#wsrep_notify_cmd=
+
+##
+## WSREP State Transfer options
+##
+# State Snapshot Transfer method
+
+
+#wsrep_sst_donor= 
+
+wsrep_sst_method=%%ENV:SVC_CONF_ENV_SST_METHOD%%
+wsrep_sst_auth=root:%%ENV:SVC_CONF_ENV_MYSQL_ROOT_PASSWORD%%
+
+# wsrep_sst_receive_address=%%ENV:SERVER_IP%%
+# Location of the directory with data files. Needed for non-mysqldump
+# state snapshot transfers. Defaults to mysql_real_data_home.
+wsrep_data_home_dir=/var/lib/mysql
+
+
+#wsrep_provider_options="evs.keepalive_period = PT2S; evs.inactive_check_period = PT10S; evs.suspect_timeout = PT15S; evs.inactive_timeout = PT30S; evs.send_window = 64; evs.user_send_window = 32; evs.install_timeout = PT15S; pc.wait_prim=yes"
+
+[xtrabackup]
+parallel=4

@@ -80,9 +80,8 @@ func (cluster *Cluster) releaseServerMonitors(servers []*ServerMonitor) {
 // releaseProxyMonitor stops what a proxy monitor runs in the background: the
 // internal MyProxy listener and its accept loop.
 func releaseProxyMonitor(pr DatabaseProxy) {
-	if mp, ok := pr.(*MyProxyProxy); ok && mp.InternalProxy != nil {
-		mp.InternalProxy.Close()
-		mp.InternalProxy = nil
+	if r, ok := pr.(MonitorReleaser); ok {
+		r.ReleaseMonitor()
 	}
 }
 

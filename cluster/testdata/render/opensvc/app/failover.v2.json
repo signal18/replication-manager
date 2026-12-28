@@ -1,0 +1,57 @@
+{
+	"DEFAULT": {
+		"app": "ns",
+		"nodes": "node1 node2",
+		"orchestrate": "ha",
+		"priority": "30",
+		"rollback": "false"
+	},
+	"container#01": {
+		"hostname": "{svcname}.{namespace}.svc.{clustername}",
+		"image": "ghcr.io/opensvc/pause",
+		"pull_timeout": "2m",
+		"rm": "true",
+		"run_args": "",
+		"start_timeout": "2m",
+		"type": "docker"
+	},
+	"container#app": {
+		"configs_environment": "web/*",
+		"image": "{env.app_img}",
+		"netns": "container#01",
+		"pull_timeout": "2m",
+		"rm": "true",
+		"run_args": " --memory=1024m --memory-swap=1024m --cpus=2.0",
+		"secrets_environment": "web/*",
+		"shared": "true",
+		"start_timeout": "2m",
+		"tags": "",
+		"type": "docker",
+		"volume_mounts": ""
+	},
+	"env": {
+		"app_img": "nginx:1.27",
+		"base_dir": "/srv/{namespace}-{svcname}",
+		"mrm_api_addr": "repman.example:10001",
+		"mrm_cluster_name": "c1",
+		"nodes": "node1 node2",
+		"sensor_kind": "app",
+		"sensor_name": "web",
+		"size": "10g"
+	},
+	"ip#01": {
+		"gateway": "{env.gateway}",
+		"ipdev": "",
+		"ipname": "{env.ip_pod01}",
+		"netmask": "{env.netmask}",
+		"netns": "container#01",
+		"network": "{env.network}",
+		"type": "docker"
+	},
+	"volume#1": {
+		"directories": "data",
+		"name": "data",
+		"pool": "default",
+		"size": "5Gg"
+	}
+}

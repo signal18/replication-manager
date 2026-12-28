@@ -1,0 +1,24 @@
+{
+  "fset_name": "mariadb.optimizer.notableelimination",
+  "ruleset_name": "mariadb.svc.mrm.db.cnf.generic.opt_notableelimination",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "symlink",
+      "var_value": "{\"symlink\":\"%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/etc/mysql/conf.d/55_no_opt_tableelimination.cnf\",\"target\":\"../replication-manager.d/no_opt_tableelimination.cnf\"}",
+      "var_updated": "2024-07-29 19:02:41",
+      "var_name": "db_link_notableelimination",
+      "id": 6153
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1092,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

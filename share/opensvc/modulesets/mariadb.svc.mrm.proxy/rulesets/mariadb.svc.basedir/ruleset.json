@@ -1,0 +1,18 @@
+{
+  "fset_name": null,
+  "ruleset_name": "mariadb.svc.basedir",
+  "variables": [],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [
+    "mariadb.svc.basedir.darwin",
+    "mariadb.svc.basedir.not.darwin"
+  ],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 998,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

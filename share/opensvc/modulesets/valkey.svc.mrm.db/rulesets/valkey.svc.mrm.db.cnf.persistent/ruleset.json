@@ -1,0 +1,36 @@
+{
+  "fset_name": "valkey.persistence.persistent",
+  "ruleset_name": "valkey.svc.mrm.db.cnf.persistent",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-valkey.conf",
+          "fmt": "@file:valkey_persistent_conf.conf"
+        }
+      },
+      "var_updated": "2026-12-09 16:30:36",
+      "var_name": "valkey_persistent_conf",
+      "id": 6416
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1233,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

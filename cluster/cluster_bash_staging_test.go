@@ -10,6 +10,7 @@ import (
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -31,8 +32,8 @@ func TestStagingSwitchWritesOnTheActiveOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer newDB.Close()
-			oldStaging := &ServerMonitor{URL: "db1:3306", ClusterGroup: c, DBVersion: mariadb, Conn: sqlx.NewDb(oldDB, "sqlmock")}
-			newStaging := &ServerMonitor{URL: "db2:3306", ClusterGroup: c, DBVersion: mariadb, Conn: sqlx.NewDb(newDB, "sqlmock"), HaveReadOnly: true}
+			oldStaging := &ServerMonitor{Observation: rdbms.Observation{DBVersion: mariadb}, URL: "db1:3306", ClusterGroup: c, Conn: sqlx.NewDb(oldDB, "sqlmock")}
+			newStaging := &ServerMonitor{Observation: rdbms.Observation{DBVersion: mariadb}, URL: "db2:3306", ClusterGroup: c, Conn: sqlx.NewDb(newDB, "sqlmock"), HaveReadOnly: true}
 			c.StagingServer = oldStaging
 			oldMock.ExpectExec("SET GLOBAL read_only=1").WillReturnResult(sqlmock.NewResult(0, 0))
 			newMock.ExpectExec("SET GLOBAL read_only=0").WillReturnResult(sqlmock.NewResult(0, 0))

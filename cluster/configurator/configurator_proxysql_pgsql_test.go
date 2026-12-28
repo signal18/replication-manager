@@ -18,7 +18,7 @@ func TestProxySQLConfigPgsqlTags(t *testing.T) {
 	render := func(tags ...string) string {
 		c.SetTags(TypeProxy, tags)
 		dir := t.TempDir()
-		if err := c.GenerateProxyConfig(dir, t.TempDir(), map[string]string{}, "test"); err != nil {
+		if err := c.GenerateProxyConfig(dir, t.TempDir(), map[string]string{}, "test", "proxysql"); err != nil {
 			t.Fatal(err)
 		}
 		b, err := os.ReadFile(filepath.Join(dir, "init/etc/proxysql/proxysql.cnf"))

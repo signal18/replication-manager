@@ -1,0 +1,36 @@
+{
+  "fset_name": null,
+  "ruleset_name": "valkey.svc.mrm.db.cnf.generic",
+  "variables": [
+    {
+      "var_author": "admin Manager",
+      "var_class": "file",
+      "var_value": {
+        "$style": {
+          "indent": "",
+          "itemSep": ",",
+          "keySep": ":",
+          "ascii": true,
+          "finalNewline": false
+        },
+        "$value": {
+          "path": "%%ENV:SVC_CONF_ENV_BASE_DIR%%/%%ENV:POD%%/tmp/cloud18-valkey.conf",
+          "fmt": "@file:valkey_sizing_conf.conf"
+        }
+      },
+      "var_updated": "2026-12-09 16:30:23",
+      "var_name": "valkey_sizing_conf",
+      "id": 6394
+    }
+  ],
+  "ruleset_public": false,
+  "ruleset_type": "explicit",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1203,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

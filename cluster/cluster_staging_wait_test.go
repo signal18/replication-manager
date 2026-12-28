@@ -13,6 +13,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/version"
 )
@@ -37,7 +38,7 @@ func TestWaitStagingReplicaInSync(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { db.Close() })
-		return &ServerMonitor{Host: "db3", Port: "3306", URL: "db3:3306", ClusterGroup: c, DBVersion: mariadb,
+		return &ServerMonitor{Observation: rdbms.Observation{DBVersion: mariadb}, Host: "db3", Port: "3306", URL: "db3:3306", ClusterGroup: c,
 			Conn: sqlx.NewDb(db, "sqlmock"), SlaveStatus: runningReplicaStatus("binlog.000010", "692538834")}, mock
 	}
 	gtidWait := func(mock sqlmock.Sqlmock, result int) {
@@ -104,7 +105,7 @@ func TestWaitStagingReplicaInSyncNoGiveUpOnStillPosition(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	replica := &ServerMonitor{Host: "db3", Port: "3306", URL: "db3:3306", ClusterGroup: c, DBVersion: mariadb,
+	replica := &ServerMonitor{Observation: rdbms.Observation{DBVersion: mariadb}, Host: "db3", Port: "3306", URL: "db3:3306", ClusterGroup: c,
 		Conn: sqlx.NewDb(db, "sqlmock"), State: stateSlaveLate, SlaveStatus: runningReplicaStatus("binlog.000010", "692538834")}
 	c.Servers = []*ServerMonitor{master, replica}
 	// ten 30 s turns (5 minutes) at the same position, then reached
@@ -142,7 +143,7 @@ func TestWaitStagingReplicaInSyncStopsOnSQLError(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	replica := &ServerMonitor{Host: "db3", Port: "3306", URL: "db3:3306", ClusterGroup: c, DBVersion: mariadb,
+	replica := &ServerMonitor{Observation: rdbms.Observation{DBVersion: mariadb}, Host: "db3", Port: "3306", URL: "db3:3306", ClusterGroup: c,
 		Conn: sqlx.NewDb(db, "sqlmock"), State: stateSlave, SlaveStatus: runningReplicaStatus("binlog.000010", "692538834")}
 	c.Servers = []*ServerMonitor{master, replica}
 	mock.ExpectQuery("MASTER_GTID_WAIT").WillReturnError(errors.New("invalid connection"))

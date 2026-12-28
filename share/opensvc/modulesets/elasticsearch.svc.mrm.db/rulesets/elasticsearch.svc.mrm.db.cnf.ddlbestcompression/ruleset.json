@@ -1,0 +1,15 @@
+{
+  "fset_name": "elasticsearch.storage.bestcompression",
+  "ruleset_name": "elasticsearch.svc.mrm.db.cnf.ddlbestcompression",
+  "variables": [],
+  "ruleset_public": false,
+  "ruleset_type": "contextual",
+  "rulesets": [],
+  "publications": [
+    "replication-manager"
+  ],
+  "id": 1211,
+  "responsibles": [
+    "replication-manager"
+  ]
+}

@@ -1,0 +1,469 @@
+{
+  "clickhouse": {
+    "check": {
+      "status": "ERROR",
+      "statusLevel": "error",
+      "valueStatus": "ERROR",
+      "ha": true,
+      "states": {
+        "APPERR016": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 memory: memory 950 B of 1000 B (95.0%): the server refuses the queries that pass its limit",
+          "domain": "workload"
+        },
+        "APPERR021": {
+          "errType": "ERROR",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: 3100 active parts in partition 202612 of sales.orders, 2 merges running: inserts refused (parts_to_throw_insert)",
+          "domain": "ha"
+        }
+      }
+    },
+    "graphs_full": {
+      "status": "OK",
+      "statusLevel": "ok",
+      "valueStatus": "OK",
+      "ha": false,
+      "states": {}
+    },
+    "healthy": {
+      "status": "OK",
+      "statusLevel": "ok",
+      "valueStatus": "OK",
+      "ha": false,
+      "states": {}
+    },
+    "readonly": {
+      "status": "READONLY",
+      "statusLevel": "error",
+      "valueStatus": "READONLY",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "ERROR",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: 2 replicated table(s) read only (Keeper unreachable or metadata lost): their inserts are refused",
+          "domain": "ha"
+        }
+      }
+    }
+  },
+  "elasticsearch": {
+    "check": {
+      "status": "YELLOW",
+      "statusLevel": "warn",
+      "valueStatus": "YELLOW",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: cluster yellow: 1 replica shard(s) unassigned (no copy if this node is lost)",
+          "domain": "ha"
+        }
+      }
+    },
+    "graphs_full": {
+      "status": "GREEN",
+      "statusLevel": "ok",
+      "valueStatus": "GREEN",
+      "ha": false,
+      "states": {}
+    },
+    "green": {
+      "status": "GREEN",
+      "statusLevel": "ok",
+      "valueStatus": "GREEN",
+      "ha": false,
+      "states": {}
+    },
+    "red": {
+      "status": "RED",
+      "statusLevel": "error",
+      "valueStatus": "RED",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "ERROR",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: cluster red: 0 shard(s) unassigned, a primary among them (some documents cannot be read or written)",
+          "domain": "ha"
+        }
+      }
+    },
+    "yellow": {
+      "status": "YELLOW",
+      "statusLevel": "warn",
+      "valueStatus": "YELLOW",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: cluster yellow: 2 replica shard(s) unassigned (no copy if this node is lost)",
+          "domain": "ha"
+        }
+      }
+    }
+  },
+  "kafka": {
+    "empty": {
+      "status": "OK",
+      "statusLevel": "ok",
+      "valueStatus": "OK",
+      "ha": false,
+      "states": {}
+    },
+    "offline": {
+      "status": "ERROR",
+      "statusLevel": "error",
+      "valueStatus": "ERROR",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "ERROR",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: 1 partition(s) without a leader (topics orders): their messages cannot be read or written",
+          "domain": "ha"
+        }
+      }
+    },
+    "under_replicated": {
+      "status": "WARNING",
+      "statusLevel": "warn",
+      "valueStatus": "WARNING",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: 1 partition(s) under-replicated (topics lines)",
+          "domain": "ha"
+        }
+      }
+    }
+  },
+  "manticore": {
+    "first": {
+      "status": "OK",
+      "statusLevel": "ok",
+      "valueStatus": "OK",
+      "ha": false,
+      "states": {}
+    },
+    "graphs_full": {
+      "status": "OK",
+      "statusLevel": "ok",
+      "valueStatus": "OK",
+      "ha": false,
+      "states": {}
+    },
+    "with_prev": {
+      "status": "OK",
+      "statusLevel": "ok",
+      "valueStatus": "OK",
+      "ha": false,
+      "states": {}
+    }
+  },
+  "memcached": {
+    "check": {
+      "status": "OK",
+      "statusLevel": "ok",
+      "valueStatus": "OK",
+      "ha": false,
+      "states": {}
+    },
+    "evicting": {
+      "status": "WARNING",
+      "statusLevel": "warn",
+      "valueStatus": "WARNING",
+      "ha": false,
+      "states": {
+        "APPERR016": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 memory: memory 95 B of 100 B (95.0%), 2 items evicted since the last check",
+          "domain": "workload"
+        },
+        "APPERR018": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 connections: 2 connections refused since the last check (2 of 4096 open)",
+          "domain": "workload"
+        }
+      }
+    },
+    "first": {
+      "status": "OK",
+      "statusLevel": "ok",
+      "valueStatus": "OK",
+      "ha": false,
+      "states": {}
+    },
+    "graphs_full": {
+      "status": "OK",
+      "statusLevel": "ok",
+      "valueStatus": "OK",
+      "ha": false,
+      "states": {}
+    }
+  },
+  "php": {
+    "no_status": {
+      "status": "WARNING",
+      "statusLevel": "warn",
+      "valueStatus": "WARNING",
+      "ha": false,
+      "states": {
+        "APPERR024": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 status not served: the php-fpm pool status is not served on port 9180 (connection refused): the php configurator writes it, a restart of the app renders it",
+          "domain": "config"
+        }
+      }
+    },
+    "pool": {
+      "status": "WARNING",
+      "statusLevel": "warn",
+      "valueStatus": "WARNING",
+      "ha": false,
+      "states": {
+        "APPERR018": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 connections: the pool hit pm.max_children 2 times since the last check (8 of 8 processes active)",
+          "domain": "workload"
+        }
+      }
+    }
+  },
+  "rabbitmq": {
+    "check": {
+      "status": "OK",
+      "statusLevel": "ok",
+      "valueStatus": "OK",
+      "ha": false,
+      "states": {}
+    },
+    "disk_alarm": {
+      "status": "ERROR",
+      "statusLevel": "error",
+      "valueStatus": "ERROR",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "ERROR",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: resource alarm (rabbit@a disk): publishers are blocked",
+          "domain": "ha"
+        }
+      }
+    },
+    "node_down": {
+      "status": "ERROR",
+      "statusLevel": "error",
+      "valueStatus": "ERROR",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "ERROR",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: node(s) not running: rabbit@b",
+          "domain": "ha"
+        }
+      }
+    },
+    "queues": {
+      "status": "OK",
+      "statusLevel": "ok",
+      "valueStatus": "OK",
+      "ha": false,
+      "states": {}
+    }
+  },
+  "redis": {
+    "aof_failing": {
+      "status": "ERROR",
+      "statusLevel": "error",
+      "valueStatus": "ERROR",
+      "ha": true,
+      "states": {
+        "APPERR014": {
+          "errType": "ERROR",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 persistence failing: the append-only file is failing (write err, rewrite ok)",
+          "domain": "ha"
+        }
+      }
+    },
+    "check": {
+      "status": "WARNING",
+      "statusLevel": "warn",
+      "valueStatus": "WARNING",
+      "ha": false,
+      "states": {
+        "APPERR017": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 memory limit: no maxmemory set (1.0 MiB used): the dataset can grow to the node's memory; set maxmemory below the app's memory",
+          "domain": "config"
+        }
+      }
+    },
+    "graphs_full": {
+      "status": "OK",
+      "statusLevel": "ok",
+      "valueStatus": "OK",
+      "ha": false,
+      "states": {}
+    },
+    "master": {
+      "status": "WARNING",
+      "statusLevel": "warn",
+      "valueStatus": "WARNING",
+      "ha": false,
+      "states": {
+        "APPERR017": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 memory limit: no maxmemory set (1.0 MiB used): the dataset can grow to the node's memory; set maxmemory below the app's memory",
+          "domain": "config"
+        }
+      }
+    },
+    "replica_down_first": {
+      "status": "ERROR",
+      "statusLevel": "error",
+      "valueStatus": "ERROR",
+      "ha": true,
+      "states": {
+        "APPERR014": {
+          "errType": "ERROR",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 persistence failing: the last background save (RDB) failed, 12 changes not saved",
+          "domain": "ha"
+        },
+        "APPERR015": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 replication: link to master 10.0.0.1:6379 is down",
+          "domain": "ha"
+        }
+      }
+    },
+    "replica_down_prev": {
+      "status": "ERROR",
+      "statusLevel": "error",
+      "valueStatus": "ERROR",
+      "ha": true,
+      "states": {
+        "APPERR014": {
+          "errType": "ERROR",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 persistence failing: the last background save (RDB) failed, 12 changes not saved",
+          "domain": "ha"
+        },
+        "APPERR015": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 replication: link to master 10.0.0.1:6379 is down",
+          "domain": "ha"
+        },
+        "APPERR016": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 memory: memory 950 B of 1000 B (95.0%), 6 keys evicted since the last check",
+          "domain": "workload"
+        },
+        "APPERR018": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 connections: 2 connections rejected since the last check (maxclients reached)",
+          "domain": "workload"
+        }
+      }
+    },
+    "valkey_loading": {
+      "status": "LOADING",
+      "statusLevel": "warn",
+      "valueStatus": "LOADING",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: loading its dataset (42.0% loaded, about  s left): reads and writes wait until it is loaded",
+          "domain": "ha"
+        }
+      }
+    }
+  },
+  "rustfs": {
+    "check": {
+      "status": "DEGRADED",
+      "statusLevel": "warn",
+      "valueStatus": "DEGRADED",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: degraded: drives missing [], unavailable [/data2], ",
+          "domain": "ha"
+        }
+      }
+    },
+    "degraded": {
+      "status": "DEGRADED",
+      "statusLevel": "warn",
+      "valueStatus": "DEGRADED",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "WARN",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: degraded: drives missing [/data1], unavailable [], drive /data1 missing",
+          "domain": "ha"
+        }
+      }
+    },
+    "graphs_full": {
+      "status": "NOT READY",
+      "statusLevel": "error",
+      "valueStatus": "NOT READY",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "ERROR",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: not ready (read quorum false, write quorum false, storage , )",
+          "domain": "ha"
+        }
+      }
+    },
+    "no_write_quorum": {
+      "status": "NOT READY",
+      "statusLevel": "error",
+      "valueStatus": "NOT READY",
+      "ha": true,
+      "states": {
+        "APPERR021": {
+          "errType": "ERROR",
+          "errFrom": "APP",
+          "errDesc": "Application ap1 health: not ready (read quorum true, write quorum false, storage connected, drive /data1 missing)",
+          "domain": "ha"
+        }
+      }
+    },
+    "ready": {
+      "status": "READY",
+      "statusLevel": "ok",
+      "valueStatus": "READY",
+      "ha": false,
+      "states": {}
+    }
+  }
+}

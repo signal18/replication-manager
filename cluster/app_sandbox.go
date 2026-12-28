@@ -23,11 +23,6 @@ import (
 // values can NOT reach in the service definition: the run options, the mounts, the
 // privileged sidecars. See doc/implementation/cluster/APP_SANDBOX_RUNTIME.md.
 
-// appImageReference is the image keyword of every section that runs the client's image
-// (the app, its jobs sidecar): the runtime goes on exactly those. Under the sandbox the
-// reload task runs in container#app itself (openSVCAddAppReloadSection).
-const appImageReference = "{env.app_img}"
-
 // appDockerRuntime returns the docker runtime the containers of this app run under, "" for
 // the node's default runtime: prov-app-docker-runtime for a front app (APU: the client's web or
 // application code), the node's runtime for a database or storage product sized in DBU
@@ -49,53 +44,6 @@ func (cluster *Cluster) appDockerRuntime(app *App) (string, error) {
 		return "", nil
 	}
 	return runtime, nil
-}
-
-// applyAppDockerRuntime adds --runtime=<runtime> at the END of the run_args of every
-// docker/podman section that runs the client's image, when the instance sets one and does
-// not trust the app. Last on the line, it is the one docker keeps whatever precedes it. The
-// pause container, the sensor and the init or mount sidecars run images of ours and keep the
-// node's runtime.
-func (cluster *Cluster) applyAppDockerRuntime(svcsection map[string]map[string]string, app *App) error {
-	runtime, err := cluster.appDockerRuntime(app)
-	if err != nil {
-		return err
-	}
-	if runtime == "" {
-		cluster.applyAppDockerNofile(svcsection, app)
-		return nil
-	}
-	for _, section := range svcsection {
-		if section["image"] != appImageReference {
-			continue
-		}
-		if t := section["type"]; t != "docker" && t != "podman" {
-			continue
-		}
-		section["run_args"] = strings.TrimSpace(section["run_args"] + " --runtime=" + runtime)
-	}
-	return nil
-}
-
-// applyAppDockerNofile adds --ulimit nofile=N:N (prov-app-docker-nofile) to the sections that run
-// a database or storage app's image (app-stateful) under the node's runtime: the node's soft
-// limit is often 1024, which a database product's files and connections pass (Manticore under
-// runc: "accept() failed ... Too many open files", every client refused, 07/12); gVisor gave
-// its own. 0: the node's limits.
-func (cluster *Cluster) applyAppDockerNofile(svcsection map[string]map[string]string, app *App) {
-	n := cluster.Conf.ProvAppDockerNofile
-	if n <= 0 || app == nil || app.AppConfig == nil || !app.AppConfig.AppStateful {
-		return
-	}
-	for _, section := range svcsection {
-		if section["image"] != appImageReference {
-			continue
-		}
-		if t := section["type"]; t != "docker" && t != "podman" {
-			continue
-		}
-		section["run_args"] = strings.TrimSpace(section["run_args"] + fmt.Sprintf(" --ulimit nofile=%d:%d", n, n))
-	}
 }
 
 // appCoresRe: a number of cores as docker --cpus takes it, whole or decimal (0.5, 1.5, 2).
@@ -279,35 +227,6 @@ func (cluster *Cluster) validateAppDeploymentForService(app *App) error {
 		if s3m.MountDir != "" {
 			if err := config.ValidateMountPath("S3 mount "+s3m.Name+" mount directory", s3m.MountDir); err != nil {
 				return err
-			}
-		}
-	}
-	return nil
-}
-
-// validateAppServiceSections refuses a rendered service definition with a line break in a
-// key or a value: written into the orchestrator's INI configuration, it would start a new
-// keyword of the client's choosing.
-func validateAppServiceSections(svcsection map[string]map[string]string) error {
-	// sorted: the same definition always reports the same first error
-	names := make([]string, 0, len(svcsection))
-	for name := range svcsection {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if strings.ContainsAny(name, "\r\n") {
-			return fmt.Errorf("service section %q: line break refused", name)
-		}
-		section := svcsection[name]
-		keys := make([]string, 0, len(section))
-		for k := range section {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			if strings.ContainsAny(k, "\r\n") || strings.ContainsAny(section[k], "\r\n") {
-				return fmt.Errorf("service keyword %s.%s: line break refused", name, k)
 			}
 		}
 	}
