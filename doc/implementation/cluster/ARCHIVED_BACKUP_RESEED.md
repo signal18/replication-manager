@@ -237,10 +237,55 @@ request's insert, the update of the entry, `closeLogicalReseedJobRow`, and the c
 cancel's own connection is opened before it takes the lock).
 A holder can therefore make another holder (a request, a job's end write or a cancel of the same replica) wait. The
 statements run with `JobTimeout`, but the connection they run on comes from `GetConnNoBinlog`, which takes it from the
-pool with a context that has no timeout (`db.Connx(context.Background())`): a wait for a connection is not bounded by
-`JobTimeout`. The cancel no longer waits for its connection under `reseedEntryMu`. The request's insert (SQL jobs mode) and
-the end-of-job write of a job (`closeLogicalReseedJobRow`) still take their connection under it, so a stalled connection
-wait of one of them can still hold up the others of the same replica; this was not reproduced and is not bounded here. From the source, the calls made under `reseedEntryMu` take no
+pool with a context that has no timeout (`db.Connx(context.Background())`): neither `JobTimeout` nor a deadline bounds the
+wait for a connection, only the driver's dial timeout (`db-servers-connect-timeout`) and its read timeout
+(`db-servers-read-timeout`, an hour by default, applied to each read of the handshake). That is unchanged for every other caller.
+The cancel does not wait for its connection under `reseedEntryMu`. The two operations that do take a connection under it,
+the request's insert (SQL jobs mode: `JobsCreateTableBudget`, then the insert in `jobInsertTaskBudget`, two acquisitions) and
+the end-of-job write of a job (`closeLogicalReseedJobRow`, one), obtain it with `GetConnNoBinlogCtx` against a `connWaitBudget`
+of `db-servers-connect-timeout` (5 s when the key is not positive; `reseedEntryConnWait`).
+
+What the budget counts and what it does not: it is the total time one operation may spend preparing its connections
+(`GetConnNoBinlogCtx`): the dial, the handshake, the authentication, and the `SET SESSION sql_log_bin=0` statement that makes
+the connection ready. Each preparation gets a context with a deadline of what is left, and what it took is taken off. The
+`sql_log_bin` statement runs with the earlier of that deadline and its own `JobTimeout` (1 s): a statement that stalls ends when the
+remaining budget ends, or after `JobTimeout`, whichever comes first, and the connection that could not be prepared is dropped from
+the pool (`NoBinlogConn.Close`) and not returned. Every connection of these paths is dropped when its user is done with it, so
+each preparation opens a new connection. The statements between two preparations do not use the budget: the table preparation
+and the insert run with `JobTimeout` each, whatever the budget says. A first preparation that stalls spends the whole budget, so
+the second fails at once instead of waiting again; a first one that took 100 ms leaves the second 4.9 s. A spent budget fails the
+next preparation without a connection attempt. So the lock is held at most for the budget plus the statements of the operation,
+each of which has its own `JobTimeout`; no deadline bounds the operation as a whole, the number of statements is not bounded by it,
+and the driver's own timeouts, and `GetConnNoBinlog` for every other caller, are unchanged (it passes a context without a deadline:
+the dial depends on the driver's timeouts and the `sql_log_bin` statement on `JobTimeout`). An earlier form of this change took one
+deadline when the publication began, so the time of the table preparation used the budget of the insert's connection, and gave the
+`sql_log_bin` statement a context that ignored the budget, so a preparation could overrun it by up to `JobTimeout`; both are
+tested.
+
+When the budget ends, the publication returns the existing "Job can't connect" error before anything is stored; the request's
+own `resetReseed` and the cleanup of its staged copy then run as for any other publication error, and a cancel that waited
+behind it runs after it. The end-of-job close logs the existing warning and returns; it does not reach the jobs table. Both end
+before the lock is released, so no part of an operation that timed out runs later, under another owner. API jobs mode and
+PostgreSQL take no connection here and are unchanged.
+
+The budget is tested in Go (`srv_job_entrylock_connbound_test.go`) with a fake database/sql driver: a connection that waits until
+its context ends, and a small model of the jobs table. A real handshake stall and the jobs table mode on a server are not covered
+by a regtest: no test injects a stall. The jobs table mode is exercised by the named regtest `testReseedSQLJobsMode`
+(publication, the cancel's UPDATE of a real row, the close of the row); the other named reseed tests run in the API jobs mode.
+
+What an unclosed row does (source-verified; the model of the Go tests follows these predicates, it was not run on a server).
+The row the request inserted is in state 0, not done. The next request for the same task is refused while the latest row of
+the task is open (`jobTaskStillOpen`: state 0 to 3 and not done): "is still open in the jobs table ... wait for it to end or
+cancel it". Nothing in this change closes it. A cancel closes it only when the cancel reaches its UPDATE: the monitor's
+super-read-only skip on a replica (WARN0114) returns before, the server must be up with a connection pool, the connection and
+`LOCK TABLES` must succeed (`LOCK TABLES` fails without the jobs table), and the UPDATE must match the row. The cancel that is
+not forced (the one the physical-backup handler issues, with its own task names) matches `done=0 AND state=0`; the one the
+task-name handler issues is forced and matches the task whatever the row's state. The reservation is released by the cancel
+only when the UPDATE affected a row. The monitor's `JobsCheckPending` also closes a row in state 0 that is older than one hour
+("Timeout waiting for job to start"), when the server is not reseeding, the jobs mode is SQL and the tick reaches it. That
+last path was read in the source and was not run.
+
+From the source, the calls made under `reseedEntryMu` take no
 `stateMutex`, and the cancel takes `reseedEntryMu` before the jobs-table lock; no lock cycle was found, and none was
 reproduced or ruled out by a run (the transitive callees were not all traced).
 

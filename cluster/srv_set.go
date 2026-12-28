@@ -831,7 +831,53 @@ func (server *ServerMonitor) storeReseedEntryHeldBy(gen uint64, task, port, repm
 	if hook := reseedPublishHook; hook != nil {
 		hook(server, task)
 	}
-	return server.JobInsertTaskWithPayload(task, port, repmanhost, payload)
+	return server.JobInsertTaskWithPayloadBudget(server.newReseedEntryConnBudget(), task, port, repmanhost, payload)
+}
+
+// reseedEntryConnWaitDefault is the default of db-servers-connect-timeout, used when that key is not positive.
+const reseedEntryConnWaitDefault = 5 * time.Second
+
+// reseedEntryConnWait is how long the connections an operation that holds reseedEntryMu opens may be waited for, in all: the
+// connect timeout of the cluster (db-servers-connect-timeout), the same wait the monitor itself gives a connection of the server.
+// The wait gets a deadline of its own because the driver's read timeout (db-servers-read-timeout, an hour by default) applies to
+// each read of the handshake and no context ends the wait otherwise (GetConnNoBinlog): without it the lock of the server's
+// cancels and publications is held for as long as the server stalls. It bounds the preparation of the connections (the dial, the
+// handshake, the authentication and the sql_log_bin statement that follows them) and nothing else: see connWaitBudget.
+func (server *ServerMonitor) reseedEntryConnWait() time.Duration {
+	if t := time.Duration(server.ClusterGroup.Conf.Timeout) * time.Second; t > 0 {
+		return t
+	}
+	return reseedEntryConnWaitDefault
+}
+
+func (server *ServerMonitor) newReseedEntryConnBudget() *connWaitBudget {
+	return &connWaitBudget{left: server.reseedEntryConnWait()}
+}
+
+// connWaitBudget is the time one operation may spend, in all, preparing the connections it needs (GetConnNoBinlogCtx: the dial,
+// the handshake, the authentication and the sql_log_bin=0 statement). Each preparation gets a context with a deadline of what is
+// left, and what it took is taken off, so the time the operation spends on other statements between two preparations does not use
+// it (those have their own JobTimeout). Inside a preparation the sql_log_bin statement ends at the earlier of the remaining
+// budget and its own JobTimeout. A preparation that fails (the dial, the authentication or that statement) returns no
+// connection: the one it opened is dropped from the pool. When the budget is spent the next preparation fails at once, with the
+// deadline error, without waiting; a stalled first one therefore also spares the second one a full wait. A nil budget is no bound:
+// GetConnNoBinlog. Not safe for concurrent use: one operation.
+type connWaitBudget struct {
+	left time.Duration
+}
+
+func (b *connWaitBudget) get(server *ServerMonitor, db *sqlx.DB) (*NoBinlogConn, error) {
+	if b == nil {
+		return server.GetConnNoBinlog(db)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), b.left)
+	start := time.Now()
+	conn, err := server.GetConnNoBinlogCtx(ctx, db)
+	cancel()
+	if b.left -= time.Since(start); b.left < 0 {
+		b.left = 0
+	}
+	return conn, err
 }
 
 // reseedPublishHook is a test seam, nil in production: called by storeReseedEntryHeldBy once the request found its
@@ -1088,7 +1134,7 @@ func (server *ServerMonitor) whileOwningReservation(gen uint64, task, what strin
 func (server *ServerMonitor) storeReseedEntry(task, port, repmanhost, payload string) (int64, error) {
 	server.reseedEntryMu.Lock()
 	defer server.reseedEntryMu.Unlock()
-	return server.JobInsertTaskWithPayload(task, port, repmanhost, payload)
+	return server.JobInsertTaskWithPayloadBudget(server.newReseedEntryConnBudget(), task, port, repmanhost, payload)
 }
 
 func (server *ServerMonitor) SetNeedRefreshJobs(value bool) {
