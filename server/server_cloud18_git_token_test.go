@@ -113,7 +113,7 @@ func registeredRepman(t *testing.T, goodMain, goodPull, current string) *Replica
 // The guard: an instance registered with project tokens never takes a personal token.
 func TestCloud18PersonalTokenRefusedOnProjects(t *testing.T) {
 	repman := registeredRepman(t, projectMainToken, projectPullToken, "")
-	keepGitAccessToken(repman.Conf, oldPersonalToken)
+	repman.keepGitAccessToken(repman.Conf, oldPersonalToken)
 	if repman.Conf.GetDecryptedValue("git-acces-token") != projectMainToken {
 		t.Fatal("a personal token was written into git-acces-token of a project-token instance")
 	}

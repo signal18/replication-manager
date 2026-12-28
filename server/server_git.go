@@ -634,7 +634,7 @@ func (repman *ReplicationManager) InitGitConfig(conf *config.Config) error {
 			conf.SetImmuableFlag("git-url", conf.GitUrl)
 			conf.SetImmuableFlag("git-url-pull", conf.GitUrlPull)
 			conf.SetImmuableFlag("git-username", conf.GitUsername)
-			keepGitAccessToken(conf, personal_access_token)
+			repman.keepGitAccessToken(conf, personal_access_token)
 			if minted {
 				repman.Save()
 			}
@@ -2166,11 +2166,18 @@ func (repman *ReplicationManager) PushUnitsLogToGit(ctx context.Context, path, m
 //
 // A personal or OAuth token only: an instance registered with project tokens refuses it
 // (config.PersonalGitTokenRefused), its tokens are written by keepCloud18GitTokens alone.
-func keepGitAccessToken(conf *config.Config, token string) {
+func (repman *ReplicationManager) keepGitAccessToken(conf *config.Config, token string) {
 	if conf.PersonalGitTokenRefused() != nil {
 		return
 	}
+	inForce := conf == repman.Conf && repman.gitTokensInForce(token, "")
 	conf.GitAccesToken = token
 	conf.DeleteImmuableFlag("git-acces-token")
 	conf.SetDynamicFlag("git-acces-token", conf.EncryptSecretValue(token))
+	// a new personal token (renewed, or minted by the password path) is a new version: written
+	// beside the store only, the older version the chain reads first came back at the next
+	// rebuild of the secrets (a restart), a token GitLab had already revoked
+	if conf == repman.Conf && !inForce {
+		repman.writeGitTokensToChain(token, "")
+	}
 }
