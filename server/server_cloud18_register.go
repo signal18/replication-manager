@@ -265,7 +265,7 @@ func (repman *ReplicationManager) cloud18Declare(conf *config.Config, glToken, d
 	// saved at once on both instances of a pair: the standby never runs the config save gate, a
 	// registration only marked for save was lost at its next restart (#2528)
 	repman.saveCloud18Registration(conf)
-	if repman.ConfigManager != nil && conf == repman.Conf {
+	if repman.registerPushesConfig(conf) {
 		// the reset cloud18-unregister reaches GitLab now, not at the next periodic push
 		repman.ConfigManager.GitPush(conf, repman.ClusterList, false)
 	}
@@ -275,6 +275,14 @@ func (repman *ReplicationManager) cloud18Declare(conf *config.Config, glToken, d
 	}
 	repman.setRegStatus(RegStateOK, msg, res)
 	return RegStateOK
+}
+
+// registerPushesConfig: a registration pushes the config at once on the active repman only. A
+// standby never pushes and never overwrites the config repository, also when it registers again by
+// itself after GitLab refused its token (its daily token check): it keeps its new tokens and pulls
+// the active's config with them; the active pushes. Same rule as the periodic and the final push.
+func (repman *ReplicationManager) registerPushesConfig(conf *config.Config) bool {
+	return repman.ConfigManager != nil && conf == repman.Conf && repman.Status == ConstMonitorActif
 }
 
 // rotateCloud18GitTokens renews the project tokens of an instance registered through Cloud18 when
