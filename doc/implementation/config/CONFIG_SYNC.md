@@ -50,6 +50,12 @@ One classifier, `manager.ClassifyPullFailure` (`config/manager/pull_repair.go`),
 - The token renewal is safe on a pair: each instance has its own project tokens, named after its
   arbitration unique id (`cloud18Declare`, #2528), and the renewal rotates the token it holds
   (self rotation), so a standby's renewal never revokes the active's token.
+- An index replication-manager may not open is removed and the reset made again, before any
+  reclone: a git command run as root inside `.pull` (`git status` refreshes the index) rewrites
+  `.git/index` as root, and every pull and reset of the replication-manager user then fails with
+  "open .pull/.git/index: permission denied" (seen on a dev instance, 28/12: one needless reclone).
+  The index is derived data and its directory is the instance's own. Inspect `.pull` as the
+  replication-manager user, never as root.
 - A successful repair logs a WARN line "Cloud18 pull repository repaired by itself (reset|reclone)".
 - Tests: `config/manager/pull_repair_test.go` (a local git remote: first clone, plain pull,
   rewritten history reset without reclone, corrupt `.git` recloned aside and swapped, failed reclone

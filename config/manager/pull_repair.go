@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -217,7 +218,26 @@ func (cm *ConfigManager) SyncPullRepo(conf *config.Config, url, user, tok, dir s
 }
 
 // resetPullToRemote opens the clone and resets it to the remote (config.ForcePullFromRepo).
+//
+// An index replication-manager may not open (written by another user: a git command run as root
+// in the clone rewrites .git/index as root, and every pull and reset of the replication-manager
+// user then fails on it) is removed and the reset made again: the index is derived data, rebuilt
+// from the remote's tree by the reset, and the directory that holds it is the instance's own. A
+// whole reclone is kept for what the index does not explain.
 func (cm *ConfigManager) resetPullToRemote(url string, auth *git_https.BasicAuth, dir string) error {
+	err := cm.resetPullOnce(url, auth, dir)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	index := filepath.Join(dir, ".git", "index")
+	if rmErr := os.Remove(index); rmErr != nil {
+		return fmt.Errorf("%w (the index cannot be removed either: %v)", err, rmErr)
+	}
+	cm.logger.Warnf("none", config.ConstLogModGit, "[Git] The index of the pull repository was not accessible (%v, another user wrote it): removed, the reset rebuilds it", err)
+	return cm.resetPullOnce(url, auth, dir)
+}
+
+func (cm *ConfigManager) resetPullOnce(url string, auth *git_https.BasicAuth, dir string) error {
 	r, err := git.PlainOpen(dir)
 	if err != nil {
 		return fmt.Errorf("cannot open the local repository: %w", err)

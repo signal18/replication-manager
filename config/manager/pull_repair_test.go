@@ -2,10 +2,13 @@ package manager
 
 import (
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -222,11 +225,18 @@ func TestSyncPullRepoCorruptGitReclonesAsideAndSwaps(t *testing.T) {
 	if got := readFile(t, filepath.Join(pullDir, "untracked.json")); got != "keep" {
 		t.Fatalf("untracked file lost")
 	}
+	assertGitOwnedAndWritable(t, pullDir)
 	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(pullDir), ".tmp", pullCloneDirPrefix+"*")); len(left) != 0 {
 		t.Fatalf("side clone left on disk: %v", left)
 	}
-	if repair, err = cm.SyncPullRepo(conf, remote.dir, "u", "tok", pullDir); err != nil || repair != PullRepairNone {
-		t.Fatalf("after the reclone: repair=%q err=%v", repair, err)
+	remote.commit("cloud18.toml", "v3")
+	for i := 0; i < 2; i++ {
+		if repair, err = cm.SyncPullRepo(conf, remote.dir, "u", "tok", pullDir); err != nil || repair != PullRepairNone {
+			t.Fatalf("cycle %d after the reclone: repair=%q err=%v, want a plain pull", i+1, repair, err)
+		}
+	}
+	if got := readFile(t, filepath.Join(pullDir, "cloud18.toml")); got != "v3" {
+		t.Fatalf("pull after the reclone %q, want v3", got)
 	}
 }
 
@@ -351,6 +361,79 @@ func TestClassifyPullFailure(t *testing.T) {
 	for err, want := range cases {
 		if got := ClassifyPullFailure(err); got != want {
 			t.Errorf("%v: got %d, want %d", err, got, want)
+		}
+	}
+}
+
+// assertGitOwnedAndWritable: every file and directory of the swapped .git, the index included,
+// belongs to the process and is readable and writable by it, so the next pull never fails on it.
+func assertGitOwnedAndWritable(t *testing.T, pullDir string) {
+	t.Helper()
+	gitDir := filepath.Join(pullDir, ".git")
+	if _, err := os.Stat(filepath.Join(gitDir, "index")); err != nil {
+		t.Fatalf("no index after the repair: %v", err)
+	}
+	uid := uint32(os.Getuid())
+	err := filepath.WalkDir(gitDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != uid {
+			t.Errorf("%s belongs to uid %d, not the process (%d)", path, st.Uid, uid)
+		}
+		want := os.FileMode(0o600)
+		if d.IsDir() {
+			want = 0o700
+		} else if strings.Contains(path, string(filepath.Separator)+"objects"+string(filepath.Separator)) {
+			want = 0o400 // packs and loose objects are read-only by design, as git writes them
+		}
+		if info.Mode().Perm()&want != want {
+			t.Errorf("%s mode %v: the process cannot use it", path, info.Mode().Perm())
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An index the process cannot open (another user rewrote it, e.g. a git command run as root in the
+// clone) is removed and rebuilt by the reset: no reclone, and the next pull is a plain one.
+func TestSyncPullRepoInaccessibleIndexResetsWithoutReclone(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root opens any file: the refused index cannot be simulated")
+	}
+	remote := newPullRemote(t)
+	cm, conf := newPullTestManager(t)
+	pullDir := pullDirFor(t)
+	if _, err := cm.SyncPullRepo(conf, remote.dir, "u", "tok", pullDir); err != nil {
+		t.Fatal(err)
+	}
+	marker := markGit(t, pullDir)
+	index := filepath.Join(pullDir, ".git", "index")
+	if err := os.Chmod(index, 0); err != nil {
+		t.Fatal(err)
+	}
+	remote.commit("cloud18.toml", "v2")
+
+	repair, err := cm.SyncPullRepo(conf, remote.dir, "u", "tok", pullDir)
+	if err != nil || repair != PullRepairReset {
+		t.Fatalf("refused index: repair=%q err=%v, want a reset", repair, err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("the refused index made a reclone: %v", err)
+	}
+	if got := readFile(t, filepath.Join(pullDir, "cloud18.toml")); got != "v2" {
+		t.Fatalf("after the reset %q, want v2", got)
+	}
+	assertGitOwnedAndWritable(t, pullDir)
+	for i := 0; i < 2; i++ {
+		if repair, err = cm.SyncPullRepo(conf, remote.dir, "u", "tok", pullDir); err != nil || repair != PullRepairNone {
+			t.Fatalf("cycle %d after the repair: repair=%q err=%v, want a plain pull", i+1, repair, err)
 		}
 	}
 }
