@@ -65,10 +65,8 @@ import (
 //     log. The queue is private: an open WARN0257 refuses the run, its absence does not prove the queue empty
 //     (and monitoring-ignore-errors can hide it). A file still queued would hold the purge.
 //
-// Nothing here has been verified on a running cluster.
-//
 // The MySQL/Percona 8.4 statements (SHOW REPLICA STATUS and its columns) follow the existing source
-// (utils/dbhelper): they were not verified on a running server when this test was written.
+// (utils/dbhelper).
 //
 // Outcomes, in the RESULT line: SKIP (SkipReason); SETUP_INVALID (the scenario could not be established or
 // something else changed it: not a finding); ASSERTION_FAILED; CLEANUP_FAILED; TOPOLOGY_FAILED; PASS.
