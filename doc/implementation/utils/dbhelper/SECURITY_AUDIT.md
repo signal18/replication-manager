@@ -30,7 +30,7 @@ Converted 25+ vulnerable queries to use parameterized queries:
 
 #### binlog.go
 - ✅ `SetBinlogFormat()` - Format validation + parameterization
-- ✅ `PurgeBinlogTo()` - Filename validation + parameterization
+- ✅ `PurgeBinlogTo()` - Filename validation + quoted literal (PREPARE refuses a placeholder); PostgreSQL: explicit error
 - ✅ `PurgeBinlogBefore()` - Timestamp parameterization
 - ✅ `SetMaxBinlogTotalSize()` - Integer parameterization
 - ✅ `SetSlaveConnectionsNeededForPurge()` - Integer parameterization

@@ -676,7 +676,7 @@ func (server *ServerMonitor) PurgeBinlogTo(filename string) {
 	}
 	//Check if file exists
 	if _, ok := server.BinaryLogFiles.CheckAndGet(filename); ok {
-		_, err := dbhelper.PurgeBinlogTo(server.Conn, filename)
+		_, err := dbhelper.PurgeBinlogTo(server.Conn, server.DBVersion, filename)
 		if err != nil {
 			cluster.LogModulePrintf(cluster.Conf.Verbose, config.ConstLogModPurge, config.LvlWarn, "Error purging binlog of %s,%s : %s", server.URL, filename, err.Error())
 		} else {
