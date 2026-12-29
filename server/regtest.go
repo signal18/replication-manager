@@ -514,6 +514,9 @@ func (repman *ReplicationManager) RunAllTests(cl *cluster.Cluster, testExp strin
 			if test.Name == "testRejoinOldMasterWithDataRefusedAutoseedOff" {
 				res = regtest.TestRejoinOldMasterWithDataRefusedAutoseedOff(cl, test.ConfigFile, &test)
 			}
+			if test.Name == "testBinlogPurgeBudget" {
+				res = regtest.TestBinlogPurgeBudget(cl, test.ConfigFile, &test)
+			}
 			if test.Name == "testReseedCoverageAfterFailover" {
 				res = regtest.TestReseedCoverageAfterFailover(cl, test.ConfigFile, &test)
 			}

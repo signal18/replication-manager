@@ -208,6 +208,11 @@ var tests = []string{
 	// evaluates the cluster-level WARN0111 verdict, and is it closed once the passing request has restored? It has
 	// the same applicability, fixture and settings as testReseedCoverageAfterFailover, and is not in this list either.
 	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedWarnLifetimeAfterFailover
+	// testBinlogPurgeBudget (#2707) is not in this list either: it grows the primary's binary logs past 1 GiB and lets
+	// the monitor purge them, so their history is lost. It runs only on a cluster the operator declared disposable
+	// (REPMAN_REGTEST_DISPOSABLE_CLUSTERS), master-slave, on MariaDB before 11.4 or MySQL/Percona 8.4; any other
+	// cluster is SKIP, before anything is changed. Run by name:
+	// /api/clusters/<cluster>/tests/actions/run/testBinlogPurgeBudget
 	"testRunSysbenchTPCPerMinuteIncreaseThreads",
 	"testConfigPersistBackupOption",
 	"testCredentialPersistTagReload",
