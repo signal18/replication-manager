@@ -111,10 +111,21 @@ transaction. A numerical gap does not prove transaction loss. Unreadable or miss
 confirmed refusal takes precedence over unknown. The extra readings are cached per evaluation and share its
 five-second deadline. This never reverses an earlier refusal or changes WARN0111's retention of an unknown result.
 
-The conservative check can refuse a backup immediately before the first retained transaction, a numbering gap
-from a replication filter or hand-set sequence, or a domain that starts late or has no evidence in the first three
-logs. A new qualifying backup normally resolves the refusal. For MariaDB before 10.5.2, if the monitor cannot
-read `SHOW BINLOG EVENTS` because it lacks `REPLICATION SLAVE`, grant that privilege to make the evidence readable.
+The conservative check can refuse an otherwise usable backup when its position immediately precedes the first
+retained transaction, when a numbering gap results from a replication filter or a hand-set sequence, or when the
+history of one of its domains cannot be established within the bounded inspection, for example because the domain
+first appears late in the binary logs or not within the three oldest. The last case mainly affects primaries with
+several GTID domains: a domain that becomes active later than the others can first appear beyond the inspected logs,
+and a single unestablished domain prevents a covered verdict for the whole backup. On MariaDB before 10.5.2, a
+monitoring user without `REPLICATION SLAVE` cannot read `SHOW BINLOG EVENTS`: the verdict is unknown whenever the
+check needs that reading.
+
+A new qualifying backup normally resolves refusals caused by an adjacent GTID position or an unverified sequence gap.
+For a domain whose history cannot be established within the bounded inspection, taking a new backup does not
+necessarily resolve the refusal. Coverage remains unknown until sufficient GTID evidence becomes available within the
+inspection limits, for example following binary log rotation or retention. Where the required monitoring privilege is
+missing, that privilege must be granted.
+
 The check still cannot distinguish reused sequence numbers; it does not check domains absent from the backup
 or reconstruct transactions the primary did not log because it does not log replicated transactions.
 
