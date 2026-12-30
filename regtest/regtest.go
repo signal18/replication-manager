@@ -200,6 +200,9 @@ var tests = []string{
 	// Kubernetes; any other cluster is SKIP, before anything is changed. It sets its own settings in memory (the runner
 	// restores the configuration). Run by name:
 	// /api/clusters/<cluster>/tests/actions/run/testReseedCoverageAfterFailover
+	// testReseedCoverageAfterRebuild (#2398) is named-only: it switches the primary, rebuilds it with a direct
+	// dump and reseeds an independent replica. It requires a declared-disposable three-node MariaDB cluster.
+	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedCoverageAfterRebuild
 	// testReseedCoverageRefusal (#2398) is the same, for the refusal alone: on its own fresh fixture, with no
 	// failover and no restore, the primary purges past its only backup and the default reseed must be refused.
 	// Run by name: /api/clusters/<cluster>/tests/actions/run/testReseedCoverageRefusal

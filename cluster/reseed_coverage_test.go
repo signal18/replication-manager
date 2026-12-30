@@ -6,8 +6,11 @@ package cluster
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +21,8 @@ import (
 	"github.com/signal18/replication-manager/plugins/monitors/rdbms"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/gtid"
+	"github.com/signal18/replication-manager/utils/s18log"
 	"github.com/signal18/replication-manager/utils/state"
 	"github.com/signal18/replication-manager/utils/version"
 	"github.com/sirupsen/logrus"
@@ -41,6 +46,9 @@ type fakeProbe struct {
 	filesErr    error
 	onRead      func() // called at the start of every read of the primary: a test's interleaving point
 	reads       int
+	starts      map[string]reseedStartRead
+	first       map[string]reseedFirstGTIDRead
+	boundReads  []string
 }
 
 func (f *fakeProbe) read() {
@@ -51,9 +59,20 @@ func (f *fakeProbe) read() {
 }
 
 func (f *fakeProbe) oldestLog() (string, error) { f.read(); return f.oldest, f.oldestErr }
-func (f *fakeProbe) oldestStart(string) (string, bool, error) {
+func (f *fakeProbe) oldestStart(file string) (string, bool, error) {
 	f.read()
+	if f.starts != nil {
+		f.boundReads = append(f.boundReads, "start "+file)
+		read := f.starts[file]
+		return read.pos, read.known, read.err
+	}
 	return f.start, f.startKnown, f.startErr
+}
+func (f *fakeProbe) firstBinlogGTIDs(file string, limit int) (gtid.List, error) {
+	f.read()
+	f.boundReads = append(f.boundReads, fmt.Sprintf("events %s %d", file, limit))
+	read := f.first[file]
+	return read.gtids, read.err
 }
 func (f *fakeProbe) binlogState() (string, error)     { f.read(); return f.state, f.stateErr }
 func (f *fakeProbe) executedHas(string) (bool, error) { f.read(); return f.executed, f.executedErr }
@@ -123,6 +142,164 @@ func files(names ...string) []dbhelper.BinaryLogFile {
 		out[i] = dbhelper.BinaryLogFile{Name: n, Size: 1000}
 	}
 	return out
+}
+
+func TestReseedCoverageFirstRetainedGTID(t *testing.T) {
+	for _, tc := range []struct {
+		name, backup, state string
+		server, seq         uint64
+		want                coverageVerdict
+	}{
+		{"same earlier", "0-1-5", "0-1-8", 1, 4, coverageCovered},
+		{"same equal", "0-1-5", "0-1-8", 1, 5, coverageCovered},
+		{"same adjacent", "0-1-5", "0-1-8", 1, 6, coverageUnknown},
+		{"same later after rebuild", "0-59967083-4", "0-59967083-8", 59967083, 7, coverageUnknown},
+		{"new backup after rebuild", "0-59967083-8", "0-59967083-8", 59967083, 7, coverageCovered},
+		{"different earlier", "0-1-5", "0-1-8,0-2-4", 2, 4, coverageCovered},
+		{"different equal", "0-1-5", "0-1-8,0-2-5", 2, 5, coverageUnknown},
+		{"different later after rebuild with ordinary transaction", "0-59967083-4", "0-10859338-7,0-59967083-8", 10859338, 7, coverageNotCovered},
+		{"complete log despite same state", "0-59967083-4", "0-10859338-7,0-59967083-8", 59967083, 1, coverageCovered},
+		{"highest backup sequence decides", "0-1-8,0-2-5", "0-1-8,0-2-5", 1, 7, coverageCovered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakeProbe{oldest: "b.1", startKnown: true, state: tc.state, files: files("b.1"),
+				first: map[string]reseedFirstGTIDRead{"b.1": {gtids: gtid.List{{ServerID: tc.server, SeqNo: tc.seq}}}}}
+			if base := mariadbReseedCoverage(tc.backup, "", true, tc.state); base != covered() {
+				t.Fatalf("old verdict must be covered: %+v", base)
+			}
+			got := evaluateReseedCoverage(p, "primary", false, true, reseedPosition{GTID: tc.backup})
+			if got.Verdict != tc.want || !slices.Equal(p.boundReads, []string{"events b.1 10"}) {
+				t.Fatalf("%+v, want %v; bounded reads %v", got, tc.want, p.boundReads)
+			}
+			if got.Verdict != coverageCovered {
+				for _, text := range []string{"first transaction the primary still holds", tc.backup, fmt.Sprintf("0-%d-%d", tc.server, tc.seq), "b.1"} {
+					if !strings.Contains(got.Reason, text) {
+						t.Errorf("%q does not name %q", got.Reason, text)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestReseedCoverageMissingDomainBoundedReads(t *testing.T) {
+	readErr := errors.New("unavailable")
+	for _, tc := range []struct {
+		name        string
+		second      reseedStartRead
+		first, next reseedFirstGTIDRead
+		want        coverageVerdict
+		reads       []string
+	}{
+		{"following list reached", reseedStartRead{pos: "1-7-5,1-5-3", known: true}, reseedFirstGTIDRead{}, reseedFirstGTIDRead{}, coverageCovered,
+			[]string{"start b.1", "events b.1 60", "start b.2"}},
+		{"following list not reached", reseedStartRead{pos: "1-7-6,1-5-3", known: true}, reseedFirstGTIDRead{}, reseedFirstGTIDRead{}, coverageUnknown,
+			[]string{"start b.1", "events b.1 60", "start b.2"}},
+		{"empty log then transaction", reseedStartRead{known: true}, reseedFirstGTIDRead{}, reseedFirstGTIDRead{gtids: gtid.List{{DomainID: 1, ServerID: 5, SeqNo: 5}}}, coverageCovered,
+			[]string{"start b.1", "events b.1 60", "start b.2", "events b.2 60"}},
+		{"domain not found within three logs", reseedStartRead{known: true}, reseedFirstGTIDRead{}, reseedFirstGTIDRead{}, coverageUnknown,
+			[]string{"start b.1", "events b.1 60", "start b.2", "events b.2 60", "start b.3", "events b.3 60"}},
+		{"NULL list stops reads", reseedStartRead{}, reseedFirstGTIDRead{}, reseedFirstGTIDRead{}, coverageUnknown,
+			[]string{"start b.1", "events b.1 60", "start b.2"}},
+		{"malformed list stops reads", reseedStartRead{pos: "1-7", known: true}, reseedFirstGTIDRead{}, reseedFirstGTIDRead{}, coverageUnknown,
+			[]string{"start b.1", "events b.1 60", "start b.2"}},
+		{"list error stops reads", reseedStartRead{err: readErr}, reseedFirstGTIDRead{}, reseedFirstGTIDRead{}, coverageUnknown,
+			[]string{"start b.1", "events b.1 60", "start b.2"}},
+		{"event error stops reads", reseedStartRead{}, reseedFirstGTIDRead{err: readErr}, reseedFirstGTIDRead{}, coverageUnknown,
+			[]string{"start b.1", "events b.1 60"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &fakeProbe{oldest: "b.1", state: "0-1-8,1-5-9", files: files("b.1", "b.2", "b.3", "b.4"),
+				starts: map[string]reseedStartRead{"b.1": {pos: "0-1-5", known: true}, "b.2": tc.second, "b.3": {known: true}},
+				first:  map[string]reseedFirstGTIDRead{"b.1": tc.first, "b.2": tc.next, "b.4": {gtids: gtid.List{{DomainID: 1, ServerID: 5, SeqNo: 5}}}}}
+			got := evaluateReseedCoverage(p, "primary", false, true, reseedPosition{GTID: "0-1-5,1-5-5"})
+			if got.Verdict != tc.want || !slices.Equal(p.boundReads, tc.reads) {
+				t.Fatalf("%+v, want %v; reads %v, want %v", got, tc.want, p.boundReads, tc.reads)
+			}
+		})
+	}
+}
+
+func TestReseedCoverageConfirmedRefusalTakesPrecedence(t *testing.T) {
+	uncertain := gtid.Gtid{DomainID: 0, ServerID: 1, SeqNo: 6}
+	refused := gtid.Gtid{DomainID: 1, ServerID: 2, SeqNo: 6}
+	for _, first := range []gtid.List{{uncertain, refused}, {refused, uncertain}} {
+		p := &fakeProbe{oldest: "b.1", startKnown: true, state: "0-1-8,1-1-8,1-2-6", files: files("b.1"),
+			first: map[string]reseedFirstGTIDRead{"b.1": {gtids: first}}}
+		if got := evaluateReseedCoverage(p, "primary", false, true, reseedPosition{GTID: "0-1-5,1-1-5"}); got.Verdict != coverageNotCovered || !strings.Contains(got.Reason, "1-2-6") {
+			t.Fatalf("%v: %+v", first, got)
+		}
+	}
+}
+
+func TestReseedCoverageNoSupplementaryReads(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		mysql, maria bool
+		pos          reseedPosition
+		probe        *fakeProbe
+		want         reseedCoverage
+		reads        int
+	}{
+		{"complete list", false, true, reseedPosition{GTID: "0-1-5"}, &fakeProbe{oldest: "b.1", start: "0-1-5", startKnown: true, state: "0-1-8"}, covered(), 3},
+		{"old refusal unchanged", false, true, reseedPosition{GTID: "0-1-5"}, &fakeProbe{oldest: "b.1", startKnown: true, state: "0-1-4"}, mariadbReseedCoverage("0-1-5", "", true, "0-1-4"), 3},
+		{"MySQL and Percona", true, false, reseedPosition{GTID: "u:1-5"}, &fakeProbe{subset: true, executed: true}, covered(), 2},
+		{"file position", false, false, reseedPosition{Source: "primary", File: "b.1", Pos: 4}, &fakeProbe{files: files("b.1")}, covered(), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := evaluateReseedCoverage(tc.probe, "primary", tc.mysql, tc.maria, tc.pos)
+			if got != tc.want || tc.probe.reads != tc.reads || len(tc.probe.boundReads) != 0 {
+				t.Fatalf("got %+v, want %+v; %d reads, want %d (additional %v)", got, tc.want, tc.probe.reads, tc.reads, tc.probe.boundReads)
+			}
+		})
+	}
+}
+
+func TestReseedCoverageProbeCachesSupplementaryReads(t *testing.T) {
+	for _, tc := range []string{"cached success", "cached events error", "cached list error"} {
+		t.Run(tc, func(t *testing.T) {
+			cl, db1, _ := newReseedCoverageCluster(t)
+			logger := logrus.New()
+			logger.SetOutput(io.Discard)
+			cl.SqlErrorLog, cl.SqlGeneralLog = logger, logger
+			cl.SQLErrorLog, cl.SQLGeneralLog = s18log.NewHttpLog(20), s18log.NewHttpLog(20)
+			d, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			db1.Conn = sqlx.NewDb(d, "mysql")
+			mock.ExpectQuery("SHOW BINARY LOGS").WillReturnRows(sqlmock.NewRows([]string{"Log_name", "File_size"}).AddRow("b.1", 100).AddRow("b.2", 100))
+			mock.ExpectQuery("SELECT BINLOG_GTID_POS(?, 4)").WithArgs("b.1").WillReturnRows(sqlmock.NewRows([]string{"pos"}).AddRow(""))
+			mock.ExpectQuery("SELECT @@GLOBAL.gtid_binlog_state").WillReturnRows(sqlmock.NewRows([]string{"state"}).AddRow("0-1-8"))
+			readErr := errors.New("binlog unavailable")
+			q := mock.ExpectQuery("SHOW BINLOG EVENTS IN 'b.1' LIMIT 10")
+			want := coverageCovered
+			if tc == "cached events error" {
+				q.WillReturnError(readErr)
+				want = coverageUnknown
+			} else {
+				q.WillReturnRows(sqlmock.NewRows([]string{"Log_name", "Pos", "Event_type", "Server_id", "End_log_pos", "Info"}))
+				q := mock.ExpectQuery("SELECT BINLOG_GTID_POS(?, 4)").WithArgs("b.2")
+				if tc == "cached list error" {
+					q.WillReturnError(readErr)
+					want = coverageUnknown
+				} else {
+					q.WillReturnRows(sqlmock.NewRows([]string{"pos"}).AddRow("0-1-5"))
+				}
+			}
+			p := newServerReseedProbe(db1)
+			for _, pos := range []string{"0-1-5", "0-1-6"} {
+				got := evaluateReseedCoverage(p, db1.URL, false, true, reseedPosition{GTID: pos})
+				if got.Verdict != want || (want == coverageUnknown && !strings.Contains(got.Reason, readErr.Error())) {
+					t.Fatalf("at %s: %+v, want %v", pos, got, want)
+				}
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 // A file and position is comparable with the primary's binary logs only when the backup was
