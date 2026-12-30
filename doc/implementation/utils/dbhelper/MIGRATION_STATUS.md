@@ -197,7 +197,7 @@ func GetSpiderTableToSync(db *sqlx.DB) (map[string]SpiderTableNoSync, error) {
 
 #### binlog.go (5 functions)
 - ✅ SetBinlogFormat - Format validation + parameterization
-- ✅ PurgeBinlogTo - Filename validation + parameterization
+- ✅ PurgeBinlogTo - Filename validation + quoted literal (PREPARE refuses a placeholder); PostgreSQL: explicit error
 - ✅ PurgeBinlogBefore - Timestamp parameterization
 - ✅ SetMaxBinlogTotalSize - Integer parameterization
 - ✅ SetSlaveConnectionsNeededForPurge - Integer parameterization

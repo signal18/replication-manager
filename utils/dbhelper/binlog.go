@@ -313,7 +313,13 @@ func FlushBinaryLogs(ctx context.Context, db sqlx.ExecerContext, myver *version.
 	return query, err
 }
 
-func PurgeBinlogTo(db *sqlx.DB, filename string) (string, error) {
+// PurgeBinlogTo removes the binary logs before filename (MariaDB, MySQL, Percona; a nil version too). The
+// name is a literal: PREPARE refuses a placeholder after TO (observed on MariaDB 11.8.10). PostgreSQL: it
+// has no binary logs, an explicit error, nothing is sent.
+func PurgeBinlogTo(db *sqlx.DB, myver *version.Version, filename string) (string, error) {
+	if myver != nil && myver.IsPostgreSQL() {
+		return "", errors.New("no binary logs on PostgreSQL")
+	}
 	var err error
 
 	// Validate filename to prevent SQL injection and path traversal
@@ -321,8 +327,12 @@ func PurgeBinlogTo(db *sqlx.DB, filename string) (string, error) {
 		return "", err
 	}
 
-	query := "PURGE BINARY LOGS TO ?"
-	_, err = db.Exec(query, filename)
+	// The file name is a literal, not a placeholder: the statement takes a string after TO, and with a
+	// placeholder the driver (no interpolateParams in the DSN) prepares it on the server, where PREPARE of
+	// "PURGE BINARY LOGS TO ?" is refused (observed: MariaDB 11.8.10, error 1064). ValidateFilename allows
+	// only [A-Za-z0-9_-]+.[0-9]+: a quote, a separator or a space cannot reach the statement.
+	query := "PURGE BINARY LOGS TO '" + filename + "'"
+	_, err = db.Exec(query)
 	return query, err
 }
 
