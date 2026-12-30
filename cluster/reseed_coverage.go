@@ -20,6 +20,7 @@ import (
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/utils/backupmgr"
 	"github.com/signal18/replication-manager/utils/dbhelper"
+	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -175,6 +176,95 @@ func mariadbReseedCoverage(backup, oldestStart string, oldestKnown bool, binlogS
 		if !found {
 			return notCovered("the primary's binary logs hold no event of server_id %s in domain %s: the backup is not on its history", g.server, g.domain)
 		}
+	}
+	return covered()
+}
+
+// mariadbMissingStartCoverage supplements a covered verdict only for backup domains the oldest
+// log's list does not name. A reset can leave an empty list even though older transactions are
+// unavailable. mariadbReseedCoverage already validated all three GTID lists.
+func mariadbMissingStartCoverage(p reseedMasterProbe, backup, oldestStart, binlogState string) reseedCoverage {
+	want, _ := parseMariaGTIDList(backup)
+	start, _ := parseMariaGTIDList(oldestStart)
+	missing := make(map[string]mariaGTID)
+	for _, g := range want {
+		if cur, ok := missing[g.domain]; !ok || g.seq > cur.seq {
+			missing[g.domain] = g
+		}
+	}
+	for _, g := range start {
+		delete(missing, g.domain)
+	}
+	if len(missing) == 0 {
+		return covered()
+	}
+	st, _ := parseMariaGTIDList(binlogState)
+	limit := 10
+	for _, g := range st[1:] {
+		if g.domain != st[0].domain {
+			limit = 60
+			break
+		}
+	}
+	files, err := p.binlogFiles()
+	if err != nil {
+		return unknownCoverage("the primary's binary logs could not be listed: %v", err)
+	}
+	// Remember the first unknown, but keep evaluating other domains: a confirmed refusal wins.
+	var unknown reseedCoverage
+	for i, f := range files[:min(len(files), 3)] {
+		if i != 0 {
+			pos, known, err := p.oldestStart(f.Name)
+			if err != nil {
+				return unknownCoverage("the GTID position of %s could not be read on the primary: %v", f.Name, err)
+			}
+			boundary, err := parseMariaGTIDList(pos)
+			if !known || err != nil {
+				return unknownCoverage("the GTID list of %s could not be read on the primary", f.Name)
+			}
+			// Compare the highest sequence per domain before dropping the domains this list names.
+			for _, g := range boundary {
+				if b, ok := missing[g.domain]; ok && b.seq < g.seq && unknown.Verdict != coverageUnknown {
+					unknown = unknownCoverage("the backup's %s-%s-%d does not reach the GTID list of %s (%s)", b.domain, b.server, b.seq, f.Name, pos)
+				}
+			}
+			for _, g := range boundary {
+				delete(missing, g.domain)
+			}
+		}
+		if len(missing) == 0 {
+			break
+		}
+		first, err := p.firstBinlogGTIDs(f.Name, limit)
+		if err != nil {
+			return unknownCoverage("the first transactions of %s could not be read on the primary: %v", f.Name, err)
+		}
+		for _, g := range first {
+			domain := strconv.FormatUint(g.DomainID, 10)
+			b, ok := missing[domain]
+			if !ok {
+				continue
+			}
+			delete(missing, domain)
+			same := b.server == strconv.FormatUint(g.ServerID, 10)
+			switch {
+			case same && g.SeqNo <= b.seq, !same && g.SeqNo < b.seq:
+				continue
+			case !same && g.SeqNo > b.seq:
+				return notCovered("the first transaction the primary still holds in this domain, %d-%d-%d in %s, was written by another server after the backup's %s-%s-%d: a replica starting at the backup would not receive it", g.DomainID, g.ServerID, g.SeqNo, f.Name, b.domain, b.server, b.seq)
+			case unknown.Verdict != coverageUnknown:
+				unknown = unknownCoverage("the backup's %s-%s-%d does not establish coverage at the first transaction the primary still holds in this domain, %d-%d-%d in %s: what lies between cannot be shown", b.domain, b.server, b.seq, g.DomainID, g.ServerID, g.SeqNo, f.Name)
+			}
+		}
+		if len(missing) == 0 {
+			break
+		}
+	}
+	if unknown.Verdict == coverageUnknown {
+		return unknown
+	}
+	if len(missing) != 0 {
+		return unknownCoverage("no retained GTID evidence for %d backup domain(s) in the bounded reading of the primary's oldest binary logs", len(missing))
 	}
 	return covered()
 }
@@ -359,6 +449,7 @@ func positionalCoverage(pos reseedPosition, primary string, files []dbhelper.Bin
 type reseedMasterProbe interface {
 	oldestLog() (string, error)
 	oldestStart(file string) (pos string, known bool, err error)
+	firstBinlogGTIDs(file string, limit int) (gtid.List, error)
 	binlogState() (string, error)
 	purgedSubsetOf(gtid string) (bool, error)
 	executedHas(gtid string) (bool, error)
@@ -410,7 +501,10 @@ func evaluateReseedCoverage(p reseedMasterProbe, primary string, hasMySQLGTID, m
 		if err != nil {
 			return unknownCoverage("the primary's GTID binary log state could not be read: %v", err)
 		}
-		return mariadbReseedCoverage(gtid, start, known, st)
+		if verdict := mariadbReseedCoverage(gtid, start, known, st); verdict.Verdict != coverageCovered {
+			return verdict
+		}
+		return mariadbMissingStartCoverage(p, gtid, start, st)
 	case pos.File != "":
 		files, err := p.binlogFiles()
 		if err != nil {
@@ -436,6 +530,19 @@ type serverReseedProbe struct {
 	filesErr  error
 	filesRead bool
 	state     *string
+	starts    map[string]reseedStartRead
+	first     map[string]reseedFirstGTIDRead
+}
+
+type reseedStartRead struct {
+	pos   string
+	known bool
+	err   error
+}
+
+type reseedFirstGTIDRead struct {
+	gtids gtid.List
+	err   error
 }
 
 func newServerReseedProbe(primary *ServerMonitor) *serverReseedProbe {
@@ -466,6 +573,9 @@ func (p *serverReseedProbe) oldestLog() (string, error) {
 }
 
 func (p *serverReseedProbe) oldestStart(file string) (string, bool, error) {
+	if read, ok := p.starts[file]; ok {
+		return read.pos, read.known, read.err
+	}
 	if err := p.readable(); err != nil {
 		return "", false, err
 	}
@@ -474,7 +584,30 @@ func (p *serverReseedProbe) oldestStart(file string) (string, bool, error) {
 	defer cancel()
 	pos, known, query, err := dbhelper.BinlogGtidPosChecked(ctx, p.primary.Conn, p.primary.DBVersion, file)
 	cluster.LogSQL(query, err, p.primary.URL, "Reseed", config.LvlDbg, "Reseed coverage could not read the GTID position of %s on %s: %s", file, p.primary.URL, err)
+	if p.starts == nil {
+		p.starts = make(map[string]reseedStartRead)
+	}
+	p.starts[file] = reseedStartRead{pos: pos, known: known, err: err}
 	return pos, known, err
+}
+
+func (p *serverReseedProbe) firstBinlogGTIDs(file string, limit int) (gtid.List, error) {
+	// The limit depends only on the primary's binlog state, cached for this evaluation.
+	if read, ok := p.first[file]; ok {
+		return read.gtids, read.err
+	}
+	if err := p.readable(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := p.ctx()
+	defer cancel()
+	first, query, err := dbhelper.FirstBinlogGTIDs(ctx, p.primary.Conn, p.primary.DBVersion, file, limit)
+	p.primary.ClusterGroup.LogSQL(query, err, p.primary.URL, "Reseed", config.LvlDbg, "Reseed coverage could not read the first GTIDs of %s on %s: %s", file, p.primary.URL, err)
+	if p.first == nil {
+		p.first = make(map[string]reseedFirstGTIDRead)
+	}
+	p.first[file] = reseedFirstGTIDRead{gtids: first, err: err}
+	return first, err
 }
 
 func (p *serverReseedProbe) binlogState() (string, error) {

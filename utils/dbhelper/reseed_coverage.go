@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/signal18/replication-manager/utils/gtid"
 	"github.com/signal18/replication-manager/utils/version"
 )
 
@@ -37,6 +38,82 @@ func BinlogGtidPosChecked(ctx context.Context, db *sqlx.DB, myver *version.Versi
 		return "", false, query, err
 	}
 	return p.String, p.Valid, query, nil
+}
+
+// FirstBinlogGTIDs returns the first GTID event of each domain, in event order, among the first
+// limit events of one binary log. MariaDB only: MySQL, Percona, PostgreSQL and an unknown version
+// return ErrGtidRetentionNotMySQL without sending SQL.
+func FirstBinlogGTIDs(ctx context.Context, db *sqlx.DB, myver *version.Version, file string, limit int) (gtid.List, string, error) {
+	if myver == nil || !myver.IsMariaDB() {
+		return nil, "", ErrGtidRetentionNotMySQL
+	}
+	if err := ValidateFilename(file); err != nil {
+		return nil, "", err
+	}
+	if limit < 1 || limit > 60 {
+		return nil, "", fmt.Errorf("binary log event limit %d is outside 1..60", limit)
+	}
+	// MariaDB accepts a literal, not a prepared parameter, after IN. ValidateFilename excludes
+	// quotes, separators and whitespace.
+	query := "SHOW BINLOG EVENTS IN '" + file + "' LIMIT " + strconv.Itoa(limit)
+	rows, err := db.QueryxContext(ctx, query)
+	if err != nil {
+		return nil, query, err
+	}
+	defer rows.Close()
+	var first gtid.List
+	seen := make(map[uint64]bool)
+	for rows.Next() {
+		var log, pos, event, server, end, info sql.RawBytes
+		if err := rows.Scan(&log, &pos, &event, &server, &end, &info); err != nil {
+			return nil, query, err
+		}
+		if string(event) != "Gtid" {
+			continue
+		}
+		g, ok := parseBinlogGTIDEvent(string(info))
+		if !ok {
+			// Skipping an unreadable event could mistake a later GTID for the first one. Do not
+			// include arbitrary Info text in the error passed to LogSQL.
+			return nil, query, fmt.Errorf("unreadable GTID event in %s at position %s", file, pos)
+		}
+		if !seen[g.DomainID] {
+			first = append(first, g)
+			seen[g.DomainID] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, query, err
+	}
+	return first, query, nil
+}
+
+func parseBinlogGTIDEvent(info string) (gtid.Gtid, bool) {
+	var g gtid.Gtid
+	switch {
+	case strings.HasPrefix(info, "GTID "):
+		info = strings.TrimPrefix(info, "GTID ")
+	case strings.HasPrefix(info, "BEGIN GTID "):
+		info = strings.TrimPrefix(info, "BEGIN GTID ")
+	case strings.HasPrefix(info, "XA START "):
+		xid, rest, ok := strings.Cut(info, " GTID ")
+		if !ok || len(xid) == len("XA START ") {
+			return g, false
+		}
+		info = rest
+	default:
+		return g, false
+	}
+	value, _, _ := strings.Cut(info, " ") // any following fields are event flags, not part of the GTID
+	domain, rest, dOK := strings.Cut(value, "-")
+	server, seq, sOK := strings.Cut(rest, "-")
+	if !dOK || !sOK {
+		return g, false
+	}
+	d, e1 := strconv.ParseUint(domain, 10, 32)
+	s, e2 := strconv.ParseUint(server, 10, 32)
+	n, e3 := strconv.ParseUint(seq, 10, 64)
+	return gtid.Gtid{DomainID: d, ServerID: s, SeqNo: n}, e1 == nil && e2 == nil && e3 == nil
 }
 
 // GtidSetInExecuted tells whether every GTID of gtidSet is in the server's gtid_executed: a

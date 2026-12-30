@@ -94,6 +94,30 @@ GTID position:
   every domain and server_id pair) must hold the backup's pair with a sequence at least the backup's; a pair the
   primary lacks in a domain it has is refused as another history, a domain it lacks is unknown.
 
+After those checks pass, the oldest log's list suffices only if it names every backup domain. For each missing
+domain, inspect at most three binary logs, oldest first. In a later log, a GTID list that names the domain settles
+it: the backup must reach the highest sequence listed there, or the answer is unknown. For domains not named in
+that log's list, `dbhelper.FirstBinlogGTIDs` reads at most 10 events per log (60 if the primary's state names more
+than one domain). Compare the first retained transaction of that domain with the highest sequence recorded for
+the domain in the backup:
+
+| First retained transaction | Earlier than the backup | Equal sequence | Later than the backup |
+| --- | --- | --- | --- |
+| Same server ID | Covered | Covered | Unknown (even one sequence later) |
+| Different server ID | Covered | Unknown | Not covered |
+
+A later first transaction of a different server means a replica resuming from the backup would not receive that
+transaction. A numerical gap does not prove transaction loss. Unreadable or missing evidence is unknown; a
+confirmed refusal takes precedence over unknown. The extra readings are cached per evaluation and share its
+five-second deadline. This never reverses an earlier refusal or changes WARN0111's retention of an unknown result.
+
+The conservative check can refuse a backup immediately before the first retained transaction, a numbering gap
+from a replication filter or hand-set sequence, or a domain that starts late or has no evidence in the first three
+logs. A new qualifying backup normally resolves the refusal. For MariaDB before 10.5.2, if the monitor cannot
+read `SHOW BINLOG EVENTS` because it lacks `REPLICATION SLAVE`, grant that privilege to make the evidence readable.
+The check still cannot distinguish reused sequence numbers; it does not check domains absent from the backup
+or reconstruct transactions the primary did not log because it does not log replicated transactions.
+
 MySQL / Percona with GTID, both must hold (`dbhelper.GtidPurgedSubsetOf`, `dbhelper.GtidSetInExecuted`):
 
 - the primary purged nothing the backup lacks: `GTID_SUBSET(@@GLOBAL.gtid_purged, backup set)`;
@@ -125,7 +149,8 @@ No false accept of the state over the position was found; this is source reading
 A file position on the same server is not proof either: after `RESET MASTER`, or a rebuild of the server under the same
 name, the primary reuses `binlog.000001...` for other content, and the backup record holds no server uuid and no log
 creation time to tell the two apart. That case is accepted and cannot be established from what is recorded (pinned in
-`TestPositionalCoverage` as a documented limit). GTID replicas are not affected: their sets name the history.
+`TestPositionalCoverage` as a documented limit). A reset also affects MariaDB GTID replicas: a new log can
+start with an empty list even when the primary no longer holds the transactions between the backup and that log.
 
 The MariaDB rule is read from the 11.8 source (`sql/sql_repl.cc`: `contains_all_slave_gtid`,
 `check_slave_start_position`); it has not been compared with a live server except by the named regtest.
@@ -399,6 +424,11 @@ Work in progress, listed so a review does not have to find them:
   db1 with an old backup in db1's folder and a newer one from db2, purge past the old one. Phase 1: the reseed of db2
   is refused (B is retained, but db2 wrote after it); phase 2: db1 takes a backup, the reseed restores it, and all rows
   and markers are on both servers.
+- Named regtest `testReseedCoverageAfterRebuild` (three-node disposable MariaDB cluster only; not in ALL):
+  switchover, direct-dump rebuild of the former primary, and switchover back, with and without a transaction
+  replicated after the rebuild. An independent replica is refused the old backup without changing its channel or
+  data; a new backup resolves WARN0111 and reseeds that replica. The test checks the empty GTID list, the missing
+  transaction and the first retained transaction on the rebuilt primary without attempting an unsafe control restore.
 - Labels of the named tests: `[observable]` checks are facts of the servers or of the request's answer;
   `[patch-specific]` checks read what only the patched build records (the job payload's `selected_backup_id`, the
   reason text, WARN0392, the in-memory reseed state, the job table). On an unpatched build they fail for that reason
