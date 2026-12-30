@@ -1,0 +1,133 @@
+---
+data:
+  APP_START_SCRIPT: |
+    exec docker-entrypoint.sh postgres
+  PGDATA: /var/lib/postgresql/data/pgdata
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: postgres
+  name: postgres-app
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: postgres
+  name: postgres-app
+stringData:
+  POSTGRES_PASSWORD: fixture-superuser-password
+type: Opaque
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: postgres
+  name: postgres-postgres-data-app
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+status: {}
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: postgres
+  name: postgres
+spec:
+  ports:
+  - name: port-5432
+    port: 5432
+    protocol: TCP
+    targetPort: 5432
+  selector:
+    replication-manager.signal18.io/app: postgres
+status:
+  loadBalancer: {}
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: postgres
+  name: postgres-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      replication-manager.signal18.io/app: postgres
+  serviceName: postgres
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        replication-manager.signal18.io/app: postgres
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - bash
+        - -c
+        - printenv APP_START_SCRIPT > /tmp/app_start && exec bash /tmp/app_start
+        envFrom:
+        - configMapRef:
+            name: postgres-app
+        - secretRef:
+            name: postgres-app
+        image: postgres:17
+        imagePullPolicy: IfNotPresent
+        name: app
+        resources:
+          limits:
+            cpu: "1"
+            memory: 4Gi
+          requests:
+            cpu: "1"
+            memory: 4Gi
+        volumeMounts:
+        - mountPath: /var/lib/postgresql/data
+          name: volume-1
+          subPath: data
+      enableServiceLinks: false
+      initContainers:
+      - args:
+        - -c
+        - |-
+          set -e
+          own() {
+            [ -z "$$1" ] || chown -- "$$1" "$$3"
+            [ -z "$$2" ] || chmod -- "$$2" "$$3"
+          }
+          create() {
+            [ ! -d "$$3" ] || return 0
+            create "$$1" "$$2" "$${3%/*}"
+            mkdir "$$3"
+            own "$$1" "$$2" "$$3"
+          }
+          while [ $$# -gt 0 ]; do
+            create "$$1" "$$2" "$$3"
+            own "$$1" "$$2" "$$3"
+            shift 3
+          done
+        - sh
+        - "0:0"
+        - "0755"
+        - /volumes/volume-1/data
+        command:
+        - /bin/sh
+        image: alpine
+        imagePullPolicy: IfNotPresent
+        name: directories
+        resources: {}
+        volumeMounts:
+        - mountPath: /volumes/volume-1
+          name: volume-1
+      volumes:
+      - name: volume-1
+        persistentVolumeClaim:
+          claimName: postgres-postgres-data-app
+  updateStrategy: {}
+status:
+  availableReplicas: 0
+  replicas: 0

@@ -1,0 +1,130 @@
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: valkey
+  name: valkey-app
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: valkey
+  name: valkey-app
+type: Opaque
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: valkey
+  name: valkey-valkey-data-app
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+status: {}
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: valkey
+  name: valkey
+spec:
+  ports:
+  - name: port-6379
+    port: 6379
+    protocol: TCP
+    targetPort: 6379
+  selector:
+    replication-manager.signal18.io/app: valkey
+status:
+  loadBalancer: {}
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: valkey
+  name: valkey-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      replication-manager.signal18.io/app: valkey
+  serviceName: valkey
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        replication-manager.signal18.io/app: valkey
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - sh
+        - -c
+        - l=$$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes
+          2>/dev/null); case x$$l in x|xmax|x*[!0-9]*|x????????????????*) l=0;; esac;
+          m=; [ $$l -gt 0 ] && m="--maxmemory $$((l/100*70)) --maxmemory-policy allkeys-lru";
+          exec docker-entrypoint.sh valkey-server --appendonly yes --dir /data $$m
+        envFrom:
+        - configMapRef:
+            name: valkey-app
+        - secretRef:
+            name: valkey-app
+        image: valkey/valkey:8
+        imagePullPolicy: IfNotPresent
+        name: app
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 500m
+            memory: 512Mi
+        volumeMounts:
+        - mountPath: /data
+          name: volume-1
+          subPath: data
+      enableServiceLinks: false
+      initContainers:
+      - args:
+        - -c
+        - |-
+          set -e
+          own() {
+            [ -z "$$1" ] || chown -- "$$1" "$$3"
+            [ -z "$$2" ] || chmod -- "$$2" "$$3"
+          }
+          create() {
+            [ ! -d "$$3" ] || return 0
+            create "$$1" "$$2" "$${3%/*}"
+            mkdir "$$3"
+            own "$$1" "$$2" "$$3"
+          }
+          while [ $$# -gt 0 ]; do
+            create "$$1" "$$2" "$$3"
+            own "$$1" "$$2" "$$3"
+            shift 3
+          done
+        - sh
+        - "0:0"
+        - "0755"
+        - /volumes/volume-1/data
+        command:
+        - /bin/sh
+        image: alpine
+        imagePullPolicy: IfNotPresent
+        name: directories
+        resources: {}
+        volumeMounts:
+        - mountPath: /volumes/volume-1
+          name: volume-1
+      volumes:
+      - name: volume-1
+        persistentVolumeClaim:
+          claimName: valkey-valkey-data-app
+  updateStrategy: {}
+status:
+  availableReplicas: 0
+  replicas: 0

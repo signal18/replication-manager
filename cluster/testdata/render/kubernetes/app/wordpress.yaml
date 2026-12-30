@@ -1,0 +1,133 @@
+---
+data:
+  WORDPRESS_CONFIG_EXTRA: if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO']
+    === 'https') { $_SERVER['HTTPS'] = 'on'; }
+  WORDPRESS_DB_HOST: haproxy1:3306
+  WORDPRESS_DB_NAME: wordpress
+  WORDPRESS_DB_USER: wordpress
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: wordpress
+  name: wordpress-app
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: wordpress
+  name: wordpress-app
+stringData:
+  WORDPRESS_DB_PASSWORD: fixture-db-password
+type: Opaque
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: wordpress
+  name: wordpress-wordpress-data-app
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+status: {}
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: wordpress
+  name: wordpress
+spec:
+  ports:
+  - name: port-80
+    port: 80
+    protocol: TCP
+    targetPort: 80
+  selector:
+    replication-manager.signal18.io/app: wordpress
+status:
+  loadBalancer: {}
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: wordpress
+  name: wordpress-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      replication-manager.signal18.io/app: wordpress
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        replication-manager.signal18.io/app: wordpress
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - envFrom:
+        - configMapRef:
+            name: wordpress-app
+        - secretRef:
+            name: wordpress-app
+        image: wordpress:apache
+        imagePullPolicy: IfNotPresent
+        name: app
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 500m
+            memory: 512Mi
+        volumeMounts:
+        - mountPath: /var/www/html
+          name: volume-1
+          subPath: html
+      enableServiceLinks: false
+      initContainers:
+      - args:
+        - -c
+        - |-
+          set -e
+          own() {
+            [ -z "$$1" ] || chown -- "$$1" "$$3"
+            [ -z "$$2" ] || chmod -- "$$2" "$$3"
+          }
+          create() {
+            [ ! -d "$$3" ] || return 0
+            create "$$1" "$$2" "$${3%/*}"
+            mkdir "$$3"
+            own "$$1" "$$2" "$$3"
+          }
+          while [ $$# -gt 0 ]; do
+            create "$$1" "$$2" "$$3"
+            own "$$1" "$$2" "$$3"
+            shift 3
+          done
+        - sh
+        - "0:0"
+        - "0755"
+        - /volumes/volume-1/data
+        - "0:0"
+        - "0755"
+        - /volumes/volume-1/html
+        command:
+        - /bin/sh
+        image: alpine
+        imagePullPolicy: IfNotPresent
+        name: directories
+        resources: {}
+        volumeMounts:
+        - mountPath: /volumes/volume-1
+          name: volume-1
+      runtimeClassName: runsc-hostnet
+      volumes:
+      - name: volume-1
+        persistentVolumeClaim:
+          claimName: wordpress-wordpress-data-app
+status: {}

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
 	"github.com/signal18/replication-manager/utils/state"
 )
 
@@ -67,21 +68,31 @@ func validateAppCores(raw string) (string, error) {
 	return raw, nil
 }
 
-// appRunArgsLimits is the docker cap of a plain app (prov-db-docker-run-args-limit): its
-// memory and cores written into run_args. Both are client settings: anything but a number
-// is an error, which stops the rendering (never a container started uncapped).
-func (cluster *Cluster) appRunArgsLimits(app *App) (string, error) {
+// appPlanResources are the caps of a plain app's own plan: its memory and cores. Both are client
+// settings: anything but a number is an error, which stops the rendering (never a container
+// started uncapped).
+func (cluster *Cluster) appPlanResources(app *App) (orchestrators.Resources, error) {
 	mem := cluster.GetAppMemory(app.AppConfig)
 	memMB, err := config.ParseUnitMeasurementToInt("M,bytes,required", mem, true)
 	if err != nil || memMB < 1 {
-		return "", fmt.Errorf("prov-app-memory %q: a memory size such as 1024 or 2G is expected", mem)
+		return orchestrators.Resources{}, fmt.Errorf("prov-app-memory %q: a memory size such as 1024 or 2G is expected", mem)
 	}
 	cpus, err := validateAppCores(cluster.GetAppCores(app.AppConfig))
 	if err != nil {
-		return "", err
+		return orchestrators.Resources{}, err
 	}
-	m := strconv.Itoa(memMB) + "m"
-	return "--memory=" + m + " --memory-swap=" + m + " --cpus=" + cpus, nil
+	cores, err := strconv.ParseFloat(cpus, 64)
+	if err != nil {
+		return orchestrators.Resources{}, err
+	}
+	return orchestrators.Resources{OnContainer: true, MemoryMB: memMB, DockerCPUs: cpus, CPURequestCores: cores}, nil
+}
+
+// appRunArgsLimits is the docker cap of a plain app (prov-db-docker-run-args-limit): the caps of
+// its plan written into run_args.
+func appRunArgsLimits(r orchestrators.Resources) string {
+	m := strconv.Itoa(r.MemoryMB) + "m"
+	return "--memory=" + m + " --memory-swap=" + m + " --cpus=" + r.DockerCPUs
 }
 
 var (
@@ -140,7 +151,7 @@ func (cluster *Cluster) validateAppDeploymentForService(app *App) error {
 		return err
 	}
 	if cluster.Conf.ProvDBDockerRunArgsLimit && cluster.engineServerOfApp(app) == nil {
-		if _, err := cluster.appRunArgsLimits(app); err != nil {
+		if _, err := cluster.appPlanResources(app); err != nil {
 			return err
 		}
 	}

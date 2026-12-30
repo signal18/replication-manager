@@ -268,8 +268,14 @@ func (cluster *Cluster) describeApp(app *App) ServiceDescription {
 		// on the om3 PG slice like a database server's, moved live by openSVCResizeApp
 		a.PGKeywords = cluster.appPGKeywords(app)
 	}
-	if a.DockerLimits {
-		a.DockerLimitsArgs, a.DockerLimitsErr = cluster.appRunArgsLimits(app)
+	var resources orchestrators.Resources
+	if engineServer != nil {
+		// a monitored engine is sized by the database plan
+		resources = cluster.describeContainerResources()
+	} else if a.DockerLimits {
+		if resources, a.DockerLimitsErr = cluster.appPlanResources(app); a.DockerLimitsErr == nil {
+			a.DockerLimitsArgs = appRunArgsLimits(resources)
+		}
 	}
 	if appcnf.ProvAppDockerCmd != "" {
 		a.DockerCommand, _ = cluster.ParseAppTemplate(appcnf.ProvAppDockerCmd, app.AppClusterSubstitute)
@@ -317,6 +323,7 @@ func (cluster *Cluster) describeApp(app *App) ServiceDescription {
 		StartTimeout: app.GetStartTimeout(),
 		Delivery:     orchestrators.Delivery{Kind: orchestrators.DeliveryImage, Image: appcnf.ProvAppDockerImg},
 		Placement:    orchestrators.Placement{Agent: app.Agent},
+		Resources:    resources,
 		App:          a,
 	}
 }
