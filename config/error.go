@@ -36,6 +36,7 @@ var ClusterError = map[string]string{
 	"APPERR024": "Application %s status not served: %s",
 	"APPERR026": "Application %s resource sensor silent: %s -- its consumption (APU, or DBU for a stateful app) is not measured; read the log of its sensor container",
 	"APPERR025": "Application %s route %s not published: its name is in this instance's Cloud18 DNS zone but no gateway is set (cloud18-gateway-domain-name), so its DNS record is never created and the name does not resolve; set the gateway, or drop the route",
+	"APPERR027": "Application %s: %s refused, the orchestrator %s has no application service -- nothing was done",
 	"APPERR023": "Application %s: disk resize %sGB -> %sGB of its volumes refused by the orchestrator: %s -- the volumes keep their size, the declared disk was saved; the next disk move asks again",
 	"ERR00001":  "Monitor freeze while running critical section",
 	"ERR00002":  "Waiting for a user manual failover",

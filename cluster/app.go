@@ -36,6 +36,7 @@ const (
 	ErrAppPingFailed        = "APPERR009"     // app-monitor-mode ping: the ICMP echo to the app host failed (#1919)
 	ErrAppCertificate       = "APPERR010"     // app-monitor-mode https-cert: certificate invalid or expiring (#2209)
 	ErrAppServiceDefinition = "APPERR012"     // the service definition was not rendered (a refused value): no provisioning nor refresh until fixed
+	ErrAppNotSupported      = "APPERR027"     // an action on the app's service refused: the orchestrator runs no app services (RefuseAppAction)
 	StateAppRunning         = stateAppRunning // exported for the MCP tools
 	appErrFailureThreshold  = 3
 )

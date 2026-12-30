@@ -55,9 +55,8 @@ var orchestratorDispatchAllowed = map[string]int{
 	"cluster/srv_job.go":                       1,
 	"cluster/srv_job_backup.go":                1,
 	"cluster/srv_volume_snapshot.go":           1, // OnPremiseConnect: the SSH session to the database host, as srv_job.go
-	"mcp/tools_app.go":                         6,
 	"server/api.go":                            1,
-	"server/api_app.go":                        10,
+	"server/api_app.go":                        7,
 	"server/api_cluster.go":                    3,
 	"server/api_database.go":                   7,
 	"server/api_proxy.go":                      2,

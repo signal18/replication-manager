@@ -2300,6 +2300,11 @@ func (cluster *Cluster) RefreshAppTemplateMD5(app *App) error {
 	if app.AppConfig != nil && app.AppConfig.IsMonitorOnly() {
 		return nil
 	}
+	// the hash is the OpenSVC service definition's: another orchestrator has none to render, and a
+	// value it refuses is not this app's failure there (APPERR012)
+	if !cluster.rawOrchestrator().Traits().HasServiceConfigKeys {
+		return nil
+	}
 
 	app.IsHashingTemplate = true
 	defer func() {

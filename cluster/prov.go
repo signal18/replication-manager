@@ -313,12 +313,16 @@ func (cluster *Cluster) InitAppService(app *App) error {
 	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
 		return err
 	}
+	// an orchestrator without app services: refused before the client's pre-script runs
+	if err := cluster.RefuseAppAction(app, "provision"); err != nil {
+		return err
+	}
 	// One provision/unprovision operation of the cluster at a time (#1769).
 	cluster.provisioningMutex.Lock()
 	defer cluster.provisioningMutex.Unlock()
 	err := cluster.Orchestrator().Provision(cluster.describeAppIdentity(app))
 	if errors.Is(err, ErrOrchestratorNotSupported) {
-		return nil // an orchestrator without app services: nothing to provision, as before
+		return err // nothing was done
 	}
 	cluster.StateMachine.RemoveFailoverState()
 	if err == nil {

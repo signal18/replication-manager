@@ -127,12 +127,13 @@ func (s *MCPServer) registerAppTools() {
 				if errResult != nil {
 					return errResult, nil
 				}
-				if cl.GetOrchestrator() != config.ConstOrchestratorOpenSVC {
-					return mcp.NewToolResultError("app " + action + " is implemented for the OpenSVC orchestrator only"), nil
-				}
 				a := appByNameOrID(cl, req.GetString("app_name", ""))
 				if a == nil {
 					return mcp.NewToolResultError("app not found: " + req.GetString("app_name", "")), nil
+				}
+				// refused here: the action below runs in the background or needs a provisioned app
+				if err := cl.RefuseAppAction(a, action); err != nil {
+					return mcp.NewToolResultError("app " + action + " " + a.Name + ": " + err.Error()), nil
 				}
 				switch action {
 				case "provision":
@@ -150,7 +151,7 @@ func (s *MCPServer) registerAppTools() {
 					}()
 				case "unprovision":
 					go func() {
-						if err := cl.OpenSVCUnprovisionAppService(a); err != nil {
+						if err := cl.UnprovisionAppService(a); err != nil {
 							cl.LogModulePrintf(cl.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "MCP app-unprovision %s: %s", a.Name, err)
 							return
 						}
@@ -184,12 +185,13 @@ func (s *MCPServer) registerAppLifecycleTools() {
 				if errResult != nil {
 					return errResult, nil
 				}
-				if cl.GetOrchestrator() != config.ConstOrchestratorOpenSVC {
-					return mcp.NewToolResultError("app " + action + " is implemented for the OpenSVC orchestrator only"), nil
-				}
 				a := appByNameOrID(cl, req.GetString("app_name", ""))
 				if a == nil {
 					return mcp.NewToolResultError("app not found: " + req.GetString("app_name", "")), nil
+				}
+				// refused here: the action below runs in the background or needs a provisioned app
+				if err := cl.RefuseAppAction(a, action); err != nil {
+					return mcp.NewToolResultError("app " + action + " " + a.Name + ": " + err.Error()), nil
 				}
 				if !a.HasProvisionCookie() {
 					return mcp.NewToolResultError("app " + a.Name + " is not provisioned: call app-provision first"), nil
@@ -198,11 +200,11 @@ func (s *MCPServer) registerAppLifecycleTools() {
 				var err error
 				switch action {
 				case "start":
-					err = cl.OpenSVCStartAppService(a, node)
+					err = cl.StartAppService(a, node)
 				case "stop":
-					err = cl.OpenSVCStopAppService(a, node)
+					err = cl.StopAppService(a, node)
 				case "restart":
-					err = cl.OpenSVCRestartAppService(a, node, "")
+					err = cl.RestartAppService(a, node)
 				}
 				if err != nil {
 					return mcp.NewToolResultError("app " + action + " " + a.Name + ": " + err.Error()), nil

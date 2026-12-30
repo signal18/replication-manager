@@ -99,15 +99,24 @@ relative to the repository root; line numbers are those of `3fe5c6578`.
 
 | Operation | Site | OpenSVC | others | Silent no-op |
 |---|---|---|---|---|
-| provision | `cluster/prov.go:InitAppService` | yes | **return nil** | four backends |
-| unprovision | `server/api_app.go:1182`, `mcp/tools_app.go:153` -> `OpenSVCUnprovisionAppService` | yes | mcp answers "implemented for the OpenSVC orchestrator only" | API has no check |
-| start / stop / restart | `server/api_app.go:699,766,856`, `mcp/tools_app.go:130,187,201-205` | yes | mcp refuses; API calls OpenSVC whatever the cluster | API |
+| provision | `cluster/prov.go:InitAppService` | yes | refused (`Traits().AppServices`) | none (#2639) |
+| unprovision | `cluster/orchestrator_service.go:UnprovisionAppService` | yes | refused | none |
+| start / stop / restart | `cluster/orchestrator_service.go:StartAppService`, `StopAppService`, `RestartAppService` | yes | refused | none |
 | abort / clear | `server/api_app.go:906,956` | yes | - | - |
 | update config / template / route | `server/api_app.go:1055,1104,1146,3501` | yes | - | - |
 | drop app: gateway routes, DNS | `cluster/cluster_del.go:228` | yes | **no** | Kubernetes apps keep their routes |
 | layout, bind, DNS | `cluster/app_get.go:501,514,517,525`, `app_has.go:81` | as proxies | as proxies | by name |
 | compute sensor units | `cluster/cluster_compute_sensor.go:204` | v3 | **no** | by name |
 | IPv6 forward sidecar (`app-ipv6-forward-ports`, APP_IPV6_FORWARD.md) | `cluster/app_ipv6_forward.go` | `container#v6fwd` | Kubernetes: a sidecar of the pod, when it provisions apps | - |
+
+**The refusal (#2639).** An orchestrator without app services (every one but OpenSVC today) refuses
+the five actions on an app's service, before anything is done: no service, no provision cookie, no
+client script. `RefuseAppAction` reads the trait, records `APPERR027` on the app (WARN, the
+configuration domain: not its health; cleared by the next action on an orchestrator that runs app
+services) and returns an error wrapping `ErrOrchestratorNotSupported`. The API answers 501, the MCP
+tools an error result instead of "started". The restart is refused before its workflow, which runs
+in the background after a 200. A monitor-only app keeps its own refusal, without the state. The
+other operations of the table (abort, clear, update config, template, route) are unchanged.
 
 ### 1.5 Cluster level and bootstrap
 
@@ -238,6 +247,7 @@ type OrchestratorTraits struct {
 	DefinitionReplaces  bool // Kubernetes: a pushed definition change replaces the running pod, so an upgrade's image goes after the stop (cluster action workflow)
 	AppResourceSensor   bool // OpenSVC: an app's service carries the resource sensor sidecar (resource_sensor_state.go appHasResourceSensor)
 	MakesDiskFS         bool // OpenSVC: the database's filesystem is made from prov-db-disk-fs (zfs datasets, split path at creation: cluster_split_path.go)
+	AppServices         bool // OpenSVC: the backend runs app services; without it the five actions on an app's service are refused (1.4)
 }
 
 // ServiceLayout replaces the path switches of srv_cnf.go, srv_get.go, prx_get.go and

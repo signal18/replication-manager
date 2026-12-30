@@ -655,6 +655,15 @@ func (repman *ReplicationManager) handlerMuxApp(w http.ResponseWriter, r *http.R
 	}
 }
 
+// appActionErrorStatus is the HTTP status of a failed action on an app's service: 501 when the
+// cluster's orchestrator has no such operation (cluster.RefuseAppAction), 500 otherwise.
+func appActionErrorStatus(err error) int {
+	if errors.Is(err, cluster.ErrOrchestratorNotSupported) {
+		return http.StatusNotImplemented
+	}
+	return http.StatusInternalServerError
+}
+
 // @Summary Start App Service
 // @Description Start the app service for a given cluster and app
 // @Tags Apps
@@ -667,6 +676,7 @@ func (repman *ReplicationManager) handlerMuxApp(w http.ResponseWriter, r *http.R
 // @Success 200 {string} string "App Service Started"
 // @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Cluster Not Found" "Server Not Found"
+// @Failure 501 {string} string "Not supported by the orchestrator of the cluster"
 // @Router /api/clusters/{clusterName}/apps/{appName}/actions/start [post]
 // @Router /api/clusters/{clusterName}/apps/{appName}/actions/start/{node} [post]
 func (repman *ReplicationManager) handlerMuxAppStart(w http.ResponseWriter, r *http.Request) {
@@ -688,14 +698,6 @@ func (repman *ReplicationManager) handlerMuxAppStart(w http.ResponseWriter, r *h
 		return
 	}
 
-	if mycluster.GetOrchestrator() != "opensvc" {
-		w.WriteHeader(http.StatusNotImplemented)
-		if err := json.NewEncoder(w).Encode(map[string]string{"error": "Start is only supported for OpenSVC orchestrator"}); err != nil {
-			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "API Error encoding JSON: %s", err)
-		}
-		return
-	}
-
 	app := mycluster.GetAppFromName(vars["appName"])
 	if app == nil {
 		w.WriteHeader(http.StatusNotFound)
@@ -705,8 +707,8 @@ func (repman *ReplicationManager) handlerMuxAppStart(w http.ResponseWriter, r *h
 		return
 	}
 
-	if err := mycluster.OpenSVCStartAppService(app, vars["node"]); err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
+	if err := mycluster.StartAppService(app, vars["node"]); err != nil {
+		w.WriteHeader(appActionErrorStatus(err))
 		if encErr := json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("Failed to start app service: %s", err)}); encErr != nil {
 			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "API Error encoding JSON: %s", encErr)
 		}
@@ -734,6 +736,7 @@ func (repman *ReplicationManager) handlerMuxAppStart(w http.ResponseWriter, r *h
 // @Success 200 {string} string "App Service Stopped"
 // @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Cluster Not Found" "Server Not Found"
+// @Failure 501 {string} string "Not supported by the orchestrator of the cluster"
 // @Router /api/clusters/{clusterName}/apps/{appName}/actions/stop [post]
 // @Router /api/clusters/{clusterName}/apps/{appName}/actions/stop/{node} [post]
 func (repman *ReplicationManager) handlerMuxAppStop(w http.ResponseWriter, r *http.Request) {
@@ -755,14 +758,6 @@ func (repman *ReplicationManager) handlerMuxAppStop(w http.ResponseWriter, r *ht
 		return
 	}
 
-	if mycluster.GetOrchestrator() != "opensvc" {
-		w.WriteHeader(http.StatusNotImplemented)
-		if err := json.NewEncoder(w).Encode(map[string]string{"error": "Stop is only supported for OpenSVC orchestrator"}); err != nil {
-			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "API Error encoding JSON: %s", err)
-		}
-		return
-	}
-
 	app := mycluster.GetAppFromName(vars["appName"])
 	if app == nil {
 		w.WriteHeader(http.StatusNotFound)
@@ -772,8 +767,8 @@ func (repman *ReplicationManager) handlerMuxAppStop(w http.ResponseWriter, r *ht
 		return
 	}
 
-	if err := mycluster.OpenSVCStopAppService(app, vars["node"]); err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
+	if err := mycluster.StopAppService(app, vars["node"]); err != nil {
+		w.WriteHeader(appActionErrorStatus(err))
 		if encErr := json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("Failed to stop app service: %s", err)}); encErr != nil {
 			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "API Error encoding JSON: %s", encErr)
 		}
@@ -801,6 +796,7 @@ func (repman *ReplicationManager) handlerMuxAppStop(w http.ResponseWriter, r *ht
 // @Success 200 {string} string "App Service restart started"
 // @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Cluster Not Found" "Server Not Found"
+// @Failure 501 {string} string "Not supported by the orchestrator of the cluster"
 // @Router /api/clusters/{clusterName}/apps/{appName}/actions/restart [post]
 // @Router /api/clusters/{clusterName}/apps/{appName}/actions/restart/{node} [post]
 func (repman *ReplicationManager) handlerMuxAppRestart(w http.ResponseWriter, r *http.Request) {
@@ -838,6 +834,17 @@ func (repman *ReplicationManager) handlerMuxAppRestart(w http.ResponseWriter, r 
 			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "API Error encoding JSON: %s", encErr)
 		}
 		return
+	}
+	if ridParam == "" {
+		// refused before the node rule (OpenSVC's) and before the workflow, whose failure in the
+		// background came after a 200
+		if err := mycluster.RefuseAppAction(app, "restart"); err != nil {
+			w.WriteHeader(appActionErrorStatus(err))
+			if encErr := json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("Failed to restart app service: %s", err)}); encErr != nil {
+				mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "API Error encoding JSON: %s", encErr)
+			}
+			return
+		}
 	}
 	nodeParam := vars["node"]
 	// OpenSVC v3: no node restarts every instance (the orchestrator does it one at a time),
@@ -1004,6 +1011,7 @@ func (repman *ReplicationManager) handlerMuxAppClear(w http.ResponseWriter, r *h
 // @Success 200 {string} string "App Service Provisioned"
 // @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Cluster Not Found" "Server Not Found"
+// @Failure 501 {string} string "Not supported by the orchestrator of the cluster"
 // @Router /api/clusters/{clusterName}/apps/{appName}/actions/provision [post]
 func (repman *ReplicationManager) handlerMuxAppProvision(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -1015,16 +1023,11 @@ func (repman *ReplicationManager) handlerMuxAppProvision(w http.ResponseWriter, 
 			return
 		}
 
-		if mycluster.GetOrchestrator() != "opensvc" {
-			http.Error(w, "Orchestrator not supported", http.StatusInternalServerError)
-			return
-		}
-
 		node := mycluster.GetAppFromName(vars["appName"])
 		if node != nil {
 			err := mycluster.InitAppService(node)
 			if err != nil {
-				http.Error(w, "Failed to provision app service: "+err.Error(), http.StatusInternalServerError)
+				http.Error(w, "Failed to provision app service: "+err.Error(), appActionErrorStatus(err))
 				return
 			}
 		} else {
@@ -1176,6 +1179,7 @@ func (repman *ReplicationManager) handlerMuxAppUpdateOpenSVCTemplate(w http.Resp
 // @Success 200 {string} string "App Service Unprovisioned"
 // @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Cluster Not Found" "Server Not Found"
+// @Failure 501 {string} string "Not supported by the orchestrator of the cluster"
 // @Router /api/clusters/{clusterName}/apps/{appName}/actions/unprovision [post]
 func (repman *ReplicationManager) handlerMuxAppUnprovision(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -1187,15 +1191,10 @@ func (repman *ReplicationManager) handlerMuxAppUnprovision(w http.ResponseWriter
 			return
 		}
 
-		if mycluster.GetOrchestrator() != "opensvc" {
-			http.Error(w, "Orchestrator not supported", http.StatusInternalServerError)
-			return
-		}
-
 		node := mycluster.GetAppFromName(vars["appName"])
 		if node != nil {
-			if err := mycluster.OpenSVCUnprovisionAppService(node); err != nil {
-				http.Error(w, fmt.Sprintf("Can not unprovision app service: %s", err), http.StatusInternalServerError)
+			if err := mycluster.UnprovisionAppService(node); err != nil {
+				http.Error(w, fmt.Sprintf("Can not unprovision app service: %s", err), appActionErrorStatus(err))
 				return
 			}
 			mycluster.ClearAppProvisioned(node)

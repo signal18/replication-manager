@@ -5,9 +5,12 @@
 package cluster
 
 import (
+	"fmt"
 	"sync"
 
+	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
+	"github.com/signal18/replication-manager/utils/state"
 )
 
 // The seam between the common code and a backend's Service (SERVICE_DESCRIPTION.md section 8,
@@ -328,4 +331,56 @@ const (
 // (the API's reload): the identity description, then the Service's Reload.
 func (cluster *Cluster) ReloadAppService(app *App) error {
 	return cluster.Orchestrator().Reload(cluster.describeAppIdentity(app))
+}
+
+// RefuseAppAction refuses an action on an app's service (provision, unprovision, start, stop,
+// restart) when the cluster's orchestrator runs no app services (Traits().AppServices), before
+// anything is done: nothing sent, no client script, no cookie. The refusal is a state of the app
+// (APPERR027), cleared by the next action on an orchestrator that runs them, and an error that
+// wraps ErrOrchestratorNotSupported (HTTP 501, the MCP tool's error result). A monitor-only app
+// runs elsewhere: its own error, no state. nil: the action goes on, with the backend's own checks.
+func (cluster *Cluster) RefuseAppAction(app *App, action string) error {
+	orch := cluster.rawOrchestrator()
+	if orch.Traits().AppServices {
+		app.ResetAppError(ErrAppNotSupported)
+		return nil
+	}
+	if err := cluster.refuseMonitorOnlyApp(app); err != nil {
+		return err
+	}
+	app.RecordAppError(ErrAppNotSupported, state.State{ErrType: config.LvlWarn, ErrKey: ErrAppNotSupported, ErrFrom: "APP", ServerUrl: app.Host,
+		ErrDesc: fmt.Sprintf(config.ClusterError[ErrAppNotSupported], app.GetId(), action, orch.Name())})
+	return fmt.Errorf("%w: %s of app %s on %s", ErrOrchestratorNotSupported, action, app.GetId(), orch.Name())
+}
+
+// StartAppService, StopAppService, RestartAppService and UnprovisionAppService are the actions of
+// the API and the MCP tools on an app's service, whatever the orchestrator: refused when it runs no
+// app services, else the backend's own (rawOrchestrator: these actions run no client script, the
+// app's action workflow does). InitAppService (prov.go) is the provision.
+func (cluster *Cluster) StartAppService(app *App, node string) error {
+	if err := cluster.RefuseAppAction(app, "start"); err != nil {
+		return err
+	}
+	return cluster.rawOrchestrator().Start(cluster.describeAppIdentity(app), node)
+}
+
+func (cluster *Cluster) StopAppService(app *App, node string) error {
+	if err := cluster.RefuseAppAction(app, "stop"); err != nil {
+		return err
+	}
+	return cluster.rawOrchestrator().Stop(cluster.describeAppIdentity(app), node)
+}
+
+func (cluster *Cluster) RestartAppService(app *App, node string) error {
+	if err := cluster.RefuseAppAction(app, "restart"); err != nil {
+		return err
+	}
+	return cluster.rawOrchestrator().Restart(cluster.describeAppIdentity(app), node, "")
+}
+
+func (cluster *Cluster) UnprovisionAppService(app *App) error {
+	if err := cluster.RefuseAppAction(app, "unprovision"); err != nil {
+		return err
+	}
+	return cluster.rawOrchestrator().Unprovision(cluster.describeAppIdentity(app))
 }

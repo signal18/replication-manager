@@ -12564,6 +12564,10 @@ paths:
           description: Cluster Not Found" "Server Not Found
           schema:
             type: string
+        "501":
+          description: Not supported by the orchestrator of the cluster
+          schema:
+            type: string
       summary: Provision App Service
       tags:
       - Apps
@@ -12675,6 +12679,10 @@ paths:
           description: Cluster Not Found" "Server Not Found
           schema:
             type: string
+        "501":
+          description: Not supported by the orchestrator of the cluster
+          schema:
+            type: string
       summary: Restart App Service
       tags:
       - Apps
@@ -12726,6 +12734,10 @@ paths:
           description: Cluster Not Found" "Server Not Found
           schema:
             type: string
+        "501":
+          description: Not supported by the orchestrator of the cluster
+          schema:
+            type: string
       summary: Restart App Service
       tags:
       - Apps
@@ -12764,6 +12776,10 @@ paths:
             type: string
         "500":
           description: Cluster Not Found" "Server Not Found
+          schema:
+            type: string
+        "501":
+          description: Not supported by the orchestrator of the cluster
           schema:
             type: string
       summary: Start App Service
@@ -12811,6 +12827,10 @@ paths:
           description: Cluster Not Found" "Server Not Found
           schema:
             type: string
+        "501":
+          description: Not supported by the orchestrator of the cluster
+          schema:
+            type: string
       summary: Start App Service
       tags:
       - Apps
@@ -12849,6 +12869,10 @@ paths:
             type: string
         "500":
           description: Cluster Not Found" "Server Not Found
+          schema:
+            type: string
+        "501":
+          description: Not supported by the orchestrator of the cluster
           schema:
             type: string
       summary: Stop App Service
@@ -12896,6 +12920,10 @@ paths:
           description: Cluster Not Found" "Server Not Found
           schema:
             type: string
+        "501":
+          description: Not supported by the orchestrator of the cluster
+          schema:
+            type: string
       summary: Stop App Service
       tags:
       - Apps
@@ -12934,6 +12962,10 @@ paths:
             type: string
         "500":
           description: Cluster Not Found" "Server Not Found
+          schema:
+            type: string
+        "501":
+          description: Not supported by the orchestrator of the cluster
           schema:
             type: string
       summary: Unprovision App Service

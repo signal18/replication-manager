@@ -5668,6 +5668,12 @@ const docTemplate = `{
                         "schema": {
                             "type": "string"
                         }
+                    },
+                    "501": {
+                        "description": "Not supported by the orchestrator of the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
                     }
                 }
             }
@@ -5819,6 +5825,12 @@ const docTemplate = `{
                         "schema": {
                             "type": "string"
                         }
+                    },
+                    "501": {
+                        "description": "Not supported by the orchestrator of the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
                     }
                 }
             }
@@ -5884,6 +5896,12 @@ const docTemplate = `{
                         "schema": {
                             "type": "string"
                         }
+                    },
+                    "501": {
+                        "description": "Not supported by the orchestrator of the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
                     }
                 }
             }
@@ -5940,6 +5958,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Cluster Not Found\" \"Server Not Found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "501": {
+                        "description": "Not supported by the orchestrator of the cluster",
                         "schema": {
                             "type": "string"
                         }
@@ -6008,6 +6032,12 @@ const docTemplate = `{
                         "schema": {
                             "type": "string"
                         }
+                    },
+                    "501": {
+                        "description": "Not supported by the orchestrator of the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
                     }
                 }
             }
@@ -6064,6 +6094,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Cluster Not Found\" \"Server Not Found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "501": {
+                        "description": "Not supported by the orchestrator of the cluster",
                         "schema": {
                             "type": "string"
                         }
@@ -6132,6 +6168,12 @@ const docTemplate = `{
                         "schema": {
                             "type": "string"
                         }
+                    },
+                    "501": {
+                        "description": "Not supported by the orchestrator of the cluster",
+                        "schema": {
+                            "type": "string"
+                        }
                     }
                 }
             }
@@ -6188,6 +6230,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Cluster Not Found\" \"Server Not Found",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "501": {
+                        "description": "Not supported by the orchestrator of the cluster",
                         "schema": {
                             "type": "string"
                         }

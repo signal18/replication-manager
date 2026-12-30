@@ -101,6 +101,7 @@ type OrchestratorTraits struct {
 	DefinitionPushedBeforeRestart bool `json:"definitionPushedBeforeRestart"` // the rolling upgrade pushes each node's service definition before the restarts, inert until the node restarts: cluster_roll_plan.go
 	AlwaysProvisioned             bool `json:"alwaysProvisioned"`             // the services exist before replication-manager (the client's hosts): a cluster is provisioned as soon as it is declared, cluster_has.go IsProvisioned
 	HasServiceConfigKeys          bool `json:"hasServiceConfigKeys"`          // each service has config keys its containers read (AppConfigKey): srv_job_postgres.go
+	AppServices                   bool `json:"appServices"`                   // the backend runs an app's service (provision, start, stop, restart, unprovision); without it these actions are refused (APPERR027): orchestrator_service.go RefuseAppAction
 	RunsInPartition               bool `json:"runsInPartition"`               // each service runs in its own partition: it binds its host's address and keeps its data and configuration under the partition's directory (srv_cnf.go, srv_get.go, prx_get.go, app_get.go)
 	// Delivery is how the backend brings a product onto where the service runs: the delivery
 	// artefact the configurator selects for it (configurator.SelectDelivery). Empty: not said, the
