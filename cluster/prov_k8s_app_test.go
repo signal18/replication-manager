@@ -11,6 +11,7 @@ package cluster
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -21,10 +22,12 @@ import (
 	k8sbackend "github.com/signal18/replication-manager/plugins/orchestrators/kubernetes"
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	ktypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -121,12 +124,14 @@ func (c k8sAppCase) objects() map[string][]string {
 	pvcs, _ := c.client.CoreV1().PersistentVolumeClaims(k8sAppNS).List(ctx, all)
 	configMaps, _ := c.client.CoreV1().ConfigMaps(k8sAppNS).List(ctx, all)
 	secrets, _ := c.client.CoreV1().Secrets(k8sAppNS).List(ctx, all)
+	ingresses, _ := c.client.NetworkingV1().Ingresses(k8sAppNS).List(ctx, all)
 	add("Deployment", k8sNames(deployments.Items))
 	add("StatefulSet", k8sNames(statefulSets.Items))
 	add("Service", k8sNames(services.Items))
 	add("PVC", k8sNames(pvcs.Items))
 	add("ConfigMap", k8sNames(configMaps.Items))
 	add("Secret", k8sNames(secrets.Items))
+	add("Ingress", k8sNames(ingresses.Items))
 	return found
 }
 
@@ -555,5 +560,125 @@ func TestK8SAppAddress(t *testing.T) {
 		if got := NewApp(0, cl, "cache:6379").GetHost(); got != tc.want {
 			t.Errorf("%s, domain %q, monitor-only %v: %s, want %s", tc.orchestrator, tc.domain, tc.monitorOnly, got, tc.want)
 		}
+	}
+}
+
+// published is the app's Ingress, "class: names under tls; name/path>service:port ...", and the
+// ports of its Service.
+func (c k8sAppCase) published() (ingress string, ports []int32) {
+	c.t.Helper()
+	if i, err := c.client.NetworkingV1().Ingresses(k8sAppNS).Get(context.TODO(), "shop-app", metav1.GetOptions{}); err == nil {
+		if i.Spec.IngressClassName != nil {
+			ingress = *i.Spec.IngressClassName + ": "
+		}
+		for _, tls := range i.Spec.TLS {
+			ingress += strings.Join(tls.Hosts, ",") + tls.SecretName + ";"
+		}
+		for _, rule := range i.Spec.Rules {
+			for _, p := range rule.HTTP.Paths {
+				ingress += fmt.Sprintf(" %s%s>%s:%d", rule.Host, p.Path, p.Backend.Service.Name, p.Backend.Service.Port.Number)
+			}
+		}
+	} else if !apierrors.IsNotFound(err) {
+		c.t.Fatal(err)
+	}
+	if service, err := c.client.CoreV1().Services(k8sAppNS).Get(context.TODO(), "shop", metav1.GetOptions{}); err == nil {
+		for _, p := range service.Spec.Ports {
+			ports = append(ports, p.Port)
+		}
+	}
+	return ingress, ports
+}
+
+// The host routes are published at the provision, follow the configuration at an update, the ports of
+// the Service with them, and go with the last route or when the app is dropped. An unprovision keeps
+// them, as OpenSVC does, and the next provision uses the same Ingress.
+func TestK8SAppRoutes(t *testing.T) {
+	c := newK8sAppCase(t, "shop", false)
+	routes := &c.app.AppConfig.Deployment.Routes
+	check := func(when, wantIngress string, wantPorts ...int32) {
+		t.Helper()
+		if ingress, ports := c.published(); ingress != wantIngress || !slices.Equal(ports, wantPorts) {
+			t.Errorf("%s: %q %v, want %q %v", when, ingress, ports, wantIngress, wantPorts)
+		}
+	}
+	if err := c.b.ProvisionAppRoutes(c.client, c); err != nil || len(c.objects()) != 0 {
+		t.Errorf("an app without routes: %v, %v", err, c.objects())
+	}
+	*routes = config.Routes{{CName: "Shop.example.org.", Port: "8080", Protocol: "https"}} // as the templates give it
+	if err := c.b.ProvisionAppRoutes(c.client, c); err == nil || !strings.Contains(err.Error(), "not provisioned") {
+		t.Errorf("routes of an app that is not provisioned: %v", err)
+	}
+	c.must(c.b.ProvisionApp(c.client, c))
+	check("provision", "shop.example.org; shop.example.org/>shop:8080", 80, 8080)
+
+	// the class the API server gave it stays
+	setClass := func() {
+		t.Helper()
+		class := []byte(`{"spec":{"ingressClassName":"default"}}`)
+		_, err := c.client.NetworkingV1().Ingresses(k8sAppNS).Patch(context.TODO(), "shop-app", ktypes.MergePatchType, class, metav1.PatchOptions{})
+		c.must(err)
+	}
+	setClass()
+	*routes = config.Routes{{CName: "www.example.org", DestinationPort: "9090"}, {CName: "api.example.org", DestinationPort: "80"}}
+	changed := "default: www.example.org,api.example.org; www.example.org/>shop:9090 api.example.org/>shop:80"
+	c.must(c.b.ProvisionAppRoutes(c.client, c))
+	check("update", changed, 80, 9090)
+
+	// a refused route: the provision stands, an update says why, what is published stays
+	for want, route := range map[string]config.Route{
+		"tcp.example.org:9306 -> 9306: a port route is not supported": {CName: "tcp.example.org", Mode: "port", Protocol: "tcp", Port: "9306"},
+		"tcp.example.org:81 -> 80: a port route is not supported":     {CName: "tcp.example.org", Mode: "port", Protocol: "http", Port: "81:80"},
+		"cname cannot start with":                                     {CName: "*.example.org", Port: "80"},
+	} {
+		*routes = config.Routes{{CName: "new.example.org", Port: "8081"}, route}
+		if err := c.b.ProvisionAppRoutes(c.client, c); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("update: %v, want an error with %q", err, want)
+		}
+		c.must(c.b.ProvisionApp(c.client, c))
+		check(want, changed, 80, 9090)
+	}
+
+	*routes = nil
+	c.must(c.b.ProvisionAppRoutes(c.client, c))
+	check("no route any more", "", 80, 9090)
+
+	*routes = config.Routes{{CName: "shop.example.org", Port: "80"}}
+	c.must(c.b.ProvisionAppRoutes(c.client, c))
+	check("published again", "shop.example.org; shop.example.org/>shop:80", 80)
+	setClass()
+	c.must(c.b.UnprovisionApp(c.client, c))
+	check("unprovision", "default: shop.example.org; shop.example.org/>shop:80")
+	*routes = config.Routes{{CName: "shop.example.org", Port: "8080"}}
+	c.must(c.b.ProvisionApp(c.client, c))
+	check("provision again", "default: shop.example.org; shop.example.org/>shop:8080", 80, 8080)
+	c.must(c.b.UnprovisionApp(c.client, c))
+	c.must(c.b.WithdrawAppRoutes(c.client, c.Name()))
+	check("dropped", "")
+
+	// an Ingress the API server refuses leaves the ports the published one uses
+	c = newK8sAppCase(t, "shop", false)
+	c.app.AppConfig.Deployment.Routes = config.Routes{{CName: "shop.example.org", Port: "8080"}}
+	c.must(c.b.ProvisionApp(c.client, c))
+	c.fail("patch", "ingresses")
+	c.app.AppConfig.Deployment.Routes = config.Routes{{CName: "shop.example.org", Port: "9090"}}
+	if err := c.b.ProvisionAppRoutes(c.client, c); err == nil || !strings.Contains(err.Error(), "cannot change Ingress shop-app") {
+		t.Errorf("an Ingress refused by the API server: %v", err)
+	}
+	check("a refused Ingress", "shop.example.org; shop.example.org/>shop:8080", 80, 8080)
+
+	// an Ingress and a Service with the app's names that are not the app's are left as they are
+	foreign := newK8sAppCase(t, "shop", false,
+		&networkingv1.Ingress{ObjectMeta: k8sMeta("shop-app", "")}, &apiv1.Service{ObjectMeta: k8sMeta("shop", "")})
+	foreign.app.AppConfig.Deployment.Routes = *routes
+	foreign.refused("routes on the Service of a database", foreign.b.ProvisionAppRoutes(foreign.client, foreign), "not provisioned")
+	foreign.must(foreign.client.CoreV1().Services(k8sAppNS).Delete(context.TODO(), "shop", metav1.DeleteOptions{}))
+	foreign.must(foreign.b.ProvisionApp(foreign.client, foreign))
+	if err := foreign.b.ProvisionAppRoutes(foreign.client, foreign); err == nil || !strings.Contains(err.Error(), "Ingress shop-app already exists") {
+		t.Errorf("routes on another Ingress: %v", err)
+	}
+	foreign.must(foreign.b.WithdrawAppRoutes(foreign.client, foreign.Name()))
+	if got := foreign.objects()["Ingress"]; !slices.Equal(got, []string{"shop-app"}) {
+		t.Errorf("the withdrawal left the Ingresses %v", got)
 	}
 }

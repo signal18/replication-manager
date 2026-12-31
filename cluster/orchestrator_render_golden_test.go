@@ -515,6 +515,12 @@ func renderGoldenK8sAppCases() []RenderGoldenCase {
 			if o.Deployment != nil {
 				objs = append(objs, o.Deployment)
 			}
+			fx := fixture()
+			if ingress, err := k8sbackend.AppIngress(fx.cluster.describeApp(fx.app)); err != nil {
+				return iniOrErr(nil, err)
+			} else if ingress != nil {
+				objs = append(objs, ingress)
+			}
 			return yamlGolden(objs...)
 		}})
 	}

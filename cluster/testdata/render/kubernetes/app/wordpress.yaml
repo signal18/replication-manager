@@ -131,3 +131,26 @@ spec:
         persistentVolumeClaim:
           claimName: wordpress-wordpress-data-app
 status: {}
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: wordpress
+  name: wordpress-app
+spec:
+  rules:
+  - host: wordpress.example
+    http:
+      paths:
+      - backend:
+          service:
+            name: wordpress
+            port:
+              number: 80
+        path: /
+        pathType: Prefix
+  tls:
+  - hosts:
+    - wordpress.example
+status:
+  loadBalancer: {}

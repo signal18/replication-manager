@@ -58,8 +58,9 @@ type AppHandle interface {
 }
 
 // ProvisionApp provisions an app: its database and its token first, then its Service, its variables,
-// its PVCs and its workload. The app's workload, Service and PVCs that exist already
-// are reused as they are, and nothing is undone after a failure.
+// its PVCs and its workload, last its routes. The app's workload, Service and PVCs that exist already
+// are reused as they are, and nothing is undone after a failure. Routes that cannot be published are
+// logged and the app stays provisioned, as on OpenSVC (update-routes publishes them later).
 func (b *Backend) ProvisionApp(client kclient.Interface, h AppHandle) (err error) {
 	defer func() { err = b.appActionError("provision", h, err) }()
 	existing, err := b.appWorkload(client, h.Name())
@@ -104,22 +105,29 @@ func (b *Backend) ProvisionApp(client kclient.Interface, h AppHandle) (err error
 	}
 	if existing != nil {
 		b.Log(config.LvlInfo, "App %s: %s %s exists already, reused as it is", h.Name(), existing.kind, existing.object.GetName())
-		return nil
+	} else if err := b.createAppWorkload(client, h, objects); err != nil {
+		return err
 	}
+	_ = b.ProvisionAppRoutes(client, h) // its error is logged
+	return nil
+}
+
+func (b *Backend) createAppWorkload(client kclient.Interface, h AppHandle, objects *AppObjects) error {
 	// as before a database's creation: a pod a failed operation left may still use the volumes
 	if err := b.WaitPVCConsumersGone(client, appClaims(h), LifecycleWaitTimeout, RolloutPollInterval); err != nil {
 		return err
 	}
 	if objects.StatefulSet != nil {
-		return ensureAppObject(client.AppsV1().StatefulSets(ns), "StatefulSet", h.Name(), objects.StatefulSet)
+		return ensureAppObject(client.AppsV1().StatefulSets(b.Settings.Namespace), "StatefulSet", h.Name(), objects.StatefulSet)
 	}
-	return ensureAppObject(client.AppsV1().Deployments(ns), "Deployment", h.Name(), objects.Deployment)
+	return ensureAppObject(client.AppsV1().Deployments(b.Settings.Namespace), "Deployment", h.Name(), objects.Deployment)
 }
 
 // UnprovisionApp deletes the app's workload and Service, waits until the workload is gone, then
 // deletes the app's PVCs, its data with them, as OpenSVC purges the app's volumes. The ConfigMap
-// and the Secret stay, as the app's cfg and sec objects do. What is not there, or not the app's, is
-// left alone. When the end of the workload is not confirmed, the PVCs stay.
+// and the Secret stay, as the app's cfg and sec objects do, and the Ingress, as the app's routes on
+// the gateway do. What is not there, or not the app's, is left alone. When the end of the workload is
+// not confirmed, the PVCs stay.
 func (b *Backend) UnprovisionApp(client kclient.Interface, h AppHandle) (err error) {
 	defer func() { err = b.appActionError("unprovision", h, err) }()
 	if err := h.RefuseMonitorOnly(); err != nil {

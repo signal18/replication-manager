@@ -175,3 +175,26 @@ spec:
         persistentVolumeClaim:
           claimName: grav-grav-data-app
 status: {}
+---
+metadata:
+  creationTimestamp: null
+  labels:
+    replication-manager.signal18.io/app: grav
+  name: grav-app
+spec:
+  rules:
+  - host: grav.example
+    http:
+      paths:
+      - backend:
+          service:
+            name: grav
+            port:
+              number: 80
+        path: /
+        pathType: Prefix
+  tls:
+  - hosts:
+    - grav.example
+status:
+  loadBalancer: {}
