@@ -287,12 +287,8 @@ func NewApp(placement int, cluster *Cluster, appHost string) *App {
 	app.AppConfig = appCnf
 	// the orchestrator's DNS name of the app's service, never for an address: an app
 	// declared by IP is reached at that IP (10.60.63.246.dev3.svc.cloud18 resolved nowhere)
-	if conf.ProvNetCNI && !misc.IsIPLiteral(app.Host) {
-		domain := conf.ProvOrchestratorCluster
-		if !appCnf.IsMonitorOnly() {
-			domain = cluster.serviceDomain()
-		}
-		app.Host = app.Host + "." + cluster.Name + ".svc." + domain
+	if !misc.IsIPLiteral(app.Host) {
+		app.Host += cluster.appDomain(appCnf)
 	}
 
 	app.RouteStatus = make([]config.RouteStatus, 0)
@@ -300,6 +296,18 @@ func NewApp(placement int, cluster *Cluster, appHost string) *App {
 	app.AppErrConsecutiveMap = make(map[string]int)
 	app.CheckPrimaryRoute()
 	return app
+}
+
+// appDomain is the DNS suffix of an app's host, "" without prov-net-cni.
+func (cluster *Cluster) appDomain(appcnf *config.AppConfig) string {
+	if !cluster.Conf.ProvNetCNI {
+		return ""
+	}
+	domain := cluster.Conf.ProvOrchestratorCluster
+	if !appcnf.IsMonitorOnly() {
+		domain = cluster.serviceDomain()
+	}
+	return "." + cluster.Name + ".svc." + domain
 }
 
 func (app *App) RecordAppError(key string, st state.State) {

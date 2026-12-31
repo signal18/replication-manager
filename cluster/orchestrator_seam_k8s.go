@@ -249,13 +249,18 @@ func (h k8sDatabaseHandle) VolumeLayout(serviceDirs bool) {
 	h.cluster.warnDBRunAsVolumeMismatchFor(serviceDirs)
 }
 
+// podNodeOf is the node a pod placed on an agent selects, a database's or an engine member's.
+func (cluster *Cluster) podNodeOf(agent Agent) string {
+	return cluster.k8sHostnameLabel(agent.HostName)
+}
+
 func (h k8sDatabaseHandle) NodeHostnameLabel() (string, error) {
 	agent, err := h.cluster.GetDatabaseAgent(h.server)
 	if err != nil {
 		h.cluster.LogModulePrintf(h.cluster.Conf.Verbose, config.ConstLogModOrchestrator, config.LvlErr, "Can not provision database  %s ", err)
 		return "", err
 	}
-	return h.cluster.k8sHostnameLabel(agent.HostName), nil
+	return h.cluster.podNodeOf(agent), nil
 }
 
 func (h k8sDatabaseHandle) Describe() ServiceDescription {
@@ -271,6 +276,13 @@ func (h k8sDatabaseHandle) SensorForbidden(err error) error {
 }
 
 func (h k8sDatabaseHandle) WaitStarted() { h.cluster.WaitDatabaseStart(h.server) }
+
+func (h k8sDatabaseHandle) EngineApp() (k8sbackend.AppHandle, bool) {
+	if app := h.cluster.engineAppOfServer(h.server); app != nil {
+		return k8sAppHandle{h.cluster, app}, true
+	}
+	return nil, false
+}
 
 // k8sProxyHandle is a proxy for the backend (k8sbackend.ProxyServer): its render, and the states
 // of a refused name.
@@ -305,7 +317,8 @@ func (h k8sProxyHandle) Refused(err error) error {
 }
 
 // k8sAppHandle is an app for the backend (k8sbackend.AppHandle): the steps of the common code the
-// OpenSVC handle (openSVCApp) takes. Not in the seam yet: no app action reaches Kubernetes.
+// OpenSVC handle (openSVCApp) takes. Not in the seam yet (Seam.App): no app action reaches Kubernetes,
+// nor any action of an engine server through its app.
 type k8sAppHandle struct {
 	cluster *Cluster
 	app     *App
@@ -351,7 +364,25 @@ func (h k8sAppHandle) Values() (k8sbackend.AppValues, error) {
 	return values, nil
 }
 
+// EngineScripts are the scripts the OpenSVC backend refreshes with the definition, and the jobs script.
+func (h k8sAppHandle) EngineScripts() (map[string]string, error) {
+	scripts := map[string]string{}
+	for _, e := range (openSVCApp{h.cluster, h.app}).EngineScripts() {
+		script, err := e.Script()
+		if err != nil {
+			return nil, err
+		}
+		scripts[e.Key] = script
+	}
+	if script := appJobsScript(h.app); script != "" {
+		scripts[appJobsScriptKey] = script
+	}
+	return scripts, nil
+}
+
 // Describe describes the app after the checks of its OpenSVC rendering (openSVCAppTemplateSectionMap).
+// A replicated engine member (app_engine_member.go) has its data on the databases' storage class and,
+// when it was given its one agent, runs on that node, as a database server.
 func (h k8sAppHandle) Describe() (ServiceDescription, error) {
 	if h.app.AppConfig.ProvAppDockerImg == "" {
 		return ServiceDescription{}, errors.New("App image is not defined in app config")
@@ -359,7 +390,18 @@ func (h k8sAppHandle) Describe() (ServiceDescription, error) {
 	if err := h.cluster.validateAppDeploymentForService(h.app); err != nil {
 		return ServiceDescription{}, err
 	}
-	return h.cluster.describeApp(h.app), nil
+	d := h.cluster.describeApp(h.app)
+	if h.cluster.isReplicatedEngineMember(h.app.AppConfig) {
+		d.Volume.Pool = h.cluster.Conf.ProvKubeStorageClass
+		if agents := splitAgents(d.App.Agents); len(agents) == 1 {
+			agent, err := h.cluster.GetAgentInOrchetrator(agents[0])
+			if err != nil {
+				return ServiceDescription{}, fmt.Errorf("agent %s: %w", agents[0], err)
+			}
+			d.Placement.Node = h.cluster.podNodeOf(agent)
+		}
+	}
+	return d, nil
 }
 
 // DefinitionResult keeps a refused definition on the app (APPERR012) until one is accepted.

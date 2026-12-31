@@ -64,7 +64,7 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"Resize":             backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"Reload":             openSVCOnly(),
 	"ConfigKey":          openSVCOnly(),
-	"SetConfigKey":       openSVCOnly(),
+	"SetConfigKey":       backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS), // Kubernetes: not supported until its app services are opened (#2639)
 	// the named leftovers of section 8
 	"Upgrade":             backends(notSupportedS, notSupportedS, implemented, notSupportedS, notSupportedS),
 	"PrepareTestDatabase": openSVCOnly(),

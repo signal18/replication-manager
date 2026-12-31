@@ -183,6 +183,33 @@ deletes the app's PVCs, as OpenSVC purges the app's volumes; the PVCs of the dat
 of the proxies are never deleted. It keeps the app's Ingress, as OpenSVC keeps the routes on
 the gateway.
 
+#### PostgreSQL servers (engine apps)
+
+A PostgreSQL server is an app (`app-monitor-mode` `postgres` or `rdbms`) that is also in
+`db-servers-hosts`. Its actions as a database server are its app's, as on OpenSVC
+(`engineApp`): there is no Deployment under the server's name and `prov-db-image` never
+reaches it. Like every app, not opened yet.
+
+- **Pod**: the app's, plus the WAL archive mount, an init container that downloads
+  `replication-manager-cli` (at most 300 s; a failure does not keep PostgreSQL down) and the
+  `jobs` sidecar that runs `postgres_job.sh`. The data, `jobs` and `wal_archive` are directories
+  of the app's first volume.
+- **Name**: `<app>.<cluster>.svc.<domain>` with `prov-net-cni`, `<app>` without, for the server,
+  its app and its jobs sidecar alike (`serverDomain`): not under `db`, the databases' Service.
+  The app's Service is headless, so that this name is the pod: a restore is received by the
+  sidecar on a port the Service does not list.
+- **Replicated member** (streaming or logical): its first volume is on
+  `prov-kube-storage-class` (empty: the cluster's default class) and, with exactly one agent in
+  `prov-app-agents`, its pod runs on that node. A standalone server and any other volume use the
+  default class.
+- **Restart**: a plain restart (stop, start) keeps the image and the definition, and starts under
+  the limits `prov-db-memory` and `prov-db-cpu-cores` give at that time. A rolling restart also
+  refreshes the scripts and the definition, with the image of `prov-app-docker-img`.
+- **Not as on OpenSVC**: a resize applies at the next restart, never live; the jobs script is
+  renewed by a rolling restart, not by its own upgrade action, because a pod cannot restart one
+  container on request with another definition; the sidecar reports no resource usage (no cgroup
+  mount).
+
 Cluster scope: `list` on `nodes` (node placement) and on
 `storage.k8s.io/storageclasses` (the provisioning GUI); `create` on `namespaces`
 when the namespace does not exist yet (a refusal is logged and tolerated when it

@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"fmt"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,13 +26,16 @@ import (
 // no API call (app_actions.go creates them).
 //
 // An app is one pod, whatever its topology setting (flex runs one instance per agent on OpenSVC).
-// Not rendered: the WAL archive mount, the jobs and sensor sidecars, the reload task, the om3 slice
-// keywords, the member pool, the volumes' pools and the nofile ulimit (a pod has none).
+// Not rendered: the sensor sidecar and the cgroup mount, the reload task, the om3 slice keywords, the
+// volumes' pools and the nofile ulimit (a pod has none).
 
 // AppLabel is the owner label of an app, its name as value: on every object of the app and on its
 // pod, which its workload and its Service select with it. The pod never carries the labels the
 // databases and the proxies are selected by.
 const AppLabel = "replication-manager.signal18.io/app"
+
+// appContainerName names the app's own container, the first of its pod.
+const appContainerName = "app"
 
 // AppIPv6ForwardImage is the image of the IPv6 forward container, the one OpenSVC runs.
 const AppIPv6ForwardImage = "alpine/socat:1.8.1.1"
@@ -138,10 +142,15 @@ func appMeta(appName, objectName string) metav1.ObjectMeta {
 }
 
 // appPVCs are the claims of the app's volumes, each of its own size or else the app's disk, on the
-// cluster's default storage class.
+// cluster's default storage class. The description names another one (Volume.Pool) for the data of
+// a replicated engine member: its first volume, which holds its jobs directory and WAL archive too.
 func appPVCs(d orchestrators.ServiceDescription, volumes config.Volumes) ([]*apiv1.PersistentVolumeClaim, error) {
 	var pvcs []*apiv1.PersistentVolumeClaim
-	for _, vol := range volumes {
+	for i, vol := range volumes {
+		var storageClass *string
+		if i == 0 && d.Volume.Pool != "" {
+			storageClass = &d.Volume.Pool
+		}
 		value := vol.Size
 		if value == "" {
 			value = d.App.Disk
@@ -153,15 +162,18 @@ func appPVCs(d orchestrators.ServiceDescription, volumes config.Volumes) ([]*api
 		pvcs = append(pvcs, &apiv1.PersistentVolumeClaim{
 			ObjectMeta: appMeta(d.Name, AppPVCName(d.Name, vol.Name)),
 			Spec: apiv1.PersistentVolumeClaimSpec{
-				AccessModes: []apiv1.PersistentVolumeAccessMode{apiv1.ReadWriteOnce},
-				Resources:   apiv1.VolumeResourceRequirements{Requests: apiv1.ResourceList{apiv1.ResourceStorage: size}},
+				AccessModes:      []apiv1.PersistentVolumeAccessMode{apiv1.ReadWriteOnce},
+				Resources:        apiv1.VolumeResourceRequirements{Requests: apiv1.ResourceList{apiv1.ResourceStorage: size}},
+				StorageClassName: storageClass,
 			},
 		})
 	}
 	return pvcs, nil
 }
 
-// appService publishes the app's port and the destination ports of its routes, each once.
+// appService publishes the app's port and the destination ports of its routes, each once. The one of
+// a database engine is headless: its name is the pod's address, as on OpenSVC, with the port its jobs
+// sidecar receives a restore on.
 func appService(d orchestrators.ServiceDescription, routes config.Routes) (*apiv1.Service, error) {
 	values := []string{d.App.Port}
 	for _, route := range routes {
@@ -189,14 +201,19 @@ func appService(d orchestrators.ServiceDescription, routes config.Routes) (*apiv
 			TargetPort: intstr.FromInt32(int32(port)),
 		})
 	}
-	return &apiv1.Service{
+	service := &apiv1.Service{
 		ObjectMeta: appMeta(d.Name, AppServiceName(d.Name)),
 		Spec:       apiv1.ServiceSpec{Ports: ports, Selector: appLabels(d.Name)},
-	}, nil
+	}
+	if d.App.Engine {
+		service.Spec.ClusterIP = apiv1.ClusterIPNone
+	}
+	return service, nil
 }
 
 // appPodTemplate is the app's pod: its volumes, the init containers that prepare them (the
-// directories, then the git clones), the app and the IPv6 forward.
+// directories, then the git clones), the app, the IPv6 forward and an engine's jobs sidecar, on the
+// node the description names, if any (a replicated engine member).
 func (b *Backend) appPodTemplate(d orchestrators.ServiceDescription, deployment *config.Deployment) (apiv1.PodTemplateSpec, error) {
 	a := d.App
 	// The volumes' names in the pod: an index, a volume's own name may hold characters refused here.
@@ -212,6 +229,9 @@ func (b *Backend) appPodTemplate(d orchestrators.ServiceDescription, deployment 
 		runtime := a.Runtime
 		spec.RuntimeClassName = &runtime
 	}
+	if d.Placement.Node != "" {
+		spec.NodeSelector = map[string]string{"kubernetes.io/hostname": d.Placement.Node} // as a database's
+	}
 	for i, vol := range deployment.Storages.Volumes {
 		podVolumes[vol.Name] = "volume-" + strconv.Itoa(i+1)
 		spec.Volumes = append(spec.Volumes, apiv1.Volume{Name: podVolumes[vol.Name], VolumeSource: apiv1.VolumeSource{
@@ -221,8 +241,15 @@ func (b *Backend) appPodTemplate(d orchestrators.ServiceDescription, deployment 
 
 	paths := append(config.PathMaps{}, deployment.Paths...) // sorted here, never in the app's configuration
 	paths.Sort()
+	jobs := a.JobsScript && a.JobsMount != ""
+	jobsPaths := paths
+	if jobs {
+		// the WAL archive only with the sidecar, which empties it
+		paths = append(paths, appMountPaths(a.WalArchiveMount)...)
+		jobsPaths = append(slices.Clip(paths), appMountPaths(a.JobsMount)...)
+	}
 	if len(deployment.Storages.Volumes) > 0 {
-		spec.InitContainers = append(spec.InitContainers, b.appDirectoriesContainer(d.Name, deployment.Storages.Volumes, paths, podVolumes))
+		spec.InitContainers = append(spec.InitContainers, b.appDirectoriesContainer(d.Name, deployment.Storages.Volumes, jobsPaths, podVolumes))
 	}
 	for i, gc := range deployment.Storages.GitClones {
 		clone, err := b.appGitCloneContainer(d, i+1, gc, podVolumes)
@@ -238,7 +265,7 @@ func (b *Backend) appPodTemplate(d orchestrators.ServiceDescription, deployment 
 	}
 	envFrom, env := b.appEnvironment(d)
 	app := apiv1.Container{
-		Name:            "app",
+		Name:            appContainerName,
 		Image:           a.Config.ProvAppDockerImg,
 		ImagePullPolicy: b.ImagePullPolicy(),
 		Args:            appLiteralArgs(args...), // arguments: the image keeps its entrypoint
@@ -258,7 +285,72 @@ func (b *Backend) appPodTemplate(d orchestrators.ServiceDescription, deployment 
 			Args:            appLiteralArgs("-c", a.IPv6ForwardScript),
 		})
 	}
+	if jobs {
+		client, sidecar, err := b.appJobsContainers(d, jobsPaths, podVolumes)
+		if err != nil {
+			return apiv1.PodTemplateSpec{}, err
+		}
+		spec.InitContainers = append(spec.InitContainers, client)
+		spec.Containers = append(spec.Containers, sidecar)
+	}
 	return apiv1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: appLabels(d.Name)}, Spec: spec}, nil
+}
+
+// appJobsScriptKey is the variable that holds the jobs script of an engine.
+const appJobsScriptKey = "APP_JOBS_SCRIPT"
+
+// appJobsContainers are the two containers OpenSVC gives an engine that has a jobs script
+// (AddAppJobsSections): the init container that downloads replication-manager-cli, for at most 300
+// seconds and without ever keeping the engine down (optional there), and the sidecar that runs the
+// script, from the app's image, with its variables and its mounts and without limits, as the
+// databases' jobs container. The sidecar names its server as replication-manager knows it, the app's
+// host and port. The cgroup mount is left out: this pod has no metering.
+func (b *Backend) appJobsContainers(d orchestrators.ServiceDescription, paths config.PathMaps, podVolumes map[string]string) (client, sidecar apiv1.Container, err error) {
+	command, err := shlex.Split(d.App.JobsInitCommand, true) // the arguments of /bin/sh
+	if err != nil {
+		return client, sidecar, fmt.Errorf("jobs init command: %w", err)
+	}
+	const bounded = `timeout 300 /bin/sh "$@" || echo "replication-manager-cli not downloaded: the app starts without it" >&2`
+	base, _ := b.fetchBase()
+	url := apiv1.EnvVar{Name: "REPLICATION_MANAGER_URL", Value: base}
+	envFrom, _ := b.appEnvironment(d)
+	client = apiv1.Container{
+		Name:            "jobs-client",
+		Image:           "alpine",
+		ImagePullPolicy: b.ImagePullPolicy(),
+		Command:         []string{"/bin/sh"},
+		Args:            appLiteralArgs(append([]string{"-c", bounded, "sh"}, command...)...),
+		Env:             []apiv1.EnvVar{url},
+		VolumeMounts:    b.appVolumeMounts(d.Name, appMountPaths(d.App.JobsMount), podVolumes),
+	}
+	sidecar = apiv1.Container{
+		Name:            "jobs",
+		Image:           d.App.Config.ProvAppDockerImg,
+		ImagePullPolicy: b.ImagePullPolicy(),
+		Command:         []string{"/bin/bash"},
+		Args:            appLiteralArgs("-c", "printenv "+appJobsScriptKey+" > /tmp/app_jobs; exec bash /tmp/app_jobs"),
+		EnvFrom:         envFrom,
+		Env: []apiv1.EnvVar{
+			url,
+			{Name: "REPLICATION_MANAGER_CLUSTER_NAME", Value: d.Namespace},
+			{Name: "REPLICATION_MANAGER_HOST_NAME", Value: d.Host},
+			{Name: "REPLICATION_MANAGER_HOST_PORT", Value: d.App.Port},
+		},
+		Resources:    DBJobsContainerResources(),
+		VolumeMounts: b.appVolumeMounts(d.Name, paths, podVolumes),
+	}
+	return client, sidecar, nil
+}
+
+// appMountPaths is a mount of the description, "volume/directory:/mount", as a deployment path; none
+// for "".
+func appMountPaths(mount string) config.PathMaps {
+	source, dockerPath, ok := strings.Cut(mount, ":")
+	if !ok {
+		return nil
+	}
+	volume, directory, _ := strings.Cut(source, "/")
+	return config.PathMaps{{SourceType: config.SourceVolume, SourceName: volume, VolumeName: volume, SourcePath: directory + "/", DockerPath: dockerPath}}
 }
 
 // appEnvironment is the environment of the app and of its git clones, as on OpenSVC (<app>/* of the

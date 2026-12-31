@@ -94,6 +94,7 @@ func (s testServer) LiveResize(bool) error         { s.ask("LiveResize"); return
 func (s testServer) VolumeLayout(bool)             {}
 func (s testServer) SensorForbidden(e error) error { return e }
 func (s testServer) WaitStarted()                  {}
+func (s testServer) EngineApp() (AppHandle, bool)  { return nil, false }
 func (s testServer) Resources() orchestrators.Resources {
 	s.ask("Resources")
 	return orchestrators.Resources{}

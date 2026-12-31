@@ -22,8 +22,8 @@ import (
 )
 
 // The lifecycle of an app service (#2639) on the objects of app.go, with the steps and the results
-// of the OpenSVC backend's. Nothing calls it yet: an app action is still refused on Kubernetes
-// (Traits().AppServices).
+// of the OpenSVC backend's. Not reachable yet: an app action is still refused on Kubernetes, and an
+// engine server has no app there (Traits().AppServices, engineApp).
 //
 // An app's objects may have the name of another service's: its Deployment <app>-app the one of a
 // database server, its Service <app> the databases' shared one (db), its claim <app>-<volume>-app
@@ -52,6 +52,9 @@ type AppHandle interface {
 	DefinitionResult(err error)
 	// Volumes are the names of the app's volumes.
 	Volumes() []string
+	// EngineScripts are the scripts the containers of an engine app run, by the name of their
+	// variable, as this build has them.
+	EngineScripts() (map[string]string, error)
 	// ReportSecret hands a value written to the app's Secret to the credential stores (never read
 	// back).
 	ReportSecret(key, value string)
@@ -168,6 +171,24 @@ func (b *Backend) StartApp(client kclient.Interface, h AppHandle) (err error) {
 	return b.patchAppWorkload(client, w, ktypes.MergePatchType, appReplicasPatch(1))
 }
 
+// StartEngineApp starts the app of a database server under the limits the server has now: a start
+// caps the server again on OpenSVC too (ArmResourceCap). Without it a restart, which renders no
+// definition, would come back under the former limits and end the request for it. The image and the
+// rest of the definition stay.
+func (b *Backend) StartEngineApp(client kclient.Interface, h AppHandle, limits orchestrators.Resources) error {
+	w, err := b.liveAppWorkload(client, h)
+	if err == nil && w.replicas != nil && *w.replicas == 0 { // one that runs would replace its pod
+		err = b.patchAppWorkload(client, w, ktypes.JSONPatchType, []map[string]any{
+			{"op": "test", "path": "/spec/template/spec/containers/0/name", "value": appContainerName},
+			{"op": "add", "path": "/spec/template/spec/containers/0/resources", "value": DatabaseContainerResources(limits)},
+		})
+	}
+	if err != nil {
+		return b.appActionError("start", h, err)
+	}
+	return b.StartApp(client, h)
+}
+
 // StopApp scales the app's workload to zero; its volumes stay.
 func (b *Backend) StopApp(client kclient.Interface, h AppHandle) (err error) {
 	defer func() { err = b.appActionError("stop", h, err) }()
@@ -203,18 +224,38 @@ func (b *Backend) RestartApp(client kclient.Interface, h AppHandle) (err error) 
 // an app stops it first.
 func (b *Backend) RefreshAppDefinition(client kclient.Interface, h AppHandle) (err error) {
 	defer func() { err = b.appActionError("refresh the definition of", h, err) }()
-	w, err := b.liveAppWorkload(client, h)
+	w, err := b.stoppedAppWorkload(client, h)
 	if err != nil {
 		return err
-	}
-	if w.replicas == nil || *w.replicas != 0 {
-		return fmt.Errorf("%s %s is not scaled to 0 replicas: its pod would be replaced at once", w.kind, w.object.GetName())
 	}
 	pod, err := b.appDefinition(client, h)
 	if err != nil {
 		return err
 	}
 	return b.patchAppWorkload(client, w, ktypes.JSONPatchType, appDefinitionPatch(pod))
+}
+
+// RefreshEngineApp refreshes the definition of a database server's app and, before it, the scripts
+// its containers run, as OpenSVC does (UpdateDatabaseTemplate). The jobs script is one of them: its
+// own upgrade there restarts one container, which a pod cannot.
+func (b *Backend) RefreshEngineApp(client kclient.Interface, h AppHandle) error {
+	_, err := b.stoppedAppWorkload(client, h)
+	if err == nil {
+		var scripts map[string]string
+		if scripts, err = h.EngineScripts(); err == nil {
+			err = b.SetAppConfigKeys(client, h.Name(), scripts)
+		}
+	}
+	if err != nil {
+		return b.appActionError("refresh the scripts of", h, err)
+	}
+	return b.RefreshAppDefinition(client, h)
+}
+
+// SetAppConfigKeys writes variables of the app in its ConfigMap; any other key stays.
+func (b *Backend) SetAppConfigKeys(client kclient.Interface, appName string, keys map[string]string) error {
+	configMap, _ := appMaps(appName, AppValues{Config: keys})
+	return writeAppMap(client.CoreV1().ConfigMaps(b.Settings.Namespace), configMap, "data", keys)
 }
 
 // RefreshAppConfig writes the app's ConfigMap and Secret. Nothing restarts: the pod reads them when
@@ -375,6 +416,15 @@ func (b *Backend) liveAppWorkload(client kclient.Interface, h AppHandle) (*appWo
 	w, err := b.appWorkload(client, h.Name())
 	if err == nil && w == nil {
 		err = fmt.Errorf("it has no Deployment nor StatefulSet %s: it is not provisioned", AppWorkloadName(h.Name()))
+	}
+	return w, err
+}
+
+// stoppedAppWorkload is liveAppWorkload for an action a workload that runs refuses.
+func (b *Backend) stoppedAppWorkload(client kclient.Interface, h AppHandle) (*appWorkload, error) {
+	w, err := b.liveAppWorkload(client, h)
+	if err == nil && (w.replicas == nil || *w.replicas != 0) {
+		err = fmt.Errorf("%s %s is not scaled to 0 replicas: its pod would be replaced at once", w.kind, w.object.GetName())
 	}
 	return w, err
 }

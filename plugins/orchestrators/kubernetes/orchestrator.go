@@ -100,6 +100,8 @@ type DatabaseServer interface {
 	Describe() orchestrators.ServiceDescription
 	SensorForbidden(err error) error
 	WaitStarted()
+	// EngineApp is the app an engine server runs as (its service is the app's).
+	EngineApp() (AppHandle, bool)
 }
 
 // ProxyServer is a proxy as the backend asks it while an action runs.
@@ -122,6 +124,9 @@ type Seam struct {
 	// Database and Proxy resolve a description to its service (the cluster's serviceOf).
 	Database func(d orchestrators.ServiceDescription) DatabaseServer
 	Proxy    func(d orchestrators.ServiceDescription) ProxyServer
+	// App resolves a description to its app; nil while the app services are not opened (#2639):
+	// Traits().AppServices follows it, and so does everything an engine server does as an app.
+	App func(d orchestrators.ServiceDescription) AppHandle
 	// Unsupported answers what this backend does not have.
 	Unsupported Unsupported
 	// Credentials are the cluster's credential values and sinks.
@@ -164,6 +169,7 @@ func (o *Orchestrator) Traits() orchestrators.OrchestratorTraits {
 		HasTerminal:         false,
 		HasAtomicRestart:    true,
 		DefinitionReplaces:  true,
+		AppServices:         o.seam.App != nil,
 		// a PVC keeps the owner its storage class gives it without prov-db-volume-uid
 		VolumeOwnedByStorage: true,
 		Delivery:             orchestrators.DeliveryImage,
@@ -225,12 +231,29 @@ func (o *Orchestrator) RunsJobsContainer() bool { return true }
 // The Service: a database server or a proxy. No app service, no freeze, no proxy definition
 // refresh: not supported.
 
+// engineApp is the app a database server runs as, as on OpenSVC: the database's own Deployment would
+// be the cluster's database image under the server's name. None while the app services are not
+// opened.
+func (o *Orchestrator) engineApp(h DatabaseServer) (AppHandle, bool) {
+	if !o.Traits().AppServices {
+		return nil, false
+	}
+	return h.EngineApp()
+}
+
 // Provision: a database server's Deployment, PVC and Services (its release recorded first; the
 // Deployment carries a release, not a pointer, #1862), or a proxy's.
 func (o *Orchestrator) Provision(d orchestrators.ServiceDescription) error {
 	switch d.Kind {
 	case orchestrators.KindDatabase:
 		h := o.seam.Database(d)
+		if app, ok := o.engineApp(h); ok {
+			client, err := o.Backend(ScopeBase).Connect()
+			if err != nil {
+				return err
+			}
+			return o.Backend(ScopeBase).ProvisionApp(client, app)
+		}
 		h.ResolveImage()
 		b := o.Backend(ScopeDatabase)
 		client, err := b.Connect()
@@ -255,7 +278,7 @@ func (o *Orchestrator) ProvisionProxyWithClient(client kclient.Interface, h Prox
 }
 
 // Unprovision removes a database server's Deployment and Service, or a proxy's Deployment and
-// Service; the PVCs stay.
+// Service; the PVCs stay. An engine server's is its app's.
 func (o *Orchestrator) Unprovision(d orchestrators.ServiceDescription) error {
 	switch d.Kind {
 	case orchestrators.KindDatabase:
@@ -263,6 +286,9 @@ func (o *Orchestrator) Unprovision(d orchestrators.ServiceDescription) error {
 		client, err := o.Backend(ScopeBase).Connect()
 		if err != nil {
 			return err
+		}
+		if app, ok := o.engineApp(h); ok {
+			return o.Backend(ScopeBase).UnprovisionApp(client, app)
 		}
 		return o.Backend(ScopeBase).UnprovisionDatabase(client, h.Name())
 	case orchestrators.KindProxy:
@@ -284,6 +310,9 @@ func (o *Orchestrator) Start(d orchestrators.ServiceDescription, node string) er
 		if err != nil {
 			return err
 		}
+		if app, ok := o.engineApp(h); ok {
+			return o.Backend(ScopeBase).StartEngineApp(client, app, h.Resources())
+		}
 		return o.Backend(ScopeBase).StartDatabase(client, h.Name())
 	case orchestrators.KindProxy:
 		h := o.seam.Proxy(d)
@@ -300,6 +329,9 @@ func (o *Orchestrator) Stop(d orchestrators.ServiceDescription, node string) err
 		if err != nil {
 			return err
 		}
+		if app, ok := o.engineApp(h); ok {
+			return o.Backend(ScopeBase).StopApp(client, app)
+		}
 		return o.Backend(ScopeBase).StopDatabase(client, h.Name())
 	case orchestrators.KindProxy:
 		h := o.seam.Proxy(d)
@@ -309,12 +341,16 @@ func (o *Orchestrator) Stop(d orchestrators.ServiceDescription, node string) err
 }
 
 // Restart is the rolling pod replacement of a database server (ForceRepullDatabase); node and
-// rid have no meaning there.
+// rid have no meaning there. An engine server has none of its own, as on OpenSVC: the caller runs
+// stop, wait, start, which leave its definition, its image with it, as they are.
 func (o *Orchestrator) Restart(d orchestrators.ServiceDescription, node string, rid string) error {
 	if d.Kind != orchestrators.KindDatabase {
 		return o.Unsupported.Restart(d, node, rid)
 	}
 	h := o.seam.Database(d)
+	if _, ok := o.engineApp(h); ok {
+		return o.Unsupported.Restart(d, node, rid)
+	}
 	client, err := o.Backend(ScopeBase).Connect()
 	if err != nil {
 		return err
@@ -328,8 +364,20 @@ func (o *Orchestrator) Restart(d orchestrators.ServiceDescription, node string, 
 // update errors, "not scaled to 0" included, while the Deployment still has live pods (the
 // Kubernetes ordering of the rolling upgrade): unlike OpenSVC, where it is inert until the next
 // start.
+// An engine server's definition is its app's, with the image of the app's configuration whatever
+// KeepImage says, as on OpenSVC; the cluster's database image (RefreshImage) is not for it.
 func (o *Orchestrator) Refresh(d orchestrators.ServiceDescription, how orchestrators.Refresh) error {
 	if d.Kind == orchestrators.KindDatabase && !how.Inert {
+		if app, ok := o.engineApp(o.seam.Database(d)); ok {
+			if how.Scope != orchestrators.RefreshDefinition {
+				return o.Unsupported.Refresh(d, how)
+			}
+			client, err := o.Backend(ScopeBase).Connect()
+			if err != nil {
+				return err
+			}
+			return o.Backend(ScopeBase).RefreshEngineApp(client, app)
+		}
 		switch how.Scope {
 		case orchestrators.RefreshImage:
 			return o.updateDatabaseImage(o.seam.Database(d), how.ForcePull, false)
@@ -346,6 +394,18 @@ func (o *Orchestrator) updateDatabaseImage(h DatabaseServer, forcePull, keepImag
 		return err
 	}
 	return o.Backend(ScopeBase).UpdateDatabaseImage(client, h.Name(), h.DeployImage(), h.Resources(), forcePull, keepImage)
+}
+
+// SetConfigKey writes one variable of an app; its pod reads it at its next start.
+func (o *Orchestrator) SetConfigKey(d orchestrators.ServiceDescription, key string, value string) error {
+	if d.Kind != orchestrators.KindApp || !o.Traits().AppServices {
+		return o.Unsupported.SetConfigKey(d, key, value)
+	}
+	client, err := o.Backend(ScopeBase).Connect()
+	if err != nil {
+		return err
+	}
+	return o.Backend(ScopeBase).SetAppConfigKeys(client, o.seam.App(d).Name(), map[string]string{key: value})
 }
 
 // Resize: the Pod resize patch carries the whole prov-db-* pair, so the cpu step lands with it;

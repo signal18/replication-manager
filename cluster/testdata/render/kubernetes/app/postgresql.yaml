@@ -37,6 +37,7 @@ metadata:
     replication-manager.signal18.io/app: postgres
   name: postgres
 spec:
+  clusterIP: None
   ports:
   - name: port-5432
     port: 5432
@@ -89,6 +90,42 @@ spec:
         - mountPath: /var/lib/postgresql/data
           name: volume-1
           subPath: data
+        - mountPath: /var/lib/postgresql/wal_archive
+          name: volume-1
+          subPath: wal_archive
+      - args:
+        - -c
+        - printenv APP_JOBS_SCRIPT > /tmp/app_jobs; exec bash /tmp/app_jobs
+        command:
+        - /bin/bash
+        env:
+        - name: REPLICATION_MANAGER_URL
+          value: http://repman.example:10001
+        - name: REPLICATION_MANAGER_CLUSTER_NAME
+          value: c1
+        - name: REPLICATION_MANAGER_HOST_NAME
+          value: postgres.c1.svc.cluster
+        - name: REPLICATION_MANAGER_HOST_PORT
+          value: "5432"
+        envFrom:
+        - configMapRef:
+            name: postgres-app
+        - secretRef:
+            name: postgres-app
+        image: postgres:17
+        imagePullPolicy: IfNotPresent
+        name: jobs
+        resources: {}
+        volumeMounts:
+        - mountPath: /var/lib/postgresql/data
+          name: volume-1
+          subPath: data
+        - mountPath: /var/lib/postgresql/wal_archive
+          name: volume-1
+          subPath: wal_archive
+        - mountPath: /jobs
+          name: volume-1
+          subPath: jobs
       enableServiceLinks: false
       initContainers:
       - args:
@@ -114,6 +151,12 @@ spec:
         - "0:0"
         - "0755"
         - /volumes/volume-1/data
+        - "0:0"
+        - "0755"
+        - /volumes/volume-1/jobs
+        - "0:0"
+        - "0755"
+        - /volumes/volume-1/wal_archive
         command:
         - /bin/sh
         image: alpine
@@ -123,6 +166,31 @@ spec:
         volumeMounts:
         - mountPath: /volumes/volume-1
           name: volume-1
+      - args:
+        - -c
+        - 'timeout 300 /bin/sh "$$@" || echo "replication-manager-cli not downloaded:
+          the app starts without it" >&2'
+        - sh
+        - -c
+        - U=$$REPLICATION_MANAGER_URL; V=$$(wget --no-check-certificate -q -O- $$U/api/version);
+          if [ "$$V" != "$$(cat /jobs/version 2>/dev/null)" ] || [ ! -x /jobs/replication-manager-cli
+          ]; then wget --no-check-certificate -q -O /jobs/replication-manager-cli.new
+          $$U/static/configurator/bin/replication-manager-cli && mv /jobs/replication-manager-cli.new
+          /jobs/replication-manager-cli && chmod 0755 /jobs/replication-manager-cli
+          && echo "$$V" > /jobs/version; fi
+        command:
+        - /bin/sh
+        env:
+        - name: REPLICATION_MANAGER_URL
+          value: http://repman.example:10001
+        image: alpine
+        imagePullPolicy: IfNotPresent
+        name: jobs-client
+        resources: {}
+        volumeMounts:
+        - mountPath: /jobs
+          name: volume-1
+          subPath: jobs
       volumes:
       - name: volume-1
         persistentVolumeClaim:
