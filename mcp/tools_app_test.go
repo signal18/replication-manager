@@ -14,7 +14,7 @@ import (
 // and never the advice to provision first (#2639).
 func TestAppToolsRefusedWithoutAppServices(t *testing.T) {
 	s, f := newTestMCP(false, true)
-	cl := &cluster.Cluster{Name: "c1", Conf: &config.Config{ProvOrchestrator: config.ConstOrchestratorKubernetes}}
+	cl := &cluster.Cluster{Name: "c1", Conf: &config.Config{ProvOrchestrator: config.ConstOrchestratorOnPremise}}
 	cl.Apps = []*cluster.App{{Id: "ap1", Name: "web", Host: "web", Port: "80", Datadir: t.TempDir(), ClusterGroup: cl, Mutex: &sync.Mutex{}, AppConfig: &config.AppConfig{}}}
 	f.clusters["c1"] = cl
 	for _, action := range []string{"provision", "unprovision", "start", "stop", "restart"} {

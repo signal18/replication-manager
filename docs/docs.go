@@ -5873,7 +5873,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Node Name (optional). Without it, ALL or *: every running instance, one after the other (OpenSVC v3), or the service; with it, that instance only. OpenSVC v2: without it, the default node.",
+                        "description": "Node Name (optional). Without it, ALL or *: every running instance, one after the other (OpenSVC v3), or the service; with it, that instance only. OpenSVC v2: without it, the default node. Kubernetes: ignored, an app is one pod.",
                         "name": "node",
                         "in": "path"
                     }
@@ -6375,7 +6375,7 @@ const docTemplate = `{
         },
         "/api/clusters/{clusterName}/apps/{appName}/actions/update-routes": {
             "post": {
-                "description": "Push route configuration to the OpenSVC gateway service for a given app",
+                "description": "Publish the routes of an app as its configuration gives them now: on the OpenSVC gateway service, or on Kubernetes as an Ingress",
                 "consumes": [
                     "application/json"
                 ],

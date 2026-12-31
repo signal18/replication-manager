@@ -37,7 +37,7 @@ What is forwarded, and the script, are backend-neutral (`appIPv6ForwardPorts`, `
 | Backend | Rendering |
 |---|---|
 | OpenSVC (docker, podman) | `container#v6fwd`, `netns = container#01` (`openSVCAppIPv6ForwardSection`, added by `openSVCAppTemplateSectionMap`) |
-| Kubernetes | the same script as a sidecar container of the app's pod (one network namespace per pod); not needed on a dual-stack cluster. Its `ProvisionAppService` is the unsupported adapter today: it takes the same two functions when apps are provisioned there |
+| Kubernetes | the same script as a sidecar container of the app's pod (one network namespace per pod); not needed on a dual-stack cluster (`AppObjects`) |
 | localhost, on-premise, Proxmox, SlapOS | repman provisions no app service: nothing to render |
 
 ## Tests

@@ -171,24 +171,47 @@ kubeconfig's user needs the same permissions in each target database namespace.
 | `services` | `create`, `delete` (`get` for the Manifest View and an app's Service, `patch` for an app's) | provision, unprovision, an app's routes (`patch` of the ports) |
 | `persistentvolumeclaims` | `create`, `get` (`delete` for an app's) | provision (`create`; `get` of one that already exists, to read its layout annotation, see "PVC layout"), the Manifest View (`get`) |
 | `secrets` | `create`, `patch` (`get`, `list` as documented before) | the server credentials Secret, an app's Secret |
-| `configmaps` | `create`, `patch` | an app's variables |
+| `configmaps` | `get`, `create`, `patch` | an app's variables; `get` at a restart, to read which rendering of them the ConfigMap holds (without it the restart logs a warning and writes them each time) |
 | `apps/statefulsets` | `get`, `create`, `patch`, `delete` | the same operations as `apps/deployments`, for an app with `app-stateful` |
 | `networking.k8s.io/ingresses` | `get`, `create`, `patch`, `delete` | an app's routes: provision and update (`delete` when it has no route any more, or is dropped) |
 
-The app services (#2639) are not opened on Kubernetes yet: until they are, no action uses
-what is listed for an app. An app's Deployment, StatefulSet, Service, Ingress and PVCs are read
+An app's Deployment, StatefulSet, Service, Ingress and PVCs are read
 (`get`) before they are reused, changed or deleted, because the name may be the one of a
 database, of a proxy or of another app; a refused read ends the operation. An unprovision
 deletes the app's PVCs, as OpenSVC purges the app's volumes; the PVCs of the databases and
 of the proxies are never deleted. It keeps the app's Ingress, as OpenSVC keeps the routes on
-the gateway.
+the gateway; the Ingress goes when the app is dropped from the cluster, and a refusal there is
+logged and the app dropped.
+
+#### App services
+
+The app services (#2639) take the common actions, as on OpenSVC: the API, the MCP tools and the
+app menu of the dashboard.
+
+- **An app is one pod**, whatever its topology setting. An action is on the whole app: a node given
+  to a restart is ignored, and the restart waits for the end of the app's pod on whatever node it
+  runs. The restart of one container (`rid`) is refused (501).
+- **Restart** (API, dashboard): stop, wait for the end of the pod, refresh of the definition, start.
+  Its end is the app's monitor state, not the pod's readiness: the pods are not listed as instances
+  (`InstanceNodes`), as on OpenSVC v2, so the action can end before the new pod is ready. The MCP
+  tool replaces the pod at once, on the refreshed definition, and does not write the variables.
+- **Variables**: the ConfigMap and the Secret `<app>-app`, read by the pod when it starts. A refresh
+  of the configuration writes both, then the annotation `replication-manager.signal18.io/maps` on the
+  ConfigMap: the digest of what they were rendered from (`appMapsDigest`), the counterpart of the
+  `repman-maps-` key on OpenSVC. A restart writes them, with the
+  `prov-app-update-config-pre-script` and `-post-script` around, only when the annotation is not the
+  digest of now. A provision writes no annotation, so the first restart after it writes them once.
+  What the digest leaves out (the git clones, the S3 mounts) reaches the variables with another
+  change or a provision, as on OpenSVC. The ConfigMap is read by its name: one made before the app
+  takes part, and its other keys stay.
+- **Not on Kubernetes**: abort, clear, the reload command, the resource sensor, a port route.
 
 #### PostgreSQL servers (engine apps)
 
 A PostgreSQL server is an app (`app-monitor-mode` `postgres` or `rdbms`) that is also in
 `db-servers-hosts`. Its actions as a database server are its app's, as on OpenSVC
 (`engineApp`): there is no Deployment under the server's name and `prov-db-image` never
-reaches it. Like every app, not opened yet.
+reaches it.
 
 - **Pod**: the app's, plus the WAL archive mount, an init container that downloads
   `replication-manager-cli` (at most 300 s; a failure does not keep PostgreSQL down) and the

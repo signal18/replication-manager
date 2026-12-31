@@ -72,6 +72,9 @@ func newK8sOrchestratorWith(cluster *Cluster, name string, client kubernetes.Int
 		Proxy: func(d ServiceDescription) k8sbackend.ProxyServer {
 			return k8sProxyHandle{cluster: cluster, prx: cluster.serviceOf(d).proxy}
 		},
+		App: func(d ServiceDescription) k8sbackend.AppHandle {
+			return k8sAppHandle{cluster: cluster, app: cluster.serviceOf(d).app}
+		},
 		Unsupported:           &o.unsupportedOrchestrator,
 		Credentials:           k8sCredentials{cluster},
 		ErrServerStore:        errServerStoreOrchestrator,
@@ -317,8 +320,7 @@ func (h k8sProxyHandle) Refused(err error) error {
 }
 
 // k8sAppHandle is an app for the backend (k8sbackend.AppHandle): the steps of the common code the
-// OpenSVC handle (openSVCApp) takes. Not in the seam yet (Seam.App): no app action reaches Kubernetes,
-// nor any action of an engine server through its app.
+// OpenSVC handle (openSVCApp) takes.
 type k8sAppHandle struct {
 	cluster *Cluster
 	app     *App
@@ -339,6 +341,8 @@ func (h k8sAppHandle) Volumes() []string          { return h.app.GetVolumes(true
 func (h k8sAppHandle) ReportSecret(key, value string) {
 	h.cluster.reportOrchestratorSecret(h.app.Name, key, value)
 }
+
+func (h k8sAppHandle) MapsDigest() string { return h.cluster.appMapsDigest(h.app) }
 
 // Values resolves the app's variable maps (app_maps.go).
 func (h k8sAppHandle) Values() (k8sbackend.AppValues, error) {

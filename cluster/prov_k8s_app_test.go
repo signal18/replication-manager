@@ -4,22 +4,27 @@
 
 package cluster
 
-// The lifecycle of an app on Kubernetes (#2639), called on the backend itself: no action reaches it
-// yet. The fake clientset proves what replication-manager reads, writes and refuses, not what an
+// The lifecycle of an app on Kubernetes (#2639), called on the backend itself, then through the common
+// code (k8sAppCase.connected). The fake clientset proves what replication-manager reads, writes and refuses, not what an
 // API server, a controller or a kubelet does with it.
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/signal18/replication-manager/config"
 	"github.com/signal18/replication-manager/plugins/orchestrators"
 	k8sbackend "github.com/signal18/replication-manager/plugins/orchestrators/kubernetes"
+	"github.com/signal18/replication-manager/utils/state"
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -519,24 +524,253 @@ func TestK8SAppMonitorOnlyRefused(t *testing.T) {
 	}
 }
 
-// Not connected (#2639): through the Orchestrator no app operation reaches the backend, the ones
-// TestAppActionsRefusedWithoutAppServices does not call included.
-func TestK8SAppNotConnected(t *testing.T) {
-	c := newK8sAppCase(t, "shop", false)
-	orch := newK8sOrchestratorWith(c.cluster, config.ConstOrchestratorKubernetes, c.client)
-	d := c.cluster.describeAppIdentity(c.app)
-	_, instances := orch.Instances(d)
-	for operation, err := range map[string]error{
-		"provision": orch.Provision(d), "unprovision": orch.Unprovision(d), "start": orch.Start(d, ""), "stop": orch.Stop(d, ""),
-		"restart": orch.Restart(d, "", ""), "refresh of the definition": orch.Refresh(d, Refresh{}),
-		"refresh of the configuration": orch.Refresh(d, Refresh{Scope: refreshConfig}), "instances": instances,
-	} {
-		if !errors.Is(err, ErrOrchestratorNotSupported) {
-			t.Errorf("%s: %v", operation, err)
+// connected puts the fake clientset behind the cluster's orchestrator: its actions go the way the API
+// and the MCP tools take.
+func (c k8sAppCase) connected() k8sAppCase {
+	cl := c.cluster
+	cl.Conf.ProvOrchestrator, cl.Conf.MonitorWaitRetry, cl.Conf.MonitoringTicker = config.ConstOrchestratorKubernetes, 1, 1
+	cl.Conf.WorkingDir, c.app.Datadir, c.app.Mutex = c.t.TempDir(), c.t.TempDir(), &sync.Mutex{}
+	c.app.AppConfig.AppHost, c.app.AppConfig.AppPort = c.app.Name, c.app.Port
+	cl.Conf.Apps = []*config.AppConfig{c.app.AppConfig}
+	cl.StateMachine = new(state.StateMachine)
+	cl.StateMachine.Init()
+	cl.Orchestrators = map[string]Orchestrator{config.ConstOrchestratorKubernetes: newK8sOrchestratorWith(cl, config.ConstOrchestratorKubernetes, c.client)}
+	return c
+}
+
+// Each action of the common code on an app reaches the backend, and what Kubernetes has not is still
+// not supported. A drop withdraws the routes; when it cannot, the app is dropped all the same.
+func TestK8SAppActions(t *testing.T) {
+	for _, forbidden := range []bool{false, true} {
+		c := newK8sAppCase(t, "shop", false).connected()
+		cl, orch, d := c.cluster, c.cluster.Orchestrator(), c.cluster.describeAppIdentity(c.app)
+		check := func(when string, wantReplicas int32, wantIngress string) {
+			t.Helper()
+			replicas, _ := c.workload()
+			if ingress, _ := c.published(); replicas != wantReplicas || ingress != wantIngress {
+				t.Errorf("%s: %d replicas, Ingress %q", when, replicas, ingress)
+			}
+		}
+		// refused without a call to the API: a scope an app has not, the restart of one container
+		refused := func(when string) {
+			t.Helper()
+			calls := len(c.client.Actions())
+			for operation, err := range map[string]error{
+				"image": orch.Refresh(d, Refresh{Scope: refreshImage, ForcePull: true}), "bootstrap option": orch.Refresh(d, Refresh{Scope: refreshBootstrapOption}),
+				"unknown scope": orch.Refresh(d, Refresh{Scope: "other"}),
+				"container":     orch.Restart(d, "", "container#01"), "container on a node": orch.Restart(d, "node2", "container#01")} {
+				if !errors.Is(err, ErrOrchestratorNotSupported) {
+					t.Errorf("%s, %s: %v", when, operation, err)
+				}
+			}
+			if made := c.client.Actions()[calls:]; len(made) != 0 {
+				t.Errorf("%s: the API was called: %v", when, made)
+			}
+		}
+		// patched runs an operation that changes the workload
+		patched := func(operation string, run func() error) {
+			t.Helper()
+			calls := len(c.client.Actions())
+			c.must(run())
+			if !slices.ContainsFunc(c.client.Actions()[calls:], func(a k8stesting.Action) bool { return a.Matches("patch", "deployments") }) {
+				t.Errorf("%s: the workload was not patched", operation)
+			}
+		}
+		c.must(cl.InitAppService(c.app))
+		check("provision", 1, "")
+		if !c.app.HasProvisionCookie() {
+			t.Error("no provision cookie")
+		}
+		c.app.AppConfig.Deployment.Routes = config.Routes{{CName: "shop.example.org", Port: "80"}}
+		c.must(cl.ProvisionAppRoutes(c.app))
+		const published = "shop.example.org; shop.example.org/>shop:80"
+		check("routes", 1, published)
+		c.must(cl.RestartAppService(c.app, ""))
+		if _, pod := c.workload(); len(pod.Annotations) == 0 {
+			t.Error("the restart did not replace the pod")
+		}
+		patched("restart, a node given", func() error { return orch.Restart(d, "node2", "") })
+		refused("running")
+		if err := orch.Refresh(d, Refresh{}); err == nil || !strings.Contains(err.Error(), "not scaled to 0") {
+			t.Errorf("refresh of the definition of a running app: %v", err)
+		}
+		c.must(orch.Refresh(d, Refresh{Scope: refreshConfig}))
+		current, err := orch.ConfigCurrent(d)
+		c.must(err)
+		instances, err := orch.Instances(d)
+		c.must(err)
+		if !current || instances == nil || len(instances) != 0 {
+			t.Errorf("current %v, instances %v", current, instances)
+		}
+		c.must(orch.SetConfigKey(d, "ADDED", "1"))
+		c.must(cl.StopAppService(c.app, ""))
+		check("stop", 0, published)
+		patched("refresh of the definition", func() error { return orch.Refresh(d, Refresh{}) })
+		refused("stopped")
+		c.must(cl.StartAppService(c.app, ""))
+		check("start", 1, published)
+
+		_, nodes := orch.InstanceNodes(d)
+		_, databases := orch.Instances(cl.describeServiceIdentity(cl.Servers[0]))
+		_, unnamed := orch.Instances(ServiceDescription{ServiceName: "c1/svc/shop"}) // the assistant's diagnosis
+		for operation, err := range map[string]error{"reload": orch.Reload(d), "abort": orch.Abort(d), "nodes": nodes, "database": databases, "no kind": unnamed} {
+			if !errors.Is(err, ErrOrchestratorNotSupported) {
+				t.Errorf("%s: %v", operation, err)
+			}
+		}
+
+		c.must(cl.UnprovisionAppService(c.app))
+		if ingress, _ := c.published(); ingress != published || len(c.objects()["Deployment"]) != 0 {
+			t.Errorf("unprovision: Ingress %q, left %v", ingress, c.objects())
+		}
+		want := ""
+		if forbidden {
+			c.fail("delete", "ingresses")
+			want = published
+		}
+		c.must(cl.RemoveAppMonitor("shop", "80"))
+		if ingress, _ := c.published(); ingress != want || len(cl.Apps) != 0 {
+			t.Errorf("dropped, forbidden %v: Ingress %q, %d apps", forbidden, ingress, len(cl.Apps))
 		}
 	}
-	if orch.Traits().AppServices || len(c.client.Actions()) != 0 {
-		t.Errorf("AppServices %v, API calls %v", orch.Traits().AppServices, c.client.Actions())
+}
+
+// A restart compares the marker of the app's ConfigMap with what replication-manager renders now, and
+// pushes the variables, with the client's scripts, only when they differ. The marker is the one of the
+// last push that ended: none after a provision, the former one after a push that failed. A ConfigMap
+// that was there before the app, without its label, takes part and keeps its keys. A marker that cannot
+// be read is one that differs.
+func TestK8SAppRestartPushesChanges(t *testing.T) {
+	savePoll := actionWaitPoll
+	defer func() { actionWaitPoll = savePoll }()
+	actionWaitPoll = time.Millisecond
+	for _, external := range []bool{false, true} {
+		var objects []runtime.Object
+		if external {
+			objects = append(objects, &apiv1.ConfigMap{ObjectMeta: k8sMeta("shop-app", ""), Data: map[string]string{"EXTERNAL": "x"}})
+		}
+		c := newK8sAppCase(t, "shop", false, objects...).connected()
+		cl, ran := c.cluster, filepath.Join(t.TempDir(), "ran")
+		script := filepath.Join(t.TempDir(), "script.sh")
+		c.must(os.WriteFile(script, []byte("#!/bin/sh\necho >> "+ran+"\n"), 0o755))
+		cl.Conf.ProvAppUpdateConfigPreScript, cl.Conf.ProvAppUpdateConfigPostScript = script, script
+		forbidden := "" // the verb and the resource the API server refuses now
+		c.client.PrependReactor("*", "*", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			if resource := a.GetResource().Resource; a.GetVerb()+" "+resource == forbidden {
+				return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: resource}, "shop-app", errors.New("fixture"))
+			}
+			return false, nil, nil
+		})
+		marker := func() string {
+			t.Helper()
+			configMap, err := c.client.CoreV1().ConfigMaps(k8sAppNS).Get(context.TODO(), "shop-app", metav1.GetOptions{})
+			c.must(err)
+			if labelled := configMap.Labels[k8sbackend.AppLabel] == "shop"; labelled == external || (external && configMap.Data["EXTERNAL"] != "x") {
+				t.Errorf("external %v: labels %v, %d keys", external, configMap.Labels, len(configMap.Data))
+			}
+			return configMap.Annotations[k8sbackend.AppMapsAnnotation]
+		}
+		variable := func(value string) { c.app.AppConfig.Deployment.Variables[0].Value = value }
+		restart := func(when string, wantPush bool) {
+			t.Helper()
+			_ = os.Remove(ran)
+			c.client.ClearActions()
+			c.must(cl.RunAction(DeployAction{Kind: ActionRestart}, cl.AppActionMembers(c.app, "")))
+			pushed := false
+			for _, a := range c.client.Actions() {
+				pushed = pushed || a.GetVerb() == "create" && a.GetResource().Resource == "configmaps"
+			}
+			scripts, _ := os.ReadFile(ran)
+			if replicas, _ := c.workload(); replicas != 1 || pushed != wantPush || (len(scripts) == 2) != wantPush {
+				t.Errorf("external %v, %s: %d replicas, pushed %v, scripts ran %d times", external, when, replicas, pushed, len(scripts))
+			}
+		}
+		check := func(when string, wantPush bool) {
+			t.Helper()
+			restart(when, wantPush)
+			if got, want := marker(), cl.appMapsDigest(c.app); got != want {
+				t.Errorf("external %v, %s: marker %q, want %q", external, when, got, want)
+			}
+		}
+
+		c.must(cl.InitAppService(c.app))
+		if got := marker(); got != "" {
+			t.Errorf("external %v: a provision left the marker %q", external, got)
+		}
+		check("the first restart", true)
+		check("nothing changed", false)
+		variable("changed")
+		check("a variable changed", true)
+		if got := c.configMap()["MODE"]; got != "changed" {
+			t.Errorf("MODE %q", got)
+		}
+		check("after it", false)
+		c.app.AppConfig.ProvAppMem = "1024"
+		check("the memory changed", true)
+
+		// replication-manager restarted: nothing remembered
+		c.app = &App{Id: c.app.Id, Name: c.app.Name, Host: c.app.Host, Port: c.app.Port, Datadir: c.app.Datadir, ClusterGroup: cl, AppConfig: c.app.AppConfig, Mutex: &sync.Mutex{}}
+		cl.Apps = []*App{c.app}
+		cl.Orchestrators[config.ConstOrchestratorKubernetes] = newK8sOrchestratorWith(cl, config.ConstOrchestratorKubernetes, c.client)
+		check("another replication-manager", false)
+
+		for _, forbidden = range []string{"patch configmaps", "patch secrets"} {
+			before := marker()
+			variable("while forbidden: " + forbidden)
+			restart(forbidden, true)
+			if got := marker(); got != before {
+				t.Errorf("external %v, %s: marker %q, was %q", external, forbidden, got, before)
+			}
+			forbidden = ""
+			check("once allowed", true)
+		}
+		forbidden = "get configmaps"
+		restart(forbidden, true)
+		forbidden = ""
+		check("read again", false)
+	}
+
+	// no ConfigMap any more: pushed, and created again
+	c := newK8sAppCase(t, "shop", false).connected()
+	c.must(c.cluster.InitAppService(c.app))
+	c.must(c.client.CoreV1().ConfigMaps(k8sAppNS).Delete(context.TODO(), "shop-app", metav1.DeleteOptions{}))
+	d := c.cluster.describeAppIdentity(c.app)
+	if current, err := c.cluster.Orchestrator().ConfigCurrent(d); current || err != nil {
+		t.Errorf("without a ConfigMap: current %v, %v", current, err)
+	}
+	c.must(c.cluster.Orchestrator().Refresh(d, Refresh{Scope: refreshConfig}))
+	if got := c.configMap()["MODE"]; got != "live" {
+		t.Errorf("MODE %q", got)
+	}
+}
+
+// A restart is the whole app's: it waits for the end of the app's pod, on whatever node, before the
+// start (of a StatefulSet: the start of a Deployment waits for it too).
+func TestK8SAppRestartWaitsForThePod(t *testing.T) {
+	savePoll := actionWaitPoll
+	defer func() { actionWaitPoll = savePoll }()
+	actionWaitPoll = time.Millisecond
+	c := newK8sAppCase(t, "shop", true).connected()
+	c.app.AppConfig.ProvAppAgents, c.app.Agent = "node1", "node1"
+	c.must(c.cluster.InitAppService(c.app))
+	now, reads := metav1.Now(), 0
+	pod := apiv1.Pod{ObjectMeta: k8sMeta("shop-pod", "shop"), Spec: apiv1.PodSpec{NodeName: "node2"}, Status: apiv1.PodStatus{Phase: apiv1.PodRunning}}
+	pod.DeletionTimestamp = &now
+	c.client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if reads++; reads > 5 {
+			return true, &apiv1.PodList{}, nil
+		}
+		return true, &apiv1.PodList{Items: []apiv1.Pod{pod}}, nil
+	})
+	c.client.PrependReactor("patch", "statefulsets", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if strings.Contains(string(a.(k8stesting.PatchAction).GetPatch()), `"replicas":1`) && reads <= 5 {
+			t.Errorf("started after %d reads of a pod that still stops", reads)
+		}
+		return false, nil, nil
+	})
+	c.must(c.cluster.RunAction(DeployAction{Kind: ActionRestart}, c.cluster.AppActionMembers(c.app, "")))
+	if replicas, _ := c.workload(); replicas != 1 || reads != 6 {
+		t.Errorf("%d replicas after %d reads", replicas, reads)
 	}
 }
 

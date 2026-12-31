@@ -124,8 +124,8 @@ translator keeps today's output, and the golden proves it:
    and no HTTP proxy variables.
 3. Kubernetes proxies get no resources and no placement; Kubernetes sets no start/stop timeouts
    (pinned on purpose by prov_k8s_opensvc_timeout_parity_test.go).
-4. Kubernetes has no app backend and no ShardProxy/Sphinx proxy: the description exists, the
-   translator answers not supported.
+4. Kubernetes has no ShardProxy/Sphinx proxy: the description exists, the translator answers not
+   supported.
 5. Kubernetes refreshes only the image, pull policy and memory of a live database (#1775); OpenSVC
    pushes the whole definition; no backend refreshes a proxy's definition.
 6. `ProxyContainer` is OpenSVC-shaped (an env key name for the image, docker run-args strings):

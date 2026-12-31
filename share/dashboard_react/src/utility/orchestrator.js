@@ -4,7 +4,8 @@
 //   block: the server resolves the block to its type (config.ResolveOrchestrator);
 // - config.provOrchestratorName: the block's name, empty for the flat form;
 // - orchestratorTraits: the backend's traits (cluster.OrchestratorTraits), the facts that gate its
-//   actions on the server (hasHost: the host actions, hostBySsh: the services over SSH);
+//   actions on the server (hasHost: the host actions, hostBySsh: the services over SSH,
+//   appServices: the actions on an app's service);
 // - orchestratorBlockSettings: the cluster settings the block sets, which the cluster settings API
 //   refuses (409): they are changed in the block (Setup → Orchestrators).
 // Every page reads the orchestrator through these functions, never config.provOrchestrator nor a
@@ -50,6 +51,13 @@ export function orchestratorHasHost(cluster) {
 // built on it: Proxmox, script, OpenStack): the on-premise SSH settings apply.
 export function orchestratorHostBySsh(cluster) {
   return !!orchestratorTraits(cluster).hostBySsh
+}
+
+// orchestratorHasAppServices: the backend runs an app's service: the app actions of the app menu
+// that are not one orchestrator's own. The API refuses them without it (orchestrator_service.go
+// RefuseAppAction).
+export function orchestratorHasAppServices(cluster) {
+  return !!orchestratorTraits(cluster).appServices
 }
 
 // orchestratorBlockOwns: the setting is set by the cluster's orchestrator block, changed there.

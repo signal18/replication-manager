@@ -61,6 +61,18 @@ func (testUnsupported) ConfigKey(orchestrators.ServiceDescription, string) ([]by
 func (testUnsupported) SetConfigKey(orchestrators.ServiceDescription, string, string) error {
 	return ns("SetConfigKey")
 }
+func (testUnsupported) ConfigCurrent(orchestrators.ServiceDescription) (bool, error) {
+	return false, ns("ConfigCurrent")
+}
+func (testUnsupported) ProvisionRoutes(orchestrators.ServiceDescription) error {
+	return ns("ProvisionRoutes")
+}
+func (testUnsupported) WithdrawRoutes(orchestrators.ServiceDescription) error {
+	return ns("WithdrawRoutes")
+}
+func (testUnsupported) WithdrawDropped(orchestrators.ServiceDescription, *config.AppConfig) error {
+	return ns("WithdrawDropped")
+}
 func (testUnsupported) CreateNamespace(orchestrators.NamespaceDescription) error {
 	return ns("CreateNamespace")
 }
@@ -202,14 +214,23 @@ func TestOrchestratorRefreshImageAsksTheImageAfterTheName(t *testing.T) {
 
 func TestOrchestratorUnsupportedAnswersTheSeamsErrors(t *testing.T) {
 	r := newTestRig(t)
-	app := orchestrators.ServiceDescription{Kind: orchestrators.KindApp}
+	app := orchestrators.ServiceDescription{Kind: orchestrators.KindApp} // no app services: Seam.App is nil
+	_, instances := r.o.Instances(app)
+	_, current := r.o.ConfigCurrent(app)
 	for name, err := range map[string]error{
-		"Provision": r.o.Provision(app),
-		"Start":     r.o.Start(app, ""),
-		"Restart":   r.o.Restart(app, "", ""),
-		"Freeze":    r.o.Freeze(db("db1")),
-		"Refresh":   r.o.Refresh(db("db1"), orchestrators.Refresh{Inert: true}),
-		"Resize":    r.o.Resize(app),
+		"Provision":       r.o.Provision(app),
+		"Unprovision":     r.o.Unprovision(app),
+		"Start":           r.o.Start(app, ""),
+		"Stop":            r.o.Stop(app, ""),
+		"Restart":         r.o.Restart(app, "", ""),
+		"SetConfigKey":    r.o.SetConfigKey(app, "KEY", "value"),
+		"Instances":       instances,
+		"ConfigCurrent":   current,
+		"ProvisionRoutes": r.o.ProvisionRoutes(app),
+		"WithdrawDropped": r.o.WithdrawDropped(app, nil),
+		"Freeze":          r.o.Freeze(db("db1")),
+		"Refresh":         r.o.Refresh(db("db1"), orchestrators.Refresh{Inert: true}),
+		"Resize":          r.o.Resize(app),
 	} {
 		if !errors.Is(err, orchestrators.ErrOrchestratorNotSupported) || !strings.HasSuffix(err.Error(), ": "+name) {
 			t.Errorf("%s: %v", name, err)

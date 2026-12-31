@@ -384,3 +384,9 @@ func (cluster *Cluster) UnprovisionAppService(app *App) error {
 	}
 	return cluster.rawOrchestrator().Unprovision(cluster.describeAppIdentity(app))
 }
+
+// ProvisionAppRoutes publishes an app's routes as its configuration gives them now, on the cluster's
+// gateway or its ingress.
+func (cluster *Cluster) ProvisionAppRoutes(app *App) error {
+	return cluster.rawOrchestrator().ProvisionRoutes(cluster.describeAppIdentity(app))
+}

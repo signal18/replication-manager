@@ -22,8 +22,7 @@ import (
 )
 
 // The lifecycle of an app service (#2639) on the objects of app.go, with the steps and the results
-// of the OpenSVC backend's. Not reachable yet: an app action is still refused on Kubernetes, and an
-// engine server has no app there (Traits().AppServices, engineApp).
+// of the OpenSVC backend's.
 //
 // An app's objects may have the name of another service's: its Deployment <app>-app the one of a
 // database server, its Service <app> the databases' shared one (db), its claim <app>-<volume>-app
@@ -44,8 +43,10 @@ type AppHandle interface {
 	// AdoptEngineCredential: an engine app that is a monitored server brings the cluster its
 	// credential.
 	AdoptEngineCredential()
-	// Values are the app's variables, resolved now.
+	// Values are the app's variables, resolved now; MapsDigest is the digest of what they are made
+	// from, which the ConfigMap keeps (AppMapsAnnotation).
 	Values() (AppValues, error)
+	MapsDigest() string
 	// Describe checks the app's configuration and describes the app as it is now.
 	Describe() (orchestrators.ServiceDescription, error)
 	// DefinitionResult is told whether the app's definition was accepted (nil) or why not.
@@ -258,8 +259,8 @@ func (b *Backend) SetAppConfigKeys(client kclient.Interface, appName string, key
 	return writeAppMap(client.CoreV1().ConfigMaps(b.Settings.Namespace), configMap, "data", keys)
 }
 
-// RefreshAppConfig writes the app's ConfigMap and Secret. Nothing restarts: the pod reads them when
-// it starts.
+// RefreshAppConfig writes the app's ConfigMap and Secret, then the marker of what they hold. Nothing
+// restarts: the pod reads them when it starts.
 func (b *Backend) RefreshAppConfig(client kclient.Interface, h AppHandle) (err error) {
 	defer func() { err = b.appActionError("refresh the configuration of", h, err) }()
 	if err := h.RefuseMonitorOnly(); err != nil {
@@ -269,7 +270,45 @@ func (b *Backend) RefreshAppConfig(client kclient.Interface, h AppHandle) (err e
 	if err != nil {
 		return err
 	}
-	return b.pushAppMaps(client, h, values)
+	if err := b.pushAppMaps(client, h, values); err != nil {
+		return err
+	}
+	return b.markAppMaps(client, h)
+}
+
+// AppMapsAnnotation on an app's ConfigMap is the digest of the rendering its ConfigMap and its Secret
+// were last refreshed from, as the marker key of the app's config object on OpenSVC: a change made
+// while replication-manager was down is still seen.
+const AppMapsAnnotation = "replication-manager.signal18.io/maps"
+
+// markAppMaps records the rendering the maps were just pushed from. The digest is taken now: the push
+// itself can change what the app is rendered from (the sizing an engine app brings its cluster).
+func (b *Backend) markAppMaps(client kclient.Interface, h AppHandle) error {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{AppMapsAnnotation: h.MapsDigest()}}})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), APICallTimeout)
+	defer cancel()
+	if _, err := client.CoreV1().ConfigMaps(b.Settings.Namespace).Patch(ctx, AppWorkloadName(h.Name()), ktypes.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
+		return fmt.Errorf("maps pushed, their marker not written: %w", err)
+	}
+	return nil
+}
+
+// AppMapsCurrent: the app's ConfigMap has the marker of the rendering digest. It is read by its name
+// alone, as it is written: one that was there before the app has no owner label.
+func (b *Backend) AppMapsCurrent(client kclient.Interface, appName, digest string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), APICallTimeout)
+	defer cancel()
+	configMap, err := client.CoreV1().ConfigMaps(b.Settings.Namespace).Get(ctx, AppWorkloadName(appName), metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return configMap.Annotations[AppMapsAnnotation] == digest, nil
 }
 
 // AppInstances are the app's pods as instances (orchestrators.InstancesStopped judges them). A pod

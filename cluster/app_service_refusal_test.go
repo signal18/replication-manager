@@ -43,10 +43,11 @@ func TestAppActionsRefusedWithoutAppServices(t *testing.T) {
 		config.ConstOrchestratorOpenStack, "unknown"} {
 		t.Run(typ, func(t *testing.T) {
 			cl, app, ran := refusalTestApp(t, typ)
-			if got, want := cl.rawOrchestrator().Traits().AppServices, typ == config.ConstOrchestratorOpenSVC; got != want {
-				t.Fatalf("AppServices %v, want %v", got, want)
+			runsApps := typ == config.ConstOrchestratorOpenSVC || typ == config.ConstOrchestratorKubernetes
+			if got := cl.rawOrchestrator().Traits().AppServices; got != runsApps {
+				t.Fatalf("AppServices %v, want %v", got, runsApps)
 			}
-			if typ == config.ConstOrchestratorOpenSVC {
+			if runsApps {
 				// the state of a former orchestrator goes with the next action
 				app.RecordAppError(ErrAppNotSupported, state.State{ErrKey: ErrAppNotSupported})
 				if err := cl.RefuseAppAction(app, "start"); err != nil {

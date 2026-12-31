@@ -60,24 +60,24 @@ var orchestratorMatrix = map[string]map[string]matrixStatus{
 	"ClearInstanceState": openSVCOnly(),
 	"Refresh":            backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"Definition":         openSVCOnly(),
-	"Instances":          openSVCOnly(),
+	"Instances":          backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS), // Kubernetes: an app's
 	"Resize":             backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"Reload":             openSVCOnly(),
 	"ConfigKey":          openSVCOnly(),
-	"SetConfigKey":       backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS), // Kubernetes: not supported until its app services are opened (#2639)
+	"SetConfigKey":       backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS), // Kubernetes: an app's
 	// the named leftovers of section 8
 	"Upgrade":             backends(notSupportedS, notSupportedS, implemented, notSupportedS, notSupportedS),
 	"PrepareTestDatabase": openSVCOnly(),
 	"WorkingNode":         openSVCOnly(),
 	"InstanceNodes":       openSVCOnly(),
 	"RunningImage":        openSVCOnly(),
-	"ConfigCurrent":       openSVCOnly(),
+	"ConfigCurrent":       backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"ArmResourceCap":      openSVCOnly(),
 	"ApplyResourceCap":    openSVCOnly(),
 	"ResourceCap":         openSVCOnly(),
-	"ProvisionRoutes":     openSVCOnly(),
+	"ProvisionRoutes":     backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	"WithdrawRoutes":      openSVCOnly(),
-	"WithdrawDropped":     openSVCOnly(),
+	"WithdrawDropped":     backends(implemented, implemented, notSupportedS, notSupportedS, notSupportedS),
 	// the host (VM): the script contract's (proxmox, openstack, script)
 	"HostStatus": allBackends(notSupportedS),
 	// DatabaseBackend and the backend's own reads

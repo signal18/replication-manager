@@ -97,26 +97,28 @@ relative to the repository root; line numbers are those of `3fe5c6578`.
 
 ### 1.4 App services
 
-| Operation | Site | OpenSVC | others | Silent no-op |
-|---|---|---|---|---|
-| provision | `cluster/prov.go:InitAppService` | yes | refused (`Traits().AppServices`) | none (#2639) |
-| unprovision | `cluster/orchestrator_service.go:UnprovisionAppService` | yes | refused | none |
-| start / stop / restart | `cluster/orchestrator_service.go:StartAppService`, `StopAppService`, `RestartAppService` | yes | refused | none |
-| abort / clear | `server/api_app.go:906,956` | yes | - | - |
-| update config / template / route | `server/api_app.go:1055,1104,1146,3501` | yes | - | - |
-| drop app: gateway routes, DNS | `cluster/cluster_del.go:228` | yes | **no** | Kubernetes apps keep their routes |
-| layout, bind, DNS | `cluster/app_get.go:501,514,517,525`, `app_has.go:81` | as proxies | as proxies | by name |
-| compute sensor units | `cluster/cluster_compute_sensor.go:204` | v3 | **no** | by name |
-| IPv6 forward sidecar (`app-ipv6-forward-ports`, APP_IPV6_FORWARD.md) | `cluster/app_ipv6_forward.go` | `container#v6fwd` | Kubernetes: a sidecar of the pod, when it provisions apps | - |
+| Operation | Site | OpenSVC | Kubernetes | others | Silent no-op |
+|---|---|---|---|---|---|
+| provision | `cluster/prov.go:InitAppService` | yes | yes | refused (`Traits().AppServices`) | none (#2639) |
+| unprovision | `cluster/orchestrator_service.go:UnprovisionAppService` | yes | yes | refused | none |
+| start / stop / restart | `cluster/orchestrator_service.go:StartAppService`, `StopAppService`, `RestartAppService` | yes | yes | refused | none |
+| abort / clear | `server/api_app.go:906,956` | yes | - | - | - |
+| update config / template | `server/api_app.go:1104,1146,3501` | yes | by the restart and the apply-config actions only | - | - |
+| update routes | `cluster/orchestrator_service.go:ProvisionAppRoutes` | the gateway's fragments | an Ingress | 500 | - |
+| drop app: routes, DNS | `cluster/cluster_del.go:RemoveAppMonitor` | yes | the Ingress | - | none |
+| layout, bind, DNS | `cluster/app_get.go:501,514,517,525`, `app_has.go:81` | as proxies | as proxies | as proxies | by name |
+| compute sensor units | `cluster/cluster_compute_sensor.go:204` | v3 | **no** | **no** | by name |
+| IPv6 forward sidecar (`app-ipv6-forward-ports`, APP_IPV6_FORWARD.md) | `cluster/app_ipv6_forward.go` | `container#v6fwd` | a sidecar of the pod | - | - |
 
-**The refusal (#2639).** An orchestrator without app services (every one but OpenSVC today) refuses
+**The refusal (#2639).** An orchestrator without app services (every one but OpenSVC and Kubernetes) refuses
 the five actions on an app's service, before anything is done: no service, no provision cookie, no
 client script. `RefuseAppAction` reads the trait, records `APPERR027` on the app (WARN, the
 configuration domain: not its health; cleared by the next action on an orchestrator that runs app
 services) and returns an error wrapping `ErrOrchestratorNotSupported`. The API answers 501, the MCP
 tools an error result instead of "started". The restart is refused before its workflow, which runs
 in the background after a 200. A monitor-only app keeps its own refusal, without the state. The
-other operations of the table (abort, clear, update config, template, route) are unchanged.
+other operations of the table (abort, clear, update config, template) are unchanged. The
+Kubernetes ones are in KUBERNETES_PROVISIONING.md (App services).
 
 ### 1.5 Cluster level and bootstrap
 
@@ -247,7 +249,7 @@ type OrchestratorTraits struct {
 	DefinitionReplaces  bool // Kubernetes: a pushed definition change replaces the running pod, so an upgrade's image goes after the stop (cluster action workflow)
 	AppResourceSensor   bool // OpenSVC: an app's service carries the resource sensor sidecar (resource_sensor_state.go appHasResourceSensor)
 	MakesDiskFS         bool // OpenSVC: the database's filesystem is made from prov-db-disk-fs (zfs datasets, split path at creation: cluster_split_path.go)
-	AppServices         bool // OpenSVC: the backend runs app services; without it the five actions on an app's service are refused (1.4)
+	AppServices         bool // OpenSVC, Kubernetes: the backend runs app services; without it the five actions on an app's service are refused (1.4)
 }
 
 // ServiceLayout replaces the path switches of srv_cnf.go, srv_get.go, prx_get.go and
@@ -486,13 +488,13 @@ terminal, 6 the configuration model (section 5).
 | `ProxyWorkingNode` | today | step 3: the pod's node | step 3: the host (`prx.GetHost()`) | step 3: the monitor host | step 3: the partition's host | hook `working-node` |
 | `ProxyServiceImage` (added in step 3) | step 3: `env.docker_image` of the proxy service (`openSVCConfigValue`) | today (`k8sProxyImage`) | step 3: `haproxy -v`, `proxysql --version`, `maxscale --version` over the session | step 3: the same locally | step 3 | hook `service-image` |
 | `AbortProxyService`, `ClearProxyInstanceState` | today (v3) | step 3: as the database's | step 3: as the database's | step 3 | step 3 | hook |
-| `ProvisionAppService`, `UnprovisionAppService`, `StartAppService`, `StopAppService`, `RestartAppService` | today | step 3: a Deployment and a Service from the app template (image, command, environment, volumes) | step 3: a container on the agent host over the session (`docker run` from the template's image, command, environment and volumes; `prov-docker-daemon-private` already names the daemon), or a host process when the template has no image | step 3: the same locally | step 3: a partition service | hook |
-| `UpdateAppConfig`, `RefreshAppServiceDefinition` | today | step 3: the Deployment patched | step 3: the container recreated with the new environment and definition | step 3 | step 3 | hook |
-| `ProvisionAppRoutes`, `WithdrawAppRoutes` | today (the gateway's HAProxy fragments) | step 3: an Ingress | step 3: the fragment on the cluster's own HAProxy on the host (`withdrawGatewayRoutes` generalized to that gateway) | step 3: the local HAProxy | step 3 | hook |
+| `ProvisionAppService`, `UnprovisionAppService`, `StartAppService`, `StopAppService`, `RestartAppService` | today | today: a Deployment or a StatefulSet, and a Service, from the app template (image, command, environment, volumes) | step 3: a container on the agent host over the session (`docker run` from the template's image, command, environment and volumes; `prov-docker-daemon-private` already names the daemon), or a host process when the template has no image | step 3: the same locally | step 3: a partition service | hook |
+| `UpdateAppConfig`, `RefreshAppServiceDefinition` | today | today: the ConfigMap and the Secret; the workload of a stopped app patched | step 3: the container recreated with the new environment and definition | step 3 | step 3 | hook |
+| `ProvisionAppRoutes`, `WithdrawAppRoutes` | today (the gateway's HAProxy fragments) | today: an Ingress | step 3: the fragment on the cluster's own HAProxy on the host (`withdrawGatewayRoutes` generalized to that gateway) | step 3: the local HAProxy | step 3 | hook |
 | `AbortAppService`, `ClearAppInstanceState` | today (v3) | step 3 | step 3 | step 3 | step 3 | hook |
 | `AppInstanceNodes` (added with the cluster action workflow) | today (v3 daemon state; v2: not supported, the service acted on as a whole) | not supported | not supported | not supported | not supported | hook |
-| `AppServiceStopped` (the stop step waits on the orchestrator, not on the app's check) | today (v3 daemon instances: avail and monitor state; v2: not supported, the app's monitor state decides) | not supported | not supported | not supported | not supported | hook |
-| `ServiceInstances` (Vigie's state of a cluster: what the orchestrator observes of a database, proxy or app service) | today (v3 daemon instances: avail, monitor state, `frozen_at`, `stopped_at`, provisioned; v2: not supported) | not supported (next: the pods' phase) | not supported (next: systemd's unit state when known) | not supported | not supported | hook |
+| `AppServiceStopped` (the stop step waits on the orchestrator, not on the app's check) | today (v3 daemon instances: avail and monitor state; v2: not supported, the app's monitor state decides) | today: the app's pods | not supported | not supported | not supported | hook |
+| `ServiceInstances` (Vigie's state of a cluster: what the orchestrator observes of a database, proxy or app service) | today (v3 daemon instances: avail, monitor state, `frozen_at`, `stopped_at`, provisioned; v2: not supported) | an app's pods; not supported for a database or a proxy (next: the pods' phase) | not supported (next: systemd's unit state when known) | not supported | not supported | hook |
 | `SecretStore` | today (`openSVCStore`) | today (`k8sStore`) | step 2: `hostCredentialStore`, the credentials directory on each database host (11.2) | step 2: `localCredentialStore` (11.3) | step 2: the host store over the SlapOS channel (11.3) | hook `secret-write`, value on fd 3 (11.3) |
 | `ServerSecretStore` | today | today | step 2: the same directory, prefixed keys | step 2 | step 2 | hook `secret-write` with the server prefix |
 | `InitCredentials` | today | today | step 2: `REPLICATION_MANAGER_PASSWORD`, `JOBS_API_KEY` in the directory | step 2 | step 2 | hook `init-credentials` |
@@ -1021,10 +1023,9 @@ and the per-server map are features and need no switch beyond not configuring th
    real cluster.
 
 Open points, kept open (the Kubernetes column of the matrix is under a separate review):
-whether an `AppOrchestrator` for Kubernetes is wanted (today apps are OpenSVC-only; the
-matrix lists it as `write or n/a`); whether `NodeStats` on Kubernetes reads the metrics API
-or stays `n/a`; the name of the generic action (`update-service-definition` here,
-`update-service-template` in #1775).
+whether `NodeStats` on Kubernetes reads the metrics API or stays `n/a`; the name of
+the generic action (`update-service-definition` here, `update-service-template` in
+#1775).
 
 ---
 

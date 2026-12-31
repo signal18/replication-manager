@@ -1,4 +1,4 @@
-import { useDispatch } from 'react-redux'
+import { useDispatch, useSelector } from 'react-redux'
 import MenuOptions from '../../../../components/MenuOptions'
 import ConfirmModal from '../../../../components/Modals/ConfirmModal'
 import RestartAppModal from './RestartAppModal'
@@ -15,10 +15,12 @@ import {
   updateOpenSVCConfigApp,
   updateRoutesApp
 } from '../../../../redux/clusterSlice'
+import { orchestratorHasAppServices } from '../../../../utility/orchestrator'
 import { useNavigate } from 'react-router-dom'
 
 function AppMenu({ clusterName, row, isDesktop, colorScheme, from = 'tableView', user, orchestrator, collectorAPI }) {
   const dispatch = useDispatch()
+  const hasAppServices = useSelector((state) => orchestratorHasAppServices(state.cluster?.clusterData))
   const canRestartApp = !!user?.grants['app-start'] && !!user?.grants['app-stop']
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false)
   const [isRestartModalOpen, setIsRestartModalOpen] = useState(false)
@@ -61,7 +63,7 @@ function AppMenu({ clusterName, row, isDesktop, colorScheme, from = 'tableView',
           }
         ]
       : []),
-    ...(canRestartApp && orchestrator === 'opensvc'
+    ...(canRestartApp && hasAppServices
       ? [
           {
             name: 'Restart App',
@@ -124,7 +126,7 @@ function AppMenu({ clusterName, row, isDesktop, colorScheme, from = 'tableView',
           }
         ]
       : []),
-    ...(user?.grants['prov-app-provision'] && orchestrator === 'opensvc'
+    ...(user?.grants['prov-app-provision'] && hasAppServices
       ? [
           {
             name: 'Update Routes',
@@ -134,7 +136,7 @@ function AppMenu({ clusterName, row, isDesktop, colorScheme, from = 'tableView',
               setConfirmHandler(() => () => dispatch(updateRoutesApp({ clusterName, appId: row.id })))
             }
           },
-          ...(collectorAPI === false
+          ...(orchestrator === 'opensvc' && collectorAPI === false
             ? [
                 {
                   name: 'Push Config/Secret Maps',
@@ -222,7 +224,8 @@ function AppMenu({ clusterName, row, isDesktop, colorScheme, from = 'tableView',
           clusterName={clusterName}
           appId={row.id}
           appName={appName}
-          gitClones={row.config?.deployment?.storages?.gitClones}
+          // the restart of one container is OpenSVC's
+          gitClones={orchestrator === 'opensvc' ? row.config?.deployment?.storages?.gitClones : undefined}
         />
       )}
     </>

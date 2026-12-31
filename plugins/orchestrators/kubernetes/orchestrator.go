@@ -19,8 +19,8 @@ import (
 // keeps no state of its own: what it reads of the cluster comes through its seam at each call
 // (the settings, built from the cluster's configuration; the service a description describes,
 // asked lazily, in the order the actions always asked it), so one value serves every call and a
-// fresh one behaves the same. The operations Kubernetes lacks (freeze, the app services, the
-// working node, a proxy's definition refresh, the instances, the namespace creation...) are not
+// fresh one behaves the same. The operations Kubernetes lacks (freeze, the working node, a proxy's
+// definition refresh, the instances of a database or a proxy, the namespace creation...) are not
 // declared: the embedded Unsupported (Seam.Unsupported) answers them with the cluster's
 // not-supported errors, whose texts the API and the logs know.
 type Orchestrator struct {
@@ -31,8 +31,9 @@ type Orchestrator struct {
 }
 
 var (
-	_ orchestrators.Service   = (*Orchestrator)(nil)
-	_ orchestrators.Namespace = (*Orchestrator)(nil)
+	_ orchestrators.Service    = (*Orchestrator)(nil)
+	_ orchestrators.Namespace  = (*Orchestrator)(nil)
+	_ orchestrators.ConfigMaps = (*Orchestrator)(nil)
 )
 
 // Scope is which settings a call reads: the base ones, or the base ones and the values a render
@@ -58,6 +59,8 @@ const (
 type Unsupported interface {
 	orchestrators.Service
 	orchestrators.Namespace
+	orchestrators.ConfigMaps
+	orchestrators.AppRoutes
 }
 
 // Credentials are the cluster's credential values and sinks the Secret writes use, asked at the
@@ -124,8 +127,8 @@ type Seam struct {
 	// Database and Proxy resolve a description to its service (the cluster's serviceOf).
 	Database func(d orchestrators.ServiceDescription) DatabaseServer
 	Proxy    func(d orchestrators.ServiceDescription) ProxyServer
-	// App resolves a description to its app; nil while the app services are not opened (#2639):
-	// Traits().AppServices follows it, and so does everything an engine server does as an app.
+	// App resolves a description to its app. Traits().AppServices follows it (none without it), and
+	// so does everything an engine server does as an app.
 	App func(d orchestrators.ServiceDescription) AppHandle
 	// Unsupported answers what this backend does not have.
 	Unsupported Unsupported
@@ -228,12 +231,25 @@ func (o *Orchestrator) StorageClasses() ([]string, error) {
 // RunsJobsContainer: every database Deployment carries the jobs container.
 func (o *Orchestrator) RunsJobsContainer() bool { return true }
 
-// The Service: a database server or a proxy. No app service, no freeze, no proxy definition
-// refresh: not supported.
+// The Service: a database server, a proxy or an app. No freeze, no proxy definition refresh: not
+// supported.
+
+// runsApp: d is an app, and the backend runs app services.
+func (o *Orchestrator) runsApp(d orchestrators.ServiceDescription) bool {
+	return d.Kind == orchestrators.KindApp && o.Traits().AppServices
+}
+
+// withApp runs one operation of the backend on the app d describes.
+func (o *Orchestrator) withApp(d orchestrators.ServiceDescription, run func(*Backend, kclient.Interface, AppHandle) error) error {
+	client, err := o.Backend(ScopeBase).Connect()
+	if err != nil {
+		return err
+	}
+	return run(o.Backend(ScopeBase), client, o.seam.App(d))
+}
 
 // engineApp is the app a database server runs as, as on OpenSVC: the database's own Deployment would
-// be the cluster's database image under the server's name. None while the app services are not
-// opened.
+// be the cluster's database image under the server's name. None without the app services.
 func (o *Orchestrator) engineApp(h DatabaseServer) (AppHandle, bool) {
 	if !o.Traits().AppServices {
 		return nil, false
@@ -242,8 +258,11 @@ func (o *Orchestrator) engineApp(h DatabaseServer) (AppHandle, bool) {
 }
 
 // Provision: a database server's Deployment, PVC and Services (its release recorded first; the
-// Deployment carries a release, not a pointer, #1862), or a proxy's.
+// Deployment carries a release, not a pointer, #1862), or a proxy's; an app's objects.
 func (o *Orchestrator) Provision(d orchestrators.ServiceDescription) error {
+	if o.runsApp(d) {
+		return o.withApp(d, (*Backend).ProvisionApp)
+	}
 	switch d.Kind {
 	case orchestrators.KindDatabase:
 		h := o.seam.Database(d)
@@ -278,8 +297,11 @@ func (o *Orchestrator) ProvisionProxyWithClient(client kclient.Interface, h Prox
 }
 
 // Unprovision removes a database server's Deployment and Service, or a proxy's Deployment and
-// Service; the PVCs stay. An engine server's is its app's.
+// Service; the PVCs stay. An engine server's is its app's, whose PVCs go.
 func (o *Orchestrator) Unprovision(d orchestrators.ServiceDescription) error {
+	if o.runsApp(d) {
+		return o.withApp(d, (*Backend).UnprovisionApp)
+	}
 	switch d.Kind {
 	case orchestrators.KindDatabase:
 		h := o.seam.Database(d)
@@ -302,7 +324,11 @@ func (o *Orchestrator) Unprovision(d orchestrators.ServiceDescription) error {
 	return o.Unsupported.Unprovision(d)
 }
 
+// Start: node has no meaning, nor in Stop: a service here is one pod, which the scheduler places.
 func (o *Orchestrator) Start(d orchestrators.ServiceDescription, node string) error {
+	if o.runsApp(d) {
+		return o.withApp(d, (*Backend).StartApp)
+	}
 	switch d.Kind {
 	case orchestrators.KindDatabase:
 		h := o.seam.Database(d)
@@ -322,6 +348,9 @@ func (o *Orchestrator) Start(d orchestrators.ServiceDescription, node string) er
 }
 
 func (o *Orchestrator) Stop(d orchestrators.ServiceDescription, node string) error {
+	if o.runsApp(d) {
+		return o.withApp(d, (*Backend).StopApp)
+	}
 	switch d.Kind {
 	case orchestrators.KindDatabase:
 		h := o.seam.Database(d)
@@ -340,10 +369,14 @@ func (o *Orchestrator) Stop(d orchestrators.ServiceDescription, node string) err
 	return o.Unsupported.Stop(d, node)
 }
 
-// Restart is the rolling pod replacement of a database server (ForceRepullDatabase); node and
-// rid have no meaning there. An engine server has none of its own, as on OpenSVC: the caller runs
-// stop, wait, start, which leave its definition, its image with it, as they are.
+// Restart is the rolling pod replacement of a database server (ForceRepullDatabase), where node and
+// rid have no meaning, or the replacement of an app's pod, wherever it runs: one container of it
+// (rid) is not supported. An engine server has none of its own, as on OpenSVC: the caller runs stop,
+// wait, start, which leave its definition, its image with it, as they are.
 func (o *Orchestrator) Restart(d orchestrators.ServiceDescription, node string, rid string) error {
+	if o.runsApp(d) && rid == "" {
+		return o.withApp(d, (*Backend).RestartApp)
+	}
 	if d.Kind != orchestrators.KindDatabase {
 		return o.Unsupported.Restart(d, node, rid)
 	}
@@ -366,7 +399,16 @@ func (o *Orchestrator) Restart(d orchestrators.ServiceDescription, node string, 
 // start.
 // An engine server's definition is its app's, with the image of the app's configuration whatever
 // KeepImage says, as on OpenSVC; the cluster's database image (RefreshImage) is not for it.
+// An app: its variables (RefreshConfig), or its definition; no other scope, as on OpenSVC.
 func (o *Orchestrator) Refresh(d orchestrators.ServiceDescription, how orchestrators.Refresh) error {
+	if o.runsApp(d) {
+		switch how.Scope {
+		case orchestrators.RefreshConfig:
+			return o.withApp(d, (*Backend).RefreshAppConfig)
+		case orchestrators.RefreshDefinition:
+			return o.withApp(d, (*Backend).RefreshAppDefinition)
+		}
+	}
 	if d.Kind == orchestrators.KindDatabase && !how.Inert {
 		if app, ok := o.engineApp(o.seam.Database(d)); ok {
 			if how.Scope != orchestrators.RefreshDefinition {
@@ -398,14 +440,58 @@ func (o *Orchestrator) updateDatabaseImage(h DatabaseServer, forcePull, keepImag
 
 // SetConfigKey writes one variable of an app; its pod reads it at its next start.
 func (o *Orchestrator) SetConfigKey(d orchestrators.ServiceDescription, key string, value string) error {
-	if d.Kind != orchestrators.KindApp || !o.Traits().AppServices {
+	if !o.runsApp(d) {
 		return o.Unsupported.SetConfigKey(d, key, value)
 	}
-	client, err := o.Backend(ScopeBase).Connect()
-	if err != nil {
-		return err
+	return o.withApp(d, func(b *Backend, client kclient.Interface, h AppHandle) error {
+		return b.SetAppConfigKeys(client, h.Name(), map[string]string{key: value})
+	})
+}
+
+// ConfigCurrent: the app's ConfigMap has the marker of what the cluster renders now.
+func (o *Orchestrator) ConfigCurrent(d orchestrators.ServiceDescription) (current bool, err error) {
+	if !o.runsApp(d) {
+		return o.Unsupported.ConfigCurrent(d)
 	}
-	return o.Backend(ScopeBase).SetAppConfigKeys(client, o.seam.App(d).Name(), map[string]string{key: value})
+	err = o.withApp(d, func(b *Backend, client kclient.Interface, h AppHandle) (err error) {
+		current, err = b.AppMapsCurrent(client, h.Name(), h.MapsDigest())
+		return err
+	})
+	return current, err
+}
+
+// Instances are an app's pods; those of a database or a proxy are not told.
+func (o *Orchestrator) Instances(d orchestrators.ServiceDescription) (instances []orchestrators.ServiceInstance, err error) {
+	if !o.runsApp(d) {
+		return o.Unsupported.Instances(d)
+	}
+	err = o.withApp(d, func(b *Backend, client kclient.Interface, h AppHandle) (err error) {
+		instances, err = b.AppInstances(client, h.Name())
+		return err
+	})
+	return instances, err
+}
+
+// ProvisionRoutes publishes an app's routes on the cluster's ingress.
+func (o *Orchestrator) ProvisionRoutes(d orchestrators.ServiceDescription) error {
+	if !o.runsApp(d) {
+		return o.Unsupported.ProvisionRoutes(d)
+	}
+	return o.withApp(d, (*Backend).ProvisionAppRoutes)
+}
+
+// WithdrawDropped withdraws the routes of an app that leaves the cluster. As on OpenSVC a failure is
+// logged and the app is dropped.
+func (o *Orchestrator) WithdrawDropped(d orchestrators.ServiceDescription, appcnf *config.AppConfig) error {
+	if !o.runsApp(d) {
+		return o.Unsupported.WithdrawDropped(d, appcnf)
+	}
+	if err := o.withApp(d, func(b *Backend, client kclient.Interface, h AppHandle) error {
+		return b.WithdrawAppRoutes(client, h.Name())
+	}); err != nil {
+		o.seam.LogGeneral(config.LvlWarn, "Drop app %s: routes not withdrawn: %s", d.Name, err)
+	}
+	return nil
 }
 
 // Resize: the Pod resize patch carries the whole prov-db-* pair, so the cpu step lands with it;

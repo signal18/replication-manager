@@ -383,19 +383,20 @@ func (cluster *Cluster) GetDomain() string {
 }
 
 // serverDomain is GetDomain for one server of db-servers-hosts. An engine server is its app's
-// service and has the app's name: the same one on OpenSVC, another one on Kubernetes, where a
-// database's name is published by the databases' headless Service. As before while the backend runs
-// no app services.
+// service and has the app's name: another one than a database's on Kubernetes with prov-net-cni,
+// where a database's name is published by the databases' headless Service.
 func (cluster *Cluster) serverDomain(url string) string {
-	if cluster.serviceOrchestrator().Traits().AppServices {
-		name, port, _ := misc.SplitHostPortDB(url)
-		for _, appcnf := range cluster.Conf.Apps { // under the cluster lock (newServerList): not GetAppConfig
-			if isDatabaseEngineApp(appcnf) && appcnf.AppHost == name && appcnf.AppPort == port {
-				return cluster.appDomain(appcnf)
-			}
+	domain := cluster.GetDomain()
+	if !cluster.serviceOrchestrator().Traits().AppServices || domain == cluster.appDomain(&config.AppConfig{}) {
+		return domain // no app has another one: the apps are not read
+	}
+	name, port, _ := misc.SplitHostPortDB(url)
+	for _, appcnf := range cluster.Conf.Apps { // under the cluster lock (newServerList): not GetAppConfig
+		if isDatabaseEngineApp(appcnf) && appcnf.AppHost == name && appcnf.AppPort == port {
+			return cluster.appDomain(appcnf)
 		}
 	}
-	return cluster.GetDomain()
+	return domain
 }
 
 // GetDomainHeadCluster is GetDomain for a child cluster resolving its

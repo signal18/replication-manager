@@ -792,7 +792,7 @@ func (repman *ReplicationManager) handlerMuxAppStop(w http.ResponseWriter, r *ht
 // @Param Authorization header string true "Insert your access token" default(Bearer <Add access token here>)
 // @Param clusterName path string true "Cluster Name"
 // @Param appName path string true "App Name"
-// @Param node path string false "Node Name (optional). Without it, ALL or *: every running instance, one after the other (OpenSVC v3), or the service; with it, that instance only. OpenSVC v2: without it, the default node."
+// @Param node path string false "Node Name (optional). Without it, ALL or *: every running instance, one after the other (OpenSVC v3), or the service; with it, that instance only. OpenSVC v2: without it, the default node. Kubernetes: ignored, an app is one pod."
 // @Success 200 {string} string "App Service restart started"
 // @Failure 403 {string} string "No valid ACL"
 // @Failure 500 {string} string "Cluster Not Found" "Server Not Found"
@@ -849,11 +849,16 @@ func (repman *ReplicationManager) handlerMuxAppRestart(w http.ResponseWriter, r 
 	nodeParam := vars["node"]
 	// OpenSVC v3: no node restarts every instance (the orchestrator does it one at a time),
 	// a node that instance only (#2223); v2 restarts the default agent
-	isV3 := mycluster.GetOrchestratorVersion() == "v3"
-	if nodeParam == "" && !isV3 {
+	needNode := mycluster.GetOrchestratorVersion() != "v3"
+	if mycluster.GetOrchestrator() != "opensvc" && mycluster.Orchestrator().Traits().AppServices {
+		// a Kubernetes app is one pod, wherever it runs: its stop is the whole app's, so the wait for
+		// the end of the pod must not look at one node
+		nodeParam, needNode = "", false
+	}
+	if nodeParam == "" && needNode {
 		nodeParam = app.GetAgent()
 	}
-	if nodeParam == "" && !isV3 {
+	if nodeParam == "" && needNode {
 		w.WriteHeader(http.StatusBadRequest)
 		if err := json.NewEncoder(w).Encode(map[string]string{"error": "Node is required when app has no default agent"}); err != nil {
 			mycluster.LogModulePrintf(mycluster.Conf.Verbose, config.ConstLogModGeneral, config.LvlErr, "API Error encoding JSON: %s", err)
@@ -1041,7 +1046,7 @@ func (repman *ReplicationManager) handlerMuxAppProvision(w http.ResponseWriter, 
 }
 
 // @Summary Update App Routes
-// @Description Push route configuration to the OpenSVC gateway service for a given app
+// @Description Publish the routes of an app as its configuration gives them now: on the OpenSVC gateway service, or on Kubernetes as an Ingress
 // @Tags Apps
 // @Accept json
 // @Produce json
@@ -1063,14 +1068,14 @@ func (repman *ReplicationManager) handlerMuxAppUpdateRoutes(w http.ResponseWrite
 			return
 		}
 
-		if mycluster.GetOrchestrator() != "opensvc" {
+		if !mycluster.Orchestrator().Traits().AppServices {
 			http.Error(w, "Orchestrator not supported", http.StatusInternalServerError)
 			return
 		}
 
 		node := mycluster.GetAppFromName(vars["appName"])
 		if node != nil {
-			if err := mycluster.OpenSVCProvisionRoute(node); err != nil {
+			if err := mycluster.ProvisionAppRoutes(node); err != nil {
 				http.Error(w, "Failed to update app routes: "+err.Error(), http.StatusInternalServerError)
 				return
 			}

@@ -13,6 +13,7 @@ import {
   isOrchestrator,
   orchestratorHasHost,
   orchestratorHostBySsh,
+  orchestratorHasAppServices,
   orchestratorBlockOwns,
   proxyProvisionSupported,
   settingJsonKey,
@@ -35,7 +36,8 @@ const openstackBlock = {
   orchestratorTraits: { hasHost: true, hostBySsh: true },
   orchestratorBlockSettings: ['prov-net-cni-cluster']
 }
-const opensvc = { config: { provOrchestrator: 'opensvc' }, orchestratorTraits: { isContainer: true } }
+const opensvc = { config: { provOrchestrator: 'opensvc' }, orchestratorTraits: { isContainer: true, appServices: true } }
+const kube = { config: { provOrchestrator: 'kube' }, orchestratorTraits: { isContainer: true, appServices: true } }
 const slapos = { config: { provOrchestrator: 'slapos' }, orchestratorTraits: {} }
 // a server older than the traits: no orchestratorTraits, no orchestratorBlockSettings
 const older = { config: { provOrchestrator: 'proxmox' } }
@@ -54,6 +56,9 @@ const tests = [
   ['no hasHost on onpremise and opensvc', () => assert.ok(!orchestratorHasHost(flatOnpremise) && !orchestratorHasHost(opensvc))],
   ['no traits from an older server: nothing shown', () => assert.ok(!orchestratorHasHost(older) && !orchestratorHostBySsh(older))],
   ['hostBySsh on onpremise', () => assert.ok(orchestratorHostBySsh(flatOnpremise))],
+  ['app services on opensvc and kube', () => assert.ok(orchestratorHasAppServices(opensvc) && orchestratorHasAppServices(kube))],
+  ['no app services on onpremise, on a block, from an older server, without a cluster', () => assert.ok(
+    ![flatOnpremise, proxmoxBlock, older, undefined].some(orchestratorHasAppServices))],
   ['block owns its setting', () => assert.ok(orchestratorBlockOwns(proxmoxBlock, 'proxmox-api-url'))],
   ['block does not own another setting', () => assert.ok(!orchestratorBlockOwns(proxmoxBlock, 'prov-net-cni-cluster'))],
   ['flat form owns nothing', () => assert.ok(!orchestratorBlockOwns(flatOnpremise, 'onpremise-ssh-port'))],

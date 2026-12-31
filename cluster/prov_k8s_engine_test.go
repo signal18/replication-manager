@@ -5,8 +5,8 @@
 package cluster
 
 // A PostgreSQL engine on Kubernetes (#2639): a server of the cluster that runs as an app, through the
-// Orchestrator, with the app services opened as they will be. The fake clientset proves what
-// replication-manager asks for, not what PostgreSQL, a controller or a kubelet does with it.
+// Orchestrator. The fake clientset proves what replication-manager asks for, not what PostgreSQL, a
+// controller or a kubelet does with it.
 
 import (
 	"context"
@@ -29,7 +29,7 @@ import (
 )
 
 // newK8sEngineCase is the engine server postgres (its app has the values of the catalogue's template)
-// next to the MariaDB server db2, on Kubernetes; opened: with the app services.
+// next to the MariaDB server db2, on Kubernetes; opened false: a backend without app services.
 func newK8sEngineCase(t *testing.T, opened bool) (k8sAppCase, *k8sOrchestrator) {
 	t.Helper()
 	fx := renderGoldenK8sAppFixtures()["postgresql"]()
@@ -46,13 +46,12 @@ func newK8sEngineCase(t *testing.T, opened bool) (k8sAppCase, *k8sOrchestrator) 
 	client := fake.NewSimpleClientset(&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "db2", Namespace: k8sAppNS},
 		Spec: appsv1.DeploymentSpec{Replicas: new(int32), Template: apiv1.PodTemplateSpec{Spec: apiv1.PodSpec{Containers: []apiv1.Container{{Name: "db2", Image: "mariadb:11.4.3"}}}}}})
 	orch := newK8sOrchestratorWith(cl, config.ConstOrchestratorKubernetes, client)
-	if opened {
+	if !opened {
 		orch.Orchestrator = k8sbackend.NewOrchestrator(config.ConstOrchestratorKubernetes, k8sbackend.Seam{
 			Settings: cl.k8sSettingsOf, Log: cl.k8sLog, Unsupported: &orch.unsupportedOrchestrator, Client: client,
 			Database: func(d ServiceDescription) k8sbackend.DatabaseServer {
 				return k8sDatabaseHandle{cl, cl.serviceOf(d).server}
 			},
-			App: func(d ServiceDescription) k8sbackend.AppHandle { return k8sAppHandle{cl, cl.serviceOf(d).app} },
 		})
 	}
 	cl.Orchestrators = map[string]Orchestrator{config.ConstOrchestratorKubernetes: orch}
@@ -154,8 +153,8 @@ func TestK8SEngineServerLifecycle(t *testing.T) {
 	}
 }
 
-// A MariaDB server of the same cluster keeps its Deployment's actions, with the app services opened or
-// not; and an engine server takes its app's only once they are opened.
+// A MariaDB server of the same cluster keeps its Deployment's actions, with the app services or without
+// them; and an engine server takes its app's only with them.
 func TestK8SEngineServerOpening(t *testing.T) {
 	for _, opened := range []bool{false, true} {
 		c, orch := newK8sEngineCase(t, opened)
@@ -208,8 +207,8 @@ func TestK8SEngineWalArchiveKey(t *testing.T) {
 }
 
 // An engine server and its app are one service under one name, the one its jobs sidecar gives and a
-// standby copies from; every other server keeps its own, and nothing changes while the app services
-// are closed or on OpenSVC.
+// standby copies from; every other server keeps its own, and nothing changes without the app services
+// or on OpenSVC.
 func TestK8SEngineServerName(t *testing.T) {
 	for _, tc := range []struct {
 		orchestrator string
@@ -229,10 +228,9 @@ func TestK8SEngineServerName(t *testing.T) {
 		}
 		cl.Conf.Apps = append(cl.Conf.Apps, &config.AppConfig{AppHost: "pg1", AppPort: "5432", AppMonitorMode: AppMonitorModePostgres, Deployment: config.NewDeploymentConfig()},
 			&config.AppConfig{AppHost: "db1", AppPort: "80", Deployment: config.NewDeploymentConfig()}) // an ordinary app with a server's name
-		if tc.opened {
+		if tc.orchestrator == config.ConstOrchestratorKubernetes && !tc.opened {
 			orch := newK8sOrchestratorWith(cl, tc.orchestrator, nil)
-			orch.Orchestrator = k8sbackend.NewOrchestrator(tc.orchestrator, k8sbackend.Seam{Settings: cl.k8sSettingsOf, Unsupported: &orch.unsupportedOrchestrator,
-				App: func(ServiceDescription) k8sbackend.AppHandle { return nil }})
+			orch.Orchestrator = k8sbackend.NewOrchestrator(tc.orchestrator, k8sbackend.Seam{Settings: cl.k8sSettingsOf, Unsupported: &orch.unsupportedOrchestrator})
 			cl.Orchestrators = map[string]Orchestrator{tc.orchestrator: orch}
 		}
 		app := NewApp(0, cl, "pg1:5432")
