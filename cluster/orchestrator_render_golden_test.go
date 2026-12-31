@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -531,6 +532,7 @@ func TestK8SAppOptionalSettings(t *testing.T) {
 	appcnf.ProvAppDbCredentials = true
 	appcnf.Deployment.Routes = append(appcnf.Deployment.Routes, config.Route{CName: "wordpress.example", Mode: "port", Port: "9000:9001"})
 	appcnf.Deployment.Paths = append(appcnf.Deployment.Paths, &config.PathMapping{VolumeName: "wordpress-data", SourcePath: "../other", DockerPath: "/other"})
+	appcnf.Deployment.Storages.GitClones = config.GitClones{{Name: "site", GitRepo: "git.example/site.git", GitBranch: "main", VolumeName: "wordpress-data", VolumeDir: "site"}}
 	o, err := fx.objects()
 	if err != nil {
 		t.Fatal(err)
@@ -544,6 +546,14 @@ func TestK8SAppOptionalSettings(t *testing.T) {
 	}
 	if env := containers[0].Env; len(env) != 1 || env[0].Name != "MYSQL_ROOT_PASSWORD" || env[0].ValueFrom.SecretKeyRef.Name != k8sbackend.ClusterSecretName("c1") {
 		t.Errorf("app environment %+v, want the cluster's root password", env)
+	}
+	// OpenSVC gives the clone the environment of the app, the database credentials included
+	section := fx.cluster.OpenSVCGetAppGitInitContainerSection(fx.app, appcnf.Deployment.Storages.GitClones[0])
+	if section["configs_environment"] != "wordpress/*" || section["secrets_environment"] != "wordpress/* env/MYSQL_ROOT_PASSWORD" {
+		t.Errorf("the clone's environment on OpenSVC changed: %v", section)
+	}
+	if clone := o.Deployment.Spec.Template.Spec.InitContainers[1]; !reflect.DeepEqual(clone.Env, containers[0].Env) || !reflect.DeepEqual(clone.EnvFrom, containers[0].EnvFrom) {
+		t.Errorf("clone environment %+v %+v, want the app's", clone.EnvFrom, clone.Env)
 	}
 	if ports := o.Service.Spec.Ports; len(ports) != 2 || ports[0].Port != 80 || ports[1].Port != 9001 {
 		t.Errorf("service ports %+v, want 80 and 9001", ports)
@@ -673,7 +683,7 @@ func TestK8SAppGitPasswordOnlyInSecret(t *testing.T) {
 	for user, name := range map[string]string{"deploy": "deploy", "": "git"} {
 		cmd := exec.Command(clone.Command[0], args...)
 		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "TMPDIR=" + dir, "OUT=" + dir,
-			"CLONE_REPO=git.example/org/site.git", "CLONE_BRANCH=main", "CLONE_USER=" + user, "CLONE_PASSWORD=" + hostile}
+			"GIT_SITE_REPO=git.example/org/site.git", "GIT_SITE_BRANCH=main", "GIT_SITE_USER=" + user, "GIT_SITE_PASS=" + hostile}
 		out, err := cmd.CombinedOutput()
 		if err != nil || len(out) > 0 {
 			t.Fatalf("%v: %s", err, out)
@@ -702,7 +712,7 @@ func TestK8SAppGitPasswordOnlyInSecret(t *testing.T) {
 func TestK8SAppGitCloneAsOnOpenSVC(t *testing.T) {
 	fx := renderGoldenK8sAppFixtures()["grav"]()
 	gc := fx.app.AppConfig.Deployment.Storages.GitClones[0]
-	gc.GitUser, gc.GitPass = "", "" // the password alone is given another way
+	gc.GitUser, gc.GitPass = "", "" // the password alone is given another way; one still stored is not used
 	o, err := fx.objects()
 	if err != nil {
 		t.Fatal(err)
@@ -735,7 +745,7 @@ func TestK8SAppGitCloneAsOnOpenSVC(t *testing.T) {
 			cmd := exec.Command("/bin/sh", args...)
 			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "TMPDIR=" + dir, "OUT=" + dir,
 				"GIT_SITE_REPO=git.example/org/site.git", "GIT_SITE_BRANCH=main",
-				"CLONE_REPO=git.example/org/site.git", "CLONE_BRANCH=main"}
+				"GIT_SITE_USER=former", "GIT_SITE_PASS=former"}
 			out, err := cmd.CombinedOutput()
 			if len(results) == 1 && err != nil {
 				t.Errorf("%s: %v: %s, want the app to start", c.name, err, out)

@@ -150,34 +150,18 @@ spec:
       - args:
         - -c
         - |-
-          helper='!f() { if [ "$$1" = get ]; then printf "username=%s\npassword=%s\n" "$${CLONE_USER:-git}" "$$CLONE_PASSWORD"; fi; }; f'
-          rm -rf "$$1" && mkdir "$$1" && timeout 300 git $${CLONE_PASSWORD:+-c "credential.helper=$$helper"} clone -b "$$CLONE_BRANCH" -- "https://$$CLONE_REPO" "$$1" ||
+          helper='!f() { if [ "$$1" = get ]; then printf "username=%s\npassword=%s\n" "$${GIT_SITE_USER:-git}" "$$GIT_SITE_PASS"; fi; }; f'
+          rm -rf "$$1" && mkdir "$$1" && timeout 300 git -c "credential.helper=$$helper" clone -b "$$GIT_SITE_BRANCH" -- "https://$$GIT_SITE_REPO" "$$1" ||
             echo "git clone failed: the app starts without it" >&2
         - sh
         - /bootstrap/data/site
         command:
         - /bin/sh
-        env:
-        - name: CLONE_REPO
-          valueFrom:
-            configMapKeyRef:
-              key: GIT_SITE_REPO
-              name: grav-app
-        - name: CLONE_BRANCH
-          valueFrom:
-            configMapKeyRef:
-              key: GIT_SITE_BRANCH
-              name: grav-app
-        - name: CLONE_USER
-          valueFrom:
-            configMapKeyRef:
-              key: GIT_SITE_USER
-              name: grav-app
-        - name: CLONE_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              key: GIT_SITE_PASS
-              name: grav-app
+        envFrom:
+        - configMapRef:
+            name: grav-app
+        - secretRef:
+            name: grav-app
         image: alpine/git
         imagePullPolicy: IfNotPresent
         name: clone-1

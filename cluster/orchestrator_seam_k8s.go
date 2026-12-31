@@ -6,6 +6,7 @@ package cluster
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -301,6 +302,73 @@ func (h k8sProxyHandle) Refused(err error) error {
 		cluster.StateMachine.AddState(code, state.State{ErrType: "ERROR", ErrDesc: err.Error(), ErrFrom: "PROXY", ServerUrl: prx.GetName()})
 	}
 	return err
+}
+
+// k8sAppHandle is an app for the backend (k8sbackend.AppHandle): the steps of the common code the
+// OpenSVC handle (openSVCApp) takes. Not in the seam yet: no app action reaches Kubernetes.
+type k8sAppHandle struct {
+	cluster *Cluster
+	app     *App
+}
+
+var _ k8sbackend.AppHandle = k8sAppHandle{}
+
+func (h k8sAppHandle) Name() string             { return h.app.Name }
+func (h k8sAppHandle) RefuseMonitorOnly() error { return h.cluster.refuseMonitorOnlyApp(h.app) }
+func (h k8sAppHandle) ProvisionDatabase() error { return h.cluster.ProvisionAppDatabase(h.app) }
+func (h k8sAppHandle) RenewToken() error {
+	_, err := h.cluster.RenewAppAPIToken(h.app)
+	return err
+}
+func (h k8sAppHandle) ValidateVolumeSizes() error { return validateAppVolumeSizes(h.app) }
+func (h k8sAppHandle) AdoptEngineCredential()     { h.cluster.adoptEngineAppCredential(h.app) }
+func (h k8sAppHandle) Volumes() []string          { return h.app.GetVolumes(true) }
+func (h k8sAppHandle) ReportSecret(key, value string) {
+	h.cluster.reportOrchestratorSecret(h.app.Name, key, value)
+}
+
+// Values resolves the app's variable maps (app_maps.go).
+func (h k8sAppHandle) Values() (k8sbackend.AppValues, error) {
+	values := k8sbackend.AppValues{Config: map[string]string{}, Secret: map[string]string{}}
+	add := func(keys []appMapKey) {
+		for _, k := range keys {
+			if k.secret {
+				values.Secret[k.name] = k.value
+			} else {
+				values.Config[k.name] = k.value
+			}
+		}
+	}
+	maps := h.cluster.appVariableMaps(h.app)
+	add(maps.variables)
+	for _, group := range maps.then {
+		keys, err := group()
+		if err != nil {
+			return k8sbackend.AppValues{}, err
+		}
+		add(keys)
+	}
+	return values, nil
+}
+
+// Describe describes the app after the checks of its OpenSVC rendering (openSVCAppTemplateSectionMap).
+func (h k8sAppHandle) Describe() (ServiceDescription, error) {
+	if h.app.AppConfig.ProvAppDockerImg == "" {
+		return ServiceDescription{}, errors.New("App image is not defined in app config")
+	}
+	if err := h.cluster.validateAppDeploymentForService(h.app); err != nil {
+		return ServiceDescription{}, err
+	}
+	return h.cluster.describeApp(h.app), nil
+}
+
+// DefinitionResult keeps a refused definition on the app (APPERR012) until one is accepted.
+func (h k8sAppHandle) DefinitionResult(err error) {
+	if err != nil {
+		h.app.setServiceDefinitionError(err.Error())
+		return
+	}
+	h.app.setServiceDefinitionError("")
 }
 
 // k8sCredentials are the cluster's credential values and sinks the Secret writes use.

@@ -288,7 +288,11 @@ func NewApp(placement int, cluster *Cluster, appHost string) *App {
 	// the orchestrator's DNS name of the app's service, never for an address: an app
 	// declared by IP is reached at that IP (10.60.63.246.dev3.svc.cloud18 resolved nowhere)
 	if conf.ProvNetCNI && !misc.IsIPLiteral(app.Host) {
-		app.Host = app.Host + "." + cluster.Name + ".svc." + conf.ProvOrchestratorCluster
+		domain := conf.ProvOrchestratorCluster
+		if !appCnf.IsMonitorOnly() {
+			domain = cluster.serviceDomain()
+		}
+		app.Host = app.Host + "." + cluster.Name + ".svc." + domain
 	}
 
 	app.RouteStatus = make([]config.RouteStatus, 0)

@@ -1,0 +1,559 @@
+// replication-manager - Replication Manager Monitoring and CLI for MariaDB and MySQL
+// Copyright 2017-2026 SIGNAL18 CLOUD SAS
+// This source code is licensed under the GNU General Public License, version 3.
+
+package cluster
+
+// The lifecycle of an app on Kubernetes (#2639), called on the backend itself: no action reaches it
+// yet. The fake clientset proves what replication-manager reads, writes and refuses, not what an
+// API server, a controller or a kubelet does with it.
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/signal18/replication-manager/config"
+	"github.com/signal18/replication-manager/plugins/orchestrators"
+	k8sbackend "github.com/signal18/replication-manager/plugins/orchestrators/kubernetes"
+	appsv1 "k8s.io/api/apps/v1"
+	apiv1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+)
+
+const k8sAppNS = "c1"
+
+// k8sAppCase is the app shop, with one volume and two variables, on an empty cluster.
+type k8sAppCase struct {
+	k8sAppHandle
+	t      *testing.T
+	client *fake.Clientset
+	b      *k8sbackend.Backend
+
+	steps              *[]string // the steps of the common code, when recorded
+	databaseErr, token error
+}
+
+func newK8sAppCase(t *testing.T, name string, stateful bool, objects ...runtime.Object) k8sAppCase {
+	t.Helper()
+	dep := config.NewDeploymentConfig()
+	dep.Storages.Volumes = config.Volumes{{Name: "data", PoolName: "default", VolumeDir: "data"}}
+	dep.Paths = config.PathMaps{{SourceType: config.SourceVolume, SourceName: "data", VolumeName: "data", SourcePath: "data/", DockerPath: "/data"}}
+	dep.Variables = config.VariableMaps{{Name: "MODE", Value: "live", Type: "env"}, {Name: "KEY", Value: "fixture-key", Type: "secret"}}
+	fx := newK8sAppFixture(name, "80", &config.AppConfig{ProvAppDockerImg: "shop:1", AppStateful: stateful, Deployment: dep}, k8sbackend.AppValues{})
+	return k8sAppCase{k8sAppHandle: k8sAppHandle{fx.cluster, fx.app}, t: t, client: fake.NewSimpleClientset(objects...), b: fx.cluster.k8sBackend()}
+}
+
+func (c k8sAppCase) step(name string) {
+	if c.steps != nil {
+		*c.steps = append(*c.steps, name)
+	}
+}
+func (c k8sAppCase) ProvisionDatabase() error { c.step("database"); return c.databaseErr }
+func (c k8sAppCase) RenewToken() error        { c.step("token"); return c.token }
+func (c k8sAppCase) ValidateVolumeSizes() error {
+	c.step("sizes")
+	return c.k8sAppHandle.ValidateVolumeSizes()
+}
+func (c k8sAppCase) AdoptEngineCredential()     { c.step("credential") }
+func (c k8sAppCase) ReportSecret(key, _ string) { c.step("report " + key) }
+func (c k8sAppCase) Values() (k8sbackend.AppValues, error) {
+	c.step("values")
+	return c.k8sAppHandle.Values()
+}
+
+func (c k8sAppCase) must(err error) {
+	c.t.Helper()
+	if err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// refused checks an action's error, and that it changed nothing.
+func (c k8sAppCase) refused(action string, err error, want string) {
+	c.t.Helper()
+	if err == nil || !strings.Contains(err.Error(), want) {
+		c.t.Errorf("%s: %v, want an error with %q", action, err, want)
+	}
+	for _, a := range c.client.Actions() {
+		if a.GetVerb() == "patch" || a.GetVerb() == "delete" {
+			c.t.Errorf("%s: %s %s", action, a.GetVerb(), a.GetResource().Resource)
+		}
+	}
+}
+
+// workload is the replicas and the pod template of the app's workload.
+func (c k8sAppCase) workload() (int32, apiv1.PodTemplateSpec) {
+	c.t.Helper()
+	name := k8sbackend.AppWorkloadName(c.Name())
+	if c.app.AppConfig.AppStateful {
+		s, err := c.client.AppsV1().StatefulSets(k8sAppNS).Get(context.TODO(), name, metav1.GetOptions{})
+		c.must(err)
+		return *s.Spec.Replicas, s.Spec.Template
+	}
+	d, err := c.client.AppsV1().Deployments(k8sAppNS).Get(context.TODO(), name, metav1.GetOptions{})
+	c.must(err)
+	return *d.Spec.Replicas, d.Spec.Template
+}
+
+// objects are the names of what the namespace holds, by kind.
+func (c k8sAppCase) objects() map[string][]string {
+	c.t.Helper()
+	found := map[string][]string{}
+	add := func(kind string, names []string) {
+		if len(names) > 0 {
+			slices.Sort(names)
+			found[kind] = names
+		}
+	}
+	ctx, all := context.TODO(), metav1.ListOptions{}
+	deployments, _ := c.client.AppsV1().Deployments(k8sAppNS).List(ctx, all)
+	statefulSets, _ := c.client.AppsV1().StatefulSets(k8sAppNS).List(ctx, all)
+	services, _ := c.client.CoreV1().Services(k8sAppNS).List(ctx, all)
+	pvcs, _ := c.client.CoreV1().PersistentVolumeClaims(k8sAppNS).List(ctx, all)
+	configMaps, _ := c.client.CoreV1().ConfigMaps(k8sAppNS).List(ctx, all)
+	secrets, _ := c.client.CoreV1().Secrets(k8sAppNS).List(ctx, all)
+	add("Deployment", k8sNames(deployments.Items))
+	add("StatefulSet", k8sNames(statefulSets.Items))
+	add("Service", k8sNames(services.Items))
+	add("PVC", k8sNames(pvcs.Items))
+	add("ConfigMap", k8sNames(configMaps.Items))
+	add("Secret", k8sNames(secrets.Items))
+	return found
+}
+
+func k8sNames[T any, P interface {
+	*T
+	metav1.Object
+}](items []T) []string {
+	var names []string
+	for i := range items {
+		names = append(names, P(&items[i]).GetName())
+	}
+	return names
+}
+
+func k8sMeta(name, app string) metav1.ObjectMeta {
+	meta := metav1.ObjectMeta{Name: name, Namespace: k8sAppNS}
+	if app != "" {
+		meta.Labels = map[string]string{k8sbackend.AppLabel: app}
+	}
+	return meta
+}
+
+// fail makes a verb on a resource fail as an API server without the permission does.
+func (c k8sAppCase) fail(verb, resource string) {
+	c.client.PrependReactor(verb, resource, func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: resource}, "", errors.New("fixture"))
+	})
+}
+
+// A provision takes OpenSVC's steps in their order, creates the app's objects with its label, and
+// reuses them the next time, the stopped workload included.
+func TestK8SAppProvision(t *testing.T) {
+	for _, stateful := range []bool{false, true} {
+		c := newK8sAppCase(t, "shop", stateful)
+		c.steps, c.token = &[]string{}, errors.New("no token store") // a warning
+		c.must(c.b.ProvisionApp(c.client, c))
+		if want := []string{"database", "token", "sizes", "credential", "values", "report KEY"}; !reflect.DeepEqual(*c.steps, want) {
+			t.Errorf("steps %v, want %v", *c.steps, want)
+		}
+		kind := map[bool]string{false: "Deployment", true: "StatefulSet"}[stateful]
+		created := map[string][]string{kind: {"shop-app"}, "Service": {"shop"}, "PVC": {"shop-data-app"}, "ConfigMap": {"shop-app"}, "Secret": {"shop-app"}}
+		if got := c.objects(); !reflect.DeepEqual(got, created) {
+			t.Fatalf("created %v, want %v", got, created)
+		}
+		for _, a := range c.client.Actions() {
+			if create, ok := a.(k8stesting.CreateAction); ok && a.GetResource().Resource != "namespaces" {
+				if labels := create.GetObject().(metav1.Object).GetLabels(); labels[k8sbackend.AppLabel] != "shop" {
+					t.Errorf("%s created with the labels %v", a.GetResource().Resource, labels)
+				}
+			}
+		}
+
+		c.must(c.b.StopApp(c.client, c))
+		c.app.AppConfig.ProvAppDockerImg = "shop:2"
+		c.must(c.b.ProvisionApp(c.client, c))
+		if replicas, pod := c.workload(); replicas != 0 || pod.Spec.Containers[0].Image != "shop:1" {
+			t.Errorf("a second provision changed the workload: %d replicas, image %s", replicas, pod.Spec.Containers[0].Image)
+		}
+		if got := c.objects(); !reflect.DeepEqual(got, created) {
+			t.Errorf("a second provision left %v, want %v", got, created)
+		}
+	}
+
+	// the app's database, or a value refused, stops it before anything is written
+	c := newK8sAppCase(t, "shop", false)
+	c.databaseErr = errors.New("foreign schema")
+	c.refused("provision", c.b.ProvisionApp(c.client, c), "foreign schema")
+	c.databaseErr, c.app.AppConfig.ProvAppDockerImg = nil, "--privileged"
+	c.refused("provision", c.b.ProvisionApp(c.client, c), "prov-app-docker-img")
+	if got := c.objects(); len(got) != 0 {
+		t.Errorf("a refused provision left %v", got)
+	}
+	if c.app.getServiceDefinitionError() == "" {
+		t.Error("the refused definition is not kept on the app (APPERR012)")
+	}
+}
+
+// An object with the name of the app's that is another service's is never reused, changed nor
+// deleted: a database server shop-app, the databases' shared Service db, the volume of another app.
+func TestK8SAppForeignObjects(t *testing.T) {
+	one := int32(1)
+	for name, tc := range map[string]struct {
+		app, refusal string
+		foreign      runtime.Object
+	}{
+		"database server": {"shop", "Deployment shop-app already exists", &appsv1.Deployment{ObjectMeta: k8sMeta("shop-app", ""), Spec: appsv1.DeploymentSpec{Replicas: &one}}},
+		"shared Service":  {"db", "Service db already exists", &apiv1.Service{ObjectMeta: k8sMeta("db", "")}},
+		"other app":       {"shop", "PVC shop-data-app already exists", &apiv1.PersistentVolumeClaim{ObjectMeta: k8sMeta("shop-data-app", "shop-data")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newK8sAppCase(t, tc.app, false, tc.foreign)
+			before := c.objects()
+			c.refused("provision", c.b.ProvisionApp(c.client, c), tc.refusal)
+			c.refused("start", c.b.StartApp(c.client, c), "not provisioned")
+			c.refused("stop", c.b.StopApp(c.client, c), "not provisioned")
+			c.refused("restart", c.b.RestartApp(c.client, c), "not provisioned")
+			c.refused("refresh", c.b.RefreshAppDefinition(c.client, c), "not provisioned")
+			c.must(c.b.UnprovisionApp(c.client, c))
+			after := c.objects()
+			for kind, names := range before {
+				if !slices.Contains(after[kind], names[0]) {
+					t.Errorf("the unprovision deleted %s %s", kind, names[0])
+				}
+			}
+		})
+	}
+
+	// a volume the definition gained, whose name gives the one of another app
+	c := newK8sAppCase(t, "shop", false, &apiv1.PersistentVolumeClaim{ObjectMeta: k8sMeta("shop-more-data-app", "shop-more")})
+	c.must(c.b.ProvisionApp(c.client, c))
+	c.must(c.b.StopApp(c.client, c))
+	_, before := c.workload()
+	c.app.AppConfig.Deployment.Storages.Volumes = append(c.app.AppConfig.Deployment.Storages.Volumes, &config.Volume{Name: "more-data", PoolName: "default"})
+	if err := c.b.RefreshAppDefinition(c.client, c); err == nil || !strings.Contains(err.Error(), "PVC shop-more-data-app already exists") {
+		t.Errorf("refresh with the volume of another app: %v", err)
+	}
+	if _, after := c.workload(); !reflect.DeepEqual(before, after) {
+		t.Error("the refused refresh changed the workload")
+	}
+}
+
+// An object that cannot be read is never changed.
+func TestK8SAppUnreadableObjects(t *testing.T) {
+	for _, resource := range []string{"deployments", "services", "persistentvolumeclaims"} {
+		c := newK8sAppCase(t, "shop", false)
+		c.must(c.b.ProvisionApp(c.client, c))
+		before := c.objects()
+		c.fail("get", resource)
+		if err := c.b.ProvisionApp(c.client, c); err == nil || !strings.Contains(err.Error(), "read") {
+			t.Errorf("%s: provision: %v", resource, err)
+		}
+		if err := c.b.UnprovisionApp(c.client, c); err == nil || !strings.Contains(err.Error(), "cannot read") {
+			t.Errorf("%s: unprovision: %v", resource, err)
+		}
+		kind := map[string]string{"deployments": "Deployment", "services": "Service", "persistentvolumeclaims": "PVC"}[resource]
+		if got := c.objects()[kind]; !reflect.DeepEqual(got, before[kind]) {
+			t.Errorf("%s: the unprovision left %v of %v", resource, got, before[kind])
+		}
+		if resource == "deployments" {
+			c.client.ClearActions()
+			c.refused("start", c.b.StartApp(c.client, c), "cannot read")
+			c.refused("stop", c.b.StopApp(c.client, c), "cannot read")
+		}
+	}
+}
+
+// Start, stop and restart act on the workload alone; a restart runs the present definition, or the
+// current one when it is refused, and leaves a stopped app stopped.
+func TestK8SAppStartStopRestart(t *testing.T) {
+	const restartedAt = "kubectl.kubernetes.io/restartedAt"
+	for _, stateful := range []bool{false, true} {
+		c := newK8sAppCase(t, "shop", stateful)
+		c.must(c.b.ProvisionApp(c.client, c))
+		objects := c.objects()
+
+		c.app.AppConfig.ProvAppDockerImg = "shop:2"
+		c.must(c.b.RestartApp(c.client, c))
+		replicas, pod := c.workload()
+		if replicas != 1 || pod.Spec.Containers[0].Image != "shop:2" || pod.Annotations[restartedAt] == "" {
+			t.Errorf("restart: %d replicas, image %s, annotations %v", replicas, pod.Spec.Containers[0].Image, pod.Annotations)
+		}
+
+		c.must(c.b.StopApp(c.client, c))
+		c.must(c.b.RestartApp(c.client, c))
+		if replicas, _ := c.workload(); replicas != 0 {
+			t.Errorf("stopped, then restarted: %d replicas", replicas)
+		}
+		c.app.AppConfig.AppStateful = !stateful // the workload is the one that was provisioned
+		c.must(c.b.StartApp(c.client, c))
+		c.app.AppConfig.AppStateful = stateful
+		if replicas, _ := c.workload(); replicas != 1 {
+			t.Errorf("start: %d replicas", replicas)
+		}
+
+		c.app.AppConfig.ProvAppDockerImg = "--privileged"
+		_, before := c.workload()
+		before.Annotations = nil
+		c.must(c.b.RestartApp(c.client, c))
+		_, after := c.workload()
+		if after.Annotations[restartedAt] == "" {
+			t.Error("a restart on the current definition does not replace the pod")
+		}
+		if after.Annotations = nil; !reflect.DeepEqual(before, after) {
+			t.Error("a refused definition changed the workload")
+		}
+		if got := c.objects(); !reflect.DeepEqual(got, objects) {
+			t.Errorf("left %v, want %v", got, objects)
+		}
+	}
+}
+
+// The definition of a running app is refused, the one of a stopped app replaced: what it lost goes,
+// a volume it gained gets its claim, the replicas stay.
+func TestK8SAppRefreshDefinition(t *testing.T) {
+	for _, stateful := range []bool{false, true} {
+		c := newK8sAppCase(t, "shop", stateful)
+		c.must(c.b.ProvisionApp(c.client, c))
+		c.client.ClearActions()
+		c.refused("refresh of a running app", c.b.RefreshAppDefinition(c.client, c), "not scaled to 0")
+
+		c.must(c.b.StopApp(c.client, c))
+		dep := c.app.AppConfig.Deployment
+		dep.Paths = nil
+		dep.Storages.Volumes = append(dep.Storages.Volumes, &config.Volume{Name: "more", PoolName: "default"})
+		c.must(c.b.RefreshAppDefinition(c.client, c))
+		replicas, pod := c.workload()
+		if replicas != 0 || len(pod.Spec.Volumes) != 2 || len(pod.Spec.Containers[0].VolumeMounts) != 0 {
+			t.Errorf("%d replicas, volumes %v, mounts %v", replicas, pod.Spec.Volumes, pod.Spec.Containers[0].VolumeMounts)
+		}
+		if got := c.objects()["PVC"]; !reflect.DeepEqual(got, []string{"shop-data-app", "shop-more-app"}) {
+			t.Errorf("PVCs %v", got)
+		}
+	}
+}
+
+// The variables are written key by key, as in the cfg and sec objects of OpenSVC: a key that was
+// removed from the app, that changed between the two or that somebody added stays where it is. The
+// workload is not touched.
+func TestK8SAppRefreshConfig(t *testing.T) {
+	c := newK8sAppCase(t, "shop", false)
+	variables := &c.app.AppConfig.Deployment.Variables
+	*variables = append(*variables, config.VariableMapping{Name: "LEVEL", Value: "1", Type: "env"}, config.VariableMapping{Name: "OLD", Value: "x", Type: "env"})
+	c.must(c.b.ProvisionApp(c.client, c))
+	ctx, configMaps, secrets := context.TODO(), c.client.CoreV1().ConfigMaps(k8sAppNS), c.client.CoreV1().Secrets(k8sAppNS)
+	configMap, err := configMaps.Get(ctx, "shop-app", metav1.GetOptions{})
+	c.must(err)
+	configMap.Data["ADDED"] = "by hand"
+	_, err = configMaps.Update(ctx, configMap, metav1.UpdateOptions{})
+	c.must(err)
+	c.client.ClearActions()
+
+	*variables = config.VariableMaps{{Name: "MODE", Value: "fixture-mode", Type: "secret"}, {Name: "KEY", Value: "plain", Type: "env"}, {Name: "LEVEL", Value: "2", Type: "env"}}
+	for range 2 { // the second time without any variable: nothing is written, and nothing goes
+		c.must(c.b.RefreshAppConfig(c.client, c))
+		*variables = nil
+		configMap, err = configMaps.Get(ctx, "shop-app", metav1.GetOptions{})
+		c.must(err)
+		secret, err := secrets.Get(ctx, "shop-app", metav1.GetOptions{})
+		c.must(err)
+		if want := map[string]string{"MODE": "live", "KEY": "plain", "LEVEL": "2", "OLD": "x", "ADDED": "by hand"}; !reflect.DeepEqual(configMap.Data, want) {
+			t.Errorf("ConfigMap %v, want %v", configMap.Data, want)
+		}
+		// StringData: the clientset has no API server to store it as Data
+		if want := map[string]string{"KEY": "fixture-key", "MODE": "fixture-mode"}; !reflect.DeepEqual(secret.StringData, want) || secret.Data != nil {
+			t.Errorf("Secret %v and %d stored keys, want %v", secret.StringData, len(secret.Data), want)
+		}
+	}
+	for _, a := range c.client.Actions() {
+		if r := a.GetResource().Resource; r != "configmaps" && r != "secrets" {
+			t.Errorf("%s %s", a.GetVerb(), r)
+		}
+	}
+}
+
+// An unprovision deletes the app's workload, Service and volumes, in this order and the volumes only
+// once the workload and its pods are gone; the ConfigMap, the Secret and what is not the app's stay.
+func TestK8SAppUnprovision(t *testing.T) {
+	neighbours := []runtime.Object{
+		&appsv1.Deployment{ObjectMeta: k8sMeta("db1", "")}, &apiv1.Service{ObjectMeta: k8sMeta("db1", "")},
+		&apiv1.PersistentVolumeClaim{ObjectMeta: k8sMeta("c1-db1-claim", "")}, &apiv1.PersistentVolumeClaim{ObjectMeta: k8sMeta("blog-data-app", "blog")},
+	}
+	left := map[string][]string{"Deployment": {"db1"}, "Service": {"db1"}, "PVC": {"blog-data-app", "c1-db1-claim"}, "ConfigMap": {"shop-app"}, "Secret": {"shop-app"}}
+	for _, stateful := range []bool{false, true} {
+		c := newK8sAppCase(t, "shop", stateful, neighbours...)
+		c.must(c.b.ProvisionApp(c.client, c))
+		c.client.ClearActions()
+		c.must(c.b.UnprovisionApp(c.client, c))
+		if got := c.objects(); !reflect.DeepEqual(got, left) {
+			t.Errorf("left %v, want %v", got, left)
+		}
+		var deleted []string
+		for _, a := range c.client.Actions() {
+			if a.GetVerb() == "delete" {
+				deleted = append(deleted, a.GetResource().Resource)
+			}
+		}
+		workload := map[bool]string{false: "deployments", true: "statefulsets"}[stateful]
+		if want := []string{workload, "services", "persistentvolumeclaims"}; !reflect.DeepEqual(deleted, want) {
+			t.Errorf("deleted %v, want %v", deleted, want)
+		}
+		c.must(c.b.UnprovisionApp(c.client, c)) // nothing left: done
+		c.must(c.b.ProvisionApp(c.client, c))   // and new volumes
+		if got := c.objects()["PVC"]; !slices.Contains(got, "shop-data-app") {
+			t.Errorf("after a new provision: PVCs %v", got)
+		}
+	}
+
+	// the end of the pods is not known: the volumes stay
+	c := newK8sAppCase(t, "shop", false)
+	c.must(c.b.ProvisionApp(c.client, c))
+	c.fail("list", "pods")
+	if err := c.b.UnprovisionApp(c.client, c); err == nil || !strings.Contains(err.Error(), "its volumes are kept") {
+		t.Errorf("unprovision without the list of the pods: %v", err)
+	}
+	if got := c.objects()["PVC"]; !reflect.DeepEqual(got, []string{"shop-data-app"}) {
+		t.Errorf("PVCs %v", got)
+	}
+
+	// a workload still being deleted: the volumes wait for its end, a provision is refused
+	c = newK8sAppCase(t, "shop", false)
+	c.must(c.b.ProvisionApp(c.client, c))
+	leaving, err := c.client.AppsV1().Deployments(k8sAppNS).Get(context.TODO(), "shop-app", metav1.GetOptions{})
+	c.must(err)
+	now := metav1.Now()
+	leaving.DeletionTimestamp = &now
+	c.must(c.client.Tracker().Update(appsv1.SchemeGroupVersion.WithResource("deployments"), leaving, k8sAppNS))
+	c.client.ClearActions()
+	c.refused("provision during the deletion", c.b.ProvisionApp(c.client, c), "still being deleted")
+	// inside a reactor the clientset is locked: its store is read directly
+	store, reads := c.client.Tracker(), 0
+	c.client.PrependReactor("delete", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, nil })
+	c.client.PrependReactor("get", "deployments", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if _, err := store.Get(apiv1.SchemeGroupVersion.WithResource("persistentvolumeclaims"), k8sAppNS, "shop-data-app"); err != nil {
+			t.Errorf("read %d of the workload: its volume: %v", reads+1, err)
+		}
+		if reads++; reads == 3 { // read for its label, then once in the wait
+			if err := store.Delete(appsv1.SchemeGroupVersion.WithResource("deployments"), k8sAppNS, "shop-app"); err != nil {
+				t.Error(err)
+			}
+		}
+		return false, nil, nil
+	})
+	c.must(c.b.UnprovisionApp(c.client, c))
+	if got := c.objects()["PVC"]; reads != 3 || len(got) != 0 {
+		t.Errorf("%d reads, PVCs %v", reads, got)
+	}
+}
+
+// The app's pods as the stop wait and the state of the service read them.
+func TestK8SAppInstances(t *testing.T) {
+	pod := func(app string, phase apiv1.PodPhase, ready, terminating bool) *apiv1.Pod {
+		p := &apiv1.Pod{ObjectMeta: k8sMeta("pod", app), Spec: apiv1.PodSpec{NodeName: "node1"}, Status: apiv1.PodStatus{Phase: phase}}
+		if ready {
+			p.Status.Conditions = []apiv1.PodCondition{{Type: apiv1.PodReady, Status: apiv1.ConditionTrue}}
+		}
+		if terminating {
+			now := metav1.Now()
+			p.DeletionTimestamp = &now
+		}
+		return p
+	}
+	for name, tc := range map[string]struct {
+		pod     *apiv1.Pod
+		want    string
+		stopped bool
+	}{
+		"running":       {pod("shop", apiv1.PodRunning, true, false), "up idle", false},
+		"starting":      {pod("shop", apiv1.PodPending, false, false), "down starting", false},
+		"stopping":      {pod("shop", apiv1.PodRunning, false, true), "down stopping", false},
+		"evicted":       {pod("shop", apiv1.PodFailed, false, false), "", true},
+		"other service": {pod("blog", apiv1.PodRunning, true, false), "", true},
+	} {
+		c := newK8sAppCase(t, "shop", false, tc.pod)
+		instances, err := c.b.AppInstances(c.client, "shop")
+		c.must(err)
+		got := ""
+		for _, i := range instances {
+			got += i.Avail + " " + i.MonitorState
+		}
+		if stopped, _, _ := orchestrators.InstancesStopped(instances, ""); got != tc.want || stopped != tc.stopped {
+			t.Errorf("%s: %q, stopped %v", name, got, stopped)
+		}
+	}
+	c := newK8sAppCase(t, "shop", false)
+	c.fail("list", "pods")
+	if _, err := c.b.AppInstances(c.client, "shop"); err == nil {
+		t.Error("pods that cannot be listed are no stopped app")
+	}
+}
+
+// A monitor-only app has no service here.
+func TestK8SAppMonitorOnlyRefused(t *testing.T) {
+	c := newK8sAppCase(t, "shop", false)
+	c.app.AppConfig.AppMonitorOnly = true
+	for action, run := range map[string]func() error{
+		"start": func() error { return c.b.StartApp(c.client, c) }, "stop": func() error { return c.b.StopApp(c.client, c) },
+		"restart": func() error { return c.b.RestartApp(c.client, c) }, "unprovision": func() error { return c.b.UnprovisionApp(c.client, c) },
+		"refresh of the definition":    func() error { return c.b.RefreshAppDefinition(c.client, c) },
+		"refresh of the configuration": func() error { return c.b.RefreshAppConfig(c.client, c) },
+	} {
+		c.refused(action, run(), "monitor-only")
+	}
+	if len(c.client.Actions()) != 0 {
+		t.Errorf("the API was called: %v", c.client.Actions())
+	}
+}
+
+// Not connected (#2639): through the Orchestrator no app operation reaches the backend, the ones
+// TestAppActionsRefusedWithoutAppServices does not call included.
+func TestK8SAppNotConnected(t *testing.T) {
+	c := newK8sAppCase(t, "shop", false)
+	orch := newK8sOrchestratorWith(c.cluster, config.ConstOrchestratorKubernetes, c.client)
+	d := c.cluster.describeAppIdentity(c.app)
+	_, instances := orch.Instances(d)
+	for operation, err := range map[string]error{
+		"provision": orch.Provision(d), "unprovision": orch.Unprovision(d), "start": orch.Start(d, ""), "stop": orch.Stop(d, ""),
+		"restart": orch.Restart(d, "", ""), "refresh of the definition": orch.Refresh(d, Refresh{}),
+		"refresh of the configuration": orch.Refresh(d, Refresh{Scope: refreshConfig}), "instances": instances,
+	} {
+		if !errors.Is(err, ErrOrchestratorNotSupported) {
+			t.Errorf("%s: %v", operation, err)
+		}
+	}
+	if orch.Traits().AppServices || len(c.client.Actions()) != 0 {
+		t.Errorf("AppServices %v, API calls %v", orch.Traits().AppServices, c.client.Actions())
+	}
+}
+
+// With prov-net-cni an app of Kubernetes is known by the name of its Service, in the domain the
+// databases and the proxies use; a monitor-only app and the other orchestrators keep theirs.
+func TestK8SAppAddress(t *testing.T) {
+	for _, tc := range []struct {
+		orchestrator, domain string
+		monitorOnly          bool
+		want                 string
+	}{
+		{config.ConstOrchestratorKubernetes, "local", false, "cache.dev3.svc.cluster.local"},
+		{config.ConstOrchestratorKubernetes, "", false, "cache.dev3.svc.cluster.local"},
+		{config.ConstOrchestratorKubernetes, "k8s.example", false, "cache.dev3.svc.k8s.example"},
+		{config.ConstOrchestratorKubernetes, "local", true, "cache.dev3.svc.local"},
+		{config.ConstOrchestratorOpenSVC, "local", false, "cache.dev3.svc.local"},
+	} {
+		cl := newIdentityTestCluster(t, [2]string{"cache", "6379"})
+		cl.Conf.ProvOrchestrator, cl.Conf.ProvOrchestratorCluster = tc.orchestrator, tc.domain
+		cl.Conf.Apps[0].AppMonitorOnly = tc.monitorOnly
+		if got := NewApp(0, cl, "cache:6379").GetHost(); got != tc.want {
+			t.Errorf("%s, domain %q, monitor-only %v: %s, want %s", tc.orchestrator, tc.domain, tc.monitorOnly, got, tc.want)
+		}
+	}
+}

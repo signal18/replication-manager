@@ -168,8 +168,8 @@ func TestK8SParity_GuardKeepsItsBound(t *testing.T) {
 		t.Errorf("guard bound %s, want the 90s of #2390", k8sLifecycleWaitTimeout)
 	}
 	k8s := k8sBackendSource(t)
-	if n := strings.Count(k8s, "LifecycleWaitTimeout, RolloutPollInterval"); n != 3 {
-		t.Errorf("start, creation over a retained PVC and unprovision must use the guard bound, found %d", n)
+	if n := strings.Count(k8s, "LifecycleWaitTimeout, RolloutPollInterval"); n != 6 {
+		t.Errorf("start, creation over a retained PVC and unprovision must use the guard bound, for a database and for an app (its creation, the end of its workload, the end of its pods), found %d", n)
 	}
 	if strings.Contains(k8s, "LifecycleTimeout") || strings.Contains(k8s, "StopGraceMargin") {
 		t.Error("the guard's deadline is derived from something: no such policy is in the OpenSVC contract")

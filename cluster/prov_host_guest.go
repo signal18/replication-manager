@@ -272,6 +272,14 @@ func (cluster *Cluster) hostNetworkDomainFor(template string) string {
 	return "." + cluster.Name + "." + zone
 }
 
+// serviceDomain is the DNS domain of the services an orchestrator runs, the proxies' and the apps'.
+func (cluster *Cluster) serviceDomain() string {
+	if cluster.GetOrchestrator() == config.ConstOrchestratorKubernetes {
+		return k8sClusterDomain(cluster)
+	}
+	return cluster.Conf.ProvOrchestratorCluster
+}
+
 // proxyHostSuffix is the DNS suffix of a proxy's host with prov-net-cni, appended to its short
 // name by the proxy constructors (one formula for all of them, T2). head is the parent cluster
 // of a child cluster, "" otherwise; getsHost tells whether this proxy type gets a VM
@@ -294,15 +302,11 @@ func (cluster *Cluster) proxyHostSuffix(head string, getsHost bool) string {
 		}
 		return cluster.hostNetworkDomainFor(conf.ProvProxyHostTemplate)
 	}
-	domain := conf.ProvOrchestratorCluster
-	if cluster.GetOrchestrator() == config.ConstOrchestratorKubernetes {
-		domain = k8sClusterDomain(cluster)
-	}
 	name := cluster.Name
 	if head != "" {
 		name = head
 	}
-	return "." + name + ".svc." + domain
+	return "." + name + ".svc." + cluster.serviceDomain()
 }
 
 // sshPublicKeyOf is the public half of the private key file path, in the authorized_keys form.

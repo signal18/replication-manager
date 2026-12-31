@@ -168,9 +168,18 @@ kubeconfig's user needs the same permissions in each target database namespace.
 | --- | --- | --- |
 | `apps/deployments` | `get`, `create`, `patch`, `delete` | provision (`create`; `get` before creating one and to refuse one that is being deleted), start, stop, restart, force re-pull and upgrade (`patch`; `get` for the current spec and, on start, the replica count), unprovision (`delete`, then `get` until `NotFound`) |
 | `pods` | `list` | the PVC-consumer guard before a scale-up or the creation of a Deployment (detects Pods that still use the database PVC), the Manifest View, the resource sensor and native resize Pod lookup |
-| `services` | `create`, `delete` (`get` for the Manifest View) | provision, unprovision |
-| `persistentvolumeclaims` | `create`, `get` | provision (`create`; `get` of one that already exists, to read its layout annotation, see "PVC layout"), the Manifest View (`get`) |
-| `secrets` | `create`, `patch` (`get`, `list` as documented before) | the server credentials Secret |
+| `services` | `create`, `delete` (`get` for the Manifest View and an app's Service) | provision, unprovision |
+| `persistentvolumeclaims` | `create`, `get` (`delete` for an app's) | provision (`create`; `get` of one that already exists, to read its layout annotation, see "PVC layout"), the Manifest View (`get`) |
+| `secrets` | `create`, `patch` (`get`, `list` as documented before) | the server credentials Secret, an app's Secret |
+| `configmaps` | `create`, `patch` | an app's variables |
+| `apps/statefulsets` | `get`, `create`, `patch`, `delete` | the same operations as `apps/deployments`, for an app with `app-stateful` |
+
+The app services (#2639) are not opened on Kubernetes yet: until they are, no action uses
+what is listed for an app. An app's Deployment, StatefulSet, Service and PVCs are read
+(`get`) before they are reused, changed or deleted, because the name may be the one of a
+database, of a proxy or of another app; a refused read ends the operation. An unprovision
+deletes the app's PVCs, as OpenSVC purges the app's volumes; the PVCs of the databases and
+of the proxies are never deleted.
 
 Cluster scope: `list` on `nodes` (node placement) and on
 `storage.k8s.io/storageclasses` (the provisioning GUI); `create` on `namespaces`

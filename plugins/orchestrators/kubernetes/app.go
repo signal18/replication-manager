@@ -22,8 +22,7 @@ import (
 )
 
 // The app services (#2639): the objects of an app, translated from its description. Pure builders,
-// no API call. Nothing calls them yet: an app action is refused on Kubernetes until its lifecycle
-// is there.
+// no API call (app_actions.go creates them).
 //
 // An app is one pod, whatever its topology setting (flex runs one instance per agent on OpenSVC).
 // Not rendered: the WAL archive mount, the jobs and sensor sidecars, the reload task, the om3 slice
@@ -103,12 +102,8 @@ func (b *Backend) appObjects(d orchestrators.ServiceDescription, values AppValue
 	}
 
 	name := AppWorkloadName(d.Name)
-	objects := &AppObjects{
-		ConfigMap: &apiv1.ConfigMap{ObjectMeta: appMeta(d.Name, name), Data: values.Config},
-		Secret:    &apiv1.Secret{ObjectMeta: appMeta(d.Name, name), Type: apiv1.SecretTypeOpaque, StringData: values.Secret},
-		PVCs:      pvcs,
-		Service:   service,
-	}
+	objects := &AppObjects{PVCs: pvcs, Service: service}
+	objects.ConfigMap, objects.Secret = appMaps(d.Name, values)
 	selector := &metav1.LabelSelector{MatchLabels: appLabels(d.Name)}
 	if a.Config.AppStateful {
 		objects.StatefulSet = &appsv1.StatefulSet{ObjectMeta: appMeta(d.Name, name), Spec: appsv1.StatefulSetSpec{
@@ -127,6 +122,13 @@ func (b *Backend) appObjects(d orchestrators.ServiceDescription, values AppValue
 		Template: pod,
 	}}
 	return objects, nil
+}
+
+// appMaps are the ConfigMap and the Secret of the app's variables.
+func appMaps(appName string, values AppValues) (*apiv1.ConfigMap, *apiv1.Secret) {
+	name := AppWorkloadName(appName)
+	return &apiv1.ConfigMap{ObjectMeta: appMeta(appName, name), Data: values.Config},
+		&apiv1.Secret{ObjectMeta: appMeta(appName, name), Type: apiv1.SecretTypeOpaque, StringData: values.Secret}
 }
 
 func appLabels(appName string) map[string]string { return map[string]string{AppLabel: appName} }
@@ -234,21 +236,16 @@ func (b *Backend) appPodTemplate(d orchestrators.ServiceDescription, deployment 
 	if err != nil {
 		return apiv1.PodTemplateSpec{}, fmt.Errorf("prov-app-docker-cmd: %w", err)
 	}
-	valuesName := apiv1.LocalObjectReference{Name: AppWorkloadName(d.Name)}
+	envFrom, env := b.appEnvironment(d)
 	app := apiv1.Container{
 		Name:            "app",
 		Image:           a.Config.ProvAppDockerImg,
 		ImagePullPolicy: b.ImagePullPolicy(),
 		Args:            appLiteralArgs(args...), // arguments: the image keeps its entrypoint
-		EnvFrom: []apiv1.EnvFromSource{
-			{ConfigMapRef: &apiv1.ConfigMapEnvSource{LocalObjectReference: valuesName}},
-			{SecretRef: &apiv1.SecretEnvSource{LocalObjectReference: valuesName}},
-		},
-		Resources:    DatabaseContainerResources(d.Resources),
-		VolumeMounts: b.appVolumeMounts(d.Name, paths, podVolumes),
-	}
-	if a.Config.ProvAppDbCredentials {
-		app.Env = append(app.Env, b.rootPasswordEnv())
+		EnvFrom:         envFrom,
+		Env:             env,
+		Resources:       DatabaseContainerResources(d.Resources),
+		VolumeMounts:    b.appVolumeMounts(d.Name, paths, podVolumes),
 	}
 	spec.Containers = append(spec.Containers, app)
 
@@ -262,6 +259,20 @@ func (b *Backend) appPodTemplate(d orchestrators.ServiceDescription, deployment 
 		})
 	}
 	return apiv1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: appLabels(d.Name)}, Spec: spec}, nil
+}
+
+// appEnvironment is the environment of the app and of its git clones, as on OpenSVC (<app>/* of the
+// cfg and of the sec object): every key of the ConfigMap and of the Secret, whose value wins for a
+// key in both, and the cluster's database credential when the app asks for it.
+func (b *Backend) appEnvironment(d orchestrators.ServiceDescription) (from []apiv1.EnvFromSource, env []apiv1.EnvVar) {
+	values := apiv1.LocalObjectReference{Name: AppWorkloadName(d.Name)}
+	if d.App.Config.ProvAppDbCredentials {
+		env = append(env, b.rootPasswordEnv())
+	}
+	return []apiv1.EnvFromSource{
+		{ConfigMapRef: &apiv1.ConfigMapEnvSource{LocalObjectReference: values}},
+		{SecretRef: &apiv1.SecretEnvSource{LocalObjectReference: values}},
+	}, env
 }
 
 // appLiteralArgs are arguments the container receives as they are written. Kubernetes replaces
@@ -383,20 +394,27 @@ func (b *Backend) appDirectoriesContainer(appName string, volumes config.Volumes
 
 // appGitCloneScript is the clone OpenSVC runs (AppGitInitContainerSection), in the same alpine/git:
 // at every start it replaces the directory given as its argument, within the 300 seconds OpenSVC
-// gives it, and the app starts without the clone when it fails (OpenSVC marks it optional). It is
-// the same text for every clone: the values are read from the environment.
+// gives it, and the app starts without the clone when it fails (OpenSVC marks it optional). As there,
+// it names the clone's own variables, by their prefix, and reads them from the environment.
 //
 // Only the credential is given another way (#2639: from the secret, never on a command line): a
-// clone with a password has a credential helper, which answers git's get with the variables of the
-// app's Secret and keeps nothing. Without a user it answers "git". Hosts that read the token alone
+// clone configured with a password has a credential helper, which answers git's get with the clone's
+// variables and keeps nothing. Without a user it answers "git". Hosts that read the token alone
 // accept any name; one that checks the name too (a GitLab deploy token, a Bitbucket account)
 // refuses it, and the clone's user has to be set.
-const appGitCloneScript = `helper='!f() { if [ "$1" = get ]; then printf "username=%s\npassword=%s\n" "${CLONE_USER:-git}" "$CLONE_PASSWORD"; fi; }; f'
-rm -rf "$1" && mkdir "$1" && timeout 300 git ${CLONE_PASSWORD:+-c "credential.helper=$helper"} clone -b "$CLONE_BRANCH" -- "https://$CLONE_REPO" "$1" ||
+func appGitCloneScript(prefix string, password bool) string {
+	helper, option := "", ""
+	if password {
+		helper = `helper='!f() { if [ "$1" = get ]; then printf "username=%s\npassword=%s\n" "${` + prefix + config.GitVarSuffixUser +
+			`:-git}" "$` + prefix + config.GitVarSuffixPass + `"; fi; }; f'` + "\n"
+		option = `-c "credential.helper=$helper" `
+	}
+	return helper + `rm -rf "$1" && mkdir "$1" && timeout 300 git ` + option + `clone -b "$` + prefix + config.GitVarSuffixBranch +
+		`" -- "https://$` + prefix + config.GitVarSuffixRepo + `" "$1" ||
   echo "git clone failed: the app starts without it" >&2`
+}
 
-// appGitCloneContainer is the init container of the app's n-th git clone. It reads the values of
-// its own clone only.
+// appGitCloneContainer is the init container of the app's n-th git clone.
 func (b *Backend) appGitCloneContainer(d orchestrators.ServiceDescription, n int, gc *config.GitClone, podVolumes map[string]string) (apiv1.Container, error) {
 	volume, ok := podVolumes[gc.GetSourceVolumeName()]
 	if !ok {
@@ -406,27 +424,15 @@ func (b *Backend) appGitCloneContainer(d orchestrators.ServiceDescription, n int
 	if err != nil {
 		return apiv1.Container{}, fmt.Errorf("git clone %s: %w", gc.Name, err)
 	}
-	values := apiv1.LocalObjectReference{Name: AppWorkloadName(d.Name)}
-	prefix := gc.GetVariablePrefix()
-	fromConfig := func(name, suffix string) apiv1.EnvVar {
-		return apiv1.EnvVar{Name: name, ValueFrom: &apiv1.EnvVarSource{
-			ConfigMapKeyRef: &apiv1.ConfigMapKeySelector{LocalObjectReference: values, Key: prefix + suffix}}}
-	}
-	env := []apiv1.EnvVar{
-		fromConfig("CLONE_REPO", config.GitVarSuffixRepo),
-		fromConfig("CLONE_BRANCH", config.GitVarSuffixBranch),
-	}
-	if d.App.GitPassword[gc.Name] {
-		env = append(env, fromConfig("CLONE_USER", config.GitVarSuffixUser),
-			apiv1.EnvVar{Name: "CLONE_PASSWORD", ValueFrom: &apiv1.EnvVarSource{
-				SecretKeyRef: &apiv1.SecretKeySelector{LocalObjectReference: values, Key: prefix + config.GitVarSuffixPass}}})
-	}
+	script := appGitCloneScript(gc.GetVariablePrefix(), d.App.GitPassword[gc.Name])
+	envFrom, env := b.appEnvironment(d)
 	return apiv1.Container{
 		Name:            "clone-" + strconv.Itoa(n),
 		Image:           "alpine/git",
 		ImagePullPolicy: b.ImagePullPolicy(),
 		Command:         []string{"/bin/sh"},
-		Args:            appLiteralArgs("-c", appGitCloneScript, "sh", path.Join("/bootstrap", directory)),
+		Args:            appLiteralArgs("-c", script, "sh", path.Join("/bootstrap", directory)),
+		EnvFrom:         envFrom,
 		Env:             env,
 		VolumeMounts:    []apiv1.VolumeMount{{Name: volume, MountPath: "/bootstrap"}},
 	}, nil
