@@ -204,7 +204,13 @@ app menu of the dashboard.
   What the digest leaves out (the git clones, the S3 mounts) reaches the variables with another
   change or a provision, as on OpenSVC. The ConfigMap is read by its name: one made before the app
   takes part, and its other keys stay.
-- **Not on Kubernetes**: abort, clear, the reload command, the resource sensor, a port route.
+- **Routes**: one Ingress `<app>-app`, each name over https to its port on the app's Service. It names
+  no class and no certificate: the cluster's default ingress class serves it with the certificate its
+  controller has (cert-manager: #1146), and no DNS record is made. An Ingress is accepted without a
+  controller, so it does not prove that the route answers.
+- **Not on Kubernetes**: abort, clear, the reload command, the resource sensor, a port route, an S3
+  mount, and the value of a variable for one agent (`NAME@agent` is not a key a ConfigMap or a Secret
+  can have). The provision of an app with one of the last two fails.
 
 #### PostgreSQL servers (engine apps)
 
@@ -232,6 +238,11 @@ reaches it.
   renewed by a rolling restart, not by its own upgrade action, because a pod cannot restart one
   container on request with another definition; the sidecar reports no resource usage (no cgroup
   mount).
+- **Known limit, the same on OpenSVC**: with the WAL archive on (`backup-binlogs`), the former primary
+  may be unable to follow the new one after a switchover ("requested WAL segment has already been
+  removed", then a timeline that forked before its recovery point). A rolling restart failed this way on
+  both orchestrators. Validated on a real Kubernetes cluster, with PostgreSQL 17 and the archive off: a
+  primary and a streaming standby. A standalone server and a logical member have unit tests only.
 
 Cluster scope: `list` on `nodes` (node placement) and on
 `storage.k8s.io/storageclasses` (the provisioning GUI); `create` on `namespaces`
@@ -1436,6 +1447,7 @@ automatically, and they do not replace the Docker multi-product matrix.
 | `testK8SStopStartDatabaseService` | yes | Stop/Start of the database Deployment. It stops and restarts the database, is part of ALL, and does not detect two database processes overlapping |
 | `testK8SSingleWriterLifecycle` | no, by name only | the single-writer guarantees of #2389/#2390 for stop, start, restart, force re-pull and the migration patch (below). It does not reprovision |
 | `testK8SDatabaseConfigParity` | no, by name only | the `service-dirs-v1` layout of #2395: annotation, mounts, the installed `/etc/mysql` tree (hash of every generated file), a curated set of settings the running server reports with their origin, GTID and binary logging, and their persistence across a guarded Stop and Start (below). It is not complete coverage of every setting the server loads |
+| `testK8SAppService` | no, by name only | an app (#2639), the catalogue's Grav: provision, stop, start, restart, unprovision, and its route through the cluster's ingress (below) |
 
 The two regtests are independent coverage and are run separately. The reprovision (unprovision, provision, the
 `Recreate` strategy and the retention of the data claim by its UID) is proven only by
@@ -1447,6 +1459,24 @@ unprovisions the database: the label is enforced only by `testK8SSingleWriterLif
 Kubernetes cluster that is not disposable**. Whether ALL should gate them is a separate regtest-safety policy
 decision. When `testK8SProvisionSchedulerVolumeBinding` finds no server it records SKIP with a reason, not PASS. With a
 retained claim it also requires the replacement Pod to mount that same claim at `/var/lib/mysql`.
+
+`testK8SAppService` adds an app `regtest-grav` of its own, runs its lifecycle and drops it, in any
+cluster with `prov-orchestrator = kube` (SKIP with another one). It needs the template `grav/grav`, a
+default StorageClass, and an ingress controller that serves an Ingress without a class, or a default
+ingress class, and publishes its address in the status of the Ingress. replication-manager must reach
+that address on port 443; no DNS record is needed. Without such a controller it is a FAIL, never a PASS.
+It needs no permission beyond those listed under "RBAC". Each time the app is started, the page behind
+its route must be one Grav wrote, not only an answer with a good status, and a redirect is followed on
+the same https name and port only; while the app is stopped, the ingress must answer something else. The
+certificate is not checked, nor is the content of the volume: the test checks that the claim stays the
+same one. The ConfigMap and the Secret `regtest-grav-app` stay after the test, as after any unprovision.
+
+The name `regtest-grav` is reserved for this test: do not give it to an app. The test stops before any
+change when the cluster has an app of that name, when the namespace has a workload, a Service, a claim or
+an Ingress of it, or when a ConfigMap or a Secret `regtest-grav-app` lacks the label
+`replication-manager.signal18.io/app=regtest-grav`, which replication-manager gives the ones it creates.
+With the label they are taken as left by an earlier run, and their variables are written again. The label
+tells the name of the app, not that the test made them.
 
 `testK8SSingleWriterLifecycle` stops, restarts and patches its database, so it is
 never part of ALL and has no declared targets. It is run by name:

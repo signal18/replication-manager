@@ -178,6 +178,9 @@ var tests = []string{
 	// test only). Same eligibility as above, plus the annotation of the claim; otherwise SKIP, before
 	// anything is changed. Run it by name:
 	// /api/clusters/<cluster>/tests/actions/run/testK8SDatabaseConfigParity
+	// testK8SAppService is not in this list either: it needs the template repository and an ingress controller in
+	// the Kubernetes cluster. It adds an app of its own, runs its lifecycle and drops it (#2639). Run it by name:
+	// /api/clusters/<cluster>/tests/actions/run/testK8SAppService
 	// testFailoverSemisyncReplicasOutOfSyncBlocked is not in this list either: it commits rows no
 	// replica has and stops the master, and on a build that promotes a replica (the bug it shows, #2438)
 	// it leaves a former master holding rows the promoted master lacks, a cluster the test does not

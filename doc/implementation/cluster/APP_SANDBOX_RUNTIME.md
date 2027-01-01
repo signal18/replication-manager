@@ -34,6 +34,10 @@ now takes `*-cron` keys that are not server scope only.
 A change applies at the next provisioning (or definition refresh) of each app: the running
 containers keep their runtime until then.
 
+On Kubernetes (#2639) the same value is the `runtimeClassName` of the app's pod: the cluster must have
+a RuntimeClass of that name, or the app gets no running pod. With the node's default runtime the pod
+names none.
+
 ## The sandbox turned off: WARN0328 (security domain)
 
 On a Cloud18 instance (`cloud18 = true`) the sandbox is the norm. When the setting resolves
